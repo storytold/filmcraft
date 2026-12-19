@@ -92,6 +92,18 @@ impl FilmcraftApp {
                     let old_items = named_items(&r.params);
                     let same_link = same_link && matches!(r.command.as_str(), "media.relink" | "media.reconnectFullRes");
                     if !(r.document.is_some() && (r.command == command || same_link) && old_items.iter().any(|i| items.contains(i))) {
+                        if matches!(command, "media.relink" | "media.reconnectFullRes")
+                            && matches!(r.command.as_str(), "media.relink" | "media.reconnectFullRes")
+                        {
+                            let mut exclude: Vec<u64> =
+                                r.params.get("excludeItems").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
+                            for id in &items {
+                                if !exclude.contains(id) {
+                                    exclude.push(*id);
+                                }
+                            }
+                            r.params["excludeItems"] = serde_json::json!(exclude);
+                        }
                         kept.push(r);
                         continue;
                     }
@@ -200,12 +212,15 @@ impl FilmcraftApp {
     /// message; an unrelated newer status is preserved. With no surviving retry, clear the obsolete
     /// loading status.
     fn restore_loading_status_after(&mut self, before_status: String, before_owner: Option<u64>, prior_wait: bool, cancelled_statuses: &[String]) {
-        let dismissed = self.dismissed_loading_status;
+        let dismissed = &self.dismissed_loading_status;
         let matches_cancelled = cancelled_statuses.iter().any(|status| status == &self.ui.status);
         let stale = self.ui.status == before_status || self.loading_status_owner == before_owner || matches_cancelled;
         if prior_wait {
-            if let Some((status, owner)) =
-                self.loading_retries.iter().filter(|r| r.status_owner != dismissed).find_map(|r| r.status.clone().zip(r.status_owner))
+            if let Some((status, owner)) = self
+                .loading_retries
+                .iter()
+                .filter(|r| r.status_owner.is_some_and(|owner| !dismissed.contains(&owner)))
+                .find_map(|r| r.status.clone().zip(r.status_owner))
             {
                 if stale || self.ui.status.is_empty() {
                     self.ui.status = status;
@@ -375,7 +390,7 @@ impl FilmcraftApp {
                     retry.status_owner = Some(owner);
                 } else if self.ui.status.is_empty()
                     && self.loading_status_owner.is_none()
-                    && self.dismissed_loading_status != retry.status_owner
+                    && !retry.status_owner.is_some_and(|owner| self.dismissed_loading_status.contains(&owner))
                     && let Some(status) = retry.status.clone()
                 {
                     self.ui.status = status;
@@ -405,11 +420,12 @@ impl FilmcraftApp {
 
     /// Takes down the current loading status, or hands it to another wait that shows the same message.
     fn drop_loading_status(&mut self) {
-        let dismissed = self.dismissed_loading_status;
         let next_owner = self
             .loading_retries
             .iter()
-            .find(|r| r.status_owner != dismissed && r.status.as_deref() == Some(self.ui.status.as_str()))
+            .find(|r| {
+                r.status_owner.is_some_and(|owner| !self.dismissed_loading_status.contains(&owner)) && r.status.as_deref() == Some(self.ui.status.as_str())
+            })
             .and_then(|r| r.status_owner);
         if let Some(owner) = next_owner {
             self.loading_status_owner = Some(owner);
@@ -432,6 +448,9 @@ impl FilmcraftApp {
     fn answer_loading(&mut self, retry: LoadingRetry, result: Result<Value, String>) {
         if self.loading_status_owned_by(&retry) {
             self.drop_loading_status();
+        }
+        if let Some(owner) = retry.status_owner {
+            self.dismissed_loading_status.remove(&owner);
         }
         let result = match result {
             Ok(mut report) => {

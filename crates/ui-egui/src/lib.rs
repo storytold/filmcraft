@@ -407,9 +407,9 @@ pub struct FilmcraftApp {
     status_seen: (String, f64),
     /// The loading retry that currently owns the status message, when one does.
     loading_status_owner: Option<u64>,
-    /// The loading status owner the user dismissed from the status bar: its retry keeps running
-    /// without restoring the message.
-    dismissed_loading_status: Option<u64>,
+    /// The loading status owners the user dismissed from the status bar: their retries keep
+    /// running without restoring their messages until they finish.
+    dismissed_loading_status: std::collections::HashSet<u64>,
     /// Next identifier for a loading retry's status message.
     next_loading_status_owner: u64,
     /// Generation of the latest Media Properties pick, so an older deferred read is ignored.

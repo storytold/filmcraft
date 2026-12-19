@@ -665,6 +665,8 @@ pub(crate) struct ImportProgress {
     pub(crate) completed: std::collections::HashMap<String, Value>,
     /// Post-import errors already reported for completed paths (for example auto-transcription).
     pub(crate) post_errors: Vec<String>,
+    /// Successful ingest result from an earlier attempt, kept for the resumed response.
+    pub(crate) ingest: Value,
 }
 
 pub struct Session {
@@ -1748,9 +1750,11 @@ impl Session {
 
     /// The revision of what the project renders: it moves with [`Session::revision`] except for a
     /// change of only a sequence's time display format (Timecode, Feet + Frames, Frames), so frames
-    /// cached for a sequence stay valid when the format is changed, undone or redone.
+    /// cached for a sequence stay valid when the format is changed, undone or redone. It also moves
+    /// when a media source's damage state changes, so a cached proxy bypass is rendered again once
+    /// the original recovers.
     pub fn render_revision(&self) -> u64 {
-        self.revision.saturating_sub(self.display_only_revisions)
+        self.revision.saturating_sub(self.display_only_revisions).saturating_add(self.media.damage_revision())
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {

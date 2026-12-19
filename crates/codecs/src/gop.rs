@@ -621,6 +621,9 @@ pub struct GopCache {
     rotation: u8,
     /// The container's clean aperture, cut from every frame before the rotation.
     crop: Option<Region>,
+    /// The aperture for staged (`filmcraft_media::coded`) reads, field-aligned even when the field
+    /// order is unknown.
+    coded_crop: Option<Region>,
     budget: usize,
     inherited_budget: usize,
 }
@@ -766,7 +769,7 @@ impl GopCache {
         });
         pool.register(&shared);
         let global = pool.cache_budget_val.load(Ordering::Relaxed);
-        Self { shared, explicit_color, rotation: 0, crop: None, budget: global, inherited_budget: global }
+        Self { shared, explicit_color, rotation: 0, crop: None, coded_crop: None, budget: global, inherited_budget: global }
     }
 
     /// Turn every decoded frame clockwise by `quarter_turns` × 90° (the container's display
@@ -780,6 +783,14 @@ impl GopCache {
     /// coordinates) before the rotation, as cropping and the display matrix compose.
     pub fn with_crop(mut self, region: Option<Region>) -> Self {
         self.crop = region;
+        self.coded_crop = region;
+        self
+    }
+
+    /// Cut staged (`filmcraft_media::coded`) reads to `region`, which may differ from [`Self::with_crop`]
+    /// when the field order is unknown.
+    pub fn with_coded_crop(mut self, region: Option<Region>) -> Self {
+        self.coded_crop = region;
         self
     }
 
@@ -787,7 +798,8 @@ impl GopCache {
     /// container's clean aperture and then its display rotation are applied.
     fn finish(&self, f: VideoFrame) -> VideoFrame {
         let mut f = self.colored(f);
-        if let Some(r) = self.crop {
+        let crop = if filmcraft_media::coded::is_active() { self.coded_crop } else { self.crop };
+        if let Some(r) = crop {
             f = f.cropped(r);
         }
         if self.rotation != 0 { f.rotated(self.rotation) } else { f }
@@ -1054,7 +1066,7 @@ impl GopCache {
         if !t.raw {
             return Ok(self.in_raw_chroma(back(&cpu), t.source_chroma));
         }
-        Ok(Arc::new(match self.crop {
+        Ok(Arc::new(match self.coded_crop {
             Some(r) => cpu.cropped(r),
             None => cpu,
         }))

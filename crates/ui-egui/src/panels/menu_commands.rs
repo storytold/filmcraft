@@ -193,9 +193,9 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             let exts: Vec<&str> =
                 filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect();
             let ctx = ctx.clone();
-            let generation = app.media_properties_request.wrapping_add(1);
-            app.media_properties_request = generation;
-            Some(app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
+            let previous = app.media_properties_request;
+            let generation = previous.wrapping_add(1);
+            let picked = app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
                 if let Some(path) = picked_path(picked) {
                     // a header still being fetched (the browser) is retried once it is there
                     let ctx = ctx.clone();
@@ -209,7 +209,9 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
                         }
                     });
                 }
-            }))
+            });
+            app.media_properties_request = if picked.is_ok() { generation } else { previous };
+            Some(picked)
         }
         _ => None,
     }

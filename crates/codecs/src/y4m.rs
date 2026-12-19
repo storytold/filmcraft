@@ -29,6 +29,28 @@ fn chroma(c: craft_y4m::Chroma) -> Chroma {
         craft_y4m::Chroma::C444 => Chroma::C444,
     }
 }
+/// The header's `I` tag, read from its first line: `Ip` progressive, `It`/`Ib` interlaced and
+/// `Im` mixed (unknown first field).
+fn header_field_order(reader: &filmcraft_media::SharedReader) -> Option<filmcraft_media::FieldOrder> {
+    let len = reader.len().min(64 * 1024) as usize;
+    if len == 0 {
+        return None;
+    }
+    let bytes = filmcraft_media::reader::read_range(&**reader, 0, len).ok()?;
+    let line = bytes.split(|&b| b == b'\n').next()?;
+    for token in line.split(|&b| b == b' ' || b == b'\t') {
+        if token.len() == 2 && token[0] == b'I' {
+            return match token[1] {
+                b'p' => Some(filmcraft_media::FieldOrder::Progressive),
+                b't' => Some(filmcraft_media::FieldOrder::UpperFirst),
+                b'b' => Some(filmcraft_media::FieldOrder::LowerFirst),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
 fn layout_label(layout: craft_y4m::Layout) -> String {
     let sub = match (layout.chroma, layout.alpha) {
         (None, _) => "Monochrome",
@@ -87,8 +109,7 @@ impl Y4mSource {
                 color_assumed: Some(filmcraft_color::ColorAssumed::ALL),
                 dolby_vision: None,
                 dolby_vision_switches: false,
-                // craft-y4m doesn't report the header's `I` tag yet: the scan is unknown
-                field_order: None,
+                field_order: header_field_order(&reader),
             }),
             audio_streams: Vec::new(),
             container: "Y4M".into(),

@@ -30,6 +30,7 @@ pub mod transcript;
 pub mod vtransition;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::{Generator, MediaInfo};
@@ -153,6 +154,12 @@ impl Default for Project {
     }
 }
 
+/// A creation identity that is not reused after undo, higher than every existing item's.
+fn next_created(max_existing: u64) -> u64 {
+    static NEXT_CREATED: AtomicU64 = AtomicU64::new(1);
+    NEXT_CREATED.fetch_max(max_existing.saturating_add(1), Ordering::Relaxed).saturating_add(1)
+}
+
 impl Project {
     /// The highest `next_id` a loaded project may carry. Ids are handed out one at a time, so no
     /// amount of editing gets near it; a file past it is damaged, and refusing it keeps
@@ -252,14 +259,14 @@ impl Project {
 
     /// Add an item to a bin (root when None / not found).
     pub fn add_item(&mut self, name: &str, label: Label, kind: ItemKind, bin: Option<BinId>) -> ItemId {
-        self.insert_new_item(bin, |id| ProjectItem {
+        self.insert_new_item(bin, |id, created| ProjectItem {
             id,
             name: name.into(),
             label,
             custom_label_color: None,
             kind,
             metadata: BTreeMap::new(),
-            created: id.0,
+            created,
             split: SplitMarks::default(),
         })
     }
@@ -272,15 +279,16 @@ impl Project {
         let mut copy = self.items.get(&id)?.clone();
         copy.kind.reassign_ids(&mut || self.alloc_id());
         let bin = self.root.parent_of(id);
-        let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        let copy_id = self.insert_new_item(bin, |id, created| ProjectItem { id, created, ..copy });
         self.items.get_mut(&copy_id)
     }
 
     /// Give a new item the next id, build it with `make` and file it in `bin` (the root when None
     /// or not found).
-    fn insert_new_item(&mut self, bin: Option<BinId>, make: impl FnOnce(ItemId) -> ProjectItem) -> ItemId {
+    fn insert_new_item(&mut self, bin: Option<BinId>, make: impl FnOnce(ItemId, u64) -> ProjectItem) -> ItemId {
         let id = ItemId(self.alloc_id());
-        self.items.insert(id, make(id));
+        let created = next_created(self.items.values().map(|item| item.created).max().unwrap_or(0));
+        self.items.insert(id, make(id, created));
         if let Some(b) = bin.and_then(|b| self.root.find_bin_mut(b)) {
             b.children.push(BinEntry::Item(id));
         } else {

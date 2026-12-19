@@ -109,6 +109,9 @@ pub enum StageFallback {
     Bypass,
     /// The staged read failed and the proxy is a recovery to retry once the original can be read.
     Read,
+    /// The staged read failed and the original frame (or its slate) was kept: retry, but do not
+    /// report the proxy as supplying the picture.
+    Retry,
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
@@ -920,8 +923,7 @@ fn media_frame(
             let original_time = video_source_time(item, t, original.info().frame_rate());
             let (first, slate) = fetch_with_slate(&original, original_time, want, original_stage.as_ref());
             if slate {
-                let (frame, _) = fetch_with_slate(&original, original_time, want, None);
-                return frame.ok().map(|frame| (original, None, frame, None, true));
+                return first.ok().map(|frame| (original, None, frame, None, true));
             }
             let frame = first.ok()?;
             let partner = if wants_pair {
@@ -995,7 +997,7 @@ fn media_frame(
                     // the layer, and never report the slate as original recovery.
                     retained_slate = true;
                     if first_slate {
-                        fallback = Some(StageFallback::Read);
+                        fallback = Some(StageFallback::Retry);
                     }
                     (frame, None)
                 }
@@ -1034,7 +1036,7 @@ fn media_frame(
                     // Keep the first original frame, but never report the damaged pair as final.
                     retained_slate = true;
                     if partner_slate || partner_failed {
-                        fallback = Some(StageFallback::Read);
+                        fallback = Some(StageFallback::Retry);
                     }
                     (frame, None)
                 } else {
@@ -1045,11 +1047,11 @@ fn media_frame(
         // The original opened but a frame could not be read or decoded: with proxies on, show the
         // proxy as it is (without the stage) instead of losing the picture altogether.
         Err(_) if started_bypassed => {
-            let Some((original, original_stage, frame, partner, slate)) = fetch_recovered(sources) else { return None };
+            let (original, original_stage, frame, partner, slate) = fetch_recovered(sources)?;
             chosen_src = original;
             if slate {
                 chosen_stage = None;
-                fallback = Some(StageFallback::Bypass);
+                fallback = Some(StageFallback::Retry);
                 retained_slate = true;
             } else {
                 chosen_stage = original_stage;

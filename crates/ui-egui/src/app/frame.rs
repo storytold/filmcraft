@@ -173,7 +173,7 @@ impl FilmcraftApp {
         }
         if surface_clicked {
             if let Some(owner) = self.loading_status_owner.take() {
-                self.dismissed_loading_status = Some(owner);
+                self.dismissed_loading_status.insert(owner);
             }
             self.ui.status.clear();
         }

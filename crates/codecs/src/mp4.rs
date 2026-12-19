@@ -220,11 +220,11 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
 /// luma parity, and at 4:2:0 a chroma row is two luma rows and a chroma field is one chroma row, so
 /// it keeps the chroma parity too. At 4:2:2 and 4:4:4 it may move the picture two rows more than
 /// needed. The format isn't consulted because its label is empty for some codecs (MPEG-2 in MOV).
-/// Moving the corner up (never down) keeps it inside the picture; the size stays. Progressive and
-/// unknown media are cut as they are.
+/// Moving the corner up (never down) keeps it inside the picture; the size stays. Progressive media
+/// is cut as it is; unknown media is aligned too, because a deinterlace setting can still be
+/// applied to it.
 fn field_aligned_crop(r: Region, order: Option<filmcraft_media::FieldOrder>) -> Region {
-    use filmcraft_media::FieldOrder::{LowerFirst, UpperFirst};
-    if !matches!(order, Some(UpperFirst | LowerFirst)) {
+    if order == Some(filmcraft_media::FieldOrder::Progressive) {
         return r;
     }
     Region { y: r.y - r.y % 4, ..r }
@@ -283,6 +283,7 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
+        let mut coded_aperture = None;
         let video = vtrack.map(|i| -> crate::Result<Option<VideoStreamInfo>> {
             let t = &file.tracks[i];
             // The description the track's samples name for their decoder, not the first in the
@@ -418,9 +419,12 @@ impl Mp4Source {
                 }
             }
             // Interlaced media is cut on the field grid, so luma and chroma keep their fields and the
-            // order read above stays true. The chroma format isn't needed for that; the cache below
-            // gets the region as moved.
-            aperture = aperture.map(|r| field_aligned_crop(r, info.field_order));
+            // order read above stays true. Staged reads also align unknown order, because an explicit
+            // setting can still enable deinterlacing; ordinary reads keep the original aperture.
+            coded_aperture = aperture.map(|r| field_aligned_crop(r, info.field_order));
+            if info.field_order.is_some() {
+                aperture = coded_aperture;
+            }
             Ok(Some(info))
         });
         let video = video.transpose()?.flatten();
@@ -517,7 +521,7 @@ impl Mp4Source {
             bytes,
             file,
             vtrack,
-            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture),
+            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture).with_coded_crop(coded_aperture),
             snap,
             audios,
             video_held,

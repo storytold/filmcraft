@@ -652,6 +652,26 @@ fn edge_value<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, c: usize, shift: is
     v.clamp(mid_a.min(mid_b), mid_a.max(mid_b))
 }
 
+/// The value Edge Interpolation gives colour channel `c` of premultiplied RGBA pixel `x`, between
+/// rows `a` and `b`: constrain the straight colour, then premultiply by the final alpha.
+fn edge_straight_value<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, c: usize, shift: isize) -> f32 {
+    let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize * g.ch;
+    let (xa, xb) = (col(x as isize + shift), col(x as isize - shift));
+    let (aa, ab) = (a[xa + 3].get() / g.max, b[xb + 3].get() / g.max);
+    let cover = (aa + ab) / 2.0;
+    let shifted = if cover > 0.0 { ((a[xa + c].get() / g.max) * aa + (b[xb + c].get() / g.max) * ab) / (2.0 * cover) } else { 0.0 };
+    let straight = |row: &[T]| {
+        let alpha = row[x * g.ch + 3].get() / g.max;
+        (alpha > 0.0).then(|| (row[x * g.ch + c].get() / g.max) / alpha)
+    };
+    let value = match (straight(a), straight(b)) {
+        (Some(ma), Some(mb)) => shifted.clamp(ma.min(mb), ma.max(mb)),
+        (Some(m), None) | (None, Some(m)) => m,
+        (None, None) => 0.0,
+    };
+    value * edge_value(a, b, g, x, 3, shift)
+}
+
 /// The shift of the edge through pixel `x` between rows `a` and `b`: the one with the least summed
 /// difference over three columns; a tie keeps the vertical, then the smaller shift. `cost` scores
 /// one pair of source columns `(upper, lower)`.
@@ -786,7 +806,13 @@ fn rebuild<T: Sample>(
                     for c in 0..g.ch {
                         let shifted_pair_empty = (premultiplied && clear_pair)
                             || (matte && a[xa + c].get() <= 0.0 && b[xb + c].get() <= 0.0 && (a[at + c].get() > 0.0 || b[at + c].get() > 0.0));
-                        let e = if shifted_pair_empty { (a[at + c].get() + b[at + c].get()) / 2.0 } else { edge_value(a, b, g, x, c, d) };
+                        let e = if shifted_pair_empty {
+                            (a[at + c].get() + b[at + c].get()) / 2.0
+                        } else if premultiplied && c < 3 {
+                            edge_straight_value(a, b, g, x, c, d)
+                        } else {
+                            edge_value(a, b, g, x, c, d)
+                        };
                         row[at + c] = T::put(if w >= 1.0 { e } else { (1.0 - w) * src[at + c].get() + w * e }, g.max);
                     }
                 }

@@ -138,7 +138,7 @@ impl FilmcraftApp {
             loudness: None,
             status_seen: (String::new(), 0.0),
             loading_status_owner: None,
-            dismissed_loading_status: None,
+            dismissed_loading_status: Default::default(),
             next_loading_status_owner: 1,
             media_properties_request: 0,
             monitor_inexact: false,

@@ -1276,8 +1276,14 @@ fn import_completion_live(s: &Session, part: &Value) -> bool {
             return false;
         }
         if let Some(track) = d.get("track").and_then(Value::as_u64) {
-            let Some(seq) = d.get("sequence").and_then(Value::as_u64).and_then(|id| s.project.sequence(ItemId(id))) else { return false };
-            if seq.caption_track(TrackId(track)).is_none() {
+            let Some(seq_id) = d.get("sequence").and_then(Value::as_u64) else { return false };
+            let Some(seq) = s.project.sequence(ItemId(seq_id)) else { return false };
+            let Some(live) = seq.caption_track(TrackId(track)) else { return false };
+            let key = format!("{seq_id}:{track}");
+            let Some(expected) = part.get("trackIdentities").and_then(Value::as_object).and_then(|m| m.get(&key)).and_then(Value::as_u64) else {
+                return false;
+            };
+            if live.created != expected {
                 return false;
             }
         }
@@ -1426,6 +1432,15 @@ fn import_buffered_file(s: &mut Session, path: &str, bytes: Vec<u8>, bin: Option
 fn record_completed_path(s: &Session, completed: &mut std::collections::HashMap<String, Value>, path: String, part: &PathImport) {
     let mut saved = part.to_json();
     saved["identities"] = Value::Object(import_completion_identities(s, &saved));
+    let mut track_ids = serde_json::Map::new();
+    for d in saved.get("documents").and_then(Value::as_array).into_iter().flatten() {
+        if let (Some(seq), Some(track)) = (d.get("sequence").and_then(Value::as_u64), d.get("track").and_then(Value::as_u64)) {
+            if let Some(t) = s.project.sequence(ItemId(seq)).and_then(|q| q.caption_track(TrackId(track))) {
+                track_ids.insert(format!("{seq}:{track}"), json!(t.created));
+            }
+        }
+    }
+    saved["trackIdentities"] = Value::Object(track_ids);
     completed.insert(path, saved);
 }
 
@@ -1442,19 +1457,26 @@ fn import_paths(
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let owner = p.get("importId").and_then(Value::as_str).map(str::to_owned);
+    let mut unique_paths = std::collections::HashSet::new();
+    if let Some(dup) = paths.iter().find(|p| !unique_paths.insert(p.as_str())) {
+        return Err(bad("file.import", format!("duplicate path: {dup}")));
+    }
     let mut earlier_post_errors = Vec::new();
+    let mut earlier_ingest = Value::Null;
     let mut completed = owner
         .as_deref()
         .and_then(|id| s.import_progress.remove(id))
         .filter(|progress| progress.epoch == s.document_epoch)
         .map(|progress| {
             earlier_post_errors = progress.post_errors;
+            earlier_ingest = progress.ingest;
             progress.completed
         })
         .unwrap_or_default();
     completed.retain(|_, part| import_completion_live(s, part));
     if completed.is_empty() {
         earlier_post_errors.clear();
+        earlier_ingest = Value::Null;
     }
     let mut fresh_ids: Vec<u64> = Vec::new();
     let earlier_pending = filmcraft_media::pending::save();
@@ -1512,7 +1534,7 @@ fn import_paths(
             }
         }
     }
-    let ingest = match crate::proxies::ingest(s, &item_ids) {
+    let current_ingest = match crate::proxies::ingest(s, &item_ids) {
         Ok(v) => v,
         Err(e) => {
             let message = format!("ingest: {e}");
@@ -1521,8 +1543,22 @@ fn import_paths(
             Value::Null
         }
     };
+    let ingest = match (earlier_ingest, current_ingest) {
+        (Value::Null, current) => current,
+        (earlier, Value::Null) => earlier,
+        (mut earlier, Value::Object(current)) => {
+            if let (Some(a), Some(b)) = (earlier.get_mut("copied").and_then(Value::as_array_mut), current.get("copied").and_then(Value::as_array)) {
+                a.extend(b.iter().cloned());
+            }
+            if current.get("job").is_some_and(|job| !job.is_null()) {
+                earlier["job"] = current["job"].clone();
+            }
+            earlier
+        }
+        (_, current) => current,
+    };
     let mut out = if !ingest.is_null() {
-        json!({"items": acc.ids, "sequences": acc.sequences, "documents": acc.reports, "errors": acc.errors, "ingest": ingest})
+        json!({"items": acc.ids, "sequences": acc.sequences, "documents": acc.reports, "errors": acc.errors, "ingest": ingest.clone()})
     } else if acc.reports.is_empty() {
         json!({"items": acc.ids, "errors": acc.errors})
     } else {
@@ -1548,7 +1584,7 @@ fn import_paths(
     if let Some(owner_id) = owner.as_deref() {
         if any_deferred {
             if !completed.is_empty() {
-                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed, post_errors });
+                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed, post_errors, ingest });
             }
         } else {
             s.import_progress.remove(owner_id);

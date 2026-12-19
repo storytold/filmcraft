@@ -385,7 +385,7 @@ impl StageNotes {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|(_, _, notice)| matches!(notice, StageNotice::Fallback(filmcraft_render::StageFallback::Read)))
+            .any(|(_, _, notice)| matches!(notice, StageNotice::Fallback(filmcraft_render::StageFallback::Read | filmcraft_render::StageFallback::Retry)))
     }
 }
 
@@ -398,25 +398,25 @@ struct JobProvider {
 
 impl filmcraft_render::SourceProvider for JobProvider {
     fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
-        let (s, root, generation) = self.inner.source_with_binding(item)?;
-        let s = self.inner.pool.monitor_source_bound(item, root, generation, s);
+        let (s, root, generation, original) = self.inner.source_with_binding_role(item)?;
+        let s = self.inner.pool.monitor_source_bound_role(item, root, generation, s, original);
         Some(Arc::new(TimedSource(s, item)))
     }
     /// The original, never a proxy (a deinterlaced clip reads it), shown and timed like [`Self::source`].
     fn full_res_source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         let (s, root, generation) = self.inner.full_res_source_with_binding(item)?;
-        let s = self.inner.pool.monitor_source_bound(item, root, generation, s);
+        let s = self.inner.pool.monitor_source_bound_role(item, root, generation, s, true);
         Some(Arc::new(TimedSource(s, item)))
     }
     /// The proxy alone, when one is available: the fallback for a failed staged read.
     fn proxy_source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         let (s, root, generation) = self.inner.proxy_source_with_binding(item)?;
-        Some(Arc::new(TimedSource(self.inner.pool.monitor_source_bound(item, root, generation, s), item)))
+        Some(Arc::new(TimedSource(self.inner.pool.monitor_source_bound_role(item, root, generation, s, false), item)))
     }
     /// The original behind a bypassed proxy, for a proxy read that cannot supply a frame.
     fn bypassed_original(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         let (s, root, generation) = self.inner.bypassed_original_with_binding(item)?;
-        let s = self.inner.pool.monitor_source_bound(item, root, generation, s);
+        let s = self.inner.pool.monitor_source_bound_role(item, root, generation, s, true);
         Some(Arc::new(TimedSource(s, item)))
     }
     /// The original, or its proxy as it is when the original is missing (a deinterlaced clip), shown and
@@ -426,12 +426,12 @@ impl filmcraft_render::SourceProvider for JobProvider {
     }
     fn stage_source_bound(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, Option<filmcraft_render::StageBinding>)> {
         let (staged, root, generation) = self.inner.stage_source_with_binding(item)?;
-        let show = |s: filmcraft_media::SharedSource| -> filmcraft_media::SharedSource {
-            Arc::new(TimedSource(self.inner.pool.monitor_source_bound(item, root, generation, s), item))
+        let show = |s: filmcraft_media::SharedSource, original: bool| -> filmcraft_media::SharedSource {
+            Arc::new(TimedSource(self.inner.pool.monitor_source_bound_role(item, root, generation, s, original), item))
         };
         let source = match staged {
-            filmcraft_render::StageSource::Original(s) => filmcraft_render::StageSource::Original(show(s)),
-            filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s)),
+            filmcraft_render::StageSource::Original(s) => filmcraft_render::StageSource::Original(show(s, true)),
+            filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s, false)),
         };
         Some((source, Some(filmcraft_render::StageBinding { root, generation, clip: None })))
     }

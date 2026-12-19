@@ -699,12 +699,15 @@ fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
                 crate::value_edit::track(app, &event);
             }
         }
-        FxTarget::Insert { .. } => {
-            if let EditEvent::Set { after, .. } = event {
-                let (command, params) = set_cmd(target, &pid, encoded(after), lane);
-                if let Err(error) = app.session.execute(&command, params) {
-                    app.ui.status = error.to_string();
-                }
+        FxTarget::Insert { strip, slot } => {
+            let Some(value) = value.map(encoded) else {
+                crate::value_edit::track(app, &event);
+                return;
+            };
+            let (command, params) = set_cmd(target, &pid, value, lane);
+            let key = format!("insert:{strip}:{slot}:{pid}");
+            if let Err(error) = crate::value_edit::run(app, &event, &command, params, &key) {
+                app.ui.status = error;
             }
         }
     }

@@ -644,9 +644,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             let fetched = crate::deinterlace::fetch_unturned(&original, original_time, want, original_stage.as_ref());
             let slate = filmcraft_media::slate::take();
             if slate {
-                filmcraft_media::slate::clear();
-                let (frame, turns) = crate::deinterlace::fetch_unturned(&original, original_time, want, None).ok()?;
-                let _ = filmcraft_media::slate::take();
+                let (frame, turns) = fetched.ok()?;
                 return Some((original, original_time, None, frame, turns, true));
             }
             let (frame, turns) = fetched.ok()?;
@@ -692,7 +690,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 } else {
                     retained_slate = true;
                     if first_slate {
-                        proxy_fallback = Some(crate::StageFallback::Read);
+                        proxy_fallback = Some(crate::StageFallback::Retry);
                     }
                     pair
                 }
@@ -704,7 +702,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 time = original_time;
                 if slate {
                     stage = None;
-                    proxy_fallback = Some(crate::StageFallback::Bypass);
+                    proxy_fallback = Some(crate::StageFallback::Retry);
                     retained_slate = true;
                 } else {
                     stage = original_stage;
