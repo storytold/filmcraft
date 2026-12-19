@@ -57,6 +57,8 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_SHADOW_PREP: u32 = 37;
+const OP_SHADOW_OVER: u32 = 38;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -228,6 +230,21 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             let mut s = step(OP_UNSHARP, [0; 4], &[*amount, *threshold]);
             s.combine = true;
             out.push(s);
+        }
+        FxOp::DropShadow { dx, dy, color, opacity, rx, ry, only } => {
+            let mut prep = step(OP_SHADOW_PREP, [0; 4], &[*dx, *dy, *opacity, 0.0, color[0], color[1], color[2]]);
+            prep.unsharp_blur = !*only;
+            out.push(prep);
+            boxes(rx, false, false, &mut out);
+            boxes(ry, true, false, &mut out);
+            if !*only {
+                for s in &mut out {
+                    s.unsharp_blur = true;
+                }
+                let mut comb = step(OP_SHADOW_OVER, [0; 4], &[]);
+                comb.combine = true;
+                out.push(comb);
+            }
         }
         FxOp::Crop { x0, x1, y0, y1, feather } => out.push(step(OP_CROP, [0; 4], &[*x0, *x1, *y0, *y1, *feather])),
         FxOp::Resample(r) => {
