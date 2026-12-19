@@ -577,6 +577,50 @@ fn channel_and_stereo_tools() {
     assert!(a.iter().all(|v| *v == 0.0));
 }
 
+/// #6509: with `reference_mode` on, Center Channel Pan keeps a mono source at constant power (fully
+/// panned, the far channel goes silent and the near one carries both channels' power), pans the
+/// side signal the opposite way to the mid, and is mirror-symmetric about the centre.
+#[test]
+fn stereo_expander_reference_pan_law() {
+    let x = noise(20, 4800, 0.3);
+    let neg: Vec<f32> = x.iter().map(|v| -v).collect();
+    let energy = |s: &[f32]| s.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+    let pan = |p: f32, l: &[f32], r: &[f32]| run(fx("stereo_expander", &[("reference_mode", 1.0), ("center_pan", p)]).as_mut(), l, r);
+    let ex = energy(&x);
+    // a mono source fully panned: nothing on the far side, all the power on the near one
+    let (l, r) = pan(-100.0, &x, &x);
+    assert!(energy(&r) < ex * 1e-12 && (energy(&l) / (2.0 * ex) - 1.0).abs() < 1e-4, "left {} right {} of {ex}", energy(&l), energy(&r));
+    // the same total power at every pan
+    for p in [-100.0, -50.0, -20.0, 30.0, 75.0, 100.0] {
+        let (l, r) = pan(p, &x, &x);
+        assert!(((energy(&l) + energy(&r)) / (2.0 * ex) - 1.0).abs() < 1e-4, "pan {p}");
+    }
+    // the side signal goes the other way: an antiphase source panned left comes out on the right
+    let (l, r) = pan(-100.0, &x, &neg);
+    assert!(energy(&l) < ex * 1e-12 && energy(&r) > ex, "left {} right {}", energy(&l), energy(&r));
+    // +p mirrors -p, for the mid and for the side
+    for p in [25.0, 50.0, 100.0] {
+        for (a, b) in [(&x, &x), (&x, &neg)] {
+            let (ll, lr) = pan(-p, a, b);
+            let (rl, rr) = pan(p, a, b);
+            let same = |u: &[f32], v: &[f32]| u.iter().zip(v).all(|(s, t)| (s.abs() - t.abs()).abs() < 1e-6);
+            assert!(same(&ll, &rr) && same(&lr, &rl), "pan ±{p}");
+        }
+    }
+}
+
+/// #6509: at pan 0 the reference law is the saved one, bit for bit, at any Stereo Expand.
+#[test]
+fn stereo_expander_reference_pan_is_the_old_law_at_centre() {
+    let (l, r) = (noise(21, 4800, 0.3), noise(22, 4800, 0.3));
+    for expand in [0.0, 100.0, 250.0] {
+        let new = run(fx("stereo_expander", &[("reference_mode", 1.0), ("expand", expand)]).as_mut(), &l, &r);
+        let old = run(fx("stereo_expander", &[("expand", expand)]).as_mut(), &l, &r);
+        let bits = |s: &[f32]| s.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert!(bits(&new.0) == bits(&old.0) && bits(&new.1) == bits(&old.1), "expand {expand}");
+    }
+}
+
 #[test]
 fn distortion_harmonics() {
     let n = SR as usize;

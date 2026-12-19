@@ -602,11 +602,21 @@ impl AudioEffect for VocalEnhancer {
 
 // --------------------------------------------------------------------------- stereo expander
 
-/// Mid/side: the side signal is scaled by Stereo Expand and the centre (mid) signal is panned.
+/// Mid/side: the side signal is scaled by Stereo Expand, and Center Channel Pan moves the stereo
+/// image. Pan gains `a_l = min(1, 1 - p)`, `a_r = min(1, 1 + p)` (`p` = pan / 100).
+///
+/// With `reference_mode` off (the default, and every instance saved before the reference law) only
+/// the mid is panned: `L = a_l·M + S`, `R = a_r·M − S`. With it on, the gains are normalised to
+/// constant power (`g_l² + g_r² = 2` at every pan) and the side is panned the opposite way, with
+/// the gains swapped: `L = g_l·M + g_r·S`, `R = g_r·M − g_l·S`. At pan 0 both laws are the same.
+/// Stereo only: fewer than two channels pass through.
 pub struct StereoExpander {
     pv: ParamValues,
     gl: Smoothed,
     gr: Smoothed,
+    /// The side signal's gain on the left and right output (1 with `reference_mode` off).
+    sl: Smoothed,
+    sr: Smoothed,
     side: Smoothed,
 }
 
@@ -614,23 +624,42 @@ impl StereoExpander {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::new("center_pan", "Center Channel Pan", -100.0, 100.0, 0.0, Unit::Pan),
         ParamSpec::new("expand", "Stereo Expand", 0.0, 300.0, 100.0, Unit::Percent),
+        ParamSpec::toggle("reference_mode", "Reference Pan Law", false),
     ];
 
     pub fn new(sample_rate: f32, _channels: usize) -> Self {
-        let mut s = StereoExpander { pv: ParamValues::new(Self::PARAMS), gl: sm(1.0, sample_rate), gr: sm(1.0, sample_rate), side: sm(1.0, sample_rate) };
+        let mut s = StereoExpander {
+            pv: ParamValues::new(Self::PARAMS),
+            gl: sm(1.0, sample_rate),
+            gr: sm(1.0, sample_rate),
+            sl: sm(1.0, sample_rate),
+            sr: sm(1.0, sample_rate),
+            side: sm(1.0, sample_rate),
+        };
         s.apply_params(true);
         s
     }
 
     fn apply_params(&mut self, snap: bool) {
         let p = self.pv.v("center_pan") / 100.0;
-        self.gl.set((1.0 - p).min(1.0));
-        self.gr.set((1.0 + p).min(1.0));
+        let (al, ar) = ((1.0 - p).min(1.0), (1.0 + p).min(1.0));
+        if self.pv.idx("reference_mode") == 1 {
+            // one gain is always 1, so the sum of squares is at least 1
+            let n = (2.0 / (al * al + ar * ar)).sqrt();
+            let (gl, gr) = (al * n, ar * n);
+            self.gl.set(gl);
+            self.gr.set(gr);
+            self.sl.set(gr);
+            self.sr.set(gl);
+        } else {
+            self.gl.set(al);
+            self.gr.set(ar);
+            self.sl.set(1.0);
+            self.sr.set(1.0);
+        }
         self.side.set(self.pv.v("expand") / 100.0);
         if snap {
-            for s in [&mut self.gl, &mut self.gr, &mut self.side] {
-                s.snap();
-            }
+            self.reset();
         }
     }
 }
@@ -638,7 +667,7 @@ impl StereoExpander {
 impl AudioEffect for StereoExpander {
     param_plumbing!("stereo_expander");
     fn reset(&mut self) {
-        for s in [&mut self.gl, &mut self.gr, &mut self.side] {
+        for s in [&mut self.gl, &mut self.gr, &mut self.sl, &mut self.sr, &mut self.side] {
             s.snap();
         }
     }
@@ -651,9 +680,11 @@ impl AudioEffect for StereoExpander {
         let (l, r) = (&mut a[0], &mut b[0]);
         for i in 0..n {
             let (gl, gr, w) = (self.gl.tick(), self.gr.tick(), self.side.tick());
+            let (sl, sr) = (self.sl.tick(), self.sr.tick());
             let (m, s) = (0.5 * (l[i] + r[i]), 0.5 * (l[i] - r[i]) * w);
-            l[i] = m * gl + s;
-            r[i] = m * gr - s;
+            // a side gain of exactly 1 (the saved law, and pan 0) leaves `s` bit for bit as it was
+            l[i] = m * gl + s * sl;
+            r[i] = m * gr - s * sr;
         }
     }
 }
