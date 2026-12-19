@@ -620,7 +620,7 @@ fn mastering_and_vocal_enhancer() {
 
 /// A Vocal Enhancer with the fitted voicings (#6468) in `mode` (0 Male, 1 Female, 2 Music).
 fn fitted(mode: f32) -> Box<dyn AudioEffect> {
-    fx("vocal_enhancer", &[("mode", mode), ("fitted", 1.0)])
+    fx("vocal_enhancer_reference", &[("mode", mode)])
 }
 
 #[test]
@@ -725,7 +725,7 @@ fn frozen_vocal_enhancer(mode: usize, l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f3
     out
 }
 
-/// Saved projects keep their sound: without `fitted` each voicing is bit-for-bit the frozen
+/// Saved projects keep their sound: with the original processor each voicing is bit-for-bit the frozen
 /// pre-#6468 process above, run in the same process so no platform maths differs.
 #[test]
 fn saved_vocal_enhancer_voicings_are_unchanged() {

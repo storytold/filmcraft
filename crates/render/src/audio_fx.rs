@@ -234,16 +234,23 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             // The fitted voicings release for up to 348 ms: five of those, so a clip cut in mid-signal
             // starts with the gain it would have had.
             preroll: |e, _| if voicing_flag(e) { FITTED_VOICING_PREROLL_S } else { direct_preroll(&e.effect) },
-            apply: |d, e, t| {
-                direct(d, e, t);
-                set_if_changed(d, "fitted", f32::from(voicing_flag(e)));
-            },
+            apply: direct,
         },
         _ => {
             let &(_, dsp, _) = DIRECT.iter().find(|(p, _, _)| *p == id)?;
             Mapping { dsp, preroll: |e, _| direct_preroll(&e.effect), apply: direct }
         }
     })
+}
+
+/// The voicing profile determines the processor and therefore the chain cache key.
+/// Only Mode may change while the processor is running.
+pub(crate) fn mapping_for(e: &EffectInstance) -> Option<Mapping> {
+    let mut m = mapping(&e.effect)?;
+    if e.effect == "vocal_enhancer" && voicing_flag(e) {
+        m.dsp = "vocal_enhancer_reference";
+    }
+    Some(m)
 }
 
 /// Project effects whose parameters map one-to-one (same ids, same units) onto a DSP effect:
@@ -312,7 +319,7 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
-    let m = mapping(&e.effect)?;
+    let m = mapping_for(e)?;
     let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
@@ -342,7 +349,7 @@ fn band(d: &mut dyn AudioEffect, kind: f32, freq: f32, q: f32) {
 
 /// The item's enabled, DSP-backed audio effects in rack order.
 fn active(item: &TrackItem) -> Vec<(&EffectInstance, Mapping)> {
-    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping(&e.effect).map(|m| (e, m))).collect()
+    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping_for(e).map(|m| (e, m))).collect()
 }
 
 /// Whether the item has audio effects that change its signal.
@@ -510,6 +517,11 @@ mod tests {
         assert!(new.param(filmcraft_project::effect::REFERENCE_VOICING).and_then(|p| p.value.as_bool()).unwrap_or(false));
         let mut saved = new.clone();
         saved.params.remove(filmcraft_project::effect::REFERENCE_VOICING);
+        for instance in [&new, &saved] {
+            let mut dsp = configured(instance, Tick::ZERO, 48_000).unwrap();
+            assert!(!dsp.set_param("fitted", if voicing_flag(instance) { 0.0 } else { 1.0 }));
+            assert!(dsp.set_param("mode", 1.0));
+        }
         let x: Vec<f32> = (0..9600).map(|i| 0.4 * (i as f32 * 0.07).sin() + 0.2 * (i as f32 * 0.013).sin()).collect();
         let through = |mut d: Box<dyn AudioEffect>| {
             let (mut l, mut r) = (x.clone(), x.clone());

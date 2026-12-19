@@ -524,11 +524,11 @@ impl AudioEffect for Mastering {
 
 pub const VOCAL_MODES: &[&str] = &["Male", "Female", "Music"];
 
-/// Without `fitted`: fixed voicings: Male / Female (rumble cut, de-mud, presence and air, gentle 2:1
-/// compression) or Music (carves the vocal presence range so a voice sits on top). With `fitted`
+/// The legacy processor uses fixed voicings: Male / Female (rumble cut, de-mud, presence and air, gentle 2:1
+/// compression) or Music (carves the vocal presence range so a voice sits on top). With `FITTED`
 /// (new instances, #6468) each mode is a [`Fitted`] voicing instead: an equaliser followed by a
 /// level-dependent stage.
-pub struct VocalEnhancer {
+pub struct VocalEnhancer<const FITTED: bool> {
     pv: ParamValues,
     sr: f32,
     eq: [Coeffs; 4],
@@ -537,8 +537,8 @@ pub struct VocalEnhancer {
     fitted: Fitted,
 }
 
-impl VocalEnhancer {
-    pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::choice("mode", "Mode", VOCAL_MODES, 0), ParamSpec::toggle("fitted", "Fitted voicings", false)];
+impl<const FITTED: bool> VocalEnhancer<FITTED> {
+    pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::choice("mode", "Mode", VOCAL_MODES, 0)];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
         let mut s = VocalEnhancer {
@@ -551,10 +551,6 @@ impl VocalEnhancer {
         };
         s.apply_params(true);
         s
-    }
-
-    fn fitted_on(&self) -> bool {
-        self.pv.v("fitted") >= 0.5
     }
 
     fn apply_params(&mut self, _snap: bool) {
@@ -570,10 +566,10 @@ impl VocalEnhancer {
     }
 }
 
-impl AudioEffect for VocalEnhancer {
-    param_plumbing!("vocal_enhancer");
+impl<const FITTED: bool> AudioEffect for VocalEnhancer<FITTED> {
+    param_plumbing!(if FITTED { "vocal_enhancer_reference" } else { "vocal_enhancer" });
     fn response_db(&self, freq: f64) -> Option<f64> {
-        if self.fitted_on() {
+        if FITTED {
             return Some(self.fitted.response_db(freq));
         }
         Some(self.eq.iter().map(|c| c.magnitude_db(freq, self.sr as f64)).sum())
@@ -584,7 +580,7 @@ impl AudioEffect for VocalEnhancer {
         self.fitted.reset();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
-        if self.fitted_on() {
+        if FITTED {
             self.fitted.process(channels);
             return;
         }
