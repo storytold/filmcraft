@@ -3,7 +3,7 @@
 //! presets keep loading), plus the derived values (output size, rate, bitrate) and the estimated
 //! file size.
 
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 
 use crate::{ExportSettings, Format};
@@ -752,20 +752,46 @@ impl ExportSettings {
 
     /// Estimated output size in bytes for `duration` of a sequence (`seq_w`×`seq_h` at `seq_rate`).
     pub fn estimate_bytes(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, duration: Tick) -> u64 {
+        let range = TimeRange::new(self.range.map_or(Tick::ZERO, |range| range.start), duration);
+        self.estimate_range_bytes(seq_w, seq_h, seq_rate, seq_sr, range)
+    }
+
+    fn estimate_range_bytes(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, range: TimeRange) -> u64 {
         let r = self.resolve(seq_w, seq_h, seq_rate, seq_sr);
-        let secs = duration.seconds().max(0.0);
+        let secs = range.duration.seconds().max(0.0);
         let fps = r.rate.num as f64 / r.rate.den as f64;
         let px = r.width as f64 * r.height as f64;
+        let audio_bps = if self.has_audio() || self.format.is_audio_only() {
+            let pcm = r.sample_rate as f64 * r.channels as f64 * f64::from(self.audio.sample_format().bits());
+            match self.audio_codec() {
+                AudioCodec::Aac => self.audio.bitrate_kbps as f64 * 1000.0,
+                AudioCodec::Mp3 => self.mp3_stream(seq_sr).2 as f64 * 1000.0,
+                // typical of music and dialogue; noise compresses less, silence far more
+                AudioCodec::Flac => pcm * 0.6,
+                _ => pcm,
+            }
+        } else {
+            0.0
+        };
         let video_bps = match self.video_format() {
             Format::Aac | Format::Mp3 => 0.0,
             Format::H264 | Format::Hevc | Format::Av1 => r.target_kbps as f64 * 1000.0,
             Format::ProRes => crate::prores_profile(&self.prores_profile).nominal_mbps_1080p30() * 1e6 * px / (1920.0 * 1080.0) * fps / 29.97,
             Format::DnxHr => {
-                // nominal 1080p29.97 data rates of the DNxHR profiles (Mb/s)
-                let mbps = match self.dnx_profile.to_ascii_lowercase().as_str() {
-                    "lb" => 45.0,
-                    "sq" => 145.0,
-                    "hqx" => 220.0,
+                use craft_video::dnx::{Encoder, Profile};
+                let profile = crate::dnx_profile(&self.dnx_profile);
+                if crate::validate_range(range).is_ok()
+                    && let Ok(encoder) = Encoder::new(profile, r.width, r.height)
+                {
+                    let (first, end) = crate::frame_span(r.rate, range);
+                    let frames = end.saturating_sub(first) as u64;
+                    let video = frames.saturating_mul(u64::from(encoder.frame_size()));
+                    return video.saturating_add((audio_bps * secs / 8.0).round() as u64);
+                }
+                // While the range or raster is invalid, keep the nominal 1080p29.97 estimate.
+                let mbps = match profile {
+                    Profile::Lb => 45.0,
+                    Profile::Sq => 145.0,
                     _ => 220.0,
                 };
                 mbps * 1e6 * px / (1920.0 * 1080.0) * fps / 29.97
@@ -796,18 +822,6 @@ impl ExportSettings {
             Format::Gif => px * 0.6 * 8.0 * fps,
             Format::Wav | Format::Aiff | Format::Flac | Format::MxfOp1a | Format::MxfOpAtom => 0.0,
         };
-        let audio_bps = if self.has_audio() || self.format.is_audio_only() {
-            let pcm = r.sample_rate as f64 * r.channels as f64 * f64::from(self.audio.sample_format().bits());
-            match self.audio_codec() {
-                AudioCodec::Aac => self.audio.bitrate_kbps as f64 * 1000.0,
-                AudioCodec::Mp3 => self.mp3_stream(seq_sr).2 as f64 * 1000.0,
-                // typical of music and dialogue; noise compresses less, silence far more
-                AudioCodec::Flac => pcm * 0.6,
-                _ => pcm,
-            }
-        } else {
-            0.0
-        };
         ((video_bps + audio_bps) * secs / 8.0).round() as u64
     }
 }
@@ -825,6 +839,13 @@ pub struct Summary {
 impl ExportSettings {
     /// Summary lines for a sequence of `seq_w`×`seq_h` at `seq_rate` / `seq_sr` exporting `duration`.
     pub fn summary(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, duration: Tick) -> Summary {
+        let range = TimeRange::new(self.range.map_or(Tick::ZERO, |range| range.start), duration);
+        self.summary_for_range(seq_w, seq_h, seq_rate, seq_sr, range)
+    }
+
+    /// Summarize the resolved export interval. Its start can come from sequence marks even when
+    /// the settings have no explicit range, and can fall between output frames.
+    pub fn summary_for_range(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, range: TimeRange) -> Summary {
         let r = self.resolve(seq_w, seq_h, seq_rate, seq_sr);
         let mbps = |k: u32| format!("{:.2} Mbps", k as f64 / 1000.0);
         let video = if !self.has_video() {
@@ -931,7 +952,7 @@ impl ExportSettings {
             _ => "",
         };
         let format = if container.is_empty() { self.format.label().to_string() } else { format!("{} ({container})", self.format.label()) };
-        let estimated_bytes = self.estimate_bytes(seq_w, seq_h, seq_rate, seq_sr, duration);
+        let estimated_bytes = self.estimate_range_bytes(seq_w, seq_h, seq_rate, seq_sr, range);
         Summary { format, video, audio, estimated_bytes, estimated_size: format_bytes(estimated_bytes) }
     }
 }
