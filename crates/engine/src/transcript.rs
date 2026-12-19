@@ -650,8 +650,47 @@ fn options(s: &Session, p: &Value) -> Options {
 }
 
 fn available_memory(s: &Session) -> Option<u64> {
-    let free = (s.memory_probe?)()?;
-    Some(free.saturating_sub(u64::from(s.prefs.memory.ram_reserved_gb).saturating_mul(1 << 30)))
+    available_memory_with(s.memory_probe, u64::from(s.prefs.memory.ram_reserved_gb).saturating_mul(1 << 30))
+}
+
+fn available_memory_with(probe: Option<fn() -> Option<u64>>, reserved: u64) -> Option<u64> {
+    let free = (probe?)()?;
+    Some(free.saturating_sub(reserved))
+}
+
+/// Largest whole-second part whose additional estimate fits current memory. The speech model is
+/// already loaded during recognition, so it is removed from the estimate before comparing.
+fn part_seconds_that_fit(available: u64, model: &str, max_seconds: u64) -> u64 {
+    let rate = u64::from(asr::SAMPLE_RATE);
+    let baseline = crate::transcript_long::need_bytes(0, model);
+    let mut low = 0;
+    let mut high = max_seconds;
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        let need = crate::transcript_long::need_bytes(middle.saturating_mul(rate), model).saturating_sub(baseline);
+        if need <= available {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    low
+}
+
+fn additional_transcription_need(samples: u64, model: &str) -> u64 {
+    // Keep the existing estimate; the 30-minute sample measured about 7.4% conservative, not a guarantee.
+    crate::transcript_long::need_bytes(samples, model).saturating_sub(crate::transcript_long::need_bytes(0, model))
+}
+
+fn memory_shortage_message(available: u64, needed: u64, completed_saved: bool) -> String {
+    let checkpoint = if completed_saved {
+        "Completed segments were saved for resume."
+    } else {
+        "No completed segments were checkpointed; the incomplete transcript was not applied."
+    };
+    format!(
+        "Available memory ({available} bytes) is below the estimated remaining transcription need ({needed} bytes). {checkpoint} Free memory and retry with shorter segments."
+    )
 }
 
 fn requested_part_seconds(p: &Value, command: &str) -> Result<u64> {
@@ -697,7 +736,15 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         for range in ranges {
-            let plan = plan_range(&source, &model, &opts, range, channel, available, part_seconds).1;
+            let plan = plan_range(
+                &source,
+                &model,
+                &opts,
+                range,
+                channel,
+                RangePlanOptions { available, part_seconds, resume_storage_allowed: s.prefs.media_analysis.cache_results == "mediaCache" },
+            )
+            .1;
             let report = json!({
                 "item": item.0, "durationSeconds": plan.duration_seconds, "needBytes": plan.need_bytes,
                 "availableBytes": plan.available_bytes, "partSeconds": plan.part_seconds, "parts": plan.parts,
@@ -725,6 +772,7 @@ enum RangeError {
     /// Its audio could not be read: the clip is left out, and the others go on.
     Read(String),
     Speech(SpeechError),
+    Memory(String),
     /// Cancel was pressed.
     Stopped,
 }
@@ -741,8 +789,50 @@ fn transcribe_range(
     match part.mode {
         crate::transcript_long::Mode::Segmented => Ok((transcribe_in_parts(w, part, t, opts, stop, progress)?, Tick::ZERO)),
         crate::transcript_long::Mode::Whole => {
+            let samples = u64::try_from(
+                part.range.end().to_units_floor(i64::from(asr::SAMPLE_RATE)).max(0) - part.range.start.to_units_floor(i64::from(asr::SAMPLE_RATE)).max(0),
+            )
+            .unwrap_or(0);
+            if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes) {
+                let needed = additional_transcription_need(samples, &w.model);
+                if needed > available {
+                    return Ok((transcribe_in_parts(w, part, t, opts, stop, progress)?, Tick::ZERO));
+                }
+            }
             let (audio, offset) = read_audio(&w.source, part.range, w.channel, stop)?;
-            Ok((from_asr(t.transcribe(&audio, opts, progress).map_err(RangeError::Speech)?), offset))
+            let needed = additional_transcription_need(audio.len() as u64, &w.model);
+            let resident_audio = (audio.len() as u64).saturating_mul(4);
+            let remaining = needed.saturating_sub(resident_audio);
+            if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes)
+                && remaining > available
+            {
+                drop(audio);
+                let transcript = transcribe_in_parts(w, part, t, opts, stop, progress)?;
+                return Ok((transcript, Tick::ZERO));
+            }
+            let mut last_sample = web_time::Instant::now();
+            let mut shortage = None;
+            let mut monitor = |fraction: f32, what: &str| {
+                if last_sample.elapsed() >= std::time::Duration::from_secs(1) {
+                    last_sample = web_time::Instant::now();
+                    if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes) {
+                        let estimate = (remaining as f64 * (1.0 - f64::from(fraction).clamp(0.0, 1.0))).ceil() as u64;
+                        if estimate > available {
+                            shortage = Some((available, estimate));
+                            return false;
+                        }
+                    }
+                }
+                progress(fraction, what)
+            };
+            let recognized = t.transcribe(&audio, opts, &mut monitor);
+            drop(monitor);
+            if shortage.is_some() {
+                drop(audio);
+                let transcript = transcribe_in_parts(w, part, t, opts, stop, progress)?;
+                return Ok((transcript, Tick::ZERO));
+            }
+            Ok((from_asr(recognized.map_err(RangeError::Speech)?), offset))
         }
     }
 }
@@ -768,11 +858,28 @@ fn transcribe_in_parts(
         Some(resumed) => (resumed.transcript, resumed.next_start, resumed.language),
         None => (Transcript::default(), 0, String::new()),
     };
-    let part = work.part_seconds.saturating_mul(rate).max(1);
+    let mut completed_saved = start > 0;
+    let mut checkpoint_writable = true;
+    let max_part = work.part_seconds.saturating_mul(rate).max(1);
     let fraction = |samples: f64| (samples / total.max(1) as f64) as f32;
     while start < total {
         progress(fraction(start as f64), "reading the audio");
-        let span = total.saturating_sub(start).min(part);
+        let max_span = total.saturating_sub(start).min(max_part);
+        let span = if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes) {
+            let fitted_seconds = part_seconds_that_fit(available, &w.model, max_span.div_ceil(rate));
+            if fitted_seconds == 0 {
+                let exact_need = additional_transcription_need(max_span, &w.model);
+                if max_span < rate && exact_need <= available {
+                    max_span
+                } else {
+                    return Err(RangeError::Memory(memory_shortage_message(available, exact_need, completed_saved)));
+                }
+            } else {
+                max_span.min(fitted_seconds.saturating_mul(rate))
+            }
+        } else {
+            max_span
+        };
         let absolute_start = first_sample.saturating_add(start);
         let absolute_end = absolute_start.saturating_add(span);
         let read_range = TimeRange::from_bounds(
@@ -786,12 +893,38 @@ fn transcribe_in_parts(
         if options.language.is_none() && !language.is_empty() {
             options.language = Some(language.clone());
         }
-        // the recogniser reports a fraction of this part
+        // The recogniser reports a fraction of this part. Sample OS memory at most once a second,
+        // Windows counters showed available memory falling by about 1 GB within one second.
+        let peak = additional_transcription_need(piece.len() as u64, &w.model);
+        let already_resident = (piece.len() as u64).saturating_mul(4);
+        let remaining = peak.saturating_sub(already_resident);
+        if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes)
+            && remaining > available
+        {
+            return Err(RangeError::Memory(memory_shortage_message(available, remaining, completed_saved)));
+        }
+        let mut last_sample = web_time::Instant::now();
+        let mut shortage = None;
         let mut part_progress = |f: f32, what: &str| {
             let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
+            if last_sample.elapsed() >= std::time::Duration::from_secs(1) {
+                last_sample = web_time::Instant::now();
+                if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes) {
+                    let estimate = (remaining as f64 * (1.0 - f64::from(f))).ceil() as u64;
+                    if estimate > available {
+                        shortage = Some(memory_shortage_message(available, estimate, completed_saved));
+                        return false;
+                    }
+                }
+            }
             progress(fraction(start as f64 + f64::from(f) * piece.len() as f64), what)
         };
-        let transcript = from_asr(transcriber.transcribe(piece, &options, &mut part_progress).map_err(RangeError::Speech)?);
+        let recognized = transcriber.transcribe(piece, &options, &mut part_progress);
+        drop(part_progress);
+        if let Some(message) = shortage {
+            return Err(RangeError::Memory(message));
+        }
+        let transcript = from_asr(recognized.map_err(RangeError::Speech)?);
         if language.is_empty() {
             language = transcript.language.clone();
         }
@@ -799,10 +932,14 @@ fn transcribe_in_parts(
         let end = start.saturating_add(consumed).min(total);
         let mut shifted = Transcript::default();
         merge_part(&mut shifted, transcript, absolute_start);
-        if let Some(store) = store
-            && let Err(error) = store.save_part(total, &language, start, end, &shifted)
-        {
-            log::warn!("transcript.generate: cannot save part for resuming: {error}");
+        if checkpoint_writable && let Some(store) = store {
+            match store.save_part(total, &language, start, end, &shifted) {
+                Ok(()) => completed_saved = true,
+                Err(error) => {
+                    checkpoint_writable = false;
+                    log::warn!("transcript.generate: cannot save part for resuming; later parts will not be checkpointed: {error}");
+                }
+            }
         }
         merge_part(&mut all, shifted, 0);
         start = end;
@@ -813,6 +950,14 @@ fn transcribe_in_parts(
     Ok(all)
 }
 
+/// What [`plan_range`] needs besides the range: the memory available, the requested part length,
+/// and whether resume data may be written to the application data directory.
+struct RangePlanOptions {
+    available: Option<u64>,
+    part_seconds: u64,
+    resume_storage_allowed: bool,
+}
+
 /// The saved parts of `range` (a long recording's unfinished run) and how to transcribe it.
 fn plan_range(
     source: &AudioSource,
@@ -820,16 +965,17 @@ fn plan_range(
     opts: &Options,
     range: TimeRange,
     channel: Channel,
-    available: Option<u64>,
-    part_seconds: u64,
+    options: RangePlanOptions,
 ) -> (Option<crate::transcript_long::Store>, crate::transcript_long::Plan) {
     let rate = i64::from(asr::SAMPLE_RATE);
     let start = range.start.to_units_floor(rate).max(0);
     let end = range.end().to_units_floor(rate).max(start);
     let samples = u64::try_from(end.saturating_sub(start)).unwrap_or(0);
-    let store = crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel));
+    // Resume transcripts use the same storage choice as reusable analysis results: when the user
+    // chose "In the project", do not write transcript text to the application data directory.
+    let store = options.resume_storage_allowed.then(|| crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel))).flatten();
     let resumed = store.as_ref().and_then(|store| store.done_samples(samples));
-    let plan = crate::transcript_long::plan(samples, model, available, resumed, part_seconds);
+    let plan = crate::transcript_long::plan(samples, model, options.available, resumed, options.part_seconds);
     (store, plan)
 }
 
@@ -842,6 +988,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         Some(mode) => Some(crate::transcript_long::Mode::parse(mode).ok_or_else(|| bad("transcript.generate", "`mode` is auto, whole or segmented"))?),
     };
     let available = available_memory(s);
+    let memory_probe = s.memory_probe;
+    let reserved_bytes = u64::from(s.prefs.memory.ram_reserved_gb).saturating_mul(1 << 30);
     crate::transcript_long::cleanup_old();
     let merge = bool_p(p, "merge").unwrap_or(false);
     let items = span_targets(s, p, span);
@@ -904,11 +1052,22 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let ranges = ranges
             .into_iter()
             .map(|range| {
-                let (store, plan) = plan_range(&source, &model, &opts, range, channel, available, requested_part_seconds);
+                let (store, plan) = plan_range(
+                    &source,
+                    &model,
+                    &opts,
+                    range,
+                    channel,
+                    RangePlanOptions {
+                        available,
+                        part_seconds: requested_part_seconds,
+                        resume_storage_allowed: s.prefs.media_analysis.cache_results == "mediaCache",
+                    },
+                );
                 RangeWork { range, mode: requested_mode.unwrap_or(plan.recommended), part_seconds: plan.part_seconds, store }
             })
             .collect();
-        work.push(TranscribeWork { item, source, ranges, channel, whole, base, basis, key });
+        work.push(TranscribeWork { item, source, ranges, channel, whole, base, basis, key, memory_probe, reserved_bytes, model: model.clone() });
     }
     // say why a clip with audio could not be read, not that there was no audio
     let nothing = |unreadable: &[String]| EngineError::Other(unreadable.first().map_or(none_msg, String::as_str).to_string());
@@ -993,7 +1152,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(match failed.as_slice() {
                     [] => format!("Transcribed {words} word(s)"),
                     [(_, e)] => format!("Transcribed {words} word(s); {e}"),
-                    [(_, e), ..] => format!("Transcribed {words} word(s); the audio of {} clips could not be read ({e}, …)", failed.len()),
+                    [(_, e), ..] => format!("Transcribed {words} word(s); {} clip(s) or range(s) could not be transcribed ({e})", failed.len()),
                 })
             });
         crate::narration::finish(&prog, &res, r, t0);
@@ -1044,6 +1203,10 @@ struct TranscribeWork {
     basis: Basis,
     /// What the cache files its transcript under, when the cache may take it.
     key: Option<crate::transcript_cache::Key>,
+    /// Re-sample the host's existing OS-memory probe while a job runs.
+    memory_probe: Option<fn() -> Option<u64>>,
+    reserved_bytes: u64,
+    model: String,
 }
 
 /// What an item was when its transcription started. A result is stored only while the item still
@@ -1150,6 +1313,7 @@ fn run_transcription(
         let count = w.ranges.len().max(1);
         let mut out = w.base.clone().unwrap_or_default();
         let mut stores = Vec::new();
+        let mut completed_ranges = 0;
         for (n, part) in w.ranges.iter().enumerate() {
             if stop() {
                 return Err(stopped());
@@ -1169,6 +1333,14 @@ fn run_transcription(
                 Ok(recognised) => recognised,
                 Err(RangeError::Stopped) => return Err(stopped()),
                 Err(RangeError::Speech(e)) => return Err(speech_err(e)),
+                Err(RangeError::Memory(message)) => {
+                    log::warn!("transcript.generate: item {} was skipped because of memory pressure: {message}", w.item.0);
+                    failed.push((w.item.0, message));
+                    if completed_ranges > 0 {
+                        done.push(Recognised { item: w.item, transcript: out, stores });
+                    }
+                    continue 'work;
+                }
                 Err(RangeError::Read(e)) => {
                     log::warn!("transcript.generate: {e}");
                     failed.push((w.item.0, e));
@@ -1177,6 +1349,7 @@ fn run_transcription(
             };
             // a one-pass run also supersedes an older run's parts
             stores.extend(part.store.clone());
+            completed_ranges += 1;
             tr.normalize();
             if w.whole {
                 out = tr;
@@ -2007,6 +2180,9 @@ mod tests {
                     base: None,
                     basis: Basis { media: None, revision: 0, transcript: None, transcript_revision: 0 },
                     key: None,
+                    memory_probe: None,
+                    reserved_bytes: 0,
+                    model: "whisper-small".into(),
                 };
                 let r = run_transcription(&[work], &recogniser, &craft_asr::transcribe::Options::default(), &progress, |_, _| {});
                 assert!(r.is_err_and(|e| e.to_string().contains("stopped")), "{mode:?}, {seconds} s");
