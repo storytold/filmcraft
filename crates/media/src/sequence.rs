@@ -5,8 +5,9 @@
 //! - [`ImageSequenceSource`] decodes frames on demand through a [`FrameLoader`] (the host's file
 //!   access) with the still decoders (PNG, JPEG, TIFF, BMP, WebP, GIF, Targa, DPX; OpenEXR and DNG
 //!   camera raw as linear float frames), keeps recently used frames in a byte-budgeted
-//!   [`FrameCache`], and shows the nearest earlier frame for a missing or undecodable one (the
-//!   nearest later frame before the first).
+//!   [`FrameCache`], and holds the nearest earlier frame across numbering gaps (the nearest
+//!   later frame before the first). Unreadable files get the same hold, even for exact
+//!   requests. A recording render also reports the failed read or decode.
 //! - An explicit rate controls playback. Otherwise, CinemaDNG's first frame supplies the rate
 //!   when tagged, with the caller's Indeterminate Media Timebase as fallback. CinemaDNG also
 //!   supplies the sequence's start timecode when tagged.
@@ -134,12 +135,14 @@ pub enum ImageSequenceRate {
 }
 
 /// Numbered stills played as a movie.
+#[derive(Clone)]
 pub struct ImageSequenceSource {
-    info: MediaInfo,
-    frames: Vec<Option<String>>,
+    info: Arc<MediaInfo>,
+    frames: Arc<[Option<String>]>,
+    report: Option<Arc<std::sync::OnceLock<String>>>,
     loader: FrameLoader,
     /// Developed frames by (index, reduced-resolution level; 0 unless camera raw).
-    cache: FrameCache<(usize, u8)>,
+    cache: Arc<FrameCache<(usize, u8)>>,
     /// DNG frames: the raw settings they are developed with and the first frame's as-shot white.
     raw: Option<RawInfo>,
 }
@@ -203,7 +206,7 @@ impl ImageSequenceSource {
         };
         let cache = FrameCache::new(256 << 20);
         cache.insert((frames.iter().position(Option::is_some).unwrap_or(0), 0), Arc::new(frame));
-        Ok(Self { info, frames, loader, cache, raw })
+        Ok(Self { info: Arc::new(info), frames: frames.into(), report: None, loader, cache: Arc::new(cache), raw })
     }
 
     pub fn frame_count(&self) -> usize {
@@ -239,6 +242,10 @@ impl MediaSource for ImageSequenceSource {
         &self.info
     }
 
+    fn recording_substitutions(&self, reason: Arc<std::sync::OnceLock<String>>) -> Option<SharedSource> {
+        Some(Arc::new(Self { report: Some(reason), ..self.clone() }))
+    }
+
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>> {
         let n = self.frames.len();
         let want = self.info.frame_rate().frame_at(req.time.max(filmcraft_time::Tick::ZERO)).clamp(0, n as i64 - 1) as usize;
@@ -249,7 +256,15 @@ impl MediaSource for ImageSequenceSource {
         for i in candidates.filter(|&i| self.frames[i].is_some()).take(8) {
             match self.decode(i, level) {
                 Ok(f) => return Ok(f),
-                Err(e) => last_err = Some(e),
+                Err(e) => {
+                    if let Some(report) = &self.report
+                        && matches!(&e, MediaError::Decode(_) | MediaError::Io(_) | MediaError::Unsupported(_))
+                        && !crate::pending::is_set()
+                    {
+                        report.get_or_init(|| e.to_string());
+                    }
+                    last_err = Some(e);
+                }
             }
         }
         Err(last_err.unwrap_or(MediaError::NoStream("video")))
@@ -266,7 +281,8 @@ impl MediaSource for ImageSequenceSource {
     fn with_raw_settings(&self, settings: &RawSettings) -> Option<SharedSource> {
         self.raw?;
         let rate = ImageSequenceRate::Override(self.info.frame_rate());
-        let s = Self::open(&self.info.name, self.frames.clone(), rate, self.loader.clone(), *settings).ok()?;
+        let mut s = Self::open(&self.info.name, self.frames.to_vec(), rate, self.loader.clone(), *settings).ok()?;
+        s.report = self.report.clone();
         Some(Arc::new(s))
     }
 }
@@ -387,6 +403,24 @@ mod tests {
                 _ => panic!(),
             }
         }
+    }
+
+    #[test]
+    fn exact_frames_keep_the_hold_and_record_the_failed_read_when_requested() {
+        let loader: FrameLoader = Arc::new(|path| if path == "f0.png" { Ok(png(8, 4, 10)) } else { Err(std::io::Error::other("read failed")) });
+        let frames = vec![Some("f0.png".into()), None, Some("f2.png".into())];
+        let s = ImageSequenceSource::new("f0.png", frames, FrameRate::FPS_25, loader).unwrap();
+        let request = |i| FrameRequest::full(FrameRate::FPS_25.tick_of(i));
+        let first = s.video_frame(request(0)).unwrap();
+        assert!(Arc::ptr_eq(&first, &s.video_frame(request(2)).unwrap()));
+        let exact = crate::exact_source(Arc::new(s));
+        let reason = Arc::new(std::sync::OnceLock::new());
+        let recorded = exact.recording_substitutions(reason.clone()).unwrap();
+        assert!(Arc::ptr_eq(&first, &exact.video_frame(request(2)).unwrap()));
+        assert!(Arc::ptr_eq(&first, &recorded.video_frame(request(1)).unwrap()));
+        assert!(reason.get().is_none(), "other renders and numbering gaps do not count");
+        assert!(Arc::ptr_eq(&first, &recorded.video_frame(request(2)).unwrap()));
+        assert!(reason.get().unwrap().contains("f2.png: read failed"));
     }
 
     #[test]
