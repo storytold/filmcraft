@@ -22,6 +22,7 @@
 //! | `clip.volumeUp` / `clip.volumeDown` | Increase / Decrease Clip Volume (1 dB) | ] / [ |
 //! | `clip.volumeUpMany` / `clip.volumeDownMany` | Increase / Decrease Clip Volume Many (Settings ▸ Audio ▸ Large Volume Adjustment) | Shift+] / Shift+[ |
 //! | `clip.nudgeVolumeUp1` … `clip.nudgeVolumeDown3` | Nudge Volume ±1 dB / ±3 dB | |
+//! | `clip.adjustAudio` | (the Properties panel's Level and Pan with several audio clips selected) | |
 //! | `audio.toggleScrubbing` | Toggle Audio During Scrubbing | Shift+S |
 //! | `graphics.fontSizeUp` … `graphics.fontSizeDown5` | Increase / Decrease Font Size by One / Five Units | Cmd+Alt+Right … Cmd+Alt+Shift+Left |
 //! | `graphics.leadingUp` … `graphics.leadingDown5` | Increase / Decrease Leading by One / Five Units | Alt+Up … Alt+Shift+Down |
@@ -36,11 +37,11 @@
 use filmcraft_edit as edit;
 pub use filmcraft_export::still::StillFormat;
 use filmcraft_geom::Vec2;
-use filmcraft_project::{ClipId, ItemKind, ParamValue, Sequence, TrackId, TrackKind};
+use filmcraft_project::{ClipId, ItemKind, Param, ParamValue, Sequence, TrackId, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, has_selection, has_seq, item_p, slip_together, time_p, with_links};
+use crate::commands::{CommandSpec, always, bad, bool_p, has_selection, has_seq, item_p, merge_key_p, slip_together, target_clips_p, time_p, with_links};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -409,41 +410,215 @@ const VOLUME_MAX_DB: f64 = 15.0;
 
 /// Change the Volume level of the selected audio clips by `db` (keyframed levels shift as a whole).
 pub fn adjust_clip_volume(s: &mut Session, db: f64) -> Result<Value> {
-    let clips = with_links(s, &s.state.selection.clone());
-    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let audio: Vec<ClipId> =
-        clips.into_iter().filter(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind == TrackKind::Audio)).collect();
+    s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let selection = s.state.selection.clone();
+    let audio = audio_clips_of(s, &selection);
     if audio.is_empty() {
-        return Err(EngineError::Other("select audio clips".into()));
+        return Err(EngineError::Other(no_audio_why(s, &selection).into()));
     }
-    let shift = |v: &ParamValue| match v {
-        ParamValue::Float(x) => ParamValue::Float((x + db).clamp(VOLUME_MIN_DB, VOLUME_MAX_DB)),
-        o => o.clone(),
-    };
     let label = if db > 0.0 { "Increase Clip Volume" } else { "Decrease Clip Volume" };
-    s.edit_sequence(label, |q, _, _| {
-        for c in &audio {
-            let Some((_, it)) = q.find_item_mut(*c) else { continue };
-            let Some(p) = it.effect_mut("volume").and_then(|e| e.param_mut("level")) else { continue };
-            p.value = shift(&p.value);
-            for k in &mut p.keyframes {
-                k.value = shift(&k.value);
+    shift_audio_param(s, &audio, AudioParam::Volume, db, label, None)?;
+    Ok(json!({"levels": audio_values(s, &audio, AudioParam::Volume)}))
+}
+
+/// A clip audio parameter that [`shift_audio_param`] moves by a difference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioParam {
+    /// Volume ▸ Level, in dB.
+    Volume,
+    /// Panner ▸ Balance, −100 (left) to 100 (right).
+    Pan,
+}
+
+impl AudioParam {
+    /// The effect, its parameter and the range a shifted value is clamped to.
+    fn target(self) -> (&'static str, &'static str, f64, f64) {
+        match self {
+            AudioParam::Volume => ("volume", "level", VOLUME_MIN_DB, VOLUME_MAX_DB),
+            AudioParam::Pan => ("panner", "balance", -100.0, 100.0),
+        }
+    }
+}
+
+/// Shift `param` of each of `clips` by `delta`, as one undo step (`merge`: joined with the last step
+/// of the same key, a drag): every clip keeps its own value plus `delta`, keyframes included, clamped
+/// to the parameter's range, so the differences between the clips stay. Clips without the effect are
+/// left alone.
+fn shift_audio_param(s: &mut Session, clips: &[ClipId], param: AudioParam, delta: f64, label: &str, merge: Option<&str>) -> Result<()> {
+    shift_audio_params(s, clips, &[(param, delta)], None, label, merge)
+}
+
+/// What one clip's Level or Pan was when a drag began ([`audio_from`]): its static value and its
+/// keyframes by time.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct AudioFrom {
+    clip: u64,
+    value: f64,
+    #[serde(default)]
+    keys: Vec<(i64, f64)>,
+}
+
+/// The values of `param` on each of `clips` now, to pass as `clip.adjustAudio`'s `from` through a
+/// drag: every update then sets them plus the whole change since the drag began, and nothing has to
+/// be taken back in between (#3738 review).
+pub fn audio_from(s: &Session, clips: &[u64], param: AudioParam) -> Value {
+    let (effect, pid, _, _) = param.target();
+    let Some(q) = s.active_sequence() else { return json!([]) };
+    let of = |clip: u64| {
+        let p = q.find_item(ClipId(clip))?.1.effect(effect)?.params.get(pid)?;
+        let keys = p.keyframes.iter().filter_map(|k| Some((k.time.0, k.value.as_f64()?))).collect();
+        Some(AudioFrom { clip, value: p.value.as_f64()?, keys })
+    };
+    json!(clips.iter().filter_map(|c| of(*c)).collect::<Vec<_>>())
+}
+
+/// Moves `p`, a parameter of `clip`, by `delta` within `lo..=hi`: from its own values, or from the
+/// ones `from` holds. With `from`, a clip or a keyframe that it doesn't have (made since) stays.
+fn shift_param(p: &mut Param, clip: ClipId, from: Option<&[AudioFrom]>, delta: f64, lo: f64, hi: f64) {
+    let start = match from {
+        None => None,
+        Some(all) => match all.iter().find(|f| f.clip == clip.0) {
+            Some(f) => Some(f),
+            None => return,
+        },
+    };
+    let set = |v: &mut ParamValue, from: Option<f64>| {
+        if let (ParamValue::Float(x), Some(from)) = (v, from) {
+            *x = (from + delta).clamp(lo, hi);
+        }
+    };
+    let value = start.map(|f| f.value).or(p.value.as_f64());
+    set(&mut p.value, value);
+    for k in &mut p.keyframes {
+        let value = match start {
+            Some(f) => f.keys.iter().find(|(t, _)| *t == k.time.0).map(|(_, v)| *v),
+            None => k.value.as_f64(),
+        };
+        set(&mut k.value, value);
+    }
+}
+
+/// [`shift_audio_param`] for several parameters at once, all in the one undo step; `from` as in
+/// [`shift_param`].
+fn shift_audio_params(
+    s: &mut Session,
+    clips: &[ClipId],
+    changes: &[(AudioParam, f64)],
+    from: Option<&[AudioFrom]>,
+    label: &str,
+    merge: Option<&str>,
+) -> Result<()> {
+    s.edit_sequence_as(label, merge, |q, _, _| {
+        for &(param, delta) in changes {
+            let (effect, pid, lo, hi) = param.target();
+            for c in clips {
+                let Some((_, it)) = q.find_item_mut(*c) else { continue };
+                let Some(p) = it.effect_mut(effect).and_then(|e| e.param_mut(pid)) else { continue };
+                shift_param(p, *c, from, delta, lo, hi);
             }
         }
         Ok(())
-    })?;
-    let levels: Vec<Value> = s
-        .active_sequence()
-        .map(|q| {
-            audio
-                .iter()
-                .filter_map(|c| q.find_item(*c))
-                .filter_map(|(_, it)| it.effect("volume").and_then(|e| e.params.get("level")).and_then(|p| p.value.as_f64()))
-                .map(|v| json!(v))
-                .collect()
+    })
+}
+
+/// Whether [`shift_audio_params`] would change anything on `clips`: a value or keyframe that moves
+/// once shifted and clamped. A zero difference, or one that the range clamps away (a clip already at
+/// its maximum level raised further), changes nothing.
+fn audio_shift_changes(s: &Session, clips: &[ClipId], changes: &[(AudioParam, f64)], from: Option<&[AudioFrom]>) -> bool {
+    let Some(q) = s.active_sequence() else { return false };
+    changes.iter().any(|&(param, delta)| {
+        let (effect, pid, lo, hi) = param.target();
+        clips.iter().filter_map(|c| Some((*c, q.find_item(*c)?.1.effect(effect)?.params.get(pid)?))).any(|(c, p)| {
+            let mut moved = p.clone();
+            shift_param(&mut moved, c, from, delta, lo, hi);
+            moved != *p
         })
-        .unwrap_or_default();
-    Ok(json!({"levels": levels}))
+    })
+}
+
+/// `param`'s static value on each of `clips` that has it, in order.
+fn audio_values(s: &Session, clips: &[ClipId], param: AudioParam) -> Vec<Value> {
+    let (effect, pid, _, _) = param.target();
+    let Some(q) = s.active_sequence() else { return Vec::new() };
+    clips
+        .iter()
+        .filter_map(|c| q.find_item(*c))
+        .filter_map(|(_, it)| it.effect(effect).and_then(|e| e.params.get(pid)).and_then(|p| p.value.as_f64()))
+        .map(|v| json!(v))
+        .collect()
+}
+
+/// The audio clips among `clips` and, when linked selection is on, their linked partners: what the
+/// clip volume keys and the Properties panel act on. Video clips and clips on locked tracks are
+/// left out (skipped, not an error).
+pub fn audio_clips_of(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
+    let Some(seq) = s.active_sequence() else { return Vec::new() };
+    with_links(s, clips)
+        .into_iter()
+        .filter(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind == TrackKind::Audio && !t.locked))
+        .collect()
+}
+
+/// Why there is nothing for the clip volume keys or `clip.adjustAudio` to change.
+fn no_audio_why(s: &Session, clips: &[ClipId]) -> &'static str {
+    let Some(seq) = s.active_sequence() else { return "select audio clips" };
+    let locked =
+        with_links(s, clips).into_iter().any(|c| seq.find_item(c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind == TrackKind::Audio && t.locked));
+    if locked { "the selected audio clips are on locked tracks" } else { "select audio clips" }
+}
+
+/// `clip.adjustAudio {clips?, volumeDb?, pan?, from?, merge?, begin?}`: the Properties panel's Level and
+/// Pan with several audio clips selected (#3710). Each clip moves by the same difference, whether the
+/// panel's value was dragged or typed: the panel sends the shown clip's change (typed value minus
+/// shown value), so clips with different levels keep their differences. Video clips and clips on
+/// locked tracks in the selection are skipped. `from` ([`audio_from`]) makes the difference count from
+/// the values a drag began with instead of the current ones.
+fn adjust_audio_command(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "clip.adjustAudio";
+    let picked = target_clips_p(s, p, C)?.unwrap_or_else(|| s.state.selection.clone());
+    let audio = audio_clips_of(s, &picked);
+    if audio.is_empty() {
+        return Err(bad(C, no_audio_why(s, &picked)));
+    }
+    let delta = |k: &str| -> Result<Option<f64>> {
+        match p.get(k).filter(|v| !v.is_null()) {
+            None => Ok(None),
+            Some(v) => v.as_f64().filter(|d| d.is_finite()).map(Some).ok_or_else(|| bad(C, format!("`{k}` must be a finite number"))),
+        }
+    };
+    let changes: Vec<(AudioParam, f64)> =
+        [(AudioParam::Volume, delta("volumeDb")?), (AudioParam::Pan, delta("pan")?)].into_iter().filter_map(|(a, d)| d.map(|d| (a, d))).collect();
+    if changes.is_empty() {
+        return Err(bad(C, "give `volumeDb` or `pan`"));
+    }
+    let from: Option<Vec<AudioFrom>> = match p.get("from").filter(|v| !v.is_null()) {
+        None => None,
+        Some(_) if changes.len() > 1 => return Err(bad(C, "`from` goes with one of `volumeDb` and `pan`")),
+        Some(v) => Some(serde::Deserialize::deserialize(v).map_err(|e| bad(C, format!("`from`: {e}")))?),
+    };
+    // `merge`: a drag of the Level or Pan is one undo step (#201); `begin` starts a new one
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    let mut ids: Vec<u64> = audio.iter().map(|c| c.0).collect();
+    ids.sort_unstable();
+    // one undo step for everything this call changes (#3738 review); a single-parameter drag keeps
+    // its own label and merge key
+    let (label, key) = match changes.as_slice() {
+        [(AudioParam::Volume, _)] => ("Change Clip Volume", "volume"),
+        [(AudioParam::Pan, _)] => ("Change Clip Pan", "pan"),
+        _ => ("Change Clip Volume and Pan", "volume+pan"),
+    };
+    let merge = merge_key_p(p, || format!("adjustAudio:{key}:{ids:?}"));
+    // typing the value a clip already shows changes nothing: no undo step, and redo stays
+    if audio_shift_changes(s, &audio, &changes, from.as_deref()) {
+        shift_audio_params(s, &audio, &changes, from.as_deref(), label, merge.as_deref())?;
+    }
+    let mut out = json!({"clips": audio.iter().map(|c| c.0).collect::<Vec<_>>()});
+    for (param, _) in &changes {
+        out[if *param == AudioParam::Volume { "levels" } else { "balances" }] = json!(audio_values(s, &audio, *param));
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ graphics
@@ -805,6 +980,14 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("clip.nudgeVolumeUp3", "Nudge Volume +3dB", None, "{}", has_selection, |s, _| adjust_clip_volume(s, 3.0)),
         spec("clip.nudgeVolumeDown1", "Nudge Volume -1dB", None, "{}", has_selection, |s, _| adjust_clip_volume(s, -1.0)),
         spec("clip.nudgeVolumeDown3", "Nudge Volume -3dB", None, "{}", has_selection, |s, _| adjust_clip_volume(s, -3.0)),
+        spec(
+            "clip.adjustAudio",
+            "Adjust Clip Volume and Pan",
+            None,
+            r#"{"clips":[id]? (default: the selection; linked audio follows when linked selection is on; video clips and locked tracks are skipped),"volumeDb":f64? (added to each clip's Volume level, keyframes too),"pan":f64? (added to each clip's Panner balance),"from":[{"clip":id,"value":f64,"keys":[[ticks,f64]]?}]? (one parameter's values when a drag began: the change is added to these, not to the current ones),"merge":bool|"gesture key"?,"begin":bool?}"#,
+            has_selection,
+            adjust_audio_command,
+        ),
         spec("audio.toggleScrubbing", "Toggle Audio During Scrubbing", Some("Shift+S"), "{}", always, |s, _| {
             let on = !s.prefs.audio.scrub_audio;
             s.execute("prefs.set", json!({"key": "audio.scrubAudio", "value": on}))?;
