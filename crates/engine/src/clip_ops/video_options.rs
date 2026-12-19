@@ -33,14 +33,18 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let seq_t = time_p(s, p, "");
     let tc = str_p(p, "timecode").map(str::to_string);
-    let rates: BTreeMap<ClipId, (FrameRate, i64)> = {
+    // each clip's rate, its media's start timecode and whether the media counts it drop-frame
+    let rates: BTreeMap<ClipId, (FrameRate, i64, bool)> = {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
         clips
             .iter()
             .filter_map(|c| {
                 let (_, it) = q.find_item(*c)?;
-                let start_tc = media_root(&s.project, it.item).and_then(|(_, m, _)| m.info.start_timecode).unwrap_or(0);
-                Some((*c, (s.project.item_rate(it.item), start_tc)))
+                let rate = s.project.item_rate(it.item);
+                let (start_tc, df) = media_root(&s.project, it.item)
+                    .map(|(_, m, _)| (m.info.start_timecode.unwrap_or(0), m.info.drop_frame_timecode && rate.supports_drop_frame()))
+                    .unwrap_or((0, false));
+                Some((*c, (rate, start_tc, df)))
             })
             .collect()
     };
@@ -62,10 +66,10 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
                 "playhead" => unheld(it, ph),
                 "sequenceTime" => unheld(it, seq_t.ok_or_else(|| bad("clip.frameHoldOptions", "sequenceTime needs `time`/`timecode`"))?),
                 "sourceTimecode" => {
-                    let (rate, start_tc) = rates[c];
+                    let (rate, start_tc, df) = rates[c];
                     match (&tc, raw_time) {
                         (Some(tc), _) => {
-                            let f = parse_timecode(tc, rate, false, 0).map_err(|e| bad("clip.frameHoldOptions", format!("timecode: {e:?}")))?;
+                            let f = parse_timecode(tc, rate, df, 0).map_err(|e| bad("clip.frameHoldOptions", format!("timecode: {e:?}")))?;
                             rate.tick_of(f - start_tc)
                         }
                         (None, Some(t)) => t,
