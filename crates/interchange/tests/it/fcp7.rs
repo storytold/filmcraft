@@ -1130,7 +1130,7 @@ fn a_saved_twirl_in_a_written_sequence_is_warned_about_once() {
     assert_eq!(warnings(&p, s), 0, "a new Twirl, and a saved one in an unused sequence");
     for flag in [ParamValue::Bool(false), ParamValue::Float(1.0)] {
         let (mut p, s) = build(Some(false), None, None);
-        let twirl = &mut p.sequence_mut(s).unwrap().video_tracks[0].items[0].effects[0];
+        let twirl = p.sequence_mut(s).unwrap().video_tracks[0].items[0].effect_mut("twirl").unwrap();
         twirl.params.insert("reference_twirl".into(), Param::new(flag));
         assert_eq!(warnings(&p, s), 2, "only true selects the new twist");
     }
