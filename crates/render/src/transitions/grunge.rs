@@ -177,6 +177,9 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             })
         }
         "liquid_distortion" => {
+            // Keep the full warp envelope. Only the source blend narrows around the cut.
+            let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
+            let k = smoothstep(0.5 - half, 0.5 + half, p);
             let amt = t.px("amount");
             let sc = t.px("scale").max(4.0);
             paint(t.w, t.h, |x, y| {

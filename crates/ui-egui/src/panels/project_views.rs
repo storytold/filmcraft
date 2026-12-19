@@ -548,6 +548,8 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
 pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.binMenu.{part}");
     vec![
+        row("projectPanel.queueBin", json!({"bin": bin}), "Send to Export Queue", k("queue")),
+        Node::Separator,
         row("projectPanel.openBin", json!({"bin": bin, "how": "inPlace"}), "Open in Place", k("inPlace")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newTab"}), "Open in New Tab", k("newTab")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newWindow"}), "Open in New Window", k("newWindow")),
