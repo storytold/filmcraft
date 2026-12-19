@@ -224,10 +224,20 @@ fn activate(app: &mut FilmcraftApp, ctx: &egui::Context, kind: &RowKind) {
         }
         _ => None,
     };
-    if let Some((cmd, args)) = command
-        && let Err(e) = app.session.execute(cmd, args)
-    {
-        app.ui.status = e.to_string();
+    if let Some((cmd, args)) = command {
+        match app.session.execute(cmd, args) {
+            Ok(reply) => {
+                if let RowKind::Effect(id) = kind
+                    && reply["applied"].as_array().is_some_and(|rows| !rows.is_empty())
+                    && let Some(def) = filmcraft_project::find_effect(id)
+                    && matches!(def.kind, filmcraft_project::EffectKind::Audio | filmcraft_project::EffectKind::Video)
+                {
+                    let name = crate::i18n::t(def.name);
+                    craft::ui::contract::announce(ctx, tlf!("Applied {name}", name), craft::ui::contract::Politeness::Polite);
+                }
+            }
+            Err(e) => app.ui.status = e.to_string(),
+        }
     }
 }
 
