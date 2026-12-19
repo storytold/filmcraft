@@ -21,7 +21,7 @@ fn dir() -> Option<PathBuf> {
     Some(filmcraft_testkit::fixtures_dir("codecs"))
 }
 
-fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
+pub(crate) fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
     Some(std::fs::read(fixture_path(name, args)?).ok()?.into())
 }
 

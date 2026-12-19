@@ -673,6 +673,9 @@ pub struct Session {
     pub document_epoch: u64,
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
+    /// The media an interchange import opened while it waited for another file still loading (the web
+    /// build), kept for its next attempt at the same document.
+    pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -861,6 +864,7 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.interchange_preflight = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -876,6 +880,7 @@ impl Session {
             display_only_revisions: 0,
             document_epoch: 0,
             demo_epoch: None,
+            interchange_preflight: None,
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1108,6 +1113,36 @@ impl Session {
 
     /// The open project is the demo project, saved nowhere yet: no other document was installed since
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
+    /// Drop the media an interchange import opened, when that import is abandoned: its sources
+    /// would otherwise stay allocated until another interchange import or the session's end.
+    pub fn abandon_interchange_preflight(&mut self) {
+        self.interchange_preflight = None;
+    }
+
+    /// How many linked files an import attempt has already opened in its retained preflight.
+    pub fn interchange_preflight_opened_for(&self, owner: &str, document: &str) -> usize {
+        self.interchange_preflight
+            .as_ref()
+            .filter(|p| p.epoch == self.document_epoch)
+            .and_then(|p| p.entries.get(owner))
+            .filter(|e| e.document == document)
+            .map_or(0, |e| e.opened.values().filter(|o| matches!(o, crate::interchange::Opened::File(..))).count())
+    }
+
+    /// Drop the retained preflight of one import attempt only.
+    pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        let empty = match self.interchange_preflight.as_mut() {
+            Some(p) => {
+                p.entries.remove(owner);
+                p.entries.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            self.interchange_preflight = None;
+        }
+    }
+
     pub fn demo_open(&self) -> bool {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }

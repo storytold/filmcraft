@@ -258,9 +258,15 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
     // one open of the file gives its identity for the check, its record and, past the checks, the
-    // source the item reads
-    let read = crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)));
+    // source the item reads. A read still being fetched (the web build) is no mismatch: it is
+    // reported as loading, whatever words the reader's error uses, with the pending flag left set,
+    // and the command runs again once the bytes are there.
+    let (read, deferred) = crate::media_pool::deferring(|| {
+        crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)))
+    });
+    let still_loading = || EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING));
     let input = match read {
+        Err(_) if deferred => return Err(still_loading()),
         Ok((record, input)) => {
             if let (Some(want), Some(id)) = (m.identity, record.identity) {
                 let same = want == id;
@@ -282,7 +288,9 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
+        let (opened, deferred) = crate::media_pool::deferring(|| s.media.open_input(path, input).and_then(crate::dolby_vision::showable));
+        match opened {
+            Err(_) if deferred => return Err(still_loading()),
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();

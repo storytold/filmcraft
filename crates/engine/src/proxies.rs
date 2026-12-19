@@ -476,24 +476,32 @@ fn partial_matching(originals: &[(ItemId, String)], paths: &[String]) -> Vec<std
 fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[String]) -> Result<Value> {
     let mut pairs = Vec::new();
     let mut skipped = Vec::new();
+    let mut deferred = Vec::new();
     let mut used = vec![false; paths.len()];
     for ((item, source), candidate) in originals.iter().zip(partial_matching(originals, paths)) {
         match candidate {
             Ok(f) => {
                 let path = &paths[f];
-                if let Err(error) = check_proxy(s, *item, path, None) {
-                    skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
-                } else {
-                    used[f] = true;
-                    pairs.push((*item, path.clone()));
+                match check_proxy(s, *item, path, None) {
+                    Err(ProxyCheckError::Deferred(error)) => {
+                        used[f] = true;
+                        deferred.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
+                    }
+                    Err(ProxyCheckError::Permanent(error)) => skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()})),
+                    Ok(()) => {
+                        used[f] = true;
+                        pairs.push((*item, path.clone()));
+                    }
                 }
             }
             Err(reason) => skipped.push(json!({"item":item.0, "source":source, "reason":reason})),
         }
     }
-    // Each accepted pair has already passed check_proxy. Commit once without probing again.
+    // Each accepted pair has already passed check_proxy. Commit once without probing again;
+    // deferred rows keep their place for the caller to retry without repeating these pairs.
     let mut result = if pairs.is_empty() { json!({"attached":[]}) } else { attach(s, &pairs, true)? };
     result["skipped"] = Value::Array(skipped);
+    result["deferred"] = Value::Array(deferred);
     result["unused"] = json!(paths.iter().zip(used).filter_map(|(path, used)| (!used).then_some(path)).collect::<Vec<_>>());
     Ok(result)
 }
@@ -754,29 +762,57 @@ pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(It
     now == *path && clip.info.duration == *dur && clip.original().is_some_and(|record| out.origin.describes(&record))
 }
 
+/// Why [`check_proxy`] did not accept a proxy: a deferred browser read that the caller retries,
+/// or a permanent refusal that partial attachment skips.
+enum ProxyCheckError {
+    Deferred(EngineError),
+    Permanent(EngineError),
+}
+
+impl ProxyCheckError {
+    fn into_error(self) -> EngineError {
+        match self {
+            Self::Deferred(e) | Self::Permanent(e) => e,
+        }
+    }
+}
+
 /// Check a proxy file against its clip: duration within one frame, same frame rate.
 /// `source_duration`: the length a generated proxy has (the opened source's), when known; otherwise the clip's stored duration.
-fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> Result<()> {
-    let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))?;
-    let src = s.media.open_file(path, &*s.services).and_then(crate::dolby_vision::showable).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> std::result::Result<(), ProxyCheckError> {
+    let (clip, _, name) =
+        media_path(&s.project, item).ok_or_else(|| ProxyCheckError::Permanent(bad("media.attachProxies", format!("item {} is not file media", item.0))))?;
+    let (src, deferred) = crate::media_pool::deferring(|| s.media.open_file(path, &*s.services).and_then(crate::dolby_vision::showable));
+    // A header still being fetched (the web build) is reported as such, with the pending flag left set:
+    // the caller runs the command again once the bytes are there.
+    let src = match src {
+        Ok(src) if !deferred => src,
+        Ok(_) => return Err(ProxyCheckError::Deferred(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING)))),
+        Err(e) if deferred => return Err(ProxyCheckError::Deferred(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING)))),
+        Err(e) => return Err(ProxyCheckError::Permanent(EngineError::Other(format!("{path}: {e}")))),
+    };
     let pi = src.info();
     let fd = clip.info.frame_rate().frame_duration();
     let expected = source_duration.unwrap_or(clip.info.duration);
     if (pi.duration - expected).0.abs() > fd.0 {
-        return Err(EngineError::Other(format!(
+        return Err(ProxyCheckError::Permanent(EngineError::Other(format!(
             "{}: the proxy is {:.3}s long but {name} is {:.3}s",
             Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             pi.duration.seconds(),
             expected.seconds()
-        )));
+        ))));
     }
     if let (Some(a), Some(b)) = (&pi.video, &clip.info.video)
         && a.frame_rate != b.frame_rate
     {
-        return Err(EngineError::Other(format!("the proxy runs at {} fps but {name} at {} fps", a.frame_rate.label(), b.frame_rate.label())));
+        return Err(ProxyCheckError::Permanent(EngineError::Other(format!(
+            "the proxy runs at {} fps but {name} at {} fps",
+            a.frame_rate.label(),
+            b.frame_rate.label()
+        ))));
     }
     if pi.video.is_none() && clip.info.video.is_some() {
-        return Err(EngineError::Other("the proxy has no video".into()));
+        return Err(ProxyCheckError::Permanent(EngineError::Other("the proxy has no video".into())));
     }
     Ok(())
 }
@@ -794,7 +830,9 @@ pub fn attach(s: &mut Session, pairs: &[(ItemId, String)], force: bool) -> Resul
 fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)], force: bool) -> Result<Value> {
     if !force {
         for (i, p, made) in proxies {
-            check_proxy(s, *i, p, made.map(|o| o.duration))?;
+            if let Err(e) = check_proxy(s, *i, p, made.map(|o| o.duration)) {
+                return Err(e.into_error());
+            }
         }
     }
     // A proxy stands in for a file, so `force` does not attach one to an item that has none: the

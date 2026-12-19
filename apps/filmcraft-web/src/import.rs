@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use filmcraft_engine::Services;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -89,26 +90,66 @@ async fn prewarm(path: &str, size: u64) {
     }
 }
 
+static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// `file.import` one path, retried while its bytes are loading.
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
-    for _ in 0..2000 {
+    let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
+    let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
+    let mut stalls = 0u32;
+    let mut opened = 0usize;
+    while stalls < 2000 {
         let p = path.clone();
-        let (r, pending) = on_ui(move |w, _| {
+        let doc = path.clone();
+        let id = import_id.clone();
+        let (r, pending, stale, now_opened) = on_ui(move |w, _| {
+            if w.app.session.document_epoch != epoch {
+                return (Err(format!("{p}: another project opened meanwhile")), false, true, 0);
+            }
             let _ = filmcraft_media::pending::take();
-            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin})).map_err(|e| e.to_string());
-            (r, filmcraft_media::pending::take())
+            let owner = id.clone();
+            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin, "importId": id})).map_err(|e| e.to_string());
+            let now_opened = w.app.session.interchange_preflight_opened_for(&owner, &doc);
+            (r, filmcraft_media::pending::take(), false, now_opened)
         })
         .await;
+        if stale {
+            return r;
+        }
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
             Err(_) => true,
         };
         if failed && pending {
+            if now_opened > opened {
+                opened = now_opened;
+                stalls = 0;
+            } else {
+                stalls += 1;
+            }
             fs::idle().await;
             continue;
         }
+        if failed {
+            // A terminal failure leaves no import to resume: release what this attempt opened.
+            let id = import_id.clone();
+            on_ui(move |w, _| {
+                if w.app.session.document_epoch == epoch {
+                    w.app.session.abandon_interchange_preflight_for(&id);
+                }
+            })
+            .await;
+        }
         return r;
     }
+    // The import is abandoned: drop only the media this attempt opened.
+    let id = import_id.clone();
+    on_ui(move |w, _| {
+        if w.app.session.document_epoch == epoch {
+            w.app.session.abandon_interchange_preflight_for(&id);
+        }
+    })
+    .await;
     Err(format!("{path}: timed out loading the file"))
 }
 
@@ -245,24 +286,23 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value) {
             params = json!({});
         }
         params["path"] = json!(path);
-        let outcome = on_ui(move |w, ctx| {
+        crate::post(move |w, ctx| {
             // Link Media's Locate…: the dialog relinks it, asking the Script-marks question when the engine wants one.
             if command == "media.relink" {
                 match filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path) {
-                    Ok(()) => return Ok(Value::Null),
+                    Ok(()) => return,
                     Err(back) => params = back,
                 }
             }
-            w.app.session.execute(&command, params).map_err(|e| e.to_string())
-        })
-        .await;
-        crate::post(move |w, _| match outcome {
-            Ok(v) => {
-                if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
-                    w.app.status(format!("Linked {n} clip(s)"));
+            // A header still being fetched is retried on a later frame, once its bytes have arrived.
+            w.app.execute_in_document_when_loaded(&command, params, |app, r| match r {
+                Ok(v) => {
+                    if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
+                        app.status(format!("Linked {n} clip(s)"));
+                    }
                 }
-            }
-            Err(e) => w.app.status(e),
+                Err(e) => app.status(e),
+            });
         });
     });
 }
