@@ -2450,6 +2450,7 @@ fn build() -> Vec<CommandSpec> {
             s.state.selection.clear();
             s.state.caption_selection.clear();
             s.state.gap_selection = None;
+            crate::trim::clear_selection(&mut s.state);
             Ok(Value::Null)
         }),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Shift+/"), "{}", has_project_selection, |s, _| {
@@ -3540,8 +3541,7 @@ fn build() -> Vec<CommandSpec> {
             let toggle_off = !clips.is_empty() && clips.iter().all(|c| s.state.selection.contains(c));
             let clips = if bool_p(p, "linked").unwrap_or(true) { with_groups_and_links(s, &clips) } else { clips };
             // selecting clips leaves trim mode (Premiere: clip and edit point selections are exclusive)
-            s.state.edit_points.clear();
-            s.state.trim_shift = Default::default();
+            crate::trim::clear_selection(&mut s.state);
             // and a clip selection replaces a transition or gap one
             s.state.transition_selection.clear();
             s.state.gap_selection = None;
@@ -3642,23 +3642,33 @@ fn build() -> Vec<CommandSpec> {
             }
         ),
         // ================= Trim mode =================
-        cmd!("trim.selectEditPoint", "Select Edit Point", [], None, r#"{"clip":id,"edge":"in|out","kind":"trim|ripple|roll","add":bool?}"#, has_seq, |s, p| {
-            crate::trim::select(s, p)
-        }),
+        cmd!(
+            "trim.selectEditPoint",
+            "Select Edit Point",
+            [],
+            None,
+            r#"{"clip":id,"edge":"in|out","kind":"trim|ripple|roll","add":bool?,"trimMode":bool?}"#,
+            has_seq,
+            |s, p| { crate::trim::select(s, p) }
+        ),
         cmd!("trim.selectNearest", "Select Nearest Edit Point", [], None, r#"{"kind":"rippleIn|rippleOut|roll|trimIn|trimOut"}"#, has_seq, |s, p| {
             crate::trim::select_nearest(s, p)
         }),
         cmd!("trim.edit", "Trim Edit", ["Sequence"], Some("Shift+T"), "{}", has_seq, |s, _| {
-            if s.state.edit_points.is_empty() {
+            if s.trimming() {
+                crate::trim::stop(s, &Value::Null)?;
+                crate::trim::clear_selection(&mut s.state);
+                Ok(json!({"editPoints": []}))
+            } else if s.state.edit_points.is_empty() {
                 crate::trim::select_nearest(s, &json!({"kind": "roll"}))
             } else {
+                s.state.trim_mode = true;
                 Ok(json!({"editPoints": s.state.edit_points}))
             }
         }),
         cmd!("trim.clear", "Clear Edit Point Selection", [], None, "{}", has_edit_points, |s, _| {
-            s.state.edit_points.clear();
-            s.state.trim_shift = Default::default();
-            s.trim_play.around = None;
+            crate::trim::stop(s, &Value::Null)?;
+            crate::trim::clear_selection(&mut s.state);
             Ok(Value::Null)
         }),
         cmd!("trim.toggleType", "Toggle Trim Type", [], Some("Ctrl+T"), "{}", has_edit_points, |s, _| crate::trim::toggle_type(s)),
@@ -5437,8 +5447,7 @@ fn select_transitions(s: &mut Session, ids: &Value, add: bool, toggle: bool) -> 
     s.state.selection.clear();
     s.state.caption_selection.clear();
     s.state.gap_selection = None;
-    s.state.edit_points.clear();
-    s.state.trim_shift = Default::default();
+    crate::trim::clear_selection(&mut s.state);
     Ok(json!({"selection": [], "transitionSelection": s.state.transition_selection.iter().map(|t| t.0).collect::<Vec<_>>()}))
 }
 
@@ -5470,8 +5479,7 @@ fn select_gap(s: &mut Session, p: &Value) -> Result<Value> {
     s.state.selection.clear();
     s.state.caption_selection.clear();
     s.state.transition_selection.clear();
-    s.state.edit_points.clear();
-    s.state.trim_shift = Default::default();
+    crate::trim::clear_selection(&mut s.state);
     Ok(json!({"track": track.0, "start": range.start.0, "end": range.end().0}))
 }
 

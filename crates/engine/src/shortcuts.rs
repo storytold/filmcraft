@@ -308,7 +308,10 @@ fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str
         (RESOLVE_PRESET, presets::RESOLVE.to_vec()),
     ];
     let mut sets = vec![(DEFAULT_PRESET, Overrides::new())];
-    for (name, table) in tables {
+    for (name, mut table) in tables {
+        if name == PREMIERE_PRESET && platform == Platform::Mac {
+            table.push(("trim.edit", "Cmd+T", "Timeline"));
+        }
         let mut km = Keymap::new(catalog.to_vec(), scopes(), platform);
         let mut grouped: Vec<(&str, Vec<Binding>)> = Vec::new();
         for (id, keys, panel) in table {
@@ -891,7 +894,7 @@ impl Shortcuts {
     }
 
     /// Default bindings of every known command, plus FilmCraft's panel shortcuts: (command, keys, panel).
-    fn base_defaults(&self) -> Vec<(String, String, Option<String>)> {
+    fn base_defaults(&self, platform: Platform) -> Vec<(String, String, Option<String>)> {
         let mut out = Vec::new();
         for c in self.commands() {
             for (k, p) in &c.defaults {
@@ -903,13 +906,16 @@ impl Shortcuts {
                 out.push((c.to_string(), k.to_string(), panel_opt(p).map(str::to_string)));
             }
         }
+        if platform == Platform::Mac {
+            out.push(("trim.edit".into(), "Cmd+T".into(), Some("Timeline".into())));
+        }
         out
     }
 
     /// Premiere-default entries FilmCraft Default adopts on this platform: commands with no shortcut
     /// of their own whose Premiere key is free in that context.
     pub fn audit(&self) -> Vec<(String, String, Option<String>)> {
-        self.audit_for(&self.base_defaults(), self.keymap.platform())
+        self.audit_for(&self.base_defaults(self.keymap.platform()), self.keymap.platform())
     }
 
     /// [`Self::audit`] on `platform`. The Premiere table is Premiere's macOS keyboard: off macOS the
@@ -936,7 +942,7 @@ impl Shortcuts {
     /// The catalog on `platform`: every command with its defaults (its own, FilmCraft's panel keys
     /// and the audit's).
     fn catalog_for(&self, platform: Platform) -> Vec<CommandDef> {
-        let base = self.base_defaults();
+        let base = self.base_defaults(platform);
         let audit = self.audit_for(&base, platform);
         let mut by_id: HashMap<&str, Vec<&(String, String, Option<String>)>> = HashMap::new();
         for row in base.iter().chain(audit.iter()) {

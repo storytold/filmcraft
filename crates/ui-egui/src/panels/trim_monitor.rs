@@ -11,7 +11,7 @@ use crate::frames::{FrameKey, Target};
 
 /// True when J/K/L/Space should drive trim mode instead of normal playback.
 pub fn trim_mode(app: &FilmcraftApp) -> bool {
-    !app.session.state.edit_points.is_empty() && app.ui.focused != crate::dock::PanelKind::Source
+    app.session.trimming() && app.ui.focused != crate::dock::PanelKind::Source
 }
 
 /// Advance dynamic trimming / loop playback to a monotonic host time.

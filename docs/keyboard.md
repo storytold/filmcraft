@@ -117,3 +117,12 @@ This is because egui reports numpad digits as the main-row digit keys (it does n
 - `0` is bound to **Multi-Camera Record On/Off Toggle** in the Premiere-compatible preset; rebind it if you rely on numpad `0` for something else (Edit ▸ Keyboard Shortcuts…).
 
 See [#2645](https://github.com/storytold/filmcraft/issues/2645) for upstream egui tracking.
+
+## Trim Mode
+
+In the FilmCraft Default and Premiere-compatible presets, use Shift+T to toggle the
+two-up Trim Monitor. On macOS, Command+T also toggles it when the Timeline has focus.
+The Timeline's Trim Mode button works with any preset. Click an edit point to select it
+or double-click to open the Trim Monitor for it. Click the Timeline background to leave.
+Escape cancels an active dynamic trim first, or leaves Trim Mode when no dynamic trim
+is running.

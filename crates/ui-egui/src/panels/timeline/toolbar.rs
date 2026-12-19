@@ -30,12 +30,19 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
         .response
 }
 
+pub(crate) fn trim_mode(ui: &mut Ui, on: bool) -> Response {
+    ToggleButton::new(tl!("Trim Mode"), Bind::given(on)).automation_key("timeline.toggle.trimMode").show(ui).edit.response
+}
+
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, ctx: &egui::Context, toolbar: &TimelineToolbar) {
     // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first.
     if toolbar.lead.first().is_some_and(Response::clicked) {
         run(app, "sequence.nestSequences", json!({}));
+    }
+    if toolbar.lead.get(1).is_some_and(Response::clicked) {
+        run(app, "trim.edit", json!({}));
     }
     if toolbar.snap.value().is_some() {
         run(app, "sequence.snap", json!({}));

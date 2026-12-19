@@ -101,7 +101,6 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
         TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
-        TimelineEdit::OpenEditPoint(point) => open_clip(app, point.clip),
         TimelineEdit::MasterVolume(event) => master_volume(app, event),
         TimelineEdit::TrackAction { track, action, .. } => match action.0 {
             "voiceover" | "voiceover.settings" => crate::panels::voiceover::on_action(app, ctx, TrackId(track.0), *action),
@@ -117,14 +116,8 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             _ => {}
         },
         TimelineEdit::OpenTransition(id) => crate::panels::transition_controls::open_duration(app, ctx, TransitionId(*id)),
-        TimelineEdit::EditPoint { point, add, .. } => {
-            let kind = match point.kind {
-                TrimKind::Ripple => "ripple",
-                TrimKind::Roll => "roll",
-                _ => "trim",
-            };
-            exec(app, "trim.selectEditPoint", json!({"clip": point.clip.0, "edge": edge_name(point.edge), "kind": kind, "add": add}));
-        }
+        TimelineEdit::EditPoint { point, add, .. } => select_edit_point(app, point, *add, false),
+        TimelineEdit::OpenEditPoint(point) => select_edit_point(app, point, false, true),
         // Empty time with no gap in it (past the last clip) picks nothing, and drops the gap picked before.
         TimelineEdit::Gap { track, at, .. } => {
             if app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_err() {
@@ -150,6 +143,22 @@ fn committed<T>(event: &EditEvent<T>) -> Option<&T> {
         EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
         _ => None,
     }
+}
+
+fn select_edit_point(app: &mut FilmcraftApp, point: &craft::timeline::EditPointInfo, add: bool, open: bool) {
+    // Captions share the timeline edge hit targets, but have no A/V trim edit point.
+    if app.session.active_sequence().is_some_and(|seq| is_caption(seq, point.clip.0)) {
+        if open {
+            open_clip(app, point.clip);
+        }
+        return;
+    }
+    let kind = match point.kind {
+        TrimKind::Ripple => "ripple",
+        TrimKind::Roll => "roll",
+        _ => "trim",
+    };
+    exec(app, "trim.selectEditPoint", json!({"clip": point.clip.0, "edge": edge_name(point.edge), "kind": kind, "add": add, "trimMode": open}));
 }
 
 fn edge_name(edge: ClipEdge) -> &'static str {
