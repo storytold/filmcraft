@@ -752,11 +752,7 @@ impl AudioDecoder {
     }
     fn decode(&mut self, data: &[u8]) -> crate::Result<Vec<Vec<f32>>> {
         match self {
-            AudioDecoder::Packet { dec, codec: ACodec::Adts, .. } => {
-                let (asc, payload) = crate::audio::adts_split(data).ok_or_else(|| CodecError::Decode("bad ADTS frame".into()))?;
-                dec.ensure_aac(&asc)?;
-                dec.decode(payload, 0)
-            }
+            AudioDecoder::Packet { dec, codec: ACodec::Adts, .. } => dec.decode_adts(data, 0),
             AudioDecoder::Packet { dec, codec: ACodec::Latm, latm } => {
                 let (asc, payload) = crate::audio::latm_split(data, latm).ok_or_else(|| CodecError::Decode("bad LATM frame".into()))?;
                 dec.ensure_aac(&asc)?;
