@@ -11,6 +11,7 @@ use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
 use crate::Session;
+use crate::media_pool::PoolProvider;
 
 pub fn tmp_dir(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -111,6 +112,11 @@ pub fn session_with(files: &[&Path]) -> (Session, Vec<ItemId>, ItemId) {
     s.state.active_sequence = Some(seq);
     s.state.open_sequences = vec![seq];
     (s, items, seq)
+}
+
+/// The items a job reports having drawn the slate for, each with its file and the word for why.
+pub fn drawn_as_slates(job: &PoolProvider) -> Vec<(u64, String, &'static str)> {
+    job.offline_used().into_iter().map(|m| (m.item, m.path, m.status)).collect()
 }
 
 /// A session holding 25 fps Bars and Tone, a subclip of it that Make Subclip made over media

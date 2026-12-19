@@ -21,8 +21,7 @@ use filmcraft_render::offline::OfflineReason;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::media_pool::PoolProvider;
-use crate::media_test_util::tmp_dir;
+use crate::media_test_util::{drawn_as_slates, tmp_dir};
 
 /// The HEVC Main 10 configuration of every test movie's video.
 fn hevc() -> HevcConfig {
@@ -138,11 +137,6 @@ fn shows_the_unreadable_slate(src: &dyn MediaSource, name: &str) -> bool {
     let slate = filmcraft_render::offline::slate_rgba8(v.width as usize, v.height as usize, name, OfflineReason::Unreadable);
     let req = FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 1.0 };
     src.video_frame(req).is_ok_and(|f| f.to_rgba8() == slate) && src.video_frame_unturned(req).is_ok_and(|(f, _)| f.to_rgba8() == slate)
-}
-
-/// The items a job reports having drawn the slate for, each with its file and the word for why.
-fn drawn_as_slates(job: &PoolProvider) -> Vec<(u64, String, &'static str)> {
-    job.offline_used().into_iter().map(|m| (m.item, m.path, m.status)).collect()
 }
 
 #[test]
