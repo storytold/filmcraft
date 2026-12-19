@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
-use filmcraft_frame::{AudioBuffer, VideoFrame};
+use filmcraft_frame::{AudioBuffer, PixelData, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
@@ -1214,14 +1214,23 @@ pub struct SlateSource {
     name: String,
     reason: OfflineReason,
     last: Mutex<Option<Arc<VideoFrame>>>,
+    /// The pixels of every picture drawn that a frame still holds: each frame handed out shares
+    /// one's, which tells a slate frame from the file's ([`Self::drew`]). Weak, so they are freed
+    /// with the last frame; a dead entry keeps its address from being reused until it is dropped.
+    drawn: Mutex<Vec<Weak<Vec<u8>>>>,
 }
 
 impl SlateSource {
     pub fn new(info: MediaInfo, name: &str, reason: OfflineReason) -> Self {
-        Self { info, name: name.to_string(), reason, last: Mutex::new(None) }
+        Self { info, name: name.to_string(), reason, last: Mutex::new(None), drawn: Mutex::new(Vec::new()) }
     }
     pub fn reason(&self) -> OfflineReason {
         self.reason
+    }
+    /// Whether `frame` is one this slate drew (it shares the pixels of a picture drawn).
+    pub fn drew(&self, frame: &VideoFrame) -> bool {
+        let PixelData::Rgba8(px) = &frame.data else { return false };
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|d| std::ptr::eq(d.as_ptr(), Arc::as_ptr(px)))
     }
 }
 
@@ -1245,6 +1254,11 @@ impl MediaSource for SlateSource {
         }
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
+        if let PixelData::Rgba8(px) = &f.data {
+            let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+            drawn.retain(|d| d.strong_count() > 0);
+            drawn.push(Arc::downgrade(px));
+        }
         *last = Some(f.clone());
         Ok(Arc::new((*f).clone().with_pts(req.time)))
     }
@@ -1395,6 +1409,14 @@ impl MediaSource for UnsupportedAsSlate {
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
     }
+    fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        self.inner.embedded_profile()
+    }
+    /// The inner source's profile for the file's frames; none for the slate, which is no picture
+    /// from the file.
+    fn frame_profile(&self, frame: &VideoFrame) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        if self.slate.drew(frame) { None } else { self.inner.frame_profile(frame) }
+    }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
     }
@@ -1468,6 +1490,14 @@ impl MediaSource for DamagedAsSlate {
     /// shows, never the picture's own geometry.
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
+    }
+    fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        self.inner.embedded_profile()
+    }
+    /// The inner source's profile for the file's frames; none for the slate drawn while the file
+    /// counts as damaged, which is no picture from the file.
+    fn frame_profile(&self, frame: &VideoFrame) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        if self.slate.drew(frame) { None } else { self.inner.frame_profile(frame) }
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
@@ -1741,6 +1771,72 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// `inner` with an embedded colour profile (#5831).
+    struct Profiled(SharedSource);
+    impl MediaSource for Profiled {
+        fn info(&self) -> &MediaInfo {
+            self.0.info()
+        }
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            self.0.video_frame(req)
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+            self.0.audio(start, frames, sample_rate)
+        }
+        fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+            let decode = filmcraft_color::DecodeTable::new(0.0, 1.0, 2, |v| v);
+            Some(Arc::new(filmcraft_media::profile::EmbeddedProfile::new(decode, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])))
+        }
+    }
+
+    /// A file's colour profile converts its own frames, never the slate drawn in their place
+    /// (#5831), decided by the picture: a file frame read after the slate (from the decoder or a
+    /// cache) keeps the profile, and a slate keeps none whatever another request read since.
+    #[test]
+    fn the_slate_is_not_read_through_the_files_colour_profile() {
+        let info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
+            .info()
+            .clone();
+        let at = |t: i64| FrameRequest { time: filmcraft_time::Tick(t), scale: 1.0 };
+        // unsupported frames
+        let pool = MediaPool::default();
+        let item = ItemId(1);
+        pool.insert_file(item, "/media/a.png", Arc::new(Profiled(Arc::new(PartlyDecodable(info)))));
+        let src = pool.cached(item).unwrap();
+        let file = src.video_frame(at(0)).unwrap();
+        assert!(src.frame_profile(&file).is_some(), "the file's frame");
+        let slate = src.video_frame(at(2)).unwrap();
+        assert!(src.frame_profile(&slate).is_none(), "the unreadable slate");
+        assert!(src.frame_profile(&file).is_some(), "a file frame held from before the slate");
+        let again = src.video_frame(at(0)).unwrap();
+        assert!(src.frame_profile(&again).is_some(), "a file frame read after the slate");
+        // a slate frame still held is told apart after many other sizes were drawn, and only the
+        // last picture is kept besides what frames hold
+        let sizes: Vec<_> = (1..=12).map(|k| src.video_frame(FrameRequest { time: filmcraft_time::Tick(3), scale: k as f32 / 16.0 }).unwrap()).collect();
+        assert!(sizes.iter().chain([&slate]).all(|f| src.frame_profile(f).is_none()), "a slate of each size");
+        let PixelData::Rgba8(px) = &sizes[0].data else { unreachable!() };
+        let first = Arc::downgrade(px);
+        drop(sizes);
+        assert_eq!(first.strong_count(), 0, "a slate picture no frame holds is freed");
+        // a damaged file in the monitors
+        let (pool, item, flaky) = flaky();
+        let mon = pool.monitor_source(item, Arc::new(Profiled(flaky.clone())));
+        let good = frame(&mon).unwrap();
+        assert!(mon.frame_profile(&good).is_some());
+        flaky.set(IO);
+        for _ in 1..DAMAGED_AFTER {
+            assert!(frame(&mon).is_err());
+        }
+        let slate = frame(&mon).unwrap();
+        assert!(mon.frame_profile(&slate).is_none(), "the slate");
+        // another monitor's request reads a good frame (the failure count is reset) before the
+        // first one looks up its slate's profile: still none, and the good frame's is the file's
+        flaky.set(OK);
+        let good = frame(&mon).unwrap();
+        assert!(mon.frame_profile(&slate).is_none(), "the slate held across a good read");
+        assert!(mon.frame_profile(&good).is_some(), "the file's frames again");
     }
 
     /// A source whose video decodes (`OK`) or fails as its mode says, switchable at run time.

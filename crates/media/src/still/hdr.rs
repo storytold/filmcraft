@@ -65,7 +65,7 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
         drop_frame_timecode: false,
         file_size: Some(bytes.len() as u64),
     };
-    Ok(StillSource { info, frame: Arc::new(frame), orientation: Orientation::NoTransforms })
+    Ok(StillSource { info, frame: Arc::new(frame), orientation: Orientation::NoTransforms, profile: None })
 }
 
 /// Decode through the shared codec, retaining FilmCraft's image and scratch limits.
