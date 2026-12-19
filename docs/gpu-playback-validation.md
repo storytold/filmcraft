@@ -86,6 +86,55 @@ per pass. Check presentation pacing and speculative draws together.
 - Linked project SHA-256 `f82b0d473d63547b4817b7518863eabb4c66f059bf73da65a2264bd9b3e2c83b`
 - Cut project SHA-256 `586bf5eb425f184c002667312e26f54552f2d72ae1e9f14de7c30d6eb4e68d2c`
 
+### Virtual refresh and speculative draws
+
+With the same Linux executable as above, changing the virtual output from
+60 to 240 Hz raised the mean matching rate with reuse from 59.75 to
+170.125 pictures/s. A Mailbox request alone did not remove the pacing
+limit. The Windows comparison used a different FilmCraft build, driver and
+presentation stack, so the numbers cannot isolate operating system cost.
+
+| RTX 5090, Vulkan | Full layout, matches/s | Reuse, matches/s |
+| --- | ---: | ---: |
+| Windows handoff | 79.625 | 154.250 |
+| Linux Wayland desktop at 60 Hz | 59.625 | 59.625 |
+| Linux virtual Wayland at 60 Hz | 59.750 | 59.750 |
+| Linux virtual Wayland at 240 Hz | 106.250 | 170.125 |
+
+Run the same four launches per rate in an isolated Gamescope 3.17.1
+session. Use `--backend headless --expose-wayland -W 1600 -H 980 -w 1600 -h 980`
+and `-r 60` or `-r 240`. Check the advertised rate with `wayland-info` and
+the active Mailbox flag while playing. At 240 Hz the runs matched 419,
+673, 688 and 431 positions. All four 60 Hz runs matched 239. No sampled
+refresh lacked its exact picture.
+
+For the following comparison, keep reuse enabled. Run the previous build,
+the changed build twice, then the previous build. The new predictor
+separates the observed callback period from the 10 ms interpolation limit.
+Count worker submissions and discards across each four-second playback.
+
+| Virtual Hz | FilmCraft | Matched | Submitted | Discarded |
+| ---: | --- | ---: | ---: | ---: |
+| 60 | `4fa550883` | 239 | 983 | 745 |
+| 60 | `6eb2f933d` | 239 | 387 | 149 |
+| 60 | `6eb2f933d` | 239 | 387 | 149 |
+| 60 | `4fa550883` | 239 | 983 | 745 |
+| 240 | `4fa550883` | 675 | 962 | 288 |
+| 240 | `6eb2f933d` | 675 | 959 | 285 |
+| 240 | `6eb2f933d` | 689 | 959 | 271 |
+| 240 | `4fa550883` | 674 | 962 | 289 |
+
+At 60 Hz the worker discarded 80% fewer predictions at the same matching
+rate. At 240 Hz the new build averaged 170.5 matches/s. With two runs
+per build, the small difference at 240 Hz is inconclusive. The counts
+measure submitted draws. GPU utilization and power consumption remain unmeasured.
+
+The pinned egui-wgpu renderer calls `pre_present_notify` before presenting.
+On Wayland, winit requests a frame callback there and normally waits for it
+before another redraw. Keep virtual refresh fixed when comparing changes.
+
+- Combined binary SHA-256 for `6eb2f933d` is `e60508bb3ca42a17f247e5fcd09cab9a465c2b5a96757bc3f708cc69149768a7`.
+
 ## Follow-up
 
 - Keep the measured frame counts alongside GPU work counts. Evaluate the 339 and 345 missed refreshes with the editor visible.
