@@ -195,10 +195,23 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             let ctx = ctx.clone();
             Some(app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
                 if let Some(path) = picked_path(picked) {
-                    match app.session.execute("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()})) {
-                        Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
-                        Err(e) => app.ui.status = e.to_string(),
+                    // a header still being fetched (the browser) is retried once it is there
+                    let ctx = ctx.clone();
+                    app.properties_serial = app.properties_serial.wrapping_add(1);
+                    if let Some(id) = app.properties_picker_request.take() {
+                        app.cancel_loading_retry(id);
                     }
+                    let serial = app.properties_serial;
+                    let request = app.execute_when_loaded_tracked("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()}), move |app, r| {
+                        if app.properties_serial != serial {
+                            return;
+                        }
+                        match r {
+                            Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
+                            Err(e) => app.ui.status = e,
+                        }
+                    });
+                    app.properties_picker_request = Some(request);
                 }
             }))
         }

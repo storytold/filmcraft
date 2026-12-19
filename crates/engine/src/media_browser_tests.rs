@@ -16,6 +16,8 @@ struct FakeFs {
     /// Folders that are listed in their parent but cannot be listed themselves.
     denied: Vec<String>,
     files: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// Files whose reads are still loading (deferred).
+    deferred: Mutex<Vec<String>>,
 }
 
 impl FakeFs {
@@ -43,12 +45,16 @@ impl FakeFs {
                 .collect(),
             denied: Vec::new(),
             files: Mutex::new(files),
+            deferred: Mutex::new(Vec::new()),
         }
     }
 }
 
 impl Services for FakeFs {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if self.deferred.lock().unwrap().iter().any(|p| p == path) {
+            return Err(filmcraft_media::pending::would_block());
+        }
         self.files.lock().unwrap().get(path).cloned().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
@@ -97,6 +103,57 @@ fn session() -> Session {
 
 fn names(v: &Value) -> Vec<String> {
     v["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_retry_does_not_use_the_root_after_its_destination_bin_was_deleted() {
+    let fs = Arc::new(FakeFs::new());
+    fs.deferred.lock().unwrap().push("/loading.wav".into());
+    let mut s = Session::new(fs);
+    let bin = s.execute("file.newBin", json!({"name": "Picked"})).unwrap()["bin"].as_u64().unwrap();
+    // The first attempt records the owner's destination while its file is still loading.
+    let first = s.execute("file.import", json!({"paths": ["/loading.wav"], "bin": bin, "importId": "owner-1", "allowEmpty": true})).unwrap();
+    assert_eq!(first["outcomes"][0]["status"], "deferred", "{first}");
+    assert!(s.import_destinations.keys().any(|(owner, bound)| owner == "owner-1" && bound.0 == bin), "a deferred sibling keeps the binding");
+    s.execute("project.delete", json!({"items": [bin]})).unwrap();
+    let error = s.execute("file.import", json!({"paths": ["/loading.wav"], "bin": bin, "importId": "owner-1", "allowEmpty": true})).unwrap_err();
+    assert!(error.to_string().contains("was replaced"), "{error}");
+    assert!(s.project.root.find_bin(filmcraft_project::BinId(bin)).is_none());
+    assert_eq!(s.project.items.len(), 0, "the retry must not fall back to the project root");
+    assert!(s.import_destinations.keys().all(|(owner, _)| owner != "owner-1"), "a terminal failure releases the binding");
+}
+
+#[test]
+fn a_completed_sibling_import_keeps_a_deferred_siblings_destination_binding() {
+    let fs = Arc::new(FakeFs::new());
+    fs.deferred.lock().unwrap().push("/loading.wav".into());
+    let mut s = Session::new(fs);
+    let deferred_bin = s.execute("file.newBin", json!({"name": "Deferred"})).unwrap()["bin"].as_u64().unwrap();
+    let done_bin = s.execute("file.newBin", json!({"name": "Done"})).unwrap()["bin"].as_u64().unwrap();
+    let first = s.execute("file.import", json!({"paths": ["/loading.wav"], "bin": deferred_bin, "importId": "shared", "allowEmpty": true})).unwrap();
+    assert_eq!(first["outcomes"][0]["status"], "deferred", "{first}");
+    s.execute("file.import", json!({"paths": ["/home/me/Movies/b-roll.wav"], "bin": done_bin, "importId": "shared"})).unwrap();
+    assert!(
+        s.import_destinations.keys().any(|(owner, bound)| owner == "shared" && bound.0 == deferred_bin),
+        "the completed sibling removed the deferred destination binding"
+    );
+    assert!(s.import_destinations.keys().all(|(owner, bound)| !(owner == "shared" && bound.0 == done_bin)), "the completed sibling's own binding is released");
+    s.execute("project.delete", json!({"items": [deferred_bin]})).unwrap();
+    let error = s.execute("file.import", json!({"paths": ["/loading.wav"], "bin": deferred_bin, "importId": "shared", "allowEmpty": true})).unwrap_err();
+    assert!(error.to_string().contains("was replaced"), "{error}");
+    assert!(s.project.root.find_bin(filmcraft_project::BinId(deferred_bin)).is_none());
+    assert!(s.project.items.len() == 1, "only the completed sibling's item remains: {}", s.project.items.len());
+    assert!(s.import_destinations.keys().all(|(owner, _)| owner != "shared"), "a terminal failure releases the binding");
+}
+
+#[test]
+fn a_completed_direct_import_releases_its_destination_binding() {
+    let mut s = session();
+    let bin = s.execute("file.newBin", json!({"name": "Picked"})).unwrap()["bin"].as_u64().unwrap();
+    s.execute("file.import", json!({"paths": ["/home/me/Movies/b-roll.wav"], "bin": bin, "importId": "direct-ok"})).unwrap();
+    assert!(s.import_destinations.keys().all(|(owner, _)| owner != "direct-ok"), "a successful direct import releases the binding");
+    s.execute("file.import", json!({"paths": ["/missing.wav"], "bin": bin, "importId": "direct-fail", "allowEmpty": true})).unwrap();
+    assert!(s.import_destinations.keys().all(|(owner, _)| owner != "direct-fail"), "a terminal failure releases the binding");
 }
 
 #[test]

@@ -1196,12 +1196,78 @@ fn import_source(
     Ok(id)
 }
 
+/// One input path of `file.import`, with its outcome and the interpretation it was given.
+fn import_outcome(path: &str, error: Option<&str>, deferred: bool, image_sequence: bool, bin: Option<filmcraft_project::BinId>) -> Value {
+    let status = match error {
+        None => "ok",
+        Some(_) if deferred => "deferred",
+        Some(_) => "error",
+    };
+    let mut o = json!({"path": path, "status": status, "imageSequence": image_sequence});
+    if let Some(e) = error {
+        o["error"] = json!(e);
+    }
+    if let Some(b) = bin {
+        o["bin"] = json!(b.0);
+    }
+    o
+}
+
 /// The undo step of an import of `paths`.
 pub(crate) fn import_label(paths: &[String]) -> String {
     match paths {
         [path] => format!("Import {}", std::path::Path::new(path).file_name().map_or(path.into(), |n| n.to_string_lossy())),
         _ => "Import".into(),
     }
+}
+
+/// Validate the import's destination bin and expected instance, releasing preflight on refusal.
+fn import_destination(s: &mut Session, p: &Value, paths: &[String], bin: Option<filmcraft_project::BinId>) -> Result<filmcraft_project::BinId> {
+    let root_bin = s.project.root.id;
+    let owner = p.get("importId").and_then(Value::as_str);
+    let release = |s: &mut Session| {
+        for path in paths {
+            crate::interchange::release_preflight_entry(s, owner, path);
+        }
+    };
+    // A retry of an import that had chosen a bin must not silently move to the root when that
+    // bin was deleted: the owner's recorded destination proves this is the same request.
+    if let (Some(owner), Some(requested)) = (owner, bin)
+        && requested != root_bin
+        && s.project.root.find_bin(requested).is_none()
+        && s.import_destinations.keys().any(|(this_owner, bound)| this_owner == owner && *bound == requested)
+    {
+        release(s);
+        return Err(bad("file.import", format!("bin {} was replaced", requested.0)));
+    }
+    let bin = match bin {
+        Some(b) if b == root_bin || s.project.root.find_bin(b).is_some() => Some(b),
+        _ => None,
+    };
+    let destination = bin.unwrap_or(root_bin);
+    let destination_instance = s.project.root.find_bin(destination).map(|bin| bin.instance);
+    if let Some(expected) = p.get("binInstance").and_then(Value::as_u64)
+        && destination_instance.is_some_and(|instance| instance != expected)
+    {
+        release(s);
+        return Err(bad("file.import", format!("bin {} was replaced", destination.0)));
+    }
+    if let Some(owner) = owner
+        && let Some(instance) = destination_instance
+    {
+        let key = (owner.to_owned(), destination);
+        match s.import_destinations.get(&key).copied() {
+            Some(seen) if seen != instance => {
+                release(s);
+                return Err(bad("file.import", format!("bin {} was replaced", destination.0)));
+            }
+            Some(_) => {}
+            None => {
+                s.import_destinations.insert(key, instance);
+            }
+        }
+    }
+    Ok(destination)
 }
 
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
@@ -1218,78 +1284,166 @@ fn import_paths(
     let mut reports = Vec::new();
     let mut image_sequences = Vec::new();
     let mut preset_names = Vec::new();
+    let mut outcomes = Vec::new();
+    let owner = p.get("importId").and_then(Value::as_str);
+    let destination = match import_destination(s, p, &paths, bin) {
+        Ok(destination) => destination,
+        Err(e) => {
+            let requested = bin.unwrap_or_else(|| s.project.root.id);
+            release_import_destination(s, owner, requested, false);
+            return Err(e);
+        }
+    };
+    let outcome_bin = Some(destination);
     // Image Sequence: each path is the first frame of a numbered still sequence. With
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
+    // A retry of a smaller input set carries each path's effective interpretation, so a still
+    // from a multi-path import cannot become an auto-detected sequence when it is left alone.
+    let interpretations: std::collections::HashMap<&str, bool> = p
+        .get("interpretations")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| Some((v.get("path")?.as_str()?, v.get("imageSequence")?.as_bool()?))).collect())
+        .unwrap_or_default();
     for path in paths {
         // A project file merges natively, even when the Media Browser asks for image sequences.
         if crate::project_import::is_project_file(&path) {
-            match crate::project_import::import(s, &path, bin) {
+            let (result, deferred) = crate::media_pool::deferring(|| crate::project_import::import(s, &path, bin));
+            match result {
                 Ok(r) => {
                     sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
                     reports.push(r);
+                    outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
                 }
-                Err(e) => errors.push(e.to_string()),
+                Err(e) => {
+                    let e = e.to_string();
+                    outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                    errors.push(e);
+                }
             }
             continue;
         }
         // So does a timeline document or a caption file: neither is a frame.
-        if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
-            let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
+        let sequence = match interpretations.get(path.as_str()).copied() {
+            Some(v) => v && !crate::media_browser::is_document(&path),
+            None => (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)),
+        };
+        if sequence {
+            let (imported, deferred) = crate::media_pool::deferring(|| import_image_sequence_at_rate(s, &path, bin, image_sequence_rate));
             match imported {
                 Ok((id, frames, missing)) => {
                     ids.push(id.0);
                     image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
+                    outcomes.push(import_outcome(&path, None, false, true, outcome_bin));
                 }
-                Err(e) => errors.push(format!("{path}: {e}")),
+                Err(e) => {
+                    let e = format!("{path}: {e}");
+                    outcomes.push(import_outcome(&path, Some(&e), deferred, true, outcome_bin));
+                    errors.push(e);
+                }
             }
             continue;
         }
         // Media files through the host's reader (no whole-file read) when it has one.
         let streamed = filmcraft_media::is_importable(std::path::Path::new(&path)) && s.services.reader(&path).is_some();
-        let read = if streamed { Ok(Vec::new()) } else { s.services.read_file(&path) };
+        let (read, read_deferred) = crate::media_pool::deferring(|| if streamed { Ok(Vec::new()) } else { s.services.read_file(&path) });
         match read {
-            Ok(_) if streamed => match import_streamed(s, &path, bin) {
-                Ok(id) => ids.push(id.0),
-                Err(e) => errors.push(format!("{path}: {e}")),
-            },
+            Ok(_) if streamed => {
+                let (imported, deferred) = crate::media_pool::deferring(|| import_streamed(s, &path, bin));
+                match imported {
+                    Ok(id) => {
+                        ids.push(id.0);
+                        outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                    }
+                    Err(e) => {
+                        let e = format!("{path}: {e}");
+                        outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                        errors.push(e);
+                    }
+                }
+            }
             Ok(b) => {
                 if let Some(fmt) = crate::captions::detect(&path, &b) {
-                    match crate::captions::import(s, &path, &b, fmt, None, None) {
-                        Ok(r) => reports.push(r),
-                        Err(e) => errors.push(format!("{path}: {e}")),
+                    let (imported, deferred) = crate::media_pool::deferring(|| crate::captions::import(s, &path, &b, fmt, None, None));
+                    match imported {
+                        Ok(r) => {
+                            reports.push(r);
+                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                        }
+                        Err(e) => {
+                            let e = format!("{path}: {e}");
+                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            errors.push(e);
+                        }
                     }
                 } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
-                    match crate::interchange::import(s, &path, &b, fmt, bin) {
+                    let (imported, deferred) = crate::media_pool::deferring(|| crate::interchange::import_with_owner(s, &path, &b, fmt, bin, owner));
+                    match imported {
                         Ok(r) => {
                             sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
                             reports.push(r);
+                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
                         }
-                        Err(e) => errors.push(format!("{path}: {e}")),
+                        Err(e) => {
+                            let e = e.to_string();
+                            let prefix = format!("{path}: ");
+                            let e = if e.starts_with(&prefix) { e } else { format!("{path}: {e}") };
+                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            errors.push(e);
+                        }
                     }
                 } else if crate::presets::is_preset_file(std::path::Path::new(&path), &b) {
-                    match s.execute("presets.import", json!({"path": path})) {
+                    let (imported, deferred) = crate::media_pool::deferring(|| s.execute("presets.import", json!({"path": path})));
+                    match imported {
                         Ok(r) => {
                             if let Some(arr) = r["imported"].as_array() {
                                 preset_names.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
                             }
                             reports.push(r);
+                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
                         }
-                        Err(e) => errors.push(format!("{path}: {e}")),
+                        Err(e) => {
+                            let e = format!("{path}: {e}");
+                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            errors.push(e);
+                        }
                     }
                 } else {
-                    match import_bytes(s, &path, b.into(), bin) {
-                        Ok(id) => ids.push(id.0),
-                        Err(e) => errors.push(format!("{path}: {e}")),
+                    let (imported, deferred) = crate::media_pool::deferring(|| import_bytes(s, &path, b.into(), bin));
+                    if !deferred {
+                        s.abandon_interchange_preflight_for_document(owner.unwrap_or(&path), &path);
+                    }
+                    match imported {
+                        Ok(id) => {
+                            ids.push(id.0);
+                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                        }
+                        Err(e) => {
+                            let e = format!("{path}: {e}");
+                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            errors.push(e);
+                        }
                     }
                 }
             }
-            Err(e) => errors.push(format!("{path}: {e}")),
+            Err(e) => {
+                if !read_deferred {
+                    s.abandon_interchange_preflight_for_document(owner.unwrap_or(&path), &path);
+                }
+                let e = format!("{path}: {e}");
+                outcomes.push(import_outcome(&path, Some(&e), read_deferred, false, outcome_bin));
+                errors.push(e);
+            }
         }
     }
+    let deferred = outcomes.iter().any(|o| o.get("status").and_then(Value::as_str) == Some("deferred"));
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
-        return Err(EngineError::Other(errors.join("; ")));
+        release_import_destination(s, owner, destination, deferred);
+        if !bool_p(p, "allowEmpty").unwrap_or(false) {
+            return Err(EngineError::Other(errors.join("; ")));
+        }
+        return Ok(json!({"items": ids, "errors": errors, "outcomes": outcomes}));
     }
     // Project Settings ▸ Ingest: copy / transcode / create proxies
     // (image sequences are many files: ingest copies and transcodes single files only)
@@ -1327,6 +1481,7 @@ fn import_paths(
     if !preset_names.is_empty() {
         out["presets"] = json!(preset_names);
     }
+    out["outcomes"] = json!(outcomes);
     // Newly imported files may resolve paths the project already listed as offline
     // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop
     // the cached slate of every item that came back so the monitors show the file again. The
@@ -1338,7 +1493,20 @@ fn import_paths(
         s.media.remove(*item);
     }
     s.read_anew(&back);
+    release_import_destination(s, owner, destination, deferred);
     Ok(out)
+}
+
+/// Release this command-owned import's destination binding once it has no path still loading, so
+/// direct `Session::execute("file.import", ...)` calls do not keep entries until the document
+/// changes. Sibling calls under the same import owner keep their own destination bindings for
+/// their retries; a deferred call keeps its binding too.
+fn release_import_destination(s: &mut Session, owner: Option<&str>, destination: filmcraft_project::BinId, deferred: bool) {
+    if let Some(owner) = owner
+        && !deferred
+    {
+        s.import_destinations.remove(&(owner.to_owned(), destination));
+    }
 }
 
 /// The optional `bin` of a `file.new…` command: the bin the new item lands in (the project's root
@@ -1841,8 +2009,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
-    const FILE_IMPORT_ARGS: &str =
-        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
+    const FILE_IMPORT_ARGS: &str = r#"{"paths":[str],"bin":binId?,"binInstance":u64?,"imageSequence":bool?,"interpretations":[{"path":str,"imageSequence":bool}]?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace),"importId":str?,"allowEmpty":bool?}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
@@ -2056,13 +2223,42 @@ fn build() -> Vec<CommandSpec> {
             let image_sequence_rate = fps_p(p, "file.import")?;
             // `force` only matters with `replace`; the replaced project's snapshot is in the answer
             let mut snapshot = Value::Null;
+            let mut replaced_params = None;
             if bool_p(p, "replace").unwrap_or(false) {
+                let owner = p.get("importId").and_then(Value::as_str);
+                let release = |s: &mut Session| {
+                    for path in &paths {
+                        crate::interchange::release_preflight_entry(s, owner, path);
+                    }
+                };
+                if let Some(b) = bin
+                    && b != filmcraft_project::BinId(0)
+                {
+                    release(s);
+                    return Err(bad("file.import", format!("no bin {}", b.0)));
+                }
+                // Validate the destination instance against the original project before replacing it.
+                // The fresh root gets a new instance, so the old token is dropped for this import.
+                let destination = bin.unwrap_or(filmcraft_project::BinId(0));
+                let original_instance = s.project.root.find_bin(destination).map(|bin| bin.instance);
+                if let Some(expected) = p.get("binInstance").and_then(Value::as_u64)
+                    && original_instance.is_some_and(|instance| instance != expected)
+                {
+                    release(s);
+                    return Err(bad("file.import", format!("bin {} was replaced", destination.0)));
+                }
                 let name = s.project.name.clone();
                 let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
                 snapshot = replaced["snapshot"].clone();
+                let mut updated = p.clone();
+                if let Some(object) = updated.as_object_mut() {
+                    object.remove("binInstance");
+                }
+                replaced_params = Some(updated);
             }
+            let params = replaced_params.as_ref().unwrap_or(p);
             let label = import_label(&paths);
-            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate))?;
+            let mut out = s.one_undo_step(&label, |s| import_paths(s, params, paths, bin, image_sequence_rate))?;
             if !snapshot.is_null() {
                 out["snapshot"] = snapshot;
             }

@@ -664,6 +664,9 @@ pub struct Session {
     pub project_instance: Arc<()>,
     pub history: History,
     pub revision: u64,
+    /// Bumped whenever undo, redo or a revert moves the history: delayed work recorded against an
+    /// edit before that point is no longer bound to the current edit.
+    pub history_epoch: u64,
     /// How many of those revisions changed only a sequence's time display format, which no picture
     /// or sound depends on; see [`Session::render_revision`].
     pub display_only_revisions: u64,
@@ -673,6 +676,12 @@ pub struct Session {
     pub document_epoch: u64,
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
+    /// The media an interchange import opened while it waited for another file still loading (the web
+    /// build), kept for its next attempt at the same document.
+    pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
+    /// Destination bin instance each import owner was first given, so a resumed import cannot
+    /// land in a different bin that reused the id.
+    pub(crate) import_destinations: std::collections::HashMap<(String, filmcraft_project::BinId), u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -856,11 +865,27 @@ impl Default for Session {
     }
 }
 
+/// The file path an item's media links to, if it is file media.
+fn media_link_path(project: &Project, id: ItemId) -> Option<&str> {
+    match &project.item(id)?.as_media()?.media {
+        filmcraft_project::MediaRef::File { path } => Some(path.as_str()),
+        filmcraft_project::MediaRef::Generator(_) => None,
+    }
+}
+
+/// Whether a history change moved any item's media link to another file (or added/removed one).
+/// Unrelated edits do not invalidate a pending deferred relink of the same link.
+fn media_links_differ(a: &Project, b: &Project) -> bool {
+    a.items.keys().chain(b.items.keys()).any(|id| media_link_path(a, *id) != media_link_path(b, *id))
+}
+
 impl Session {
     /// Replacing a document invalidates all outstanding work and its backing revision.
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.interchange_preflight = None;
+        self.import_destinations.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -873,9 +898,12 @@ impl Session {
             project_instance: Arc::new(()),
             history: History { limit: 200, ..Default::default() },
             revision: 1,
+            history_epoch: 0,
             display_only_revisions: 0,
             document_epoch: 0,
             demo_epoch: None,
+            interchange_preflight: None,
+            import_destinations: Default::default(),
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1106,6 +1134,51 @@ impl Session {
         }
     }
 
+    /// Drop the media an interchange import opened, when that import is abandoned: its sources
+    /// would otherwise stay allocated until another interchange import or the session's end.
+    pub fn abandon_interchange_preflight(&mut self) {
+        self.interchange_preflight = None;
+    }
+
+    /// How many linked files an import attempt has already opened in its retained preflight.
+    pub fn interchange_preflight_opened_for(&self, owner: &str, document: &str) -> usize {
+        self.interchange_preflight
+            .as_ref()
+            .filter(|p| p.epoch == self.document_epoch)
+            .and_then(|p| p.entries.get(&(owner.to_owned(), document.to_owned())))
+            .map_or(0, |opened| opened.values().filter(|o| matches!(o, crate::interchange::Opened::File(..))).count())
+    }
+
+    /// Drop the retained preflight of one import attempt only.
+    pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        let empty = match self.interchange_preflight.as_mut() {
+            Some(p) => {
+                p.entries.retain(|(this_owner, _), _| this_owner != owner);
+                p.entries.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            self.interchange_preflight = None;
+        }
+        self.import_destinations.retain(|(this_owner, _), _| this_owner != owner);
+    }
+
+    /// Drop one document's retained preflight for an import attempt, leaving sibling documents'
+    /// retained sources under the same owner intact.
+    pub fn abandon_interchange_preflight_for_document(&mut self, owner: &str, document: &str) {
+        let empty = match self.interchange_preflight.as_mut() {
+            Some(p) => {
+                p.entries.remove(&(owner.to_owned(), document.to_owned()));
+                p.entries.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            self.interchange_preflight = None;
+        }
+    }
+
     /// The open project is the demo project, saved nowhere yet: no other document was installed since
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
     pub fn demo_open(&self) -> bool {
@@ -1129,6 +1202,12 @@ impl Session {
 
     pub fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
+    }
+
+    /// Land the reads a project started that have finished, before a caller checks the media
+    /// snapshot it is about to act on.
+    pub fn poll_media_reads(&mut self) {
+        self.poll_reads();
     }
 
     /// Run a command by id.
@@ -1515,7 +1594,11 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
+            let links_moved = media_links_differ(&self.project, &prev);
             let cur = std::mem::replace(&mut self.project, prev);
+            if links_moved {
+                self.history_epoch += 1;
+            }
             self.note_transcript_changes(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
@@ -1596,7 +1679,11 @@ impl Session {
 
     fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
+        let links_moved = media_links_differ(&self.project, &snapshot);
         let cur = std::mem::replace(&mut self.project, snapshot);
+        if links_moved {
+            self.history_epoch += 1;
+        }
         self.note_transcript_changes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.

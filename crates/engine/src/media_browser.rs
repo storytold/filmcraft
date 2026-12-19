@@ -642,10 +642,23 @@ fn merge_import(out: &mut serde_json::Map<String, Value>, r: Value) {
 }
 
 /// Run `file.import` and merge its result; a failure becomes an error of the merged result.
-fn import_into(s: &mut Session, files: &[String], bin: Option<u64>, out: &mut serde_json::Map<String, Value>) {
-    let mut q = json!({"paths": files, "imageSequence": false});
+fn import_into(
+    s: &mut Session,
+    files: &[String],
+    bin: Option<u64>,
+    owner: Option<&str>,
+    interpretations: Option<&Value>,
+    out: &mut serde_json::Map<String, Value>,
+) {
+    let mut q = json!({"paths": files, "imageSequence": false, "allowEmpty": true});
     if let Some(b) = bin {
         q["bin"] = json!(b);
+    }
+    if let Some(owner) = owner {
+        q["importId"] = json!(owner);
+    }
+    if let Some(interpretations) = interpretations {
+        q["interpretations"] = interpretations.clone();
     }
     match s.execute("file.import", q) {
         Ok(r) => merge_import(out, r),
@@ -655,16 +668,27 @@ fn import_into(s: &mut Session, files: &[String], bin: Option<u64>, out: &mut se
 
 /// Import a folder as a bin named after it, in `parent`: its files go into the bin, each
 /// sub-folder becomes a bin inside it (Premiere's Media Browser keeps the folder structure).
-fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mut serde_json::Map<String, Value>) -> Result<()> {
+fn import_folder(
+    s: &mut Session,
+    folder: &Folder,
+    parent: Option<u64>,
+    owner: Option<&str>,
+    interpretations: Option<&Value>,
+    out: &mut serde_json::Map<String, Value>,
+    folder_bins: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
     let name = folder.name.clone();
     let bin = s.edit("New Bin", |pr, _| Ok(pr.add_bin(&name, parent.map(filmcraft_project::BinId))))?;
     merge_import(out, json!({"bins": [bin.0]}));
     if !folder.files.is_empty() {
-        import_into(s, &folder.files, Some(bin.0), out);
+        for file in &folder.files {
+            folder_bins.insert(file.clone(), json!(bin.0));
+        }
+        import_into(s, &folder.files, Some(bin.0), owner, interpretations, out);
     }
     // recursion as deep as the walk went, which is bounded
     for sub in &folder.subs {
-        import_folder(s, sub, Some(bin.0), out)?;
+        import_folder(s, sub, Some(bin.0), owner, interpretations, out, folder_bins)?;
     }
     Ok(())
 }
@@ -684,6 +708,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
+    let owner = p.get("importId").and_then(Value::as_str);
+    let interpretations = p.get("interpretations");
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
@@ -740,6 +766,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
+        if let Some(owner) = owner {
+            q["importId"] = json!(owner);
+        }
+        if let Some(allow_empty) = p.get("allowEmpty") {
+            q["allowEmpty"] = allow_empty.clone();
+        }
+        if let Some(interpretations) = interpretations {
+            q["interpretations"] = interpretations.clone();
+        }
         // named after what was chosen: for an image sequence, `files` holds a frame of the folder
         return match s.one_undo_step(&label, |s| s.execute("file.import", q)) {
             Ok(r) if folder_errors.is_empty() => Ok(r),
@@ -764,10 +799,14 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
     s.one_undo_step(&label, |s| {
         if !files.is_empty() {
-            import_into(s, &files, bin, &mut out);
+            import_into(s, &files, bin, owner, interpretations, &mut out);
         }
+        let mut folder_bins = serde_json::Map::new();
         for f in &folders {
-            import_folder(s, f, bin, &mut out)?;
+            import_folder(s, f, bin, owner, interpretations, &mut out, &mut folder_bins)?;
+        }
+        if !folder_bins.is_empty() {
+            out.insert("folderBins".into(), Value::Object(folder_bins));
         }
         Ok(Value::Object(out))
     })

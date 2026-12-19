@@ -106,6 +106,13 @@ mod hooks;
 
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
+
+/// Clear the replaced-request notice after a newer request for the same clip succeeds.
+pub fn clear_replaced_request_status(app: &mut FilmcraftApp) {
+    if app.ui.status == app::loading_retry::replaced_request_status() {
+        app.ui.status.clear();
+    }
+}
 pub use gpu::gpu_compositor_unsupported;
 pub use hooks::{AudioDevices, AudioOut};
 // Kept for readers not yet migrated: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when they migrate
@@ -290,6 +297,10 @@ pub struct FilmcraftApp {
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
+    /// The serial of the latest Properties request, to drop a late result for an older one.
+    pub(crate) properties_serial: u64,
+    /// The retry id of the picker's Properties request, cancelled only by a newer Properties request.
+    pub(crate) properties_picker_request: Option<u64>,
     /// The mask pen in progress.
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
     /// The armed eyedropper.
@@ -310,6 +321,8 @@ pub struct FilmcraftApp {
     // Kept for readers not yet migrated: app.auto; remove when they migrate
     pub auto: automation::Registry,
     pub frames: Arc<FrameServer>,
+    /// The window's context, to arm a repaint when a command queues a loading retry.
+    pub(crate) repaint_context: egui::Context,
     /// Video Scopes signals and images, computed off the UI pass.
     pub scope_worker: scope_worker::ScopeWorker,
     pub playback: Playback,
@@ -329,6 +342,11 @@ pub struct FilmcraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
+    /// Commands whose media was still loading, run again each frame ([`Self::execute_when_loaded`]).
+    loading_retries: Vec<app::loading_retry::LoadingRetry>,
+    /// The next identifier a queued loading request gets, and which request owns the current status.
+    next_loading_id: u64,
+    status_owner: Option<u64>,
     /// Named textures (monitors, thumbnails) with the key they show.
     textures: HashMap<String, (FrameKey, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond

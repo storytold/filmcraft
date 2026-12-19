@@ -21,8 +21,25 @@ fn dir() -> Option<PathBuf> {
     Some(filmcraft_testkit::fixtures_dir("codecs"))
 }
 
-fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
+pub(crate) fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
     Some(std::fs::read(fixture_path(name, args)?).ok()?.into())
+}
+
+/// A fixture a test cannot pass without: missing ffmpeg skips, but a fixture generation or read
+/// failure after ffmpeg was found is an error, and a failure under `FILMCRAFT_REQUIRE_ORACLES=1`.
+pub(crate) fn required_fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
+    let Some(ff) = ffmpeg() else {
+        filmcraft_testkit::oracle::skip(name, "ffmpeg not found");
+        return None;
+    };
+    let out = dir()?.join(name);
+    let made = filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &out, args);
+    let bytes = made.and_then(|p| std::fs::read(p).ok());
+    match bytes {
+        Some(bytes) => Some(bytes.into()),
+        None if filmcraft_testkit::oracles_required() => panic!("required fixture {name} could not be generated or read"),
+        None => None,
+    }
 }
 
 /// Arguments ffmpeg opens its output for and then fails on: H.263 has no 100x100 picture size.

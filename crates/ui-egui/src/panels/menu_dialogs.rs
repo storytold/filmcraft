@@ -83,6 +83,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             return Some(Ok(json!({"dialog": "sourceSettings"})));
         }
         "file.mediaProperties" => {
+            app.properties_serial = app.properties_serial.wrapping_add(1);
+            if let Some(id) = app.properties_picker_request.take() {
+                app.cancel_loading_retry(id);
+            }
             return Some(app.session.execute(cmd, json!({})).map_err(|e| e.to_string()).map(|v| {
                 super::info_dialogs::open_properties(app, ctx, &v);
                 json!({"dialog": "properties"})

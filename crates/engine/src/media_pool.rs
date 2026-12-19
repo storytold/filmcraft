@@ -146,6 +146,23 @@ impl Input {
     }
 }
 
+/// The error of a read still being fetched (the web build).
+pub const STILL_LOADING: &str = "media data is still loading";
+
+/// Runs `f` (an open or a read of media) and says whether one of its own reads was deferred
+/// (`filmcraft_media::pending`): the bytes are still being fetched. When one was, the pending flag
+/// stays set, so whoever retries sees it. The deferral state set before `f` is put back as it was
+/// when `f` deferred nothing.
+pub(crate) fn deferring<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let earlier = filmcraft_media::pending::save();
+    let r = f();
+    let deferred = filmcraft_media::pending::is_set();
+    if !deferred {
+        filmcraft_media::pending::restore(earlier);
+    }
+    (r, deferred)
+}
+
 /// What the file at `path` is now, from one open of it ([`Input::record`]).
 pub(crate) fn read_record(path: &str, services: &dyn Services, identify: Identify) -> Result<FileRecord, MediaError> {
     Input::open(path, services)?.record(identify)
@@ -745,6 +762,48 @@ impl MediaPool {
         let input = Input::open(path, services)?;
         let src = self.open_input(path, input.clone())?;
         Ok((src, input.record(identify)?))
+    }
+
+    /// [`Self::open_file_recorded`], also reporting whether opening the source itself deferred a
+    /// required read. A deferral of the optional identity read only is not reported: the source is
+    /// complete with its identity unknown.
+    pub(crate) fn open_file_recorded_status(
+        &self,
+        path: &str,
+        services: &dyn Services,
+        identify: Identify,
+    ) -> std::result::Result<(SharedSource, FileRecord, bool), MediaError> {
+        use filmcraft_media::pending;
+
+        let earlier = pending::save();
+        let input = match Input::open(path, services) {
+            Ok(input) => input,
+            Err(e) => {
+                if !pending::is_set() {
+                    pending::restore(earlier);
+                }
+                return Err(e);
+            }
+        };
+        let (src, opening_deferred) = deferring(|| self.open_input(path, input.clone()));
+        let src = match src {
+            Ok(src) => src,
+            Err(e) => {
+                if !opening_deferred {
+                    pending::restore(earlier);
+                }
+                return Err(e);
+            }
+        };
+        let opening = opening_deferred.then(pending::save);
+        let record = input.record(identify);
+        let _identity_deferred = pending::take();
+        if let Some(opening) = opening {
+            pending::restore(opening);
+        } else {
+            pending::restore(earlier);
+        }
+        Ok((src, record?, opening_deferred))
     }
 
     /// Open `input`, the file `path` as the host gives it.
@@ -1885,5 +1944,23 @@ mod tests {
         let st = s.media.offline_status(item).unwrap();
         assert_eq!(st.reason, OfflineReason::Unreadable);
         assert!(st.error.contains("H.264") && st.error.contains("chroma_format_idc 3"), "{}", st.error);
+    }
+
+    /// `deferring` leaves the deferral state set before it as it found it when its own work deferred
+    /// nothing, the bytes available and the chunk requested included; a deferral of its own replaces it.
+    #[test]
+    fn deferring_puts_back_an_earlier_deferral_whole() {
+        use filmcraft_media::pending;
+        let _ = pending::take();
+        let _ = pending::would_block_with_request(5, 7);
+        let (_, deferred) = deferring(|| ());
+        assert!(!deferred);
+        assert!(pending::is_set());
+        assert_eq!((pending::available_bytes(), pending::requested_chunk()), (Some(5), Some(7)), "the earlier deferral, whole");
+
+        let (_, deferred) = deferring(|| pending::would_block_with(9));
+        assert!(deferred);
+        assert_eq!((pending::available_bytes(), pending::requested_chunk()), (Some(9), None), "its own deferral replaces it");
+        let _ = pending::take();
     }
 }

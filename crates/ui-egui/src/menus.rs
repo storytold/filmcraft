@@ -1404,7 +1404,7 @@ fn route_command(
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
-    let r = execute_engine(app, id, params).map_err(|e| e.to_string());
+    let r = execute_command(app, id, params);
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
     {
@@ -1438,6 +1438,14 @@ fn route_command(
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+fn execute_command(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, String> {
+    match id {
+        "mediaBrowser.import" if !app.engine_call => app.import_media_browser(params),
+        "file.importFromMediaBrowser" if !app.engine_call => app.import_file_from_media_browser(params),
+        _ => execute_engine(app, id, params).map_err(|e| e.to_string()),
+    }
 }
 
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes

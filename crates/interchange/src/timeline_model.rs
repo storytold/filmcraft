@@ -512,6 +512,7 @@ fn from_bin(bin: &shared::Bin) -> film::Bin {
                 shared::BinEntry::Bin(b) => film::BinEntry::Bin(from_bin(b)),
             })
             .collect(),
+        instance: film::Bin::fresh_instance(),
     }
 }
 fn to_project(project: &film::Project, root: film::ItemId) -> Result<shared::Project, serde_json::Error> {
@@ -603,6 +604,7 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
         };
         let mut out_item = film::ProjectItem {
             id: film::ItemId(id.0),
+            instance: film::ProjectItem::fresh_instance(),
             name: item.name.clone(),
             label: film::Label::from_name(item.label.name()).unwrap_or(film::Label::Iris),
             custom_label_color: None,
