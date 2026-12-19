@@ -28,10 +28,13 @@ fn register_answers_the_hevc_question_in_the_background() {
     eprintln!("answered in the background after {:?}", t0.elapsed());
     let hdr = hevc_hdr_available();
     assert!(!hdr || hevc_available(), "Main 10 implies HEVC");
-    // The global registry includes AMF, while this test's warm-up assertions are specific to NVENC.
-    // AMF is Windows-only; on Linux the registry's HDR HEVC probe is NVENC's alone.
+    // The global registry includes AMF and Quick Sync, while this test's warm-up assertions are specific to NVENC.
+    // Both are Windows-only; on Linux the registry's HDR HEVC probe is NVENC's alone.
     #[cfg(target_os = "windows")]
-    assert_eq!(filmcraft_export::hdr_available(filmcraft_export::Format::Hevc), hdr || filmcraft_platform::amf::hevc_hdr_available());
+    assert_eq!(
+        filmcraft_export::hdr_available(filmcraft_export::Format::Hevc),
+        hdr || filmcraft_platform::amf::hevc_hdr_available() || filmcraft_platform::qsv::hevc_hdr_available()
+    );
     #[cfg(not(target_os = "windows"))]
     assert_eq!(filmcraft_export::hdr_available(filmcraft_export::Format::Hevc), hdr);
     // the answer is kept: asking and registering again change nothing
