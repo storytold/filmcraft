@@ -1021,6 +1021,66 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
 }
 
+/// Trims `edge` of `clips` as one edit, each going over the clips outside the set that it reaches; returns the delta of
+/// `lead`. All stop where the first of them runs out of media. A clip never grows over another of the set: it and its
+/// linked partners stop where that one begins, and the others go on.
+fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, ctx: &mut edit::EditCtx) -> Result<Tick> {
+    let d = clamp_trim_linked(q, clips, edge, TrimMode::Overwrite, delta, ctx)?;
+    // the room up to the next clip of the set on the same track, per clip
+    let room = |id: ClipId| -> Option<(Tick, Option<u64>, bool)> {
+        let (tid, it) = q.find_item(id)?;
+        let track = q.track(tid)?;
+        let others = track.items.iter().filter(|o| o.id != id && clips.contains(&o.id));
+        let room = match edge {
+            Edge::Out => others.filter(|o| o.start >= it.end()).map(|o| o.start - it.end()).min(),
+            Edge::In => others.filter(|o| o.end() <= it.start).map(|o| it.start - o.end()).min(),
+        };
+        Some((room.unwrap_or(Tick::MAX), it.link, track.kind != TrackKind::Audio))
+    };
+    let rooms: Vec<(ClipId, Tick, Option<u64>, bool)> = clips.iter().filter_map(|c| room(*c).map(|(r, link, picture)| (*c, r, link, picture))).collect();
+    let growing = match edge {
+        Edge::Out => d > Tick::ZERO,
+        Edge::In => d < Tick::ZERO,
+    };
+    let frame = q.settings.frame_rate.frame_duration();
+    let mut applied = d;
+    for (id, own_room, link, picture) in &rooms {
+        // linked partners move together, so they share the tightest room
+        let linked = |o: &&(ClipId, Tick, Option<u64>, bool)| link.is_some() && o.2 == *link;
+        let tightest = rooms.iter().filter(linked).map(|o| o.1).fold(*own_room, Tick::min);
+        let mut own = d;
+        if growing && d.abs() > tightest {
+            own = if d > Tick::ZERO { tightest } else { -tightest };
+            // a picture stays on the frame grid, and its sound with it
+            if (*picture || rooms.iter().filter(linked).any(|o| o.3)) && frame > Tick::ZERO {
+                own = Tick(own.0 / frame.0 * frame.0);
+            }
+        }
+        if *id == lead {
+            applied = own;
+        }
+        match edit::trim(q, *id, edge, TrimMode::Overwrite, own, ctx) {
+            Err(edit::EditError::Locked) => continue,
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+    }
+    Ok(applied)
+}
+
+/// The sequence as `timeline.trim` with `overwrite` leaves it, without editing anything, and the delta of `lead`: the
+/// Timeline's edge drag shows the clips beside giving way, as on release.
+pub fn overwrite_trim_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick) -> Result<(Tick, filmcraft_project::Sequence)> {
+    let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut next = s.project.next_id;
+    let min_duration = q.settings.frame_rate.frame_duration();
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
+    let d = over_trim(&mut q, clips, lead, edge, delta, &mut ctx)?;
+    Ok((d, q))
+}
+
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
 fn with_links_p(s: &Session, p: &Value, clip: ClipId) -> Vec<ClipId> {
     if bool_p(p, "linked").unwrap_or(true) { with_links(s, &[clip]) } else { vec![clip] }
@@ -3582,19 +3642,34 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
                 let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-                let mode = if str_p(p, "mode") == Some("ripple") { TrimMode::Ripple } else { TrimMode::Regular };
+                // a regular trim asked to overwrite goes over the clip beside it (Option held on the edge)
+                let mode = match (str_p(p, "mode"), p.get("overwrite").and_then(Value::as_bool)) {
+                    (Some("ripple"), _) => TrimMode::Ripple,
+                    (_, Some(true)) => TrimMode::Overwrite,
+                    _ => TrimMode::Regular,
+                };
                 let d = p
                     .get("delta")
                     .and_then(Value::as_i64)
                     .map(Tick)
                     .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
                     .unwrap_or_default();
-                let clips = with_links_p(s, p, c);
+                // `clips` names a set trimmed together (a selection), its linked partners already in it or left out on purpose
+                let mut clips = match p.get("clips").and_then(Value::as_array) {
+                    Some(set) if mode == TrimMode::Overwrite => set.iter().filter_map(Value::as_u64).map(ClipId).collect(),
+                    _ => with_links_p(s, p, c),
+                };
+                if !clips.contains(&c) {
+                    clips.push(c);
+                }
+                // a clip named twice is trimmed once
+                let mut seen = std::collections::HashSet::new();
+                clips.retain(|id| seen.insert(*id));
                 // a ripple trim's step records the ripple id, whichever command runs it
                 let outer = s.command_origin.clone();
                 if mode == TrimMode::Ripple {
@@ -3626,6 +3701,8 @@ fn build() -> Vec<CommandSpec> {
                             };
                             crate::sequence_tools::ripple_markers(&mut q.markers, from, shift);
                         }
+                    } else if mode == TrimMode::Overwrite {
+                        over_trim(q, &clips, c, edge, d, ctx)?;
                     } else {
                         for c in &clips {
                             match edit::trim(q, *c, edge, mode, dd, ctx) {

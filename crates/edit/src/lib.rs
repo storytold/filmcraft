@@ -83,6 +83,8 @@ pub enum Edge {
 pub enum TrimMode {
     Regular,
     Ripple,
+    /// A regular trim that goes past the clip beside it, which gives up what the edge covers (Option held).
+    Overwrite,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -788,12 +790,19 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 (false, _) => head(ctx, it),
             };
             let max_ext = if handle == Tick::MAX { Tick::MAX } else { Tick((handle.0 as f64 / speed).floor() as i64) };
-            let lo = if mode == TrimMode::Regular { (-(it.start - prev_end)).max(-max_ext) } else { -max_ext };
+            // how far left the edge may go on the timeline: to the previous clip, over it to the sequence's start, or
+            // anywhere (a ripple trim keeps the start)
+            let room = match mode {
+                TrimMode::Regular => it.start - prev_end,
+                TrimMode::Overwrite => it.start,
+                TrimMode::Ripple => Tick::MAX,
+            };
+            let lo = (-room).max(-max_ext);
             let hi = it.duration - ctx.min_duration;
             // a frame hold needs no source head, but a Regular trim still stops at the previous clip
             let lo = match (it.frame_hold.is_some(), mode) {
-                (true, TrimMode::Regular) => -(it.start - prev_end),
-                (true, _) => Tick::MIN,
+                (true, TrimMode::Ripple) => Tick::MIN,
+                (true, _) => -room,
                 (false, _) => lo,
             };
             d = d.clamp(lo, hi);
@@ -914,7 +923,7 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
     let mut work = seq.clone();
     {
         let (_, it) = work.find_item_mut(clip).ok_or(EditError::NoItem(clip))?;
-        move_edge(it, edge, d, mode == TrimMode::Regular);
+        move_edge(it, edge, d, mode != TrimMode::Ripple);
     }
     if mode == TrimMode::Ripple {
         let (at, shift) = match edge {
@@ -947,6 +956,18 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
         transitions_follow_cuts(seq, &mut work);
     } else {
         let frame = work.settings.frame_rate.frame_duration();
+        let covered = match edge {
+            Edge::In => TimeRange::new(old_start + d, (-d).max(Tick::ZERO)),
+            Edge::Out => TimeRange::new(old_end, d.max(Tick::ZERO)),
+        };
+        // a shorter clip covers nothing: it leaves the others as a regular trim does
+        if mode == TrimMode::Overwrite
+            && !covered.is_empty()
+            && let Ok(track) = track_mut(&mut work, tid)
+        {
+            give_way(track, clip, covered, edge, frame);
+            transitions_follow_cuts(seq, &mut work);
+        }
         if let Ok(track) = track_mut(&mut work, tid) {
             fades_follow_edges(track, clip);
             transitions_stay_within_clips(track, clip, frame);
@@ -955,6 +976,28 @@ pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta:
     work.check().map_err(EditError::Other)?;
     *seq = work;
     Ok(d)
+}
+
+/// The clips of `track` under `covered`, the stretch the `edge` of `clip` has grown over: one covered whole goes, one
+/// covered in part gives that part up from its near edge and stays the same clip, with its link and its selection.
+fn give_way(track: &mut Track, clip: ClipId, covered: TimeRange, edge: Edge, frame: Tick) {
+    if covered.is_empty() {
+        return;
+    }
+    track.items.retain(|i| i.id == clip || !(i.start >= covered.start && i.end() <= covered.end()));
+    let mut cut = Vec::new();
+    for i in track.items.iter_mut().filter(|i| i.id != clip && i.range().overlaps(&covered)) {
+        match edge {
+            Edge::Out => move_edge(i, Edge::In, covered.end() - i.start, true),
+            Edge::In => move_edge(i, Edge::Out, covered.start - i.end(), true),
+        }
+        cut.push(i.id);
+    }
+    remove_orphan_transitions(track);
+    for id in cut {
+        fades_follow_edges(track, id);
+        transitions_stay_within_clips(track, id, frame);
+    }
 }
 
 /// Ripple-trim one edge of a group of linked items (e.g. a clip and its audio partners) as a single
