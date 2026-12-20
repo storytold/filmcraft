@@ -27,6 +27,21 @@ pub(crate) fn enabled(app: &FilmcraftApp, id: &str) -> Result<(), String> {
     filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))
 }
 
+/// The project items of the selected timeline clips, in selection order without duplicates.
+pub(crate) fn selected_timeline_items(session: &filmcraft_engine::Session) -> Vec<u64> {
+    let mut out = Vec::new();
+    if let Some(seq) = session.active_sequence() {
+        for clip in &session.state.selection {
+            if let Some((_, item)) = seq.find_item(*clip)
+                && !out.contains(&item.item.0)
+            {
+                out.push(item.item.0);
+            }
+        }
+    }
+    out
+}
+
 /// The check mark of a menu command, when it has one.
 pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     match id {
@@ -122,7 +137,17 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         }
         "edit.editOriginal" | "file.reveal" => {
             let reveal = id == "file.reveal";
-            Some(app.session.execute(id, params.clone()).map_err(|e| e.to_string()).map(|v| {
+            let params = if params.get("items").is_none()
+                && params.get("item").is_none()
+                && app.ui.focused == crate::dock::PanelKind::Timeline
+                && !app.session.state.selection.is_empty()
+            {
+                let items = selected_timeline_items(&app.session);
+                if items.is_empty() { params.clone() } else { json!({"items": items}) }
+            } else {
+                params.clone()
+            };
+            Some(app.session.execute(id, params).map_err(|e| e.to_string()).map(|v| {
                 for p in v["paths"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     let path = PathBuf::from(p);
                     request_open(ctx, if reveal { OpenRequest::Reveal(path) } else { OpenRequest::File(path) });

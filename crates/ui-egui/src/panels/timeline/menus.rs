@@ -278,7 +278,7 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
         ("Fit to frame", "clip.fitToFrame"),
         ("Fill frame", "clip.fillFrame"),
     ],
-    &[("Reveal in Project", "clip.revealInProject"), ("Join Through Edits", "sequence.joinThroughEdits")],
+    &[("Reveal in Project", "clip.revealInProject"), ("Reveal in Finder", "file.reveal"), ("Join Through Edits", "sequence.joinThroughEdits")],
 ];
 
 /// The clip menu for the right-clicked `clip`, or for the time area away from the clips: every row of [`CLIP_MENU`]
@@ -299,6 +299,18 @@ fn clip_nodes(app: &FilmcraftApp, clip: Option<ClipId>) -> Vec<Node> {
                 .map(|&(label, cmd)| match cmd {
                     "edit.label" => label_node(app, label, any),
                     "clip.multicam" => multicam_nodes(app, label, &picked),
+                    "file.reveal" | "edit.editOriginal" => {
+                        let key = format!("timeline.clipMenu.{cmd}");
+                        let items = crate::panels::menu_commands::selected_timeline_items(&app.session);
+                        let can_open = items.iter().any(|&id| {
+                            app.session
+                                .project
+                                .resolve_media(filmcraft_project::ItemId(id))
+                                .is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }))
+                        });
+                        let item = Item::new(CommandRef::with_params(cmd, json!({"items": items})), I18N.t(lang(), label).to_string()).key(key);
+                        Node::from(item.enabled(any && can_open))
+                    }
                     _ => {
                         let key = format!("timeline.clipMenu.{cmd}");
                         let enabled = any && app.session.is_enabled(cmd);

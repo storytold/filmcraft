@@ -578,7 +578,7 @@ fn list_searches_labels_and_keys() {
     assert!(!r.iter().any(|c| c.id == "timeline.move"), "commands with required params are not bindable");
     // a parameter doc holds parameters only (each optional or with a default): a result
     // description in it would take the command out of this list
-    for id in ["clip.replaceFromBin", "clip.replaceFromSource", "clip.replaceFromSourceMatchFrame"] {
+    for id in ["clip.replaceFromBin", "clip.replaceFromSource", "clip.replaceFromSourceMatchFrame", "file.reveal"] {
         assert!(r.iter().any(|c| c.id == id), "{id} has no required parameter, so it can be bound");
     }
     let mut s = s;
