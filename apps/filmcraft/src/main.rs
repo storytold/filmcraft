@@ -138,7 +138,7 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         std::process::exit(2)
     });
     // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // -- --version`: answered before process identity, logging or any window.
+    // --version`: answered before process identity, logging or any window.
     if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && !internal && early.is_version_query() {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
@@ -170,12 +170,31 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 }
 
 /// What `main` parses once the profile is selected. A Launcher start gets the profile's own
-/// passthrough arguments: the raw argv still holds `--launch-profile`/`--profile-root`, which
-/// `args::parse` refuses as unknown options, so every Nightly GUI start would exit 2. The graphics
-/// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
-/// it ([`probe::child_main`]).
+/// passthrough arguments behind the launcher's `--`, so they stay files: the raw argv still
+/// holds `--launch-profile`/`--profile-root`, which `args::parse` refuses as unknown options,
+/// so every Nightly GUI start would exit 2. A start through one of this repository's Linux
+/// wrappers gets them without it, so `--graphics`, `--demo` and the like stay options; the
+/// plain Linux tar's doubled `--` keeps just the caller's one. The graphics test child keeps its `--test-graphics-start <mode>` re-entry
+/// line, and ignores the tokens after it ([`probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
-    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
+    if internal {
+        return argv;
+    }
+    // The repository's own Linux wrappers (the plain tar's, and the deb, rpm, AppImage, Arch,
+    // Flatpak and distro tar launchers') put the user's arguments behind their `--`, so those
+    // stay options and files as typed: the tail is the passthrough list without the separator.
+    // The plain tar adds its separator even when the caller supplied one; the caller's own then
+    // stays, and the packaged launchers drop it before forwarding. Only another launcher, such
+    // as ArtCraft Launcher with its private root, keeps its `--`: all it passes are files.
+    let wrapper_start = cfg!(target_os = "linux") && launch.has_launcher_separator() && launch.profile.root().is_some_and(is_wrapper_profile_root);
+    let tail = if wrapper_start { launch.passthrough_args.clone() } else { launch.passthrough_args_with_launcher_separator() };
+    launch.leading_flags.iter().cloned().chain(tail).collect()
+}
+
+/// The profile root a repository-owned Linux wrapper starts with: the plain tar's shared default
+/// root, or the packaged launchers' `<data>/filmcraft-nightly/profile`.
+fn is_wrapper_profile_root(root: &std::path::Path) -> bool {
+    root.ends_with("filmcraft-nightly/profile") || craft::nightly::canonical_profile_root(profile_root::APP_ID).is_ok_and(|canonical| canonical == root)
 }
 
 fn nightly_cli_override_error(nightly: bool, launch: &Launch) -> Option<&'static str> {
@@ -842,6 +861,69 @@ fn local_offset(unix: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plain_tar_keeps_one_file_delimiter_and_all_literal_operands() {
+        use crate::build_flavor::BuildFlavor::NightlyV1;
+        use std::ffi::OsString;
+
+        let root = craft::nightly::canonical_profile_root(crate::profile_root::APP_ID).unwrap();
+        for (args, expected) in [
+            (vec!["--", "--version"], vec!["--version"]),
+            (vec!["--", "-V", "clip with spaces.mp4"], vec!["-V", "clip with spaces.mp4"]),
+            (vec!["--", "--", "--demo"], vec!["--", "--demo"]),
+            (vec!["cut.fcproj", "--", "other.mp4"], vec!["cut.fcproj", "other.mp4"]),
+            (vec!["--"], vec![]),
+        ] {
+            let files = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            let argv = crate::launch_profile::launch_arguments(&root, &files);
+            let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+            assert!(!launch.is_version_query());
+            let tail = super::runnable_argv(false, argv, &launch);
+            assert!(matches!(crate::args::parse(tail), Ok(crate::args::Cli::Run(l)) if l.files == expected));
+        }
+        // A packaged launcher already consumed the caller's first delimiter, and its own
+        // separator is not a file: what follows stays as typed.
+        let packaged = std::path::Path::new("/nightly-data/filmcraft-nightly/profile");
+        let argv = crate::launch_profile::launch_arguments(packaged, &[OsString::from("--")]);
+        let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+        assert!(matches!(crate::args::parse(super::runnable_argv(false, argv, &launch)), Ok(crate::args::Cli::Run(l)) if l.files.is_empty()));
+    }
+
+    /// The repository's Linux wrappers forward the user's arguments behind their own `--`:
+    /// GUI options given through them are still options, while the same text after
+    /// ArtCraft Launcher's `--` names a file.
+    #[test]
+    fn wrapper_options_stay_options_and_launcher_option_like_names_stay_files() {
+        use crate::build_flavor::BuildFlavor::NightlyV1;
+        use std::ffi::OsString;
+
+        let run = |root: &std::path::Path, user: &[&str]| {
+            let user = user.iter().map(OsString::from).collect::<Vec<_>>();
+            let argv = crate::launch_profile::launch_arguments(root, &user);
+            let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+            match crate::args::parse(super::runnable_argv(false, argv, &launch)) {
+                Ok(crate::args::Cli::Run(l)) => l,
+                other => panic!("a nightly launch should start the app, got {other:?}"),
+            }
+        };
+        let tar = craft::nightly::canonical_profile_root(crate::profile_root::APP_ID).unwrap();
+        let packaged = std::path::Path::new("/nightly-data/filmcraft-nightly/profile");
+        let launcher = std::path::Path::new(if cfg!(windows) { r"C:\NightlyData\profiles\filmcraft" } else { "/nightly-data/profiles/filmcraft" });
+        // The wrappers are Linux's; elsewhere every root keeps the launcher's separator.
+        for wrapper in [tar.as_path(), packaged].into_iter().filter(|_| cfg!(target_os = "linux")) {
+            let l = run(wrapper, &["--graphics", "software", "--demo", "cut.fcproj"]);
+            assert!(l.demo && l.graphics.is_some(), "{wrapper:?}");
+            assert_eq!(l.files, ["cut.fcproj"], "{wrapper:?}");
+            assert!(run(wrapper, &["--empty", "cut.fcproj"]).startup_flag, "{wrapper:?}");
+        }
+        let l = run(launcher, &["--graphics", "software", "--demo", "cut.fcproj"]);
+        assert!(!l.demo && l.graphics.is_none());
+        assert_eq!(l.files, ["--graphics", "software", "--demo", "cut.fcproj"]);
+        // A first file named `--` survives the Launcher's own separator.
+        assert_eq!(run(launcher, &["--"]).files, ["--"]);
+    }
+
     /// A Launcher start hands `main` the profile's own tail: the raw argv (still holding
     /// `--launch-profile`/`--profile-root`) made `args::parse` exit 2 on every Nightly window.
     #[test]
@@ -851,15 +933,21 @@ mod tests {
         let argv = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "cut.fcproj", "clip with spaces.mp4"]);
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, argv.clone()).unwrap();
         let tail = super::runnable_argv(false, argv.clone(), &launch);
-        assert_eq!(tail, launch.passthrough_args);
+        assert_eq!(tail, os(&["--", "cut.fcproj", "clip with spaces.mp4"]));
         match crate::args::parse(tail) {
             Ok(crate::args::Cli::Run(l)) => assert_eq!(l.files, ["cut.fcproj", "clip with spaces.mp4"]),
             other => panic!("a nightly launch should start the app, got {other:?}"),
         }
         // Launcher version queries are handled before startup; a direct `-- --version` stays a file name.
-        let query = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "--version"]);
+        let query = craft::nightly::version_query_arguments(std::path::Path::new(root));
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, query).unwrap();
         assert!(launch.is_version_query());
+        for name in ["--version", "-V", "--demo"] {
+            let file = crate::launch_profile::launch_arguments(std::path::Path::new(root), &os(&[name]));
+            let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, file.clone()).unwrap();
+            assert!(!launch.is_version_query());
+            assert!(matches!(crate::args::parse(super::runnable_argv(false, file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == [name]));
+        }
         let direct_file = os(&["--", "--version"]);
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, direct_file.clone()).unwrap();
         assert!(!launch.is_version_query());

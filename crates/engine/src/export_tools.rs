@@ -15,7 +15,8 @@
 //!   another as ordinary background jobs ([`crate::Job`], visible in `jobs.list`); the frontend's
 //!   per-frame [`Session::poll_persistence`] (or `export.queue.list`) advances it.
 //! - **Quick Export** (`export.quick`): the active sequence with a preset (the last one used,
-//!   initially Match Source – Adaptive High Bitrate) to a default path next to the project.
+//!   initially Match Source – Adaptive High Bitrate) to the Default Output Folder preference
+//!   (`general.defaultOutputFolder`) when set, else a default path next to the project.
 //!
 //! Commands: `export.presets.{list,get,save,delete,favorite,import,export}`, `export.formats`,
 //! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
@@ -436,9 +437,29 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
     Ok((Some(range), warnings))
 }
 
-/// Where exports go when no path is given: next to the saved project, else ~/Movies, else the
-/// home directory, else the temporary directory.
+/// User preference for native exports. The web build continues to use virtual destinations.
+/// `~`, `~/x` (and `~\x` on Windows) expand to the home folder. A value that is still relative
+/// (or `~` with no home folder) is ignored, so exports never land in the working directory.
+pub fn configured_export_dir(s: &Session) -> Option<PathBuf> {
+    let folder = s.prefs.general.default_output_folder.trim();
+    if cfg!(target_arch = "wasm32") || folder.is_empty() {
+        return None;
+    }
+    let expanded = match folder {
+        "~" => crate::media_browser::std_home_dir()?,
+        _ if cfg!(windows) && folder.starts_with("~\\") => expand_home(&folder.replacen('\\', "/", 1)),
+        _ => expand_home(folder),
+    };
+    let dir = PathBuf::from(expanded);
+    dir.is_absolute().then_some(dir)
+}
+
+/// Where exports go when no path is given: the preferred folder, beside the saved project, or
+/// the platform's default destination.
 pub fn default_export_dir(s: &Session) -> PathBuf {
+    if let Some(dir) = configured_export_dir(s) {
+        return dir;
+    }
     if let Some(d) = s.path.as_deref().and_then(|p| Path::new(p).parent()).filter(|d| !d.as_os_str().is_empty()) {
         return d.to_path_buf();
     }
@@ -916,11 +937,12 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
 }
 
 /// Advance the queue: settle finished encodes, start the next ready item. `wait` encodes all of
-/// them now (blocking).
+/// them now (blocking), after the encode already running, if any.
 pub fn pump_queue(s: &mut Session, wait: bool) {
     loop {
-        // settle
+        // settle; `unsettled`: an encode this pass saw still running
         let mut finished_any = false;
+        let mut unsettled = false;
         for i in 0..s.export_queue.items.len() {
             let it = &s.export_queue.items[i];
             if it.status != QueueStatus::Encoding {
@@ -928,7 +950,10 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
             let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let Some(r) = res else { continue };
+            let Some(r) = res else {
+                unsettled = true;
+                continue;
+            };
             let reached = f64::from(j.progress.fraction());
             let it = &mut s.export_queue.items[i];
             match r {
@@ -955,6 +980,13 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 }
             }
             finished_any = true;
+        }
+        // an encode started earlier without waiting is still running: waiting means seeing it
+        // through, then the rest of the queue (there is no encode thread or sleep on wasm32). The
+        // pass's own reading decides, so an encode that ends just after it is settled next time
+        if wait && unsettled && !cfg!(target_arch = "wasm32") {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
         }
         if s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) || !s.export_queue.running {
             return;
@@ -1265,9 +1297,12 @@ fn cancel_item(s: &mut Session, i: usize) {
 }
 
 fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
+    // the item the call cancels, when it names one: the wait below is for that item alone
+    let mut target = None;
     if p.get("id").is_some() {
         let i = queue_item_p(s, p, "export.queue.cancel")?;
         cancel_item(s, i);
+        target = Some(i);
     } else {
         s.export_queue.running = false;
         for i in 0..s.export_queue.items.len() {
@@ -1277,7 +1312,11 @@ fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
     // wait for a cancelled encode to stop (there is no encode thread, clock or sleep on wasm32)
     if bool_p(p, "wait").unwrap_or(false) && !cfg!(target_arch = "wasm32") {
         let t0 = web_time::Instant::now();
-        while s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) && t0.elapsed() < std::time::Duration::from_secs(60) {
+        let encoding = |s: &Session| match target {
+            Some(i) => s.export_queue.items.get(i).is_some_and(|it| it.status == QueueStatus::Encoding),
+            None => s.export_queue.items.iter().any(|it| it.status == QueueStatus::Encoding),
+        };
+        while encoding(s) && t0.elapsed() < std::time::Duration::from_secs(60) {
             let running = s.export_queue.running;
             s.export_queue.running = false;
             pump_queue(s, false);
