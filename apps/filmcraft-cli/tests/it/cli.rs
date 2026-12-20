@@ -600,6 +600,79 @@ fn run_waits_for_an_export_on_its_last_line() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn run_waits_for_background_jobs() {
+    // #4143: the export queue and Project Manager finish their jobs before `run` exits
+    let dir = private_dir("fc-cli-run-jobs");
+    let queued = dir.join("queued.wav");
+    let collected = dir.join("collected");
+    let script = [
+        json!({"id": "export.queue.add", "params": {"path": queued.to_str().unwrap(), "format": "wav"}}),
+        json!({"id": "export.queue.start", "params": {}}),
+        json!({"id": "file.projectManager", "params": {"destination": collected.to_str().unwrap(), "mode": "collect", "projectName": "collected"}}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
+    assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
+    assert!(collected.join("collected.fcproj").is_file(), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_waits_when_a_lines_params_are_null() {
+    // #4143: `"params": null` is no params, so a job command on that line waits as with `{}`
+    let dir = private_dir("fc-cli-null-params");
+    let queued = dir.join("queued.wav");
+    let script =
+        [json!({"id": "export.queue.add", "params": {"path": queued.to_str().unwrap(), "format": "wav"}}), json!({"id": "export.queue.start", "params": null})]
+            .map(|line| format!("{line}\n"))
+            .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
+    assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The status of the first queue item in the `export.queue.start` line of a `run`'s output.
+fn queue_start_item_status(stdout: &str) -> String {
+    let start =
+        stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == "export.queue.start").expect("an export.queue.start line");
+    start["result"]["items"][0]["status"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn run_and_exec_keep_an_explicit_wait_false() {
+    // #4143: a caller can still start a job and return at once, from both entry points
+    let dir = private_dir("fc-cli-no-wait");
+    let started = cli(&["--demo", "exec", "file.exportMedia", &format!("path={}", dir.join("e.wav").display()), "format=wav", "wait=false"]);
+    let r = json_out(&started);
+    assert!(r["job"].is_u64() && r.get("result").is_none(), "{r}");
+    let script = [
+        json!({"id": "export.queue.add", "params": {"path": dir.join("q.wav").to_str().unwrap(), "format": "wav"}}),
+        json!({"id": "export.queue.start", "params": {"wait": false}}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    let start: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(start["result"]["items"][0]["status"], "encoding", "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `export --preset`: a built-in preset by name (dash or en dash), a custom range, a user preset
 /// from `--data-dir`, `--list-presets`, `--queue`, and a clean failure for an unknown preset.
 #[test]
