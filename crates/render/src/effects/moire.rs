@@ -45,16 +45,40 @@ pub(super) fn reduce(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             }
             let center = luma709(p[0], p[1], p[2]) / p[3];
             let dy = if luma > 0.0 { luma * notch(img, x, y, center, step) } else { 0.0 };
-            let dc = if chroma > 0.0 { smooth_chroma(img, x, y, p) } else { [0.0; 3] };
-            for k in 0..3 {
-                let value = p[k] + p[3] * (dy + chroma * dc[k]);
-                if value.is_finite() {
-                    dst[k] = value.max(p[k].min(0.0));
+            if dy != 0.0 {
+                for k in 0..3 {
+                    let value = p[k] + p[3] * dy;
+                    if value.is_finite() {
+                        dst[k] = value.max(p[k].min(0.0));
+                    }
                 }
+            }
+            if chroma > 0.0 {
+                apply_chroma(dst, smooth_chroma(img, x, y, p), chroma);
             }
         }
     });
     *img = out;
+}
+
+/// Clipping individual channels would turn a zero-luma correction into a brightness change.
+/// Limit the whole vector at the first channel to reach zero, leaving HDR highlights uncapped.
+fn apply_chroma(dst: &mut [f32; 4], delta: [f32; 3], strength: f32) {
+    let mut amount = strength * dst[3];
+    for k in 0..3 {
+        if delta[k] < 0.0 {
+            amount = amount.min(dst[k].max(0.0) / -delta[k]);
+        }
+    }
+    let mut result = *dst;
+    for k in 0..3 {
+        let value = dst[k] + amount * delta[k];
+        if !value.is_finite() {
+            return;
+        }
+        result[k] = value.max(dst[k].min(0.0));
+    }
+    *dst = result;
 }
 
 /// The samples half a period away are in opposite phase to the centre. Averaging their mean

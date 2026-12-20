@@ -1140,6 +1140,23 @@ mod tests {
     }
 
     #[test]
+    fn screen_moire_chroma_keeps_dark_detail_on_saturated_red() {
+        // A black dot has no room to take on red without getting brighter. A dark grey one does.
+        let mut img = Image::filled(7, 3, [1.0, 0.0, 0.0, 1.0]);
+        let pixels = img.px.as_chunks_mut::<4>().0;
+        pixels[8] = [0.0, 0.0, 0.0, 1.0];
+        pixels[12] = [0.02, 0.02, 0.02, 1.0];
+        let before = img.clone();
+        apply(&mut img, &screen_moire(&[("luma", 0.0), ("chroma", 100.0)]), &cx());
+        assert_eq!(img.get(1, 1), before.get(1, 1));
+        assert!(img.get(5, 1)[0] > before.get(5, 1)[0]);
+        for (p, q) in img.px.as_chunks::<4>().0.iter().zip(before.px.as_chunks::<4>().0) {
+            assert!(p.iter().all(|v| *v >= 0.0));
+            assert!((luma709(p[0], p[1], p[2]) - luma709(q[0], q[1], q[2])).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn screen_moire_skips_unresolved_bands_in_a_small_preview() {
         // A two-pixel texture in the preview must survive when the targeted source
         // pattern would occupy only one preview pixel per cycle.
