@@ -115,6 +115,11 @@ impl<A: Accel> Front<A> {
         Ok(f)
     }
 
+    #[cfg(test)]
+    pub fn accel(&self) -> &A {
+        &self.accel
+    }
+
     /// Decode one access unit; pictures that left the DPB come back in output order.
     pub fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         let nals = length_prefixed_nals(sample, self.length_size).map_err(decode_err)?;
