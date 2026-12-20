@@ -384,10 +384,17 @@ pub fn current_dir(s: &Session) -> String {
     if let Some(home) = s.services.home_dir() {
         return home;
     }
-    if cfg!(windows) {
-        return "/".into();
-    }
+    #[cfg(windows)]
+    return std::env::current_dir().or_else(|_| std::path::absolute("\\")).map(|dir| windows_root(&dir)).unwrap_or_else(|_| "/".into());
+    #[cfg(not(windows))]
     s.services.volumes().first().map(|v| v.path.clone()).unwrap_or_else(|| "/".into())
+}
+
+/// Keep the drive or UNC share so paths saved after navigation still resolve on a different drive.
+/// Joining a rooted path without a prefix is lexical and does not open the volume.
+#[cfg(windows)]
+fn windows_root(dir: &std::path::Path) -> String {
+    dir.join("\\").to_string_lossy().into_owned()
 }
 
 fn save_prefs(s: &mut Session, prefs: crate::autosave::Preferences) -> Result<()> {
@@ -1207,6 +1214,12 @@ pub fn std_home_dir() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_root_keeps_the_share() {
+        assert_eq!(windows_root(std::path::Path::new(r"\\server\share\folder")), "\\\\server\\share\\");
+    }
 
     #[test]
     fn format_date_is_utc_minutes() {

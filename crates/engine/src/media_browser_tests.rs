@@ -171,8 +171,8 @@ fn windows_roots_show_assigned_letters_even_when_a_drive_has_no_media() {
     let mask = 1 | (1 << 2) | (1 << 25) | (1 << 31);
     let fs = FakeFs { dirs: vec!["C:\\".into(), "Z:\\".into()], drive_mask: Some(mask), ..Default::default() };
     let mut s = Session::new(Arc::new(fs));
-    #[cfg(windows)]
-    assert_eq!(media_browser::current_dir(&s), "/");
+    #[cfg(not(windows))]
+    assert_eq!(media_browser::current_dir(&s), "A:\\");
     let roots = s.execute("mediaBrowser.roots", json!({})).unwrap();
     assert_eq!(
         roots["localDrives"],
@@ -186,6 +186,22 @@ fn windows_roots_show_assigned_letters_even_when_a_drive_has_no_media() {
     assert!(s.execute("mediaBrowser.navigate", json!({"path": "A:\\"})).is_err());
     assert_eq!(media_browser::current_dir(&s), "Z:\\");
     assert!(media_browser::windows_volumes(0).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn without_a_home_navigation_remembers_the_drive_of_the_starting_folder() {
+    let cwd = std::env::current_dir().unwrap();
+    let root = cwd.ancestors().last().unwrap();
+    let child = root.join("Users").to_string_lossy().into_owned();
+    let fs = FakeFs { dirs: vec![child.clone()], drive_mask: Some(1), ..Default::default() };
+    let mut s = Session::new(Arc::new(fs));
+    let start = media_browser::current_dir(&s);
+    assert_eq!(std::path::Path::new(&start), root);
+    s.execute("mediaBrowser.navigate", json!({"path": media_browser::join(&start, "Users")})).unwrap();
+    assert_eq!(s.prefs.media_browser.last_dir, child);
+    s.browser.dir.clear();
+    assert_eq!(media_browser::current_dir(&s), child);
 }
 
 #[test]
