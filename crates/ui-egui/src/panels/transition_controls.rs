@@ -270,7 +270,12 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         let roll = x.effect.effect == "roll_3d";
+        let pull = x.effect.effect == "pull_motion";
+        let zoom = pull && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if pull && ((zoom && pd.id == "direction") || (!zoom && matches!(pd.id, "start_scale" | "bounce" | "easing"))) {
+                continue;
+            }
             if roll && pd.id != "style" && cube_field(pd.id) == repeated_roll(&x.effect) {
                 continue;
             }

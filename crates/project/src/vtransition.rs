@@ -158,7 +158,20 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("flip_motion", "Flip Motion", ANIMATION, m, vec![direction(), num("perspective", "Perspective", 50.0, 100.0, "%"), motion_blur()]),
         tr("fold_motion", "Fold Motion", ANIMATION, m, vec![direction(), num("perspective", "Perspective", 50.0, 100.0, "%")]),
         tr("pop_motion", "Pop Motion", ANIMATION, m, vec![range("overshoot", "Overshoot", 20.0, 0.0, 100.0, "%"), motion_blur()]),
-        tr("pull_motion", "Pull Motion", ANIMATION, m, vec![direction(), motion_blur()]),
+        tr(
+            "pull_motion",
+            "Pull Motion",
+            ANIMATION,
+            m,
+            vec![
+                ch("style", "Style", &["Slide", "Zoom"], 0),
+                direction(),
+                range("start_scale", "Start Scale", 300.0, 100.0, 400.0, "%"),
+                range("bounce", "Bounce", 25.0, 0.0, 100.0, "%"),
+                ch("easing", "Easing", crate::effect::EASINGS, 2),
+                motion_blur(),
+            ],
+        ),
         tr(
             "spin_motion",
             "Spin Motion",

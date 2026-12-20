@@ -280,6 +280,37 @@ fn a_dissolve_fades_the_adjustment_layers_effects_in_and_out() {
     assert!(near(at(&s, 45), [0.75, 0.25, 0.25], 1e-3), "three quarters out: {:?}", at(&s, 45));
 }
 
+#[test]
+fn pull_zoom_moves_the_picture_below_an_adjustment_on_entry_and_in_reverse_on_exit() {
+    let mut s = scene(3);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    let blue = matte(&mut s.p, &mut s.map, [0.0, 0.0, 1.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let inset = place(&mut s.p, s.seq, 1, blue);
+    set(&mut s, inset, "motion", "scale", ParamValue::Float(25.0));
+    let adj = adjustment(&mut s.p, s.seq, 2);
+    dissolve(&mut s, 2, None, Some(adj), 0);
+    dissolve(&mut s, 2, Some(adj), None, 36);
+    for tr in &mut s.p.sequence_mut(s.seq).unwrap().video_tracks[2].transitions {
+        tr.effect = find_effect("pull_motion").unwrap().instance();
+        tr.effect.param_mut("style").unwrap().value = ParamValue::Choice(1);
+        tr.effect.param_mut("easing").unwrap().value = ParamValue::Choice(0);
+        tr.reverse = tr.to.is_none();
+    }
+    let frame = |f| render_sequence(&s.p, s.seq, R.tick_of(f), RenderOptions::default(), &s.map);
+    let (plain, entering, settled, leaving) = (frame(0), frame(4), frame(12), frame(44));
+    // Outside the small central rectangle on both axes. A fade alone
+    // would leave these pixels red, and a slide cannot cover all four.
+    for (x, y) in [(105, 90), (215, 90), (160, 60), (160, 120)] {
+        for img in [&plain, &settled] {
+            assert!(near(img.get(x, y), [1.0, 0.0, 0.0], 1e-4));
+        }
+        for img in [&entering, &leaving] {
+            assert!(near(img.get(x, y), [0.0, 0.0, 1.0], 1e-4));
+        }
+    }
+}
+
 /// The layer's own opacity and blend mode still count during the fade.
 #[test]
 fn a_dissolve_on_an_adjustment_layer_keeps_its_opacity_and_blend_mode() {
