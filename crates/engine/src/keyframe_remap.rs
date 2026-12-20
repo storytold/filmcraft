@@ -171,7 +171,8 @@ impl RemapMove {
     }
 
     /// Move key `i` (and the keys `with` it, as far) to the media time that plays at `want`. Err
-    /// holds the longest part of the move `delta` found that key `i` can make.
+    /// holds the longest part of the move `delta` found that key `i` can make, or half of it to try
+    /// when none was found.
     fn solve(&self, at: &mut [f64], i: usize, with: std::ops::Range<usize>, want: f64, delta: f64) -> Result<(), f64> {
         let Some(&from) = at.get(i) else { return Ok(()) };
         let start = at.to_vec();
@@ -183,12 +184,18 @@ impl RemapMove {
             (m, self.curve(&shifted).map_or(f64::INFINITY, |map| self.time_of(&map, m) - want))
         };
         let (lo, hi) = self.media;
-        // A key goes the way it is dragged along the media (the other way on a reversed clip). The
-        // place is a straight line in `m` only between two other keys and can jump where the key
-        // passes one, so the same drop can be reached further back too: the key would jump over
-        // keys it was not dragged across. Look on the dragged side only, from the key outwards,
-        // between each two keys it passes, and take the first place found.
-        let forward = (delta > 0.0) != self.reverse;
+        // never back past where the key was before the drag, against the way it is dragged
+        let dragged = (delta > 0.0) != self.reverse;
+        let before = self.speed.get(i).map_or(from, |(_, k)| k.time.0 as f64);
+        let (lo, hi) = if dragged { (lo.max(before.min(hi)), hi) } else { (lo, hi.min(before.max(lo))) };
+        // A key goes the way it has to along the timeline to play at `want`: the way it is dragged
+        // at first, and back when a later key's place moved it too far (the other way along the
+        // media on a reversed clip). The place is a straight line in `m` only between two other keys
+        // and can jump where the key passes one, so the same drop can be reached further back too:
+        // the key would jump over keys it was not dragged across. Look on that side only, from the
+        // key outwards, between each two keys it passes, and take the first place found.
+        let mut p = late(from);
+        let forward = (p.1 < 0.0) != self.reverse;
         let way = if forward { 1.0 } else { -1.0 };
         let others = self.rest.keyframes.iter().map(|k| k.time.0 as f64).chain(start.iter().enumerate().filter(|(j, _)| !moves(*j)).map(|(_, m)| *m));
         let mut crossings: Vec<f64> = others
@@ -198,7 +205,6 @@ impl RemapMove {
         crossings.sort_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()));
         crossings.dedup();
         crossings.truncate(MAX_CROSSINGS);
-        let mut p = late(from);
         let mut tried = vec![p];
         let mut place = None;
         for c in crossings {
@@ -216,9 +222,10 @@ impl RemapMove {
             place = root(&late, p, end);
         }
         let Some(m) = place else {
-            // as far as the key gets on this side of where it should be
+            // as far as the key gets on this side of where it should be; a shorter move can still fit
+            // when no place tried shows one (a key placed earlier moves with the move), so try half
             let less = tried.iter().map(|(_, l)| delta + l).filter(|d| if delta > 0.0 { *d > 0.0 && *d < delta } else { *d < 0.0 && *d > delta });
-            return Err(less.max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0));
+            return Err(less.max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(delta / 2.0));
         };
         for (_, v) in at.iter_mut().enumerate().filter(|(j, _)| moves(*j)) {
             *v += m - from;

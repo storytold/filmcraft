@@ -1408,8 +1408,9 @@ fn a_reversed_split_edit_stays_in_sync() {
     }
 }
 
-/// A speed key dragged past another moves the way it was dragged: it never jumps back over keys it
-/// wasn't dragged across, which can play at the same place too, nor lands on one and replaces it.
+/// A speed key dragged past another, later or earlier, moves the way it was dragged: it never jumps
+/// back over keys it wasn't dragged across, which can play at the same place too, nor lands on one
+/// and replaces it.
 #[test]
 fn a_speed_key_dragged_past_another_never_jumps_back() {
     let speeds = [10.0, 100.0, 400.0];
@@ -1418,45 +1419,136 @@ fn a_speed_key_dragged_past_another_never_jumps_back() {
             for &b in &speeds {
                 for &c in &speeds {
                     for &d in &speeds {
-                        let mut s = Session::default();
-                        let (v, _) = one_clip(&mut s);
-                        if reverse {
-                            s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
-                            s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
-                        }
-                        ramp(&mut s, v, &[(a, S / 2), (b, S), (c, 3 * S / 2), (d, 8 * S / 5)], Interpolation::Linear);
-                        s.edit_sequence("Hold", |q, _, _| {
-                            let p = q.find_item_mut(v).unwrap().1.effect_mut("time_remap").unwrap().param_mut("speed").unwrap();
-                            p.keyframes.last_mut().unwrap().interp = Interpolation::Hold;
-                            Ok(())
-                        })
-                        .unwrap();
+                        let setup = || {
+                            let mut s = Session::default();
+                            let (v, _) = one_clip(&mut s);
+                            if reverse {
+                                s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+                                s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+                            }
+                            ramp(&mut s, v, &[(a, S / 2), (b, S), (c, 3 * S / 2), (d, 8 * S / 5)], Interpolation::Linear);
+                            s.edit_sequence("Hold", |q, _, _| {
+                                let p = q.find_item_mut(v).unwrap().1.effect_mut("time_remap").unwrap().param_mut("speed").unwrap();
+                                p.keyframes.last_mut().unwrap().interp = Interpolation::Hold;
+                                Ok(())
+                            })
+                            .unwrap();
+                            (s, v)
+                        };
+                        let (s, v) = setup();
                         let it = clip(&s, v);
                         let (_, keys) = keys_of(&it, "time_remap", "speed");
-                        // the second key the clip plays, dragged past the third
                         let mut order: Vec<usize> = (0..keys.len()).collect();
                         order.sort_by_key(|&i| it.timeline_time_of(keys[i]));
-                        let (k, next) = (order[1], order[2]);
-                        let from = it.timeline_time_of(keys[k]);
-                        let want = (it.timeline_time_of(keys[next]) - from).0 + S / 5;
-                        if (from + Tick(want)) >= it.end() - it.start - Tick(S / 10) {
-                            continue;
+                        // the second key the clip plays dragged past the third, and the third past the second
+                        for (k, next, way) in [(order[1], order[2], 1), (order[2], order[1], -1)] {
+                            let (mut s, _) = setup();
+                            let from = it.timeline_time_of(keys[k]);
+                            let want = (it.timeline_time_of(keys[next]) - from).0 + way * S / 5;
+                            if (from + Tick(want)).0 < S / 10 || (from + Tick(want)) >= it.end() - it.start - Tick(S / 10) {
+                                continue;
+                            }
+                            let what = format!("{a} {b} {c} {d}{}{}", if reverse { " reversed" } else { "" }, if way < 0 { " earlier" } else { "" });
+                            let got = move_keys(&mut s, v, &[("time_remap", "speed", k)], want)["delta"].as_i64().unwrap();
+                            assert!(got * way > 0 && got.abs() <= want.abs(), "{what}: moved {got} of {want}");
+                            let it = clip(&s, v);
+                            let (_, after) = keys_of(&it, "time_remap", "speed");
+                            assert_eq!(after.len(), keys.len(), "{what}: a key was replaced");
+                            let moved: Vec<Tick> = after.iter().copied().filter(|t| !keys.iter().enumerate().any(|(i, o)| i != k && o == t)).collect();
+                            assert_eq!(moved.len(), 1, "{what}: {keys:?} -> {after:?}");
+                            let m = moved[0];
+                            let later = (way > 0) != reverse;
+                            assert!(if later { m >= keys[k] } else { m <= keys[k] }, "{what}: jumped back from {:?} to {m:?} ({keys:?})", keys[k]);
+                            let landed = it.timeline_time_of(m) - from;
+                            assert!((landed.0 - got).abs() < S / 100, "{what}: landed {landed:?}, reported {got}");
                         }
-                        let what = format!("{a} {b} {c} {d}{}", if reverse { " reversed" } else { "" });
-                        let got = move_keys(&mut s, v, &[("time_remap", "speed", k)], want)["delta"].as_i64().unwrap();
-                        assert!(got > 0 && got <= want, "{what}: moved {got} of {want}");
-                        let it = clip(&s, v);
-                        let (_, after) = keys_of(&it, "time_remap", "speed");
-                        assert_eq!(after.len(), keys.len(), "{what}: a key was replaced");
-                        let moved: Vec<Tick> = after.iter().copied().filter(|t| !keys.iter().enumerate().any(|(i, o)| i != k && o == t)).collect();
-                        assert_eq!(moved.len(), 1, "{what}: {keys:?} -> {after:?}");
-                        let m = moved[0];
-                        assert!(if reverse { m <= keys[k] } else { m >= keys[k] }, "{what}: jumped back from {:?} to {m:?} ({keys:?})", keys[k]);
-                        let landed = it.timeline_time_of(m) - from;
-                        assert!((landed.0 - got).abs() < S / 100, "{what}: landed {landed:?}, reported {got}");
                     }
                 }
             }
+        }
+    }
+}
+
+/// Speed keys dragged together land where they were dropped, later or earlier, forward and
+/// reversed, without jumping back. Placing one key moves where the others play, so a key can need
+/// correcting the other way from its drag: the search goes the way from where each key plays now
+/// to where it was dropped, never back past where it was before the drag. Each of these stopped
+/// short when the direction came from the drag alone.
+#[test]
+fn speed_keys_dragged_together_land_where_dropped() {
+    // (reversed, keys moved, drag, speeds at 1/2, 1, 3/2 and 2 seconds of media)
+    let cases: [(bool, [usize; 2], i64, [f64; 4]); 6] = [
+        (false, [0, 2], -S / 10, [100.0, 100.0, 10.0, 10.0]),
+        (false, [1, 3], -S / 10, [10.0, 400.0, 100.0, 10.0]),
+        (false, [0, 2], S / 10, [100.0, 10.0, 10.0, 10.0]),
+        (true, [1, 3], -S / 3, [400.0, 10.0, 100.0, 400.0]),
+        (true, [0, 1], -S / 3, [100.0, 400.0, 400.0, 10.0]),
+        (true, [1, 2], S / 3, [10.0, 10.0, 100.0, 400.0]),
+    ];
+    for (reverse, group, want, [a, b, c, d]) in cases {
+        let what = format!("{a} {b} {c} {d} keys {group:?} by {want}{}", if reverse { " reversed" } else { "" });
+        let mut s = Session::default();
+        let (v, _) = one_clip(&mut s);
+        if reverse {
+            s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+            s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+        }
+        ramp(&mut s, v, &[(a, S / 2), (b, S), (c, 3 * S / 2), (d, 2 * S)], Interpolation::Linear);
+        let it = clip(&s, v);
+        let (_, keys) = keys_of(&it, "time_remap", "speed");
+        let from: Vec<Tick> = group.iter().map(|&k| it.timeline_time_of(keys[k])).collect();
+        let got = move_keys(&mut s, v, &[("time_remap", "speed", group[0]), ("time_remap", "speed", group[1])], want)["delta"].as_i64().unwrap();
+        assert_eq!(got, want, "{what}: stopped short");
+        let it = clip(&s, v);
+        let (_, after) = keys_of(&it, "time_remap", "speed");
+        assert_eq!(after.len(), keys.len(), "{what}: a key was replaced");
+        let moved: Vec<Tick> = after.iter().copied().filter(|t| !keys.iter().enumerate().any(|(i, o)| !group.contains(&i) && o == t)).collect();
+        assert_eq!(moved.len(), 2, "{what}: {keys:?} -> {after:?}");
+        let later = (want > 0) != reverse;
+        for (&k, f) in group.iter().zip(&from) {
+            let landed = moved.iter().map(|m| (it.timeline_time_of(*m) - *f - Tick(want)).0.abs()).min().unwrap();
+            assert!(landed < S / 100, "{what}: key {k} is {landed} ticks from where it was dropped ({keys:?} -> {after:?})");
+        }
+        let (mut was, mut now) = (group.map(|k| keys[k]), [moved[0], moved[1]]);
+        was.sort();
+        now.sort();
+        for (w, n) in was.iter().zip(&now) {
+            assert!(if later { n >= w } else { n <= w }, "{what}: a key jumped back from {w:?} to {n:?} ({keys:?} -> {after:?})");
+        }
+    }
+}
+
+/// Speed keys dragged together that can't reach the drop without a key jumping back still move as
+/// far towards it as they can, and land where the move says.
+#[test]
+fn speed_keys_that_cannot_reach_the_drop_move_part_way() {
+    // (keys moved, drag, speeds at 1/2, 1, 3/2 and 2 seconds of media)
+    let cases: [([usize; 2], i64, [f64; 4]); 3] =
+        [([0, 2], S / 3, [100.0, 10.0, 400.0, 10.0]), ([0, 2], -S / 3, [100.0, 10.0, 400.0, 400.0]), ([1, 3], S / 3, [400.0, 10.0, 10.0, 400.0])];
+    for (group, want, [a, b, c, d]) in cases {
+        let what = format!("{a} {b} {c} {d} keys {group:?} by {want}");
+        let mut s = Session::default();
+        let (v, _) = one_clip(&mut s);
+        ramp(&mut s, v, &[(a, S / 2), (b, S), (c, 3 * S / 2), (d, 2 * S)], Interpolation::Linear);
+        let it = clip(&s, v);
+        let (_, keys) = keys_of(&it, "time_remap", "speed");
+        let from: Vec<Tick> = group.iter().map(|&k| it.timeline_time_of(keys[k])).collect();
+        let got = move_keys(&mut s, v, &[("time_remap", "speed", group[0]), ("time_remap", "speed", group[1])], want)["delta"].as_i64().unwrap();
+        assert!(got * want.signum() > 0 && got.abs() < want.abs(), "{what}: moved {got}");
+        let it = clip(&s, v);
+        let (_, after) = keys_of(&it, "time_remap", "speed");
+        assert_eq!(after.len(), keys.len(), "{what}: a key was replaced");
+        let moved: Vec<Tick> = after.iter().copied().filter(|t| !keys.iter().enumerate().any(|(i, o)| !group.contains(&i) && o == t)).collect();
+        assert_eq!(moved.len(), 2, "{what}: {keys:?} -> {after:?}");
+        for (&k, f) in group.iter().zip(&from) {
+            let landed = moved.iter().map(|m| (it.timeline_time_of(*m) - *f - Tick(got)).0.abs()).min().unwrap();
+            assert!(landed < S / 100, "{what}: key {k} is {landed} ticks from where the move says ({keys:?} -> {after:?})");
+        }
+        let (mut was, mut now) = (group.map(|k| keys[k]), [moved[0], moved[1]]);
+        was.sort();
+        now.sort();
+        for (w, n) in was.iter().zip(&now) {
+            assert!(if want > 0 { n >= w } else { n <= w }, "{what}: a key jumped back from {w:?} to {n:?}");
         }
     }
 }
