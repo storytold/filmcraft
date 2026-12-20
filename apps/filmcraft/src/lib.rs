@@ -404,6 +404,8 @@ pub fn run() -> eframe::Result {
     let _apple_events = craft::platform::open::apple_events::install(os_requests.intake.sender());
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
+    #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+    let mut try_video_device = true;
     let started = loop {
         let mut options = native_options(launch.control.port.is_some());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
@@ -421,9 +423,8 @@ pub fn run() -> eframe::Result {
             break Err(eframe::Error::AppCreation(message.clone().into()));
         }
         #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
-        if mode == Mode::Default {
-            graphics::enable_video_vulkan(&mut options);
-        }
+        let mut automatic_video =
+            try_video_device && mode == Mode::Default && matches!(options.wgpu_options.wgpu_setup, eframe::egui_wgpu::WgpuSetup::CreateNew(_));
         let creator = app_creator(
             launch.clone(),
             graphics.clone(),
@@ -433,10 +434,31 @@ pub fn run() -> eframe::Result {
             #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             preview,
         );
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+            if automatic_video {
+                graphics::enable_video_vulkan(&mut options);
+                automatic_video = matches!(options.wgpu_options.wgpu_setup, eframe::egui_wgpu::WgpuSetup::Existing(_));
+            }
+            eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)
+        }));
         #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         linked_export::shutdown();
         let app_created = app_created.load(Ordering::Relaxed);
+        // The video adapter is chosen before a window surface exists. Give
+        // eframe its normal surface-aware selection in the same mode once.
+        // Never retry an explicit foreground or a failure after app creation.
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+        if automatic_video && !app_created && matches!(run, Err(_) | Ok(Err(eframe::Error::Wgpu(_)))) {
+            try_video_device = false;
+            #[cfg(windows)]
+            filmcraft_platform::media_foundation::clear_video_adapter();
+            if run.is_err() {
+                let _ = craft::platform::logs::crash::take_last();
+            }
+            log::warn!("Video device startup failed. Retrying with the window's default graphics adapter.");
+            continue;
+        }
         let result = match run {
             Ok(result) => result,
             // After start-up the app's own guards had their chance: as before, the panic goes on.

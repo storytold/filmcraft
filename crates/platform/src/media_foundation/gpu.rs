@@ -114,6 +114,16 @@ pub fn select_video_adapter(luid: [u8; 8]) -> Result<(), String> {
     *slot = None;
     Ok(())
 }
+
+/// Undo a provisional desktop choice when the window rejected its surface.
+/// Already issued pictures retain their owning device.
+pub fn clear_video_adapter() {
+    let mut slot = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    *SELECTED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    crate::transfers::VIDEO_VENDOR.store(0, Ordering::Release);
+    *slot = None;
+}
+
 pub(crate) fn selected_vendor() -> u64 {
     crate::transfers::VIDEO_VENDOR.load(Ordering::Acquire)
 }
