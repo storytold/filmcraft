@@ -88,6 +88,24 @@ fn the_top_video_header_moves_its_track_to_the_bottom_in_one_step() {
 }
 
 #[test]
+fn the_header_disables_only_moves_that_would_shift_a_nested_camera_angle() {
+    let mut d = Driver::demo();
+    let source = d.harness.state().session.state.active_sequence.unwrap();
+    d.exec("file.newSequence", json!({"name": "Parent"}));
+    let placed = d.exec("timeline.place", json!({"item": source.0, "track": "V1", "audio": false}));
+    d.exec("timeline.select", json!({"clips": placed["clips"]}));
+    d.exec("clip.multicamEnable", json!({"enabled": true}));
+    d.exec("sequence.open", json!({"item": source.0}));
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0}}));
+    d.frames(4);
+    let (x, y) = header_point(&mut d, "V3");
+    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
+    // The parent uses angle zero (V1). V3 can move down to V2 but cannot pass V1.
+    assert_eq!(d.find_element("timeline.track.V3.menu.moveToBottom").unwrap()["enabled"], false);
+    assert_eq!(d.find_element("timeline.track.V3.menu.moveDown").unwrap()["enabled"], true);
+}
+
+#[test]
 fn the_empty_part_of_the_header_column_offers_the_dialogs() {
     let mut d = Driver::demo();
     // short tracks leave room above the top video track: the header column has no track there

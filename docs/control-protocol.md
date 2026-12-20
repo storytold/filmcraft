@@ -118,7 +118,10 @@ For example, `sequence.moveVideoTrack {"track":"V3","direction":"bottom"}` moves
 in one undo step. `track` also accepts a track id. The directions `up`, `down`, `top` and `bottom`
 correspond to `timeline.track.V3.menu.<moveUp|moveDown|moveToTop|moveToBottom>` for V3.
 Moves that would leave the order unchanged or shift any locked track are disabled.
-Clips and custom names follow their track. Effects that refer to a video track by number
+When a parent clip uses a plain nested sequence's track position as a camera angle,
+moves that would change that saved angle are also disabled. Cameras explicitly linked
+to tracks by id can move. Clips, custom names and the source patch follow their track.
+Effects that refer to a video track by number
 still read that numbered position.
 
 Audio mixing: `mixer.*` commands (strips `"A1"`, `"S1"`, `"Mix"` or ids; lanes `volume`, `pan`,

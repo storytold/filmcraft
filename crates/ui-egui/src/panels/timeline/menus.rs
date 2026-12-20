@@ -516,9 +516,13 @@ fn track_menu(app: &FilmcraftApp, track: Option<TrackId>) -> Vec<Node> {
         item("deleteTracks", "Delete Tracks…", "sequence.deleteTracks", json!({})),
     ];
     let mut groups = vec![add];
-    if *video && let Some(seq) = app.session.active_sequence() {
+    if *video
+        && let Some(source) = app.session.state.active_sequence
+        && let Some(seq) = app.session.active_sequence()
+    {
+        let angles = filmcraft_engine::sequence_tools::positional_camera_angles(&app.session.project, source);
         let move_to = |key: &str, text: &str, direction: &str| {
-            let enabled = filmcraft_engine::sequence_tools::video_track_move(seq, *id, direction).is_ok();
+            let enabled = filmcraft_engine::sequence_tools::video_track_move(seq, *id, direction, &angles).is_ok();
             item(key, text, "sequence.moveVideoTrack", json!({"track": id.0, "direction": direction})).enabled(enabled)
         };
         groups.push(vec![

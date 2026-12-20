@@ -830,9 +830,27 @@ fn renumber(tracks: &mut [filmcraft_project::Track], prefix: &str, offset: usize
     }
 }
 
+/// Plain nests use video positions as camera angles. Keep even a disabled cut's saved
+/// selection stable when re-enabled. Explicit cameras already bind tracks by id.
+/// Collect once for all four directions while building the header menu.
+pub fn positional_camera_angles(project: &Project, source: ItemId) -> HashSet<usize> {
+    if project.sequence(source).is_none_or(|q| q.multicam.is_some()) {
+        return HashSet::new();
+    }
+    project
+        .sequences()
+        .filter(|item| item.id != source)
+        .filter_map(|item| item.as_sequence())
+        .flat_map(Sequence::all_tracks)
+        .flat_map(|t| &t.items)
+        .filter(|clip| clip.item == source)
+        .filter_map(|clip| clip.multicam.map(|m| m.angle as usize))
+        .collect()
+}
+
 /// The source and destination indices for the header menu and command. V1 is at the bottom.
 /// Every track between them changes position too, so a move cannot cross a locked track.
-pub fn video_track_move(seq: &Sequence, track: TrackId, direction: &str) -> Result<(usize, usize)> {
+pub fn video_track_move(seq: &Sequence, track: TrackId, direction: &str, angles: &HashSet<usize>) -> Result<(usize, usize)> {
     let cmd = "sequence.moveVideoTrack";
     let tracks = &seq.video_tracks;
     let from = tracks.iter().position(|t| t.id == track).ok_or_else(|| bad(cmd, "need a video track"))?;
@@ -847,7 +865,11 @@ pub fn video_track_move(seq: &Sequence, track: TrackId, direction: &str) -> Resu
     if from == to {
         return Err(bad(cmd, "track is already at that end"));
     }
-    if tracks[from.min(to)..=from.max(to)].iter().any(|t| t.locked) {
+    let shifted = from.min(to)..=from.max(to);
+    if angles.iter().any(|angle| shifted.contains(angle)) {
+        return Err(bad(cmd, "this move would change a camera angle used in another sequence"));
+    }
+    if tracks[shifted].iter().any(|t| t.locked) {
         return Err(bad(cmd, "cannot move a locked track or move past one"));
     }
     Ok((from, to))
@@ -857,8 +879,16 @@ fn move_video_track(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "sequence.moveVideoTrack";
     let track = track_p(s, p, "track", cmd)?.ok_or_else(|| bad(cmd, "need `track`"))?;
     let direction = str_p(p, "direction").ok_or_else(|| bad(cmd, "need `direction`"))?;
-    let (from, to) = video_track_move(s.active_sequence().ok_or(EngineError::NoSequence)?, track, direction)?;
-    s.edit_sequence("Move Video Track", |q, _, _| {
+    let source = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let angles = positional_camera_angles(&s.project, source);
+    let (from, to) = video_track_move(s.active_sequence().ok_or(EngineError::NoSequence)?, track, direction, &angles)?;
+    // The implicit source patch resolves to the first track. Bind it by id before V1
+    // changes so the patch follows the same track through the move, undo and redo.
+    let default_patch = (from.min(to) == 0 && !s.state.targeting.contains_key(&source)).then(|| s.targeting());
+    s.edit_sequence("Move Video Track", |q, _, state| {
+        if let Some(patch) = default_patch {
+            state.targeting.insert(source, patch);
+        }
         let tracks = &mut q.video_tracks;
         let moved = tracks.remove(from);
         tracks.insert(to, moved);
