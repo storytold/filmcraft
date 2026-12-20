@@ -116,6 +116,7 @@ fn hardware_export_matches_the_software_export() {
     if !filmcraft_platform::nvenc::available() && !amf_available() {
         // Intel Quick Sync takes what neither NVENC nor AMF can
         assert_eq!(report.encoder.as_deref(), Some("Intel Quick Sync"));
+        assert_eq!(report.encoder_id, "quick_sync", "the stable identifier");
     } else {
         assert_eq!(report.encoder.as_deref(), Some("NVENC"));
         assert_eq!(report.encoder_id, "nvenc", "the stable identifier");

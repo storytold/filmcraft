@@ -82,7 +82,7 @@ and when a hardware encoder declined and the software one ran instead:
 
 `encoder` is for people: it is `VideoEncoder::hardware`'s name, or `software` when the encoder
 reports none, and it may be reworded. `encoder_id` is for programs, and its vocabulary is
-fixed: `software`, `nvenc`, `videotoolbox`, `media_foundation`. `VideoEncoder::id` supplies it and
+fixed: `software`, `nvenc`, `quick_sync`, `videotoolbox`, `media_foundation`. `VideoEncoder::id` supplies it and
 defaults to `software`, so an encoder that overrides `hardware` must override `id` too, or its
 hardware export would report the identifier of a software one. The Media Foundation encoder is not in
 this tree; it lives on #2488's branch.

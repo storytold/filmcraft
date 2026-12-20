@@ -36,8 +36,16 @@ pub fn amf_hevc_hdr_available() -> bool {
 }
 
 /// Whether an encoder other than NVENC makes H.265 available: AMD AMF or Intel Quick Sync.
+/// Both encode on Windows only, and the library's own tests include this file on Linux, where
+/// the crate cannot be named.
+#[cfg(target_os = "windows")]
 pub fn other_hevc_available() -> bool {
     amf_hevc_available() || filmcraft_platform::qsv::hevc_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn other_hevc_available() -> bool {
+    false
 }
 
 /// The parity fixtures: (file, ffmpeg arguments). The NAL fixtures have B-frames (reordering), a

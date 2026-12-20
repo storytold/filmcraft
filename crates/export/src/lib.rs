@@ -178,7 +178,7 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoder: Option<String>,
     /// A stable identifier of the encoder that wrote the stream: "software", "nvenc",
-    /// "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
+    /// "quick_sync", "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
     /// readable text. An image sequence, and every report that is not an export, leaves it
     /// empty.
     #[serde(skip_serializing_if = "String::is_empty")]
