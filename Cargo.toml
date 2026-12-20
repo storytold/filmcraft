@@ -165,6 +165,18 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 
+# The renderer uses FilmCraft's media libraries. Resolve those eight direct
+# dependencies here so a desktop has one copy of each type and codec registry.
+[patch."https://github.com/storytold/filmcraft"]
+filmcraft-codecs = { path = "crates/codecs" }
+filmcraft-color = { path = "crates/color" }
+filmcraft-frame = { path = "crates/frame" }
+filmcraft-geom = { path = "crates/geom" }
+filmcraft-interchange = { path = "crates/interchange" }
+filmcraft-media = { path = "crates/media" }
+filmcraft-project = { path = "crates/project" }
+filmcraft-time = { path = "crates/time" }
+
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]
 # BEGIN port-kit framework overrides

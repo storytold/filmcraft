@@ -1,13 +1,14 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-#![forbid(unsafe_code)]
+//! Native desktop bridge for composition footage and the optional session foreground.
 mod footage;
 mod lane;
 mod provider;
+use eframe::wgpu;
 use filmcraft::link::OpenError;
 use sha2::{Digest, Sha256};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // The legacy parameter protocol is selected only by an explicit worker invocation.
     if let [flag, path] = args.as_slice() {
         if flag == "--linked-preview-worker" {
             return template_worker(path.as_ref(), false);
@@ -17,10 +18,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     // Retain the renderer cache only while this desktop owns the event loop.
-    let _owner = provider::install()?;
-    filmcraft_engine::compositions::register(footage::catalog, footage::open, footage::validate)?;
+    let _owner = install()?;
     filmcraft::run_with_link(connect)?;
     Ok(())
+}
+
+fn install() -> Result<std::sync::Arc<provider::Provider>, String> {
+    let owner = provider::install()?;
+    filmcraft_engine::compositions::register(footage::catalog, footage::open, footage::validate)?;
+    Ok(owner)
 }
 
 fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link::Client>, OpenError> {
@@ -248,4 +254,54 @@ fn cancelled_handoff_stops_before_another_reservation() {
         },
     );
     assert!(cancelled.get() && result.is_err());
+}
+
+#[test]
+fn desktop_imports_a_saved_composition_without_a_foreground() -> Result<(), Box<dyn std::error::Error>> {
+    use filmcraft_frame::PixelData;
+    use filmcraft_media::FrameRequest;
+    use filmcraft_project::ItemId;
+    use filmcraft_time::Tick;
+    use serde_json::json;
+
+    let _owner = install()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("title.ecproj");
+    // A transparent title with no dependencies on external footage, fonts or devices.
+    let project = json!({
+        "schema": 2, "next_id": 8,
+        "settings": {
+            "bit_depth": "Bpc32", "linearize": true, "working_space": "Srgb", "blend_linear": false,
+            "time_display": "Timecode", "frame_start": 0, "audio_sample_rate": 48000, "gpu_acceleration": true,
+            "color_engine": "Adobe", "hdr": "Clip", "output_space": null, "working_gamma": 2.2
+        },
+        "items": {"7": {
+            "id": 7, "name": "Title", "label": "Sandstone", "comment": "", "parent": null,
+            "kind": {
+                "type": "Comp", "width": 64, "height": 32, "pixel_aspect": 1.0,
+                "frame_rate": {"num": 30, "den": 1}, "duration": 254016000000_i64,
+                "display_start": 0, "background": [0.0, 0.0, 0.0], "work_area": [0, 254016000000_i64],
+                "layers": [], "markers": [], "shutter_angle": 180.0, "shutter_phase": -90.0,
+                "motion_blur_samples": 16, "motion_blur_adaptive_limit": 128, "renderer": "Classic3D",
+                "hide_shy": false, "enable_motion_blur": true, "enable_frame_blending": true,
+                "draft_3d": false, "preserve_frame_rate": false, "preserve_resolution": false, "poster_time": 0
+            }
+        }}
+    });
+    std::fs::write(&path, project.to_string())?;
+    let mut session = filmcraft_engine::Session::default();
+    let listed = session.execute("media.listCompositions", json!({"path": path}))?;
+    let title = &listed["compositions"][0];
+    assert_eq!(title["name"], "Title");
+    let imported = session.execute("media.importCompositions", json!({"path": path, "compositions": [title["id"]]}))?;
+    let item = ItemId(imported["items"][0].as_u64().ok_or("missing imported item")?);
+    let source = session.media.full_res_source(&session.project, item, &*session.services).ok_or("composition offline")?;
+    let request = FrameRequest::full(Tick::ZERO);
+    let (frame, _) = source.video_frame_unturned(request)?;
+    assert!(matches!(frame.data, PixelData::Composition(_)));
+    // A consumer explicitly requesting host pixels can use the same source without a GPU.
+    let cpu = source.video_frame(request)?;
+    assert_eq!((cpu.width, cpu.height), (64, 32));
+    assert!(!matches!(cpu.data, PixelData::Composition(_)));
+    Ok(())
 }

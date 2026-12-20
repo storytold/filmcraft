@@ -1,16 +1,12 @@
-# Linked composition desktop
+# EffectCraft compositions in FilmCraft
 
-This binary starts FilmCraft with a built-in EffectCraft composition renderer. The two applications retain independent workspaces. This packaging workspace is the only one that links both. It builds from source while the shared library and application changes are in review.
+The native FilmCraft desktop includes the composition renderer by default. Launch FilmCraft normally. No extra executable, project option or environment variable is needed for timeline footage. A build with default features disabled omits the renderer unless the builder enables `linked-preview`.
 
-## Standalone and linked builds
-
-FilmCraft builds independently with `cargo build --locked -p filmcraft`. Its workspace resolves the upstream dependency pin without a local override. Enabling `linked-preview` exposes the host interface. A standalone executable has no composition backend and rejects `--linked-composition` explicitly.
-
-The combined executable registers its backend with `filmcraft::run_with_link` before the window opens. Only this packaging workspace depends on `craft-gpu-link`. FilmCraft selects the device, limits the number of lanes and schedules them. The adapter passes the original queue, storage buffers, timing and cancellation callbacks through to the shared client. The EC provider retains a device cache for the lifetime of the desktop. No project selects a binary. A parameter-only worker can be requested by setting both `FILMCRAFT_LINK_PROJECT` and `FILMCRAFT_LINK_WORKER` in the launcher environment. An explicit composition argument always selects the built-in renderer.
+The desktop registers its provider before opening the window. It retains the renderer cache while the event loop runs. FilmCraft selects the device, limits the number of lanes and schedules them. The adapter passes the original queue, storage buffers, timing and cancellation callbacks through to the shared client. No project selects a binary. Only the legacy parameter mode accepts a worker configured explicitly through both `FILMCRAFT_LINK_PROJECT` and `FILMCRAFT_LINK_WORKER`. An explicit composition argument always selects the built-in renderer.
 
 ## Import a composition as footage
 
-Start the combined desktop normally. In FilmCraft, use **File → Import** and select a saved `.ecproj`, or drop the file into a Project bin. **Import Compositions** lists the project folder, name, item ID, root or nested status, dimensions, frame rate and duration. Search by name, folder or ID (for example `#194`). Selected items stay visible as you filter. Select one or more compositions and choose **Import**. Each selection creates its own reusable video source with alpha. Place it on a track like other footage. No separate render or startup option is required.
+Use **File → Import** and select a saved `.ecproj`, or drop the file into a Project bin. **Import Compositions** lists the project folder, name, item ID, root or nested status, dimensions, frame rate and duration. Search by name, folder or ID (for example `#194`). Selected items stay visible as you filter. Select one or more compositions and choose **Import**. Each selection creates its own reusable video source with alpha. Place it on a track like other footage. No separate render or startup option is required.
 
 Dropping a single `.ecproj` on the timeline opens the same picker and uses the drop position. When dropping a mix of projects and other files, place the selected compositions from the Project panel after import.
 
@@ -18,13 +14,13 @@ Right-click a linked item in the Project panel and choose **Replace Footage…**
 
 FilmCraft saves the file reference and numeric composition ID together. Names and the current EffectCraft tab never determine identity. A detected save invalidates the affected footage. A missing composition requires relinking. The file watcher uses size and modification time. Reopen the project if an external tool preserved both when replacing the file.
 
-Only the combined desktop installs the renderer. The source supplies video, including transparency, without audio. It uses the linked renderer's existing project limits, including square pixels and media confined to the project directory. Each timeline instance requests its own source time. Compatible layer plans render to a shared GPU buffer and sample it through an independent layer texture. A CPU source path supplies ordinary image consumers and covers unsupported GPU work. In `perf.stats`, inspect `compositionGpuFrames`, `compositionSourceUploadBytes` and `compositionCpuFallbacks` under `gpu` and `export.gpu`. These count layer renders, their input uploads and GPU requests resolved on the CPU. They exclude direct CPU-only requests.
+The source supplies video, including transparency, without audio. It uses the linked renderer's existing project limits, including square pixels and media confined to the project directory. Each timeline instance requests its own source time. Compatible layer plans render to a shared GPU buffer and sample it through an independent layer texture. A CPU source path supplies ordinary image consumers and covers unsupported GPU work. In `perf.stats`, inspect `compositionGpuFrames`, `compositionSourceUploadBytes` and `compositionCpuFallbacks` under `gpu` and `export.gpu`. These count layer renders, their input uploads and GPU requests resolved on the CPU. They exclude direct CPU-only requests.
 
 For automation, run `media.listCompositions` with `path`, pass selected IDs to `media.importCompositions` as `compositions` together with the same `path` and optional destination `bin`. To switch a linked item, run `media.replaceFootage` with the FilmCraft `item`, EffectCraft project `path` and EffectCraft `composition` ID.
 
 ## Native device support
 
-The combined launcher uses the monitor's wgpu device and queue for both preview and export. The native host accepts a compatible Vulkan or Metal device. This revision was exercised on Windows with Vulkan. Linux and macOS builds and runtime behavior still need verification.
+FilmCraft uses the monitor's wgpu device and queue for both preview and export. The native host accepts a compatible Vulkan or Metal device. This revision was exercised on Windows with Vulkan. Linux and macOS builds and runtime behavior still need verification.
 
 The shared library plans GPU work from byte counts. FilmCraft owns the live reservations, decoder charges and platform sampling. Windows supplies an optional DXGI reading. Without a reading, tracked decoder buffers, shared images and working reservations share a conservative 512 MiB allowance. Only one slot can open. A job too large for that allowance fails before allocating shared images. This limit covers the tracked resources, not total process VRAM. A second independent renderer also requires sufficient physical RAM.
 
@@ -40,14 +36,14 @@ Linked movies with a caption sidecar also need unused paths. FilmCraft writes th
 
 ## Build and run on Windows
 
-Use the Windows prerequisites of both apps. Place the matching checkouts side by side as `filmcraft`, `effectcraft` and `craft-libs`. The library checkout must provide `crates/gpu-link`. Build from the FilmCraft repository root.
+Use the standard Windows prerequisites and run these commands from the FilmCraft repository root. Cargo fetches the pinned GPU protocol and EffectCraft renderer. The renderer reuses the media libraries from this checkout.
 
 ```powershell
-cargo build --locked --manifest-path packaging/linked-desktop/Cargo.toml
-.\packaging\linked-desktop\target\debug\craft-combined-desktop.exe --linked-composition "C:\Projects\title.ecproj" "C:\Projects\cut.fcproj"
+cargo build --locked -p filmcraft
+.\target\debug\filmcraft.exe
 ```
 
-With a custom Cargo target directory, run the executable from its `debug` folder. Omitting `--linked-composition` starts the ordinary FilmCraft desktop.
+With a custom Cargo target directory, run `filmcraft.exe` from its `debug` folder.
 
 ### Optional session foreground
 
@@ -61,20 +57,18 @@ List the compositions with EffectCraft's CLI, then replace the example ID with t
 $project = effectcraft-cli exec project.summary "C:\Projects\title.ecproj" --json | ConvertFrom-Json
 $project.items | Where-Object type -eq Composition | Select-Object id,name,parent,size,duration,frameRate
 $env:EC_LINK_COMP_ID = "194"
-.\packaging\linked-desktop\target\debug\craft-combined-desktop.exe --linked-composition "C:\Projects\title.ecproj" "C:\Projects\cut.fcproj"
+.\target\debug\filmcraft.exe --linked-composition "C:\Projects\title.ecproj" "C:\Projects\cut.fcproj"
 Remove-Item Env:EC_LINK_COMP_ID
 ```
 
 ## Checking a linked build
 
-Record all three revisions with each result. Cargo's lockfile cannot identify sibling path revisions. Run from a clean checkout of FilmCraft with matching clean sibling checkouts.
+Record the FilmCraft revision with each result. The root lockfile identifies both linked dependencies.
 
 ```powershell
 git rev-parse HEAD
-git -C ../effectcraft rev-parse HEAD
-git -C ../craft-libs rev-parse HEAD
-cargo test --locked --manifest-path packaging/linked-desktop/Cargo.toml
-cargo test --locked -p filmcraft --features linked-preview linked_export::
+cargo test --locked -p filmcraft --bin filmcraft
+cargo test --locked -p filmcraft --lib linked_export::
 cargo test --locked -p filmcraft-platform gpu_budget::
 ```
 
@@ -82,7 +76,7 @@ These tests cover admission, cancellation, ownership and memory accounting. For 
 
 For end-to-end verification, compare exported frames against the same composition rendered separately. Include a shot where the foreground is visible. Check an invalid project, a mid-export edit and a cancellation with a disposable output. Verify the job reports failure or cancellation and preserves any previous movie. Record backend, driver, transfer counters and output comparison alongside the revisions.
 
-Keep the optional Windows interop paths separate in the report. The Media Foundation split rejects a timed-out producer without publishing views. Decoder sample reuse after a late fence still needs driver-level validation. The Vulkan encoder bridge uses host completion waits around external ownership transfers. Verify visibility in both directions on each driver before enabling it by default.
+Keep the Windows interop paths separate in the report. The Media Foundation split rejects a timed-out producer without publishing views. Decoder sample reuse after a late fence still needs driver-level validation. The Vulkan encoder bridge uses host completion waits around external ownership transfers. Verify visibility in both directions on each driver.
 
 ## Ownership and memory
 

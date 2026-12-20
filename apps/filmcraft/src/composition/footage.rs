@@ -1,6 +1,7 @@
 //! A bin source is independent of the optional session-wide foreground.
 //! The timeline maps each clip to its own media time before requesting a frame.
 use effectcraft_linked_render::{Composition, CompositionEntry, Footage, ItemId};
+use eframe::wgpu;
 use filmcraft_engine::compositions::{Entry, media_info};
 use filmcraft_frame::{AudioBuffer, CompositionPicture, PixelData, VideoFrame};
 use filmcraft_gpu::CompositionTarget;

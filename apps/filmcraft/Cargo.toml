@@ -11,10 +11,14 @@ build = "build.rs"
 workspace = true
 
 [features]
-linked-preview = ["craft/platform-usage", "filmcraft-ui-egui/linked-preview", "dep:filmcraft-media"]
+linked-preview = [
+    "craft/platform-usage", "filmcraft-ui-egui/linked-preview",
+    "dep:filmcraft-media", "dep:filmcraft-frame", "dep:sha2",
+    "dep:craft-gpu-link", "dep:effectcraft-linked-render",
+]
 # Speech-to-text is on in release builds (G19): the model itself is not bundled, it is
 # downloaded once after the user confirms (size, source and licence shown).
-default = ["whisper"]
+default = ["whisper", "linked-preview"]
 # Speech-to-text (Text panel ▸ Transcribe) with Whisper on the CPU, and model downloads.
 whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
 # Natural Text to Speech voices (Kokoro-82M on the CPU, downloaded on first use).
@@ -47,6 +51,15 @@ chrono = { workspace = true, features = ["clock"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Select the shared monitor device before creating a native window.
 pollster = "1"
+filmcraft-frame = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
+# Only the native desktop hosts compositions. These two revisions expose
+# the shared device protocol and saved composition renderer respectively.
+craft-gpu-link = { git = "https://github.com/storytold/craft-libs", rev = "51807a2add665a3757bbbba81418e9aa8561049f", features = ["host"], optional = true }
+effectcraft-linked-render = { git = "https://github.com/storytold/effectcraft", rev = "c772147fa078f5093685cdcbbdb27eb37a8395d3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Files opened from Finder, and the Dock's Quit, arrive as Apple events.

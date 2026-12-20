@@ -1,4 +1,4 @@
-//! FilmCraft's desktop embedding boundary. The launcher owns the protocol
+//! FilmCraft's desktop embedding boundary. The desktop owns the protocol
 //! implementation. Only a host registration can supply GPU lanes.
 use eframe::wgpu;
 use std::path::{Path, PathBuf};

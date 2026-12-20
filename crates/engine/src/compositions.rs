@@ -1,4 +1,4 @@
-//! Saved compositions as ordinary source items. Only the combined application
+//! Saved compositions as ordinary source items. The native desktop
 //! registers a native provider. The project keeps the file and stable item ID.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

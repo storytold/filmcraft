@@ -1,4 +1,5 @@
 //! Adapt one shared renderer lane to FilmCraft's preview and export callbacks.
+use eframe::wgpu;
 use filmcraft::link::{Client, Lane, Result, Times, Transfers, WorkerPass};
 use std::time::Duration;
 

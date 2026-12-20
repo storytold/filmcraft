@@ -1,3 +1,5 @@
+> Historical measurements for the earlier packaging workspace. For current desktop builds, use [the desktop instructions](README.md).
+
 # Independent builds and linked GPU verification
 
 FilmCraft PR #6643. All dates in UTC.
