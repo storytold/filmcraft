@@ -1539,6 +1539,16 @@ impl MediaSource for ProxySource {
         }
         Ok(Arc::new(VideoFrame::rgba8(w as u32, h as u32, out).with_pts(f.pts)))
     }
+    /// The proxy's profile, not the original's: its frames are the proxy file's pictures.
+    fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        self.proxy.embedded_profile()
+    }
+    /// The proxy's profile for its frames, also for a picture resampled to the original's aspect:
+    /// the proxy is the file's own source (no slate wrapper), whose profile is the same for every
+    /// picture it hands out.
+    fn frame_profile(&self, frame: &VideoFrame) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        self.proxy.frame_profile(frame)
+    }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio(start, frames, sample_rate)
     }
@@ -1788,6 +1798,28 @@ mod tests {
         fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
             let decode = filmcraft_color::DecodeTable::new(0.0, 1.0, 2, |v| v);
             Some(Arc::new(filmcraft_media::profile::EmbeddedProfile::new(decode, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])))
+        }
+    }
+
+    /// A proxy hands out the proxy file's pictures, so they are converted with the proxy's
+    /// colour profile, not the original's (#5831): also a picture resampled to the original's
+    /// aspect.
+    #[test]
+    fn a_proxy_frame_is_converted_with_the_proxys_profile() {
+        let matte = |w, h| -> SharedSource {
+            Arc::new(GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.5; 4] }, w, h, Default::default(), filmcraft_time::Tick(100)))
+        };
+        let info = matte(16, 8).info().clone();
+        let at = FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 };
+        let proxy_of = |proxy: SharedSource| ProxySource { proxy, info: info.clone(), audio_from: None };
+        for (w, h) in [(8, 4), (8, 8)] {
+            let tagged = proxy_of(Arc::new(Profiled(matte(w, h))));
+            let f = tagged.video_frame(at).unwrap();
+            assert!(tagged.embedded_profile().is_some(), "{w}x{h}");
+            assert!(tagged.frame_profile(&f).is_some(), "{w}x{h}: a frame of a proxy with a profile");
+            let plain = proxy_of(matte(w, h));
+            let f = plain.video_frame(at).unwrap();
+            assert!(plain.frame_profile(&f).is_none(), "{w}x{h}: a proxy without one");
         }
     }
 
