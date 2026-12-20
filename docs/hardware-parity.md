@@ -46,6 +46,11 @@ and re-uploaded to wgpu (**no zero-copy** yet), which Premiere avoids.
 | ProRes | Apple silicon | software only | software | software | software |
 | AV1 | — | no | via plug-ins / newer GPUs | no | no |
 
+On Windows, Intel Quick Sync checks HEVC Main and Main 10 separately. Each probe submits
+four grey frames at 640×360 and drains the encoder. It must receive encoded data within
+two seconds. A failure or timeout rules out that Intel profile until restart. Other HEVC
+encoders remain eligible. This small check cannot guarantee every export size or bitrate.
+
 Measured: VideoToolbox H.264 1080p25 encode 200 fps on M1; a 9:29 timeline exported in 311 s
 against 793 s with our software encoder (SSIM 0.990). NVENC HEVC round trip 48.9 dB luma PSNR
 (8-bit), 71.1 dB (10-bit) on an RTX 5060.
