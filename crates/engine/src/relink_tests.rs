@@ -125,7 +125,12 @@ fn folder_search_finds_a_renamed_file_when_the_name_need_not_match() {
         let mut params = json!({"folder": root.to_string_lossy(), "item": items[0].0});
         params["match"] = extra;
         let r = s.execute("media.search", params).unwrap();
-        r["results"][0]["candidates"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect()
+        r["results"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| std::path::Path::new(c["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
     };
     assert!(found(serde_json::Value::Null).is_empty(), "while the name has to match there is nothing to offer");
     let only = json!({"fileName": false, "extension": true, "duration": true, "clipId": false, "mediaStart": false, "metadata": false});

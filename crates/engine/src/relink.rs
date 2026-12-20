@@ -585,19 +585,22 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, folder: Option<&str>,
 /// fingerprint, else the only passing file of the original's size that is no other item's media and no other item wants.
 fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planned: &[Plan], o: &MatchOptions) -> Vec<Plan> {
     let index = index_folder(folder, 20_000);
+    // a link and the file it points to are one file
+    let real = |p: &str| std::fs::canonicalize(p).map_or_else(|_| p.to_string(), |r| r.to_string_lossy().into_owned());
     let mut taken: BTreeSet<String> = s
         .project
         .items
         .values()
         .filter_map(|i| i.as_media())
         .filter_map(|m| match &m.media {
-            MediaRef::File { path } => Some(path.clone()),
+            MediaRef::File { path } => Some(real(path)),
             _ => None,
         })
         .collect();
-    taken.insert(chosen.to_string());
-    taken.extend(planned.iter().map(|p| p.cand.path.clone()));
-    let mut out: Vec<Plan> = Vec::new();
+    taken.insert(real(chosen));
+    taken.extend(planned.iter().map(|p| real(&p.cand.path)));
+    // per item: the file picked, whether its fingerprint matched, and every free file of its size it could be
+    let mut wants: Vec<(ItemId, Option<(String, bool)>, BTreeSet<String>)> = Vec::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
         if id == skip || m.status != "missing" || planned.iter().any(|p| p.item == id) {
@@ -605,19 +608,32 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
         }
         // never a guess: only a file of the original's size, which a rename or a move keeps
         let Some(size) = s.project.item(id).and_then(|i| i.as_media()).and_then(|m| m.identity).map(|i| i.size) else { continue };
-        let Ok(found) = any_name_candidates(s, id, &index, o) else { continue };
+        let Ok(found) = any_name_candidates(s, id, &index, o, true) else { continue };
         let sized = |c: &&Candidate| std::fs::metadata(&c.path).is_ok_and(|m| m.len() == size);
-        let mut free = found.iter().filter(|c| !taken.contains(&c.path)).filter(sized);
-        let pick = found.iter().find(|c| c.identity_match == Some(true)).or_else(|| free.next().filter(|_| free.next().is_none()));
-        let Some(path) = pick.map(|c| c.path.clone()) else { continue };
+        let free: BTreeSet<String> = found.iter().filter(sized).map(|c| real(&c.path)).filter(|r| !taken.contains(r)).collect();
+        let fingerprint = found.iter().find(|c| c.identity_match == Some(true)).map(|c| (c.path.clone(), true));
+        let only = (free.len() == 1).then(|| found.iter().find(|c| free.contains(&real(&c.path)))).flatten().map(|c| (c.path.clone(), false));
+        wants.push((id, fingerprint.or(only), free));
+    }
+    // a file of the right size that another missing item could be is no certain answer
+    let demand = |path: &str| {
+        let r = real(path);
+        wants.iter().filter(|w| w.2.contains(&r)).count()
+    };
+    let mut out: Vec<Plan> = Vec::new();
+    for (id, pick, _) in &wants {
+        let Some((path, fingerprint)) = pick else { continue };
+        if !fingerprint && demand(path) > 1 {
+            continue;
+        }
         // opened again, to have the source the item reads
-        if let Ok(c) = check_candidate(s, id, &path, o)
+        if let Ok(c) = check_candidate(s, *id, path, o)
             && c.ok
         {
-            out.push(Plan { item: id, cand: c });
+            out.push(Plan { item: *id, cand: c });
         }
     }
-    let claims = |path: &str| out.iter().filter(|p| p.cand.path == path).count();
+    let claims = |path: &str| out.iter().filter(|p| real(&p.cand.path) == real(path)).count();
     let unsure: Vec<ItemId> = out.iter().filter(|p| p.cand.identity_match != Some(true) && claims(&p.cand.path) > 1).map(|p| p.item).collect();
     out.retain(|p| !unsure.contains(&p.item));
     out
@@ -758,8 +774,9 @@ const ANY_NAME_LIMIT: usize = 2000;
 
 /// The files of `index` that pass every check as the new file of `item` when the name need not match. A renamed or moved
 /// file keeps its size, so the media files of the recorded size are opened first and, where one passes, they are the
-/// answer; only otherwise are the other media files opened, up to [`ANY_NAME_LIMIT`].
-fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<PathBuf>>, o: &MatchOptions) -> Result<Vec<Candidate>> {
+/// answer; only otherwise are the other media files opened, up to [`ANY_NAME_LIMIT`]. With `same_size_only` the other
+/// files are never opened: a caller that only takes a file of the recorded size has no use for them.
+fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<PathBuf>>, o: &MatchOptions, same_size_only: bool) -> Result<Vec<Candidate>> {
     let Some(m) = s.project.item(item).and_then(|i| i.as_media()) else { return Ok(Vec::new()) };
     let MediaRef::File { path } = &m.media else { return Ok(Vec::new()) };
     let extension = split_ext(file_name(path)).1;
@@ -777,7 +794,7 @@ fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<P
     };
     let found = passing(&same);
     // no file of another size can pass the fingerprint check
-    if !found.is_empty() || (o.clip_id && size.is_some()) {
+    if !found.is_empty() || same_size_only || (o.clip_id && size.is_some()) {
         return Ok(found);
     }
     if rest.len() > ANY_NAME_LIMIT {
@@ -814,7 +831,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 }
             }
         } else {
-            cands = any_name_candidates(s, id, &index, &o)?;
+            cands = any_name_candidates(s, id, &index, &o, false)?;
         }
         cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.cmp(&b.path)));
         out.push(json!({"item": id.0, "candidates": cands}));
