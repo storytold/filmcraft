@@ -17,7 +17,7 @@ use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
 use crate::{
-    ExportError, ExportSettings, Format, FrameRenderer, GpuRendering, GpuRgba8Frame, GpuRgba8Render, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
+    ExportError, ExportSettings, FrameRenderer, GpuRendering, GpuRgba8Frame, GpuRgba8Render, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
     take_frame_renderer,
 };
 
