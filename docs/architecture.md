@@ -866,8 +866,10 @@ All of these dispatch the same command ids.
   arrangements are item metadata (`Freeform Position`, `Freeform Stack`,
   `Freeform Arrangement: <name>`; `project.freeform.*`), so they are undoable and saved with the
   project without a schema change. The Media Browser lists directories through
-  `Services::list_entries` / `volumes` / `home_dir` (native: `std::fs`; web: the virtual file
-  table; tests: a fake filesystem): `engine::media_browser` keeps navigation history and the
+  `Services::list_entries` / `volumes` / `home_dir` (native filesystem, web virtual file table
+  or test filesystem). On Windows, `volumes` reads assigned drive letters with `GetLogicalDrives`
+  so drawing the tree does not probe empty readers. Opening a folder still lists its contents.
+  `engine::media_browser` keeps navigation history and the
   selection in `Session::browser`, Favorites / recent directories / file types / columns in
   `Preferences::media_browser` (`mediaBrowser.*`). The Project panel and every opened bin are
   `MediaBin` panels on the window's dock (`Panel::Main` and `Bin(n)`; a bin opened in a window

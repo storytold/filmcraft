@@ -371,7 +371,8 @@ pub fn list(services: &dyn Services, dir: &str, filter: &str) -> std::io::Result
     Ok(out)
 }
 
-/// The directory shown: the current one, else the last one, else home, else the first volume.
+/// Prefer the current directory, then the last one, then home. On Windows the first
+/// assigned letter may be an empty reader, so fall back to the current drive's root.
 pub fn current_dir(s: &Session) -> String {
     if !s.browser.dir.is_empty() {
         return s.browser.dir.clone();
@@ -380,7 +381,13 @@ pub fn current_dir(s: &Session) -> String {
     if !last.is_empty() {
         return last.clone();
     }
-    s.services.home_dir().or_else(|| s.services.volumes().first().map(|v| v.path.clone())).unwrap_or_else(|| "/".into())
+    if let Some(home) = s.services.home_dir() {
+        return home;
+    }
+    if cfg!(windows) {
+        return "/".into();
+    }
+    s.services.volumes().first().map(|v| v.path.clone()).unwrap_or_else(|| "/".into())
 }
 
 fn save_prefs(s: &mut Session, prefs: crate::autosave::Preferences) -> Result<()> {
@@ -1131,7 +1138,26 @@ pub fn std_file_entry(path: &str) -> std::io::Result<DirEntry> {
     })
 }
 
+/// Assigned drive letters include mapped drives and empty card readers. Probing a root
+/// while painting the tree can bring up a Windows "No Disk" dialog.
+#[cfg(windows)]
+pub fn std_volumes() -> Vec<Volume> {
+    windows_volumes(winsafe::GetLogicalDrives())
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn windows_volumes(mask: u32) -> Vec<Volume> {
+    let mut drives = Vec::new();
+    for (bit, letter) in ('A'..='Z').enumerate() {
+        if mask & (1 << bit) != 0 {
+            drives.push(Volume { name: format!("({letter}:)"), path: format!("{letter}:\\"), kind: VolumeKind::Local });
+        }
+    }
+    drives
+}
+
 /// Drives and network locations of the desktop host.
+#[cfg(not(windows))]
 pub fn std_volumes() -> Vec<Volume> {
     let mut v = Vec::new();
     let dir_names = |d: &str| -> Vec<String> {
@@ -1139,15 +1165,6 @@ pub fn std_volumes() -> Vec<Volume> {
             .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
             .unwrap_or_default()
     };
-    if cfg!(windows) {
-        for l in 'A'..='Z' {
-            let p = format!("{l}:\\");
-            if std::path::Path::new(&p).exists() {
-                v.push(Volume { name: format!("({l}:)"), path: p, kind: VolumeKind::Local });
-            }
-        }
-        return v;
-    }
     if cfg!(target_os = "macos") {
         let mut names = dir_names("/Volumes");
         names.sort();
