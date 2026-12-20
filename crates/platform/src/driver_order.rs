@@ -8,33 +8,47 @@
 //!
 //! [`ready`] opens the shared VA-API display first, then starts CUDA. A later CUDA user can retry
 //! a failed `cuInit`. Those retries must also exclude a VA-API display opening after a failure or
-//! GPU reset. VA-API itself only waits for the first attempt.
+//! GPU reset. VA-API itself never initiates a retry.
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 type Init = unsafe extern "C" fn(u32) -> i32;
 
+enum Caller {
+    VaApi,
+    Cuda,
+}
+
+enum Startup {
+    Cold,
+    Failed,
+    Ready,
+}
+
 struct DriverOrder<T> {
     driver: OnceLock<Result<T, String>>,
-    initialized: Mutex<bool>,
+    startup: Mutex<Startup>,
 }
 
 impl<T> DriverOrder<T> {
     const fn new() -> Self {
-        Self { driver: OnceLock::new(), initialized: Mutex::new(false) }
+        Self { driver: OnceLock::new(), startup: Mutex::new(Startup::Cold) }
     }
 
-    fn ready(&self, load: impl FnOnce() -> Result<T, String>, init: impl FnOnce(&T) -> i32) -> Result<(), String> {
+    fn ready(&self, caller: Caller, load: impl FnOnce() -> Result<T, String>, init: impl FnOnce(&T) -> i32) -> Result<(), String> {
         // Loading includes the initial VA-API probe, which takes this same mutex in vaInitialize.
         let driver = self.driver.get_or_init(load).as_ref().map_err(Clone::clone)?;
-        let mut initialized = self.initialized.lock().unwrap_or_else(PoisonError::into_inner);
-        if !*initialized {
-            let st = init(driver);
-            if st != 0 {
-                return Err(format!("cuInit failed ({st})"));
-            }
-            *initialized = true;
+        let mut startup = self.startup.lock().unwrap_or_else(PoisonError::into_inner);
+        match (&*startup, caller) {
+            (Startup::Ready, _) | (Startup::Failed, Caller::VaApi) => return Ok(()),
+            (Startup::Cold, _) | (Startup::Failed, Caller::Cuda) => {}
         }
+        let st = init(driver);
+        if st != 0 {
+            *startup = Startup::Failed;
+            return Err(format!("cuInit failed ({st})"));
+        }
+        *startup = Startup::Ready;
         Ok(())
     }
 }
@@ -43,23 +57,25 @@ impl<T> DriverOrder<T> {
 static CUDA: DriverOrder<(libloading::Library, Init)> = DriverOrder::new();
 
 pub(crate) fn ready() -> Result<(), String> {
-    CUDA.ready(load_cuda, |(_, init)| {
-        // SAFETY: the library supplying this function remains loaded and cuInit takes flags 0.
-        unsafe { init(0) }
-    })
+    CUDA.ready(Caller::Cuda, load_cuda, init_cuda)
 }
 
-/// VA-API users need the ordering but should not keep retrying CUDA on a VA-only machine.
+/// Keep later VA-API probes off the startup lock, including on machines without CUDA.
 pub(crate) fn warm_up() {
-    static FIRST: OnceLock<()> = OnceLock::new();
-    FIRST.get_or_init(|| {
-        let _ = ready();
+    static WARMED: OnceLock<()> = OnceLock::new();
+    WARMED.get_or_init(|| {
+        let _ = CUDA.ready(Caller::VaApi, load_cuda, init_cuda);
     });
 }
 
 pub(crate) fn with_va_init<T>(initialize: impl FnOnce() -> T) -> T {
-    let _guard = CUDA.initialized.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = CUDA.startup.lock().unwrap_or_else(PoisonError::into_inner);
     initialize()
+}
+
+fn init_cuda((_, init): &(libloading::Library, Init)) -> i32 {
+    // SAFETY: the library supplying this function remains loaded and cuInit takes flags 0.
+    unsafe { init(0) }
 }
 
 fn load_cuda() -> Result<(libloading::Library, Init), String> {
@@ -80,6 +96,8 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
 
+    use super::Caller;
+
     const CHILD: &str = "FILMCRAFT_DRIVER_ORDER_CHILD";
 
     #[test]
@@ -88,12 +106,13 @@ mod tests {
         let mut attempts = 0;
         let mut ready = || {
             order.ready(
+                Caller::Cuda,
                 || {
-                    assert!(order.initialized.try_lock().is_ok(), "the VA-API probe must be able to take the lock");
+                    assert!(order.startup.try_lock().is_ok(), "the VA-API probe must be able to take the lock");
                     Ok(std::cell::Cell::new(false))
                 },
                 |driver| {
-                    assert!(order.initialized.try_lock().is_err(), "a VA-API display must not open during cuInit");
+                    assert!(order.startup.try_lock().is_err(), "a VA-API display must not open during cuInit");
                     attempts += 1;
                     if driver.replace(true) { 0 } else { 802 }
                 },
@@ -106,11 +125,35 @@ mod tests {
     }
 
     #[test]
+    fn only_cuda_retries_a_failed_start_whichever_driver_went_first() {
+        for first in [Caller::Cuda, Caller::VaApi] {
+            let order = super::DriverOrder::new();
+            let attempts = std::cell::Cell::new(0);
+            let start = |caller| {
+                order.ready(
+                    caller,
+                    || Ok(()),
+                    |_| {
+                        attempts.set(attempts.get() + 1);
+                        if attempts.get() == 1 { 802 } else { 0 }
+                    },
+                )
+            };
+            assert_eq!(start(first), Err("cuInit failed (802)".into()));
+            assert_eq!(start(Caller::VaApi), Ok(()));
+            assert_eq!(attempts.get(), 1);
+            assert_eq!(start(Caller::Cuda), Ok(()));
+            assert_eq!(attempts.get(), 2);
+        }
+    }
+
+    #[test]
     fn missing_cuda_library_is_only_looked_up_once() {
         let order = super::DriverOrder::<()>::new();
         let mut loads = 0;
         for _ in 0..2 {
             let result = order.ready(
+                Caller::Cuda,
                 || {
                     loads += 1;
                     Err("no driver".into())
