@@ -253,6 +253,7 @@ struct PictureContent {
 }
 
 pub struct MediaPool {
+    pub composition_issues: crate::compositions::RenderIssues,
     /// The cached sources and their generations ([`Sources`]). The pool is the only strong owner:
     /// a wrapper cached in this table holds it back through a [`Weak`] handle
     /// ([`UnsupportedAsSlate::sources`]) — a strong one on both sides is a cycle, and a pool that
@@ -277,6 +278,7 @@ impl Default for MediaPool {
     fn default() -> Self {
         Self {
             sources: Arc::default(),
+            composition_issues: Default::default(),
             proxies: RwLock::new(HashMap::new()),
             offline: Arc::new(RwLock::new(HashMap::new())),
             use_proxies: AtomicBool::new(false),
@@ -946,7 +948,7 @@ impl MediaPool {
     /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
     fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         if let Some(id) = m.interpret.composition {
-            crate::compositions::open(file, id, services)
+            crate::compositions::open(file, id, services, self.composition_issues.clone())
         } else if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             open_image_sequence_with_rate(file, services, sequence_rate(m), name)
         } else {
@@ -967,7 +969,7 @@ impl MediaPool {
         identify: Identify,
     ) -> Result<(SharedSource, FileRecord), MediaError> {
         if let Some(id) = m.interpret.composition {
-            return crate::compositions::open_recorded(file, id, services);
+            return crate::compositions::open_recorded(file, id, services, self.composition_issues.clone());
         }
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             // the first frame is decoded from the read the record is of, so the two describe the same bytes (#5863)
@@ -1027,7 +1029,7 @@ impl MediaPool {
     /// or a file that does not open or that the pool last saw offline (the pool's source renders
     /// the slate and says why, so the job shows what the monitors show). `as_of` is the
     /// [`Self::last_change`] that the job took with `p`.
-    fn own_source(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Option<OwnCopy> {
+    fn own_source(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64, issues: &crate::compositions::RenderIssues) -> Option<OwnCopy> {
         let (item, m, _) = p.resolve_media(item)?;
         let MediaRef::File { path } = &m.media else { return None };
         if m.offline || m.info.kind == filmcraft_media::MediaKind::ImageSequence || self.offline_status(item).is_some() {
@@ -1037,7 +1039,7 @@ impl MediaPool {
         let seen = self.generation_as_of(item, as_of);
         let file = self.follow_media(path).ok()?;
         let src = if let Some(id) = m.interpret.composition {
-            crate::compositions::open(&file, id, services).ok()?
+            crate::compositions::open(&file, id, services, issues.clone()).inspect_err(|e| issues.report(&e.to_string())).ok()?
         } else {
             let reader = services.reader(&file)?.ok()?;
             let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
@@ -1092,12 +1094,21 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider {
+            pool: self.clone(),
+            as_of: self.last_change(),
+            project,
+            services,
+            full_res: false,
+            used: None,
+            own: None,
+            composition_issues: self.composition_issues.clone(),
+        }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { full_res: true, ..self.provider(project, services) }
     }
 }
 
@@ -1114,6 +1125,7 @@ fn with_item_raw_settings(s: SharedSource, m: &MediaClip, path: &str) -> SharedS
 
 /// Implements [`filmcraft_render::SourceProvider`] over the pool for one project snapshot.
 pub struct PoolProvider {
+    pub(crate) composition_issues: crate::compositions::RenderIssues,
     pub pool: Arc<MediaPool>,
     pub project: Arc<Project>,
     /// The pool's [`MediaPool::last_change`] when this provider took the project.
@@ -1162,7 +1174,11 @@ impl PoolProvider {
         if let Some(copy) = own.get(&media) {
             return copy.clone();
         }
-        let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of);
+        let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of, &self.composition_issues);
+        if copy.is_none() && self.project.item(media).and_then(|i| i.as_media()).is_some_and(|m| m.interpret.composition.is_some()) {
+            let error = self.pool.offline_status(media).map(|s| s.error).filter(|e| !e.is_empty());
+            self.composition_issues.report(error.as_deref().unwrap_or("EffectCraft composition unavailable"));
+        }
         // the host is still fetching the file's bytes (the browser): try again next time
         if copy.is_some() || !filmcraft_media::pending::is_set() {
             own.insert(media, copy.clone());

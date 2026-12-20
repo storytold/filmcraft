@@ -300,7 +300,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     };
     if c.problems.is_empty() {
         let opened = if let Some(id) = c.composition {
-            crate::compositions::open_recorded(path, id, &*s.services).and_then(|(src, record)| {
+            crate::compositions::open_recorded(path, id, &*s.services, s.media.composition_issues.clone()).and_then(|(src, record)| {
                 if Some(&record) != c.record.as_ref() {
                     return Err(filmcraft_media::MediaError::Io("composition changed during relink".into()));
                 }
@@ -618,7 +618,7 @@ fn replace_composition(s: &mut Session, p: &Value, composition: &Value) -> Resul
     if m.interpret.composition.is_none() && !Path::new(old).extension().is_some_and(|e| e.eq_ignore_ascii_case("ecproj")) {
         return Err(bad(CMD, "select a linked composition"));
     }
-    let (src, record) = crate::compositions::open_recorded(path, id, &*s.services)?;
+    let (src, record) = crate::compositions::open_recorded(path, id, &*s.services, s.media.composition_issues.clone())?;
     let cand = Candidate {
         path: path.into(),
         composition: Some(id),
@@ -653,7 +653,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         // what that open read as its record. A file FilmCraft can't show is refused as the check
         // refuses it, saying why.
         let opened = if let Some(id) = c.composition {
-            crate::compositions::open_recorded(&path, id, &*s.services)
+            crate::compositions::open_recorded(&path, id, &*s.services, s.media.composition_issues.clone())
         } else {
             s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
         };

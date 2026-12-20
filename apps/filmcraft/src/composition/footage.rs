@@ -2,7 +2,7 @@
 //! The timeline maps each clip to its own media time before requesting a frame.
 use effectcraft_linked_render::{Composition, CompositionEntry, Footage, ItemId};
 use eframe::wgpu;
-use filmcraft_engine::compositions::{Entry, Selection, media_info};
+use filmcraft_engine::compositions::{Entry, RenderIssues, Selection, media_info};
 use filmcraft_frame::{AudioBuffer, CompositionPicture, PixelData, VideoFrame};
 use filmcraft_gpu::CompositionTarget;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedSource};
@@ -40,7 +40,7 @@ pub(super) fn validate(path: &Path, ids: &[u64]) -> Result<(), String> {
     }
 }
 
-pub(super) fn open(path: &Path, id: u64) -> Result<SharedSource, String> {
+pub(super) fn open(path: &Path, id: u64, issues: RenderIssues) -> Result<SharedSource, String> {
     let (path, footage, trusted) = if let Some((canonical, bytes)) = super::trust::verified(path) {
         let footage = Footage::open_trusted(&canonical, ItemId(id), &bytes)?;
         (canonical, footage, true)
@@ -52,7 +52,7 @@ pub(super) fn open(path: &Path, id: u64) -> Result<SharedSource, String> {
     }
     let info = media_info(&entry(footage.entry()));
     let frame = u64::from(footage.entry().width) * u64::from(footage.entry().height) * 16;
-    Ok(Arc::new(Source { info, scene: Arc::new(Scene { frame, path, trusted, footage: Mutex::new(footage) }) }))
+    Ok(Arc::new(Source { info, scene: Arc::new(Scene { frame, path, trusted, issues, footage: Mutex::new(footage) }) }))
 }
 
 fn restricted(error: String) -> String {
@@ -60,6 +60,7 @@ fn restricted(error: String) -> String {
 }
 
 struct Scene {
+    issues: RenderIssues,
     frame: u64,
     path: PathBuf,
     trusted: bool,
@@ -103,41 +104,77 @@ impl MediaSource for Source {
         if !self.info.has_audio() {
             return Err(MediaError::NoStream("audio"));
         }
-        if sample_rate == 0 {
-            return Err(MediaError::Decode("invalid composition sample rate".into()));
-        }
-        filmcraft_media::validate_audio_buffer_shape(2, frames)?;
-        let mut out = AudioBuffer::silence(sample_rate, 2, frames);
-        let end = self.info.duration.to_units_floor(i64::from(sample_rate));
-        let first = start.max(0);
-        let last = start.saturating_add(frames as i64).min(end);
-        if last <= first {
-            return Ok(out);
-        }
-        // Keep EC's intermediate stereo blocks bounded even for long exports.
-        let mut pos = first;
-        while pos < last {
-            let t = Tick::from_units(pos, i64::from(sample_rate));
-            let count = (last - pos).min(1 << 20) as usize;
-            let samples = self
-                .scene
+        mix_stereo(start, frames, sample_rate, self.info.duration, |t, count| {
+            self.scene
                 .footage
                 .lock()
                 .map_err(|_| MediaError::Decode("composition unavailable".into()))?
                 .audio(effectcraft_linked_render::Tick(t.0), count, sample_rate)
-                .map_err(MediaError::Decode)?;
-            if samples.len() != count * 2 {
-                return Err(MediaError::Decode("incorrect stereo composition mix length".into()));
-            }
-            let offset = (pos - start) as usize;
-            for (index, stereo) in samples.chunks_exact(2).enumerate() {
-                out.channels[0][offset + index] = stereo[0];
-                out.channels[1][offset + index] = stereo[1];
-            }
-            pos += count as i64;
-        }
-        Ok(out)
+                .map_err(MediaError::Decode)
+        })
+        .inspect_err(|error| self.scene.issues.report(&error.to_string()))
     }
+}
+
+fn mix_stereo(
+    start: i64,
+    frames: usize,
+    sample_rate: u32,
+    duration: Tick,
+    mut mix: impl FnMut(Tick, usize) -> filmcraft_media::Result<Vec<f32>>,
+) -> filmcraft_media::Result<AudioBuffer> {
+    filmcraft_media::bounded_audio_dimensions(sample_rate, 2)?;
+    filmcraft_media::validate_audio_buffer_shape(2, frames)?;
+    let mut out = AudioBuffer::silence(sample_rate, 2, frames);
+    let rate = i64::from(sample_rate);
+    let end = duration.to_units_floor(rate);
+    let end = end + i64::from(Tick::from_units(end, rate) < duration);
+    let first = start.max(0);
+    let last = start.saturating_add(frames as i64).min(end);
+    if last <= first {
+        return Ok(out);
+    }
+    // Keep EC's intermediate stereo blocks bounded even for long exports.
+    let mut pos = first;
+    while pos < last {
+        let mut t = Tick::from_units(pos, rate);
+        // EC floors the timestamp back to a sample. Round up for rates
+        // that do not divide the common clock, or every block repeats one sample.
+        if t.to_units_floor(rate) < pos {
+            t.0 = t.0.saturating_add(1);
+        }
+        let count = (last - pos).min(1 << 20) as usize;
+        let samples = mix(t, count)?;
+        if samples.len() != count * 2 {
+            return Err(MediaError::Decode("incorrect stereo composition mix length".into()));
+        }
+        let offset = (pos - start) as usize;
+        for (index, stereo) in samples.chunks_exact(2).enumerate() {
+            out.channels[0][offset + index] = stereo[0];
+            out.channels[1][offset + index] = stereo[1];
+        }
+        pos += count as i64;
+    }
+    Ok(out)
+}
+
+#[test]
+fn composition_mix_preserves_sample_boundaries_stereo_and_padding() {
+    let mix = |t: Tick, count: usize| {
+        let start = t.to_units_floor(44101);
+        Ok((0..count)
+            .flat_map(|i| {
+                let n = (start + i as i64 + 1) as f32;
+                [n, -n]
+            })
+            .collect::<Vec<_>>())
+    };
+    let duration = Tick::from_units(3, 44101);
+    let all = mix_stereo(-1, 5, 44101, duration, mix).unwrap();
+    assert_eq!(all.interleaved(), [0., 0., 1., -1., 2., -2., 3., -3., 0., 0.]);
+    let part = mix_stereo(1, 3, 44101, duration, mix).unwrap();
+    assert_eq!(part.interleaved(), all.interleaved()[4..]);
+    assert!(mix_stereo(0, 1, 44101, duration, |_, _| Ok(vec![0.])).is_err());
 }
 
 struct Picture {
@@ -264,7 +301,13 @@ impl Picture {
 
 impl CompositionPicture for Picture {
     fn linear_pixels(&self) -> Result<Arc<Vec<f32>>, String> {
-        self.scene.footage.lock().map_err(|_| "composition unavailable")?.render_cpu(self.time).map(Arc::new)
+        self.scene
+            .footage
+            .lock()
+            .map_err(|_| "composition unavailable".to_owned())
+            .and_then(|mut source| source.render_cpu(self.time))
+            .map(Arc::new)
+            .inspect_err(|error| self.scene.issues.report(error))
     }
 
     fn render(&self, target: &mut dyn std::any::Any) -> Result<u64, String> {

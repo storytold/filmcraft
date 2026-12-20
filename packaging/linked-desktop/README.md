@@ -14,7 +14,13 @@ Right-click a linked item in the Project panel and choose **Replace Footage…**
 
 FilmCraft saves the file reference and numeric composition ID together. Names and the current EffectCraft tab never determine identity. A detected save invalidates the affected footage. A missing composition requires relinking. The file watcher uses size and modification time. Reopen the project if an external tool preserved both when replacing the file.
 
-The source supplies video, including transparency, without audio. The renderer requires square pixels and media inside the project directory. It rejects expressions, external effects and effects with their own file parameters. It does not load installed plug-ins or launch helpers to render imported footage. Each timeline instance requests its own source time. Compatible layer plans render to a shared GPU buffer and sample it through an independent layer texture. A CPU source path supplies ordinary image consumers and covers unsupported GPU work. In `perf.stats`, inspect `compositionGpuFrames`, `compositionSourceUploadBytes` and `compositionCpuFallbacks` under `gpu` and `export.gpu`. These count layer renders, their input uploads and GPU requests resolved on the CPU. They exclude direct CPU-only requests.
+In a stable desktop profile, the first import asks whether you trust this saved version. **Yes** lets the embedded EffectCraft renderer resolve external media and effect files, evaluate expressions, run installed effects and mix stereo audio. FilmCraft keeps the pixel aspect ratio and alpha. **No** uses a restricted renderer for square-pixel video, built-in effects and media under the project folder. Unsupported projects report an error. A Nightly session uses the restricted renderer.
+
+FilmCraft remembers the canonical path and exact content by digest in your profile under `trusted-compositions`. Opening another FilmCraft project cannot grant access. After moving or editing the EffectCraft file, use **Replace Footage…** to approve its new version. To revoke approvals, close FilmCraft and remove the corresponding grants from that profile.
+
+EffectCraft discovers installed WebAssembly effects and Plug-in Library packages in its own settings folder. Native helpers run separately under EffectCraft's existing policy. FilmCraft honors `EFFECTCRAFT_HELPERS=1` for approved projects and otherwise offers a local scan. Helper discovery includes the host application's `helpers` directory, the EffectCraft settings folder's `helpers` directory and `EFFECTCRAFT_HELPER_PATH`. Missing effects are reported. This uses the pinned render engine, without running editor startup scripts.
+
+Each timeline instance requests its own source time. Compatible compositions render to a shared GPU buffer. If an effect requires a CPU pass that prevents shared rendering, the CPU renderer supplies that composition as a linear RGBA frame for upload. In `perf.stats`, inspect `compositionGpuFrames`, `compositionSourceUploadBytes` and `compositionCpuFallbacks` under `gpu` and `export.gpu`. They exclude direct CPU-only requests.
 
 For automation, run `media.listCompositions` with `path`, pass selected IDs to `media.importCompositions` as `compositions` together with the same `path` and optional destination `bin`. To switch a linked item, run `media.replaceFootage` with the FilmCraft `item`, EffectCraft project `path` and EffectCraft `composition` ID.
 
@@ -36,7 +42,7 @@ Linked movies with a caption sidecar also need unused paths. FilmCraft writes th
 
 ## Build and run on Windows
 
-Use the standard Windows prerequisites and run these commands from the FilmCraft repository root. Cargo fetches the pinned GPU protocol and EffectCraft renderer. EffectCraft retains the exact FilmCraft media revision it supports. Only FilmCraft's own frame type carries composition footage.
+Use the standard Windows prerequisites and run these commands from the FilmCraft repository root. Cargo fetches the pinned GPU protocol and EffectCraft renderer. The two engines share the workspace's FilmCraft media types and codecs.
 
 ```powershell
 cargo build --locked -p filmcraft

@@ -721,8 +721,9 @@ fn start_export(
     let id = job.id;
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
+    let mut provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
     let (prog, res) = (job.progress.clone(), job.result.clone());
+    provider.composition_issues = crate::compositions::RenderIssues::for_export(prog.cancel.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
     if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
@@ -745,17 +746,20 @@ fn start_export(
         *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = format!("Exporting {} frames ({})", sidecar.frames, format.label());
     }
     let run = move || {
-        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
-            .map_err(|e| e.to_string())
-            .and_then(|report| {
-                if let Some(sidecar) = pending {
-                    let bytes = filmcraft_captions::write(&sidecar.doc, sidecar.format, sidecar.opts);
-                    services
-                        .write_file_new(&sidecar.path, &bytes)
-                        .map_err(|e| format!("Movie exported to {}, but could not publish captions to {}: {e}", report.path, sidecar.path))?;
-                }
-                Ok(report)
-            });
+        let rendered = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog));
+        let r = match provider.composition_issues.take() {
+            Some(error) => Err(format!("EffectCraft composition failed: {error}")),
+            None => rendered.map_err(|e| e.to_string()),
+        }
+        .and_then(|report| {
+            if let Some(sidecar) = pending {
+                let bytes = filmcraft_captions::write(&sidecar.doc, sidecar.format, sidecar.opts);
+                services
+                    .write_file_new(&sidecar.path, &bytes)
+                    .map_err(|e| format!("Movie exported to {}, but could not publish captions to {}: {e}", report.path, sidecar.path))?;
+            }
+            Ok(report)
+        });
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         let finish = finish_pair || r.is_err();
         if let Err(e) = &r {

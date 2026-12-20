@@ -470,6 +470,11 @@ impl FilmcraftApp {
     /// logic subsystems (meters and voice-over, the control channel, the commands the framework
     /// fired), advance playback and poll jobs. Safe on hidden logic-only callbacks.
     pub fn logic_inner(&mut self, ctx: &egui::Context) {
+        if let Some(error) = self.session.media.composition_issues.take() {
+            let message = tlf!("EffectCraft composition failed: {error}", error = error);
+            self.status(message.clone());
+            craft::ui::runtime::access::announce(ctx, message, craft::ui::contract::Politeness::Polite);
+        }
         // Remember the pass's clock before anything reads `now()`. A hidden logic-only tick keeps
         // the last UI time (which is stale there), so `now()` never runs behind the host clock.
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));

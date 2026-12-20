@@ -2,7 +2,8 @@
 //! registers a native provider. The project keeps the file and stable item ID.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_media::{MediaError, MediaInfo, MediaKind, SharedSource, VideoStreamInfo};
 use filmcraft_project::{FileRecord, Interpretation, ItemKind, MediaClip, MediaRef};
@@ -36,7 +37,7 @@ pub struct Selection {
 }
 
 type List = fn(&Path) -> Result<Selection, String>;
-type Open = fn(&Path, u64) -> Result<SharedSource, String>;
+type Open = fn(&Path, u64, RenderIssues) -> Result<SharedSource, String>;
 type Validate = fn(&Path, &[u64]) -> Result<(), String>;
 struct Provider {
     list: List,
@@ -44,6 +45,34 @@ struct Provider {
     validate: Validate,
 }
 static PROVIDER: OnceLock<Provider> = OnceLock::new();
+
+/// A monitor can replace a failed frame and an audio mixer can fill a hole
+/// with silence. Carry the original error to the owning pool or export even
+/// when those consumers do not return it. Export workers never share the
+/// monitor's latch, even if they read the very same project.
+#[derive(Clone, Default)]
+pub struct RenderIssues {
+    first: Arc<Mutex<Option<String>>>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl RenderIssues {
+    pub(crate) fn for_export(cancel: Arc<AtomicBool>) -> Self {
+        Self { cancel: Some(cancel), ..Self::default() }
+    }
+
+    pub fn report(&self, error: &str) {
+        let mut slot = self.first.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.get_or_insert_with(|| error.to_owned());
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn take(&self) -> Option<String> {
+        self.first.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -144,18 +173,18 @@ pub(crate) fn catalog(file: &str, services: &dyn Services, selected: Option<&[u6
     Ok(Catalog { entries, record })
 }
 
-pub(crate) fn open(file: &str, id: u64, services: &dyn Services) -> Result<SharedSource, MediaError> {
+pub(crate) fn open(file: &str, id: u64, services: &dyn Services, issues: RenderIssues) -> Result<SharedSource, MediaError> {
     let path = Path::new(file);
-    (provider(path, services)?.open)(path, id).map_err(MediaError::Offline)
+    (provider(path, services)?.open)(path, id, issues).map_err(MediaError::Offline)
 }
 
 /// Reopen through the provider with a record that still describes the source
 /// after it loads. A concurrent project save must not rebind the wrong file.
-pub(crate) fn open_recorded(file: &str, id: u64, services: &dyn Services) -> Result<(SharedSource, FileRecord), MediaError> {
+pub(crate) fn open_recorded(file: &str, id: u64, services: &dyn Services, issues: RenderIssues) -> Result<(SharedSource, FileRecord), MediaError> {
     let path = Path::new(file);
     let provider = provider(path, services)?;
     let before = read_record(file, services, Identify::Required)?;
-    let source = (provider.open)(path, id).map_err(MediaError::Offline)?;
+    let source = (provider.open)(path, id, issues).map_err(MediaError::Offline)?;
     verify(file, &before, services)?;
     Ok((source, before))
 }

@@ -19,10 +19,10 @@ fn entries(path: &Path) -> Result<Vec<Entry>, String> {
         duration: Tick::from_seconds_f64(3.0),
         frame_rate: FrameRate::FPS_24,
         par: (1, 1),
-        has_audio: false,
+        has_audio: id == 44,
         root: id == 41,
     };
-    Ok(if saved { vec![entry(42, 480)] } else { vec![entry(41, 160), entry(42, 320), entry(43, 320)] })
+    Ok(if saved { vec![entry(42, 480)] } else { vec![entry(41, 160), entry(42, 320), entry(43, 320), entry(44, 160)] })
 }
 
 fn source(path: &Path, id: u64) -> Result<SharedSource, String> {
@@ -35,14 +35,66 @@ fn width(s: &Session, item: ItemId) -> u32 {
     src.info().video.as_ref().unwrap().width
 }
 
+struct BrokenMix(MediaInfo, RenderIssues);
+impl filmcraft_media::MediaSource for BrokenMix {
+    fn info(&self) -> &MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Err(MediaError::NoStream("video"))
+    }
+    fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.1.report("failed to mix the selected composition");
+        Err(MediaError::Decode("failed mix".into()))
+    }
+}
+
+fn install() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        register(
+            |path| Ok(Selection { entries: entries(path)?, confirm: Some(Box::new(|| panic!("commands cannot grant project trust"))) }),
+            |path, id, issues| {
+                if id == 44 {
+                    let e = entries(path)?.into_iter().find(|e| e.id == id).ok_or("missing composition")?;
+                    return Ok(Arc::new(BrokenMix(media_info(&e), issues)));
+                }
+                source(path, id)
+            },
+            |_, ids| if ids.contains(&43) { Err("cannot render a template".into()) } else { Ok(()) },
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn composition_audio_failure_cannot_succeed_as_a_silent_export() {
+    install();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.ecproj");
+    std::fs::write(&path, b"first").unwrap();
+    let mut s = Session::default();
+    let result = s.execute(IMPORT, json!({"path":path,"compositions":[44]})).unwrap();
+    let item = ItemId(result["items"][0].as_u64().unwrap());
+    let p = Arc::make_mut(&mut s.project);
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("Test", SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let clip = p.make_track_item(item, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(2)), rate).unwrap();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(clip);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    let result = s.execute("file.exportMedia", json!({"path":dir.path().join("mix.wav"),"format":"wav","wait":true}));
+    let reason = match result {
+        Err(e) => e.to_string(),
+        Ok(_) => s.jobs.last().unwrap().progress.error.lock().unwrap().clone().unwrap_or_default(),
+    };
+    assert!(reason.contains("failed to mix the selected composition"), "{reason}");
+    assert!(s.media.composition_issues.take().is_none(), "export failures cannot leak into the monitor");
+}
+
 #[test]
 fn shared_project_keeps_composition_identity_through_replace_undo_reopen_and_refresh() {
-    register(
-        |path| Ok(Selection { entries: entries(path)?, confirm: Some(Box::new(|| panic!("commands cannot grant project trust"))) }),
-        source,
-        |_, ids| if ids.contains(&43) { Err("cannot render a template".into()) } else { Ok(()) },
-    )
-    .unwrap();
+    install();
     let dir = tmp_dir("composition");
     let file = dir.join("titles.ecproj");
     let path = file.to_str().unwrap();
