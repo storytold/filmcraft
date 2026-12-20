@@ -13,6 +13,8 @@ use rayon::prelude::*;
 
 use crate::image::Image;
 
+mod moire;
+
 /// Context for evaluating an effect at a time.
 pub struct FxCtx<'a> {
     /// Media time used to evaluate keyframes.
@@ -129,6 +131,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
     match e.effect.as_str() {
         "lumetri" => lumetri(img, e, cx),
+        "screen_moire" => moire::reduce(img, e, cx),
         "median" => {
             let r = median_radius(f(e, "radius", cx), cx.px_scale, img.w.max(img.h));
             if r > 0 {
@@ -1068,6 +1071,88 @@ mod tests {
             apply(&mut img, &e, &cx());
             assert!(img.px.iter().all(|v| v.is_finite()), "{}", def.id);
         }
+    }
+
+    fn screen_moire(settings: &[(&str, f64)]) -> EffectInstance {
+        let mut e = find_effect("screen_moire").unwrap().instance();
+        for &(key, value) in settings {
+            e.params.get_mut(key).unwrap().value = ParamValue::Float(value);
+        }
+        e
+    }
+
+    #[test]
+    fn screen_moire_removes_the_selected_wave_but_keeps_finer_detail_at_preview_and_full_size() {
+        // Original synthetic bands, with a second component at twice the frequency.
+        for (scale, angle) in [(1.0, 0.0), (0.5, 90.0), (1.0, 45.0)] {
+            let mut img = Image::new(81, 65);
+            let phase = |x: usize, y: usize| {
+                let distance = if angle == 0.0 {
+                    x as f32
+                } else if angle == 90.0 {
+                    y as f32
+                } else {
+                    (x + y) as f32 * 0.5
+                };
+                std::f32::consts::TAU * distance / (8.0 * scale)
+            };
+            let detail = |t: f32| 0.5 + 0.08 * (2.0 * t).cos();
+            for (i, p) in img.px.chunks_exact_mut(4).enumerate() {
+                let t = phase(i % img.w, i / img.w);
+                p[..3].fill(detail(t) + 0.15 * t.cos());
+                p[3] = 1.0;
+            }
+            let period = if angle == 45.0 { 8.0 * std::f64::consts::SQRT_2 } else { 8.0 };
+            let e = screen_moire(&[("direction", angle), ("period", period), ("luma", 100.0), ("chroma", 0.0)]);
+            apply(&mut img, &e, &FxCtx { px_scale: scale, ..cx() });
+            for y in 8..img.h - 8 {
+                for x in 8..img.w - 8 {
+                    let [r, g, b, _] = img.get(x, y);
+                    assert!((r - detail(phase(x, y))).abs() < 1e-4, "scale {scale}, angle {angle} at {x}, {y}");
+                    assert_eq!([r, r], [g, b]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn screen_moire_smooths_chroma_without_dulling_text_or_changing_coverage() {
+        // Alternating colours at the same brightness, a one-pixel dark stem and a clear border.
+        let mut img = Image::new(49, 7);
+        for (i, p) in img.px.chunks_exact_mut(4).enumerate() {
+            let x = i % img.w;
+            if x < 48 {
+                let d = if x.is_multiple_of(2) { 0.1 } else { -0.1 };
+                let color = if x == 24 { [0.0, 0.0, 0.0, 0.5] } else { [0.25 + d, 0.25 - d * 0.2126 / 0.7152, 0.25, 0.5] };
+                p.copy_from_slice(&color);
+            }
+        }
+        let before = img.clone();
+        apply(&mut img, &screen_moire(&[("luma", 0.0), ("chroma", 0.0)]), &cx());
+        assert_eq!(img, before);
+        apply(&mut img, &screen_moire(&[]), &cx());
+        assert!((img.get(10, 3)[0] - img.get(11, 3)[0]).abs() < 0.1);
+        for (p, q) in img.px.chunks_exact(4).zip(before.px.chunks_exact(4)) {
+            assert_eq!(p[3], q[3]);
+            assert!((luma709(p[0], p[1], p[2]) - luma709(q[0], q[1], q[2])).abs() < 1e-5);
+        }
+        assert_eq!(img.get(48, 3), before.get(48, 3));
+    }
+
+    #[test]
+    fn screen_moire_skips_unresolved_bands_in_a_small_preview() {
+        // A two-pixel texture in the preview must survive when the targeted source
+        // pattern would occupy only one preview pixel per cycle.
+        let mut img = Image::filled(24, 4, [0.2, 0.2, 0.2, 1.0]);
+        for p in img.px.chunks_exact_mut(4).step_by(2) {
+            p[..3].fill(0.8);
+        }
+        let before = img.clone();
+        let e = screen_moire(&[("period", 4.0), ("chroma", 0.0)]);
+        apply(&mut img, &e, &FxCtx { px_scale: 0.25, ..cx() });
+        assert_eq!(img, before);
+        apply(&mut img, &e, &FxCtx { px_scale: 0.5, ..cx() });
+        assert!(img.get(10, 2)[0] < before.get(10, 2)[0]);
     }
 
     #[test]

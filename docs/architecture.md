@@ -368,6 +368,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   and handed to the GPU as an image (a layer image keeps its clip's blend mode), so both paths
   give the same picture. Setting `FILMCRAFT_CPU_COMPOSITE=1`
   forces the CPU path in the desktop app.
+- **Reduce Screen Moiré** (`screen_moire`, Video Effects ▸ Noise & Grain) runs on the CPU in
+  preview and export. For a filmed screen, adjust **Color Smoothing** to soften fine coloured
+  fringes. For repeating light and dark bands, set **Ripple Spacing** to the distance between
+  bright peaks in source pixels. Set **Ripple Direction** across the bands, clockwise from
+  horizontal (0° for vertical stripes, 90° for horizontal stripes). Raise **Brightness Ripple
+  Reduction** and check the result at full resolution. Previews scale the spacing and skip
+  brightness filtering below two pixels per cycle. Either strength can be set to zero.
+  The filter targets one spacing and direction at a time. It can also soften real repeating
+  detail, so mask the screen area or keyframe the settings as the shot changes.
 - **CPU compositor shortcuts.** The CPU compositor, which is what export runs, works on
   premultiplied linear `f32` images, 33 MB at 1080p, so what it does not allocate, convert or mix
   is time saved. Three shortcuts, each of which gives the general path's bits (compared bit for
