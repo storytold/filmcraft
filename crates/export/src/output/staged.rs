@@ -58,7 +58,10 @@ impl Destination {
         Ok(Out::Staged(io::BufWriter::new(temp), Box::new(Self { path, original })))
     }
 
-    pub(super) fn check_unoccupied(&self) -> Result<()> {
+    pub(super) fn check_unchanged(&self) -> Result<()> {
+        if let Some(original) = &self.original {
+            return original.validate(&self.path).map_err(|e| ExportError::Io(format!("{}: {e}", self.path.display())));
+        }
         match fs::symlink_metadata(&self.path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(ExportError::Io(format!("{}: {e}", self.path.display()))),

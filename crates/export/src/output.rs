@@ -60,7 +60,8 @@ impl Out {
     pub(crate) fn create_video(settings: &ExportSettings, linked: bool) -> Result<Out> {
         #[cfg(not(target_arch = "wasm32"))]
         if (linked || settings.stage_compositions) && !settings.exclusive_output && settings.output_file.is_none() && settings.sink.is_none() {
-            return Destination::stage(&settings.path, settings.caption_sidecar.is_some()).map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
+            return Destination::stage(&settings.path, linked && settings.caption_sidecar.is_some())
+                .map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
         }
         #[cfg(target_arch = "wasm32")]
         let _ = linked;
@@ -74,7 +75,7 @@ impl Out {
             && (path != settings.path || settings.output_file.is_none())
             && settings.sink.is_none()
         {
-            return Destination::stage(path, true).map_err(|e| ExportError::Io(format!("{path}: {e}")));
+            return Destination::stage(path, linked).map_err(|e| ExportError::Io(format!("{path}: {e}")));
         }
         #[cfg(target_arch = "wasm32")]
         let _ = linked;
@@ -89,7 +90,7 @@ impl Out {
         #[cfg(not(target_arch = "wasm32"))]
         if let Self::Staged(writer, destination) = self {
             writer.flush().map_err(|e| ExportError::Io(e.to_string()))?;
-            destination.check_unoccupied()?;
+            destination.check_unchanged()?;
         }
         Ok(())
     }
@@ -288,6 +289,28 @@ impl Write for SharedBuf {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn composition_footage_preserves_normal_caption_and_atom_overwrite_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("video.mxf");
+    let settings =
+        ExportSettings { path: path.to_string_lossy().into_owned(), caption_sidecar: Some("srt".into()), stage_compositions: true, ..Default::default() };
+    std::fs::write(&path, b"old").unwrap();
+    let progress = crate::Progress::default();
+    assert!(Out::create_video(&settings, true).is_err());
+    assert!(Out::create_new_video_path(&settings, &settings.path, true).is_err());
+    for atom in [false, true] {
+        let mut out = if atom { Out::create_new_video_path(&settings, &settings.path, false) } else { Out::create_video(&settings, false) }.unwrap();
+        out.write_all(b"new").unwrap();
+        out.preflight_video(&progress).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        out.finish_video(&settings, &progress).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        std::fs::write(&path, b"old").unwrap();
     }
 }
 
