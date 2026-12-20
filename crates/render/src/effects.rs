@@ -1097,7 +1097,7 @@ mod tests {
                 std::f32::consts::TAU * distance / (8.0 * scale)
             };
             let detail = |t: f32| 0.5 + 0.08 * (2.0 * t).cos();
-            for (i, p) in img.px.chunks_exact_mut(4).enumerate() {
+            for (i, p) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let t = phase(i % img.w, i / img.w);
                 p[..3].fill(detail(t) + 0.15 * t.cos());
                 p[3] = 1.0;
@@ -1119,12 +1119,12 @@ mod tests {
     fn screen_moire_smooths_chroma_without_dulling_text_or_changing_coverage() {
         // Alternating colours at the same brightness, a one-pixel dark stem and a clear border.
         let mut img = Image::new(49, 7);
-        for (i, p) in img.px.chunks_exact_mut(4).enumerate() {
+        for (i, p) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = i % img.w;
             if x < 48 {
                 let d = if x.is_multiple_of(2) { 0.1 } else { -0.1 };
                 let color = if x == 24 { [0.0, 0.0, 0.0, 0.5] } else { [0.25 + d, 0.25 - d * 0.2126 / 0.7152, 0.25, 0.5] };
-                p.copy_from_slice(&color);
+                *p = color;
             }
         }
         let before = img.clone();
@@ -1132,7 +1132,7 @@ mod tests {
         assert_eq!(img, before);
         apply(&mut img, &screen_moire(&[]), &cx());
         assert!((img.get(10, 3)[0] - img.get(11, 3)[0]).abs() < 0.1);
-        for (p, q) in img.px.chunks_exact(4).zip(before.px.chunks_exact(4)) {
+        for (p, q) in img.px.as_chunks::<4>().0.iter().zip(before.px.as_chunks::<4>().0) {
             assert_eq!(p[3], q[3]);
             assert!((luma709(p[0], p[1], p[2]) - luma709(q[0], q[1], q[2])).abs() < 1e-5);
         }
@@ -1144,7 +1144,7 @@ mod tests {
         // A two-pixel texture in the preview must survive when the targeted source
         // pattern would occupy only one preview pixel per cycle.
         let mut img = Image::filled(24, 4, [0.2, 0.2, 0.2, 1.0]);
-        for p in img.px.chunks_exact_mut(4).step_by(2) {
+        for p in img.px.as_chunks_mut::<4>().0.iter_mut().step_by(2) {
             p[..3].fill(0.8);
         }
         let before = img.clone();

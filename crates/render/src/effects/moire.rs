@@ -37,9 +37,9 @@ pub(super) fn reduce(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         return;
     }
     out.px.par_chunks_mut(4 * img.w).enumerate().for_each(|(y, row)| {
-        for (x, dst) in row.chunks_exact_mut(4).enumerate() {
+        for (x, dst) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let p = img.get(x, y);
-            dst.copy_from_slice(&p);
+            *dst = p;
             if p[3] <= 1e-6 {
                 continue;
             }
