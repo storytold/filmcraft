@@ -479,10 +479,27 @@ fn apply_graphics(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew, mode: Mode)
                         if let Some(base) = &base_selector {
                             return base(adapters, surface);
                         }
-                    } else if let Some(base) = &base_selector
-                        && let Ok(adapter) = base(&named, surface)
-                    {
-                        return Ok(adapter);
+                    } else if let Some(base) = &base_selector {
+                        match base(&named, surface) {
+                            Ok(adapter) => return Ok(adapter),
+                            Err(error)
+                                if named.iter().any(|a| {
+                                    let info = a.get_info();
+                                    matches!(
+                                        info.device_type,
+                                        eframe::egui_wgpu::wgpu::DeviceType::DiscreteGpu | eframe::egui_wgpu::wgpu::DeviceType::IntegratedGpu
+                                    ) && surface.is_none_or(|s| a.is_surface_supported(s))
+                                }) =>
+                            {
+                                // The shared policy declined a presenting hardware adapter (its
+                                // required-limits screening): reselecting it through pick_named
+                                // would only fail device creation with the same limits. A
+                                // software ask still falls through, as does a name whose
+                                // adapters cannot present or are not plainly hardware.
+                                return Err(error);
+                            }
+                            Err(_) => {}
+                        }
                     }
                 }
                 filmcraft_gpu::adapter::pick_named(adapters, surface, power, name.as_deref())
