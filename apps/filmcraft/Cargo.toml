@@ -55,8 +55,8 @@ filmcraft-frame = { workspace = true, optional = true }
 sha2 = { version = "0.10", optional = true }
 # Only the native desktop hosts compositions. These two revisions expose
 # the shared device protocol and saved composition renderer respectively.
-craft-gpu-link = { git = "https://github.com/storytold/craft-libs", rev = "51807a2add665a3757bbbba81418e9aa8561049f", features = ["host"], optional = true }
-effectcraft-linked-render = { git = "https://github.com/storytold/effectcraft", rev = "83137e4ab04ec92a6d19216353f61d2cc9c212df", optional = true }
+craft-gpu-link = { git = "https://github.com/storytold/craft-libs", rev = "dd47c0f430ab453b1f14d7ebca3b035b4d74e943", features = ["host"], optional = true }
+effectcraft-linked-render = { git = "https://github.com/storytold/effectcraft", rev = "74e0fbe6be07e03b00afc84cff4fad3b7e6cf9c4", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
