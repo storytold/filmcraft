@@ -79,7 +79,7 @@ fn try_open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -
 
 /// # Safety
 /// `physical` is a live physical device from `instance`.
-unsafe fn physical_uuid(instance: &ash::Instance, physical: vk::PhysicalDevice) -> [u8; 16] {
+pub(crate) unsafe fn physical_uuid(instance: &ash::Instance, physical: vk::PhysicalDevice) -> [u8; 16] {
     let mut id = vk::PhysicalDeviceIDProperties::default();
     // SAFETY: the caller supplies the adapter and the properties chain is live and writable.
     unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id)) };

@@ -15,6 +15,7 @@ use wgpu::hal::api::Vulkan;
 
 use super::cuvid::{mapped_layout, status};
 use crate::biplanar::{Biplanar, Geometry, to_frame};
+use crate::nvenc::gpu::physical_uuid;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -228,7 +229,7 @@ pub fn open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -
         let Some(hal) = adapter.as_hal::<Vulkan>() else { return Ok(None) };
         let vk = hal.shared_instance().raw_instance();
         let physical = hal.raw_physical_device();
-        if device_uuid(vk, physical) != open_cuda()?.uuid {
+        if physical_uuid(vk, physical) != open_cuda()?.uuid {
             return Ok(None);
         }
         let extensions = vk.enumerate_device_extension_properties(physical).map_err(message)?;
@@ -343,17 +344,6 @@ impl Drop for SharedBuffer {
             self.device.free_memory(self.memory, None);
         }
     }
-}
-
-/// The UUID Vulkan reports for `physical`. CUDA reports the same UUID for the same GPU.
-///
-/// # Safety
-/// `physical` is a live physical device from `instance`.
-unsafe fn device_uuid(instance: &ash::Instance, physical: vk::PhysicalDevice) -> [u8; 16] {
-    let mut id = vk::PhysicalDeviceIDProperties::default();
-    // SAFETY: the caller supplies a live adapter and the properties chain is live and writable.
-    unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id)) };
-    id.device_uuid
 }
 
 fn open_cuda() -> Result<Cuda> {
@@ -503,7 +493,7 @@ fn install_with(device: &wgpu::Device, queue: &wgpu::Queue, cuda: impl FnOnce() 
             && queue.raw_device().handle() == hal.raw_device().handle()
             && shares_timeline(&hal);
         // SAFETY: the HAL guard keeps the device and its physical adapter alive.
-        enabled.then(|| unsafe { device_uuid(hal.shared_instance().raw_instance(), hal.raw_physical_device()) })
+        enabled.then(|| unsafe { physical_uuid(hal.shared_instance().raw_instance(), hal.raw_physical_device()) })
     })?;
     let cuda = cuda().ok()?;
     // The bridge is bound once per process: a device on another GPU must not take it.
