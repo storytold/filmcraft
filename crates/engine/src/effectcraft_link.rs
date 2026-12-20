@@ -26,7 +26,6 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, has_seq, str_p, u64_p};
-use crate::media_watch::Stamp;
 use crate::{EngineError, Result, Session};
 
 /// A clip's footage replaced by the render of an EffectCraft composition.
@@ -204,7 +203,8 @@ const JOB_PREFIX: &str = "EffectCraft: ";
 
 fn register_job(s: &mut Session, name: &str, status: &str) -> (Arc<Progress>, Outcome) {
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, label: format!("{JOB_PREFIX}{name}"), progress: Default::default(), result: Default::default() };
+    // (an EffectCraft render, not one of FilmCraft's own exports)
+    let job = crate::Job::new(id, format!("{JOB_PREFIX}{name}"), crate::JobKind::Other);
     // Until the CLI reports frames, a bar that has not started.
     job.progress.total.store(1000, Ordering::Relaxed);
     set_status(&job.progress, status);
@@ -221,7 +221,17 @@ fn close_job(p: &Progress, result: &Outcome, outcome: &std::result::Result<Strin
             p.done.store(total, Ordering::Relaxed);
             set_status(p, format!("Done in {}", duration_text(seconds)));
             let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-            Ok(Report { path: path.clone(), frames: total, seconds, bytes, render_fps: 0.0, extra_files: Vec::new(), encoder: None, warnings: Vec::new() })
+            Ok(Report {
+                path: path.clone(),
+                frames: total,
+                seconds,
+                bytes,
+                render_fps: 0.0,
+                extra_files: Vec::new(),
+                encoder: None,
+                encoder_id: String::new(),
+                warnings: Vec::new(),
+            })
         }
         Err(e) => {
             *p.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
@@ -321,8 +331,20 @@ fn open_app(_: &str, _: &str) -> std::result::Result<(), String> {
     Err("EffectCraft links need the desktop app".into())
 }
 
+/// A project file's size and modification time: a save in EffectCraft changes it. (The link's own,
+/// read on its worker threads too; `media_watch`'s stamps go through the host's `Services`.)
+type Stamp = (u64, u128);
+
+#[cfg(not(target_arch = "wasm32"))]
 fn stamp_of(path: &str) -> Option<Stamp> {
-    crate::media_watch::stamp(path)
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((meta.len(), modified.as_nanos()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn stamp_of(_: &str) -> Option<Stamp> {
+    None
 }
 
 /// The clip `p` names, else the only selected clip.
@@ -998,10 +1020,13 @@ fn placeholder_info(name: &str, c: &CompInfo) -> filmcraft_media::MediaInfo {
             has_alpha: true,
             bitrate: None,
             hdr: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         }),
         audio_streams: Vec::new(),
         container: "mov".into(),
         start_timecode: None,
+        drop_frame_timecode: false,
         file_size: None,
     }
 }
@@ -1052,6 +1077,9 @@ pub(crate) fn import_project(s: &mut Session, project: &str, bin: Option<filmcra
                 offline: false,
                 proxy: None,
                 identity: None,
+                // the render has not been read yet: recorded once the movie is bound and read
+                last_read: None,
+                proxy_made_from: None,
             })),
             bin,
         ))

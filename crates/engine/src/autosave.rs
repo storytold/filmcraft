@@ -10,7 +10,11 @@
 //! and at least every *N* seconds while edits keep coming). Each running app holds an OS lock on
 //! `<session>/lock`; when the process dies (crash, `kill -9`, power cut) the lock is released, so on
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
-//! recovery candidate ("Recover unsaved changes from <time>?").
+//! recovery candidate ("Recover unsaved changes from `<time>`?").
+//!
+//! For an experimental folder the snapshot is a versioned pointer to an append-only local
+//! checkpoint. It is independent of the live folder. Keeping the same publication path
+//! means an older editor sees an unreadable snapshot, never an empty journal to delete.
 //!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
 //! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
@@ -85,6 +89,10 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Maximum wait for decoded frames before starting the playback clock.
+    pub start_wait_seconds: f64,
+    /// Lead-in for Lined Script mark and row cues in the Source monitor.
+    pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
     pub postroll_seconds: f64,
     /// "Step forward/back many: N frames" (Shift+Right / Shift+Left).
@@ -103,10 +111,19 @@ pub struct PlaybackPrefs {
     pub hardware_decoding: String,
 }
 
+impl PlaybackPrefs {
+    /// Bound even manually constructed preferences before using the wait.
+    pub fn start_wait(&self) -> f64 {
+        if self.start_wait_seconds.is_finite() { self.start_wait_seconds.clamp(0.1, 2.0) } else { 0.5 }
+    }
+}
+
 impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            start_wait_seconds: 0.5,
+            lined_script_preroll_seconds: 0.5,
             postroll_seconds: 2.0,
             step_many_frames: 5,
             pause_encoder_queue: true,
@@ -182,6 +199,13 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Settings ▸ AI Integrations: whether agents may connect without the suite's `AI-MCP` flag
+    /// ([`Integrations::connect_agents`]; with the flag the ArtCraft Launcher's switch decides), the
+    /// control port they connect on, the folders they open from and save to, and what
+    /// `filmcraft-cli mcp` does while the app is closed. Only the person changes them: `prefs.set`
+    /// and `prefs.reset` refuse this section ([`crate::Session::set_agent_settings`] is the dialog's
+    /// way in).
+    pub integrations: Integrations,
 }
 
 impl Default for Preferences {
@@ -209,7 +233,37 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            integrations: Default::default(),
         }
+    }
+}
+
+/// Settings ▸ AI Integrations: the framework's agent settings, saved flat in the `integrations`
+/// section (`allowAgentControl`, `controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`), and
+/// FilmCraft's own consent, `connectAgents`, as PhotoCraft saves them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Integrations {
+    #[serde(flatten)]
+    pub agents: craft::control::agents::AgentSettings,
+    /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
+    /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
+    /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
+    /// turn it on); the `legacy` consent of `craft::control::agents::agents_allowed`. With the flag
+    /// the ArtCraft Launcher's switch decides instead.
+    pub connect_agents: bool,
+}
+
+impl std::ops::Deref for Integrations {
+    type Target = craft::control::agents::AgentSettings;
+    fn deref(&self) -> &Self::Target {
+        &self.agents
+    }
+}
+
+impl std::ops::DerefMut for Integrations {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.agents
     }
 }
 
@@ -246,7 +300,7 @@ pub struct MediaPrefs {
     pub timecode: String,
     /// "Frame Count": `startAt0` | `startAt1` | `timecodeConversion`.
     pub frame_count: String,
-    /// "Default Media Scaling": `none` | `scaleToFrameSize` | `setToFrameSize`.
+    /// "Default Media Scaling": `fitOversized` | `none` | `scaleToFrameSize` | `setToFrameSize`.
     pub default_media_scaling: String,
     pub write_xmp_id: bool,
     pub validate_content_credentials: bool,
@@ -265,6 +319,9 @@ pub struct MediaPrefs {
     pub growing_refresh_seconds: u32,
     pub hardware_decoding: bool,
     pub prores_hardware_encoding: bool,
+    /// "Find media": which saved path of a media file a project tries first when it opens,
+    /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
+    pub find_media: String,
 }
 
 impl Default for MediaPrefs {
@@ -273,7 +330,7 @@ impl Default for MediaPrefs {
             indeterminate_timebase: "29.97df".into(),
             timecode: "useMediaSource".into(),
             frame_count: "startAt0".into(),
-            default_media_scaling: "none".into(),
+            default_media_scaling: "fitOversized".into(),
             write_xmp_id: false,
             validate_content_credentials: true,
             write_clip_markers_to_xmp: false,
@@ -289,6 +346,7 @@ impl Default for MediaPrefs {
             growing_refresh_seconds: 60,
             hardware_decoding: true,
             prores_hardware_encoding: true,
+            find_media: "relativeFirst".into(),
         }
     }
 }
@@ -354,7 +412,7 @@ impl Default for AudioPrefs {
             switch_to_touch_after_write: true,
             mixdown_type: "frontRear".into(),
             sum_to_mono_in_source: true,
-            scrub_audio: true,
+            scrub_audio: false,
             maintain_pitch_shuttling: true,
             mute_input_during_recording: false,
             generate_waveforms_on_import: true,
@@ -401,6 +459,7 @@ impl Preferences {
         self.auto_save.clamp();
         self.audio.clamp();
         let secs = |v: f64| if v.is_finite() { v.clamp(0.0, 60.0) } else { 0.0 };
+        self.playback.start_wait_seconds = self.playback.start_wait();
         self.playback.preroll_seconds = secs(self.playback.preroll_seconds);
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
@@ -413,7 +472,10 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
-        let mut p: Preferences = serde_json::from_value(v).unwrap_or_default();
+        let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
+            log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
+            Preferences::default()
+        });
         p.clamp();
         p
     }
@@ -480,7 +542,20 @@ impl Preferences {
     }
 
     pub fn load(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(Self::from_value).unwrap_or_default()
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                log_io("read preferences", Err::<(), _>(e));
+                return Self::default();
+            }
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Self::from_value(v),
+            Err(e) => {
+                log::warn!("parse preferences failed: {:?}, using defaults", e.classify());
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -500,11 +575,37 @@ pub fn portable_data_dir(exe_dir: &Path) -> Option<PathBuf> {
     exe_dir.join(PORTABLE_MARKER).is_file().then(|| exe_dir.join("data"))
 }
 
-/// The data directory. `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`] next
-/// to the executable) uses `<exe dir>/data`; otherwise the per-user directory:
+/// The private data directory a hosted (Nightly) start selected before its first write.
+///
+/// One place, so every root derived from the data directory follows it: preferences, workspaces,
+/// presets and shortcuts, auto-save and recovery, the media cache and the model downloads, and
+/// (in the desktop app) the log folder. The launcher installs it once, before anything reads a
+/// data path; nothing else may replace it.
+static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Install the data directory for this process. Fails when one is already selected, so a second,
+/// different root cannot silently take over the session.
+pub fn set_data_dir_override(root: PathBuf) -> Result<(), String> {
+    if root.as_os_str().is_empty() || !root.is_absolute() {
+        return Err("the selected data root must be an absolute path".into());
+    }
+    DATA_DIR_OVERRIDE.set(root).map_err(|_| "the data directory was already selected".to_owned())
+}
+
+/// The data directory in use, when one is selected (see [`set_data_dir_override`]).
+pub fn data_dir_override() -> Option<&'static Path> {
+    DATA_DIR_OVERRIDE.get().map(PathBuf::as_path)
+}
+
+/// The data directory. A selected private root ([`set_data_dir_override`]) wins; otherwise
+/// `FILMCRAFT_DATA_DIR` overrides; a portable install ([`PORTABLE_MARKER`] next to the executable)
+/// uses `<exe dir>/data`; otherwise the per-user directory:
 /// macOS `~/Library/Application Support/FilmCraft`, Windows `%APPDATA%\FilmCraft`,
 /// elsewhere `$XDG_DATA_HOME/filmcraft` or `~/.local/share/filmcraft`.
 pub fn default_data_dir() -> Option<PathBuf> {
+    if let Some(root) = data_dir_override() {
+        return Some(root.to_path_buf());
+    }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(d) = env("FILMCRAFT_DATA_DIR") {
         return Some(d);
@@ -519,6 +620,31 @@ pub fn default_data_dir() -> Option<PathBuf> {
         return env("APPDATA").map(|h| h.join("FilmCraft"));
     }
     env("XDG_DATA_HOME").map(|d| d.join("filmcraft")).or_else(|| env("HOME").map(|h| h.join(".local/share/filmcraft")))
+}
+
+fn log_io<T>(what: &str, r: io::Result<T>) {
+    if let Err(e) = r
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("{what} failed: {:?}", e.kind());
+    }
+}
+
+fn read_meta(path: &Path) -> Option<JournalMeta> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            log_io("read journal meta", Err::<(), _>(e));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("parse journal meta failed: {:?}", e.classify());
+            None
+        }
+    }
 }
 
 pub fn unix_now() -> i64 {
@@ -563,6 +689,17 @@ pub fn recovery_root(data_dir: &Path) -> PathBuf {
     data_dir.join("Recovery")
 }
 
+/// Create `dir` and any missing parent. On Unix every folder made here is owner-only (`0o700`):
+/// the recovery journal holds unsaved projects, and with the default mode other accounts on the
+/// machine could read them. A folder that already exists keeps its mode.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 /// Is the session directory's lock free (owner gone)?
 fn lock_is_stale(dir: &Path) -> bool {
     let Ok(f) = File::options().read(true).write(true).open(dir.join(LOCK)) else { return true };
@@ -588,22 +725,59 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
         let snap = dir.join(SNAPSHOT);
         if !snap.is_file() {
             // Empty leftover dirs (clean exit, or a crash before the first snapshot).
-            let _ = fs::remove_dir_all(&dir);
+            log_io("remove empty recovery dir", fs::remove_dir_all(&dir));
             continue;
         }
         // Keep the snapshot even when session.json is missing or unreadable: the project
         // is still recoverable. Meta fields fall back to defaults.
-        let meta = fs::read(dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()).unwrap_or_default();
+        let meta = read_meta(&dir.join(META)).unwrap_or_default();
         out.push(RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, meta });
     }
     out.sort_by(|a, b| b.meta.saved_unix.cmp(&a.meta.saved_unix).then(b.id.cmp(&a.id)));
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const CHECKPOINT: &[u8] = b"FilmCraft checkpoint 1\n";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_pointer(path: &Path, pointer: &[u8], confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    filmcraft_format::atomic_write_no_follow(path, pointer)?;
+    // A rename alone cannot authorize deleting the last recoverable generation.
+    confirm()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn failed_pointer_sync_keeps_both_checkpoint_generations() {
+    use filmcraft_format::project_folder::{CheckpointStore, load_checkpoint};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join(SNAPSHOT);
+    let write = |name: &str, confirm: fn() -> io::Result<()>| {
+        // Starting a new store forces a new file, just like compaction.
+        CheckpointStore::new(dir)
+            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, confirm))
+    };
+    let read = || serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    write("Previous", || Ok(())).unwrap();
+    let previous = read();
+    assert!(write("New", || Err(io::Error::other("directory sync failed"))).is_err());
+    assert_eq!(load_checkpoint(dir, &previous).unwrap().project.name, "Previous");
+    assert_eq!(load_checkpoint(dir, &read()).unwrap().project.name, "New");
+    write("Retry", || Ok(())).unwrap();
+    assert!(load_checkpoint(dir, &previous).is_err());
+}
+
 /// Load a candidate's snapshot.
 pub fn load_candidate(c: &RecoveryCandidate) -> Result<filmcraft_format::Loaded, String> {
     let b = filmcraft_media::reader::read_regular_file_bounded(&c.dir.join(SNAPSHOT), filmcraft_format::MAX_PROJECT_BYTES)
         .map_err(|e| format!("{}: {e}", c.dir.display()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pointer) = b.strip_prefix(CHECKPOINT) {
+        let checkpoint = serde_json::from_slice(pointer).map_err(|e| e.to_string())?;
+        return filmcraft_format::project_folder::load_checkpoint(&c.dir, &checkpoint).map_err(|e| e.to_string());
+    }
     filmcraft_format::decode(&b).map_err(|e| e.to_string())
 }
 
@@ -639,6 +813,8 @@ pub(crate) struct Sent {
 
 struct Snapshot {
     project: Arc<Project>,
+    /// The media pool the project's stored paths resolve through ([`crate::doc_path`]).
+    media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
 }
@@ -736,14 +912,14 @@ impl Persistence {
     /// dead sessions, and start the worker thread.
     pub fn start(cfg: &AutosaveConfig, prefs: AutoSavePrefs) -> io::Result<Self> {
         let root = recovery_root(&cfg.data_dir);
-        fs::create_dir_all(&root)?;
+        create_private_dir(&root)?;
         let started = unix_now();
         let pid = std::process::id();
         // Unique even for several sessions in one process within a second (tests, future multi-window).
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let session_dir = root.join(if seq == 0 { format!("{started}-{pid}") } else { format!("{started}-{pid}-{seq}") });
-        fs::create_dir_all(&session_dir)?;
+        create_private_dir(&session_dir)?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(session_dir.join(LOCK))?;
         // Unsupported locking only weakens stale detection; it must not stop the app.
         let _ = lock.try_lock();
@@ -760,6 +936,9 @@ impl Persistence {
             events: etx,
             latest: None,
             journaled: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            checkpoints: None,
+            space_retry: Default::default(),
             autosaved: 0,
             first_pending: None,
             last_change: Instant::now(),
@@ -788,8 +967,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -876,12 +1055,16 @@ impl Persistence {
         let snap = self.session_dir.join(SNAPSHOT);
         self.lock.take();
         if snap.is_file() {
-            if let Some(mut m) = fs::read(self.session_dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()) {
+            let meta_path = self.session_dir.join(META);
+            if let Some(mut m) = read_meta(&meta_path) {
                 m.clean_exit = true;
-                let _ = filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&m).unwrap_or_default());
+                match serde_json::to_vec_pretty(&m) {
+                    Ok(b) => log_io("mark clean exit", filmcraft_format::atomic_write(&meta_path, &b)),
+                    Err(e) => log::warn!("serialise journal meta failed: {:?}", e.classify()),
+                }
             }
         } else {
-            let _ = fs::remove_dir_all(&self.session_dir);
+            log_io("remove session dir", fs::remove_dir_all(&self.session_dir));
         }
     }
 
@@ -927,6 +1110,39 @@ impl Drop for Persistence {
     }
 }
 
+#[derive(Default)]
+struct SpaceRetry {
+    deadline: Option<Instant>,
+    delay: Duration,
+}
+
+impl SpaceRetry {
+    // Explicit flush still tries immediately. Avoid repeated notifications while full.
+    fn report(&mut self, kind: io::ErrorKind, now: Instant) -> bool {
+        if kind != io::ErrorKind::StorageFull {
+            *self = Self::default();
+            return true;
+        }
+        let first = self.deadline.is_none();
+        self.delay = if first { Duration::from_secs(2) } else { (self.delay * 2).min(Duration::from_secs(60)) };
+        self.deadline = Some(now + self.delay);
+        first
+    }
+}
+
+#[test]
+fn full_volume_retries_slow_down_without_hiding_a_different_error() {
+    let mut retry = SpaceRetry::default();
+    let now = Instant::now();
+    assert!(retry.report(io::ErrorKind::StorageFull, now));
+    let first = retry.deadline.unwrap();
+    assert!(!retry.report(io::ErrorKind::StorageFull, first));
+    assert!(retry.deadline.unwrap() - first > first - now);
+    assert!(retry.report(io::ErrorKind::PermissionDenied, now));
+    assert!(retry.deadline.is_none());
+    assert!(retry.report(io::ErrorKind::StorageFull, now));
+}
+
 struct Worker {
     data_dir: PathBuf,
     session_dir: PathBuf,
@@ -938,6 +1154,9 @@ struct Worker {
     latest: Option<Snapshot>,
     /// Revision currently in the journal (0 = none) / last auto-saved revision.
     journaled: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    checkpoints: Option<filmcraft_format::project_folder::CheckpointStore>,
+    space_retry: SpaceRetry,
     autosaved: u64,
     first_pending: Option<Instant>,
     last_change: Instant,
@@ -956,7 +1175,8 @@ impl Worker {
             return None;
         }
         let max = self.first_pending.unwrap_or(self.last_change) + Duration::from_secs(self.prefs.recovery_interval_seconds as u64);
-        Some((self.last_change + self.debounce).min(max))
+        let due = (self.last_change + self.debounce).min(max);
+        Some(self.space_retry.deadline.map_or(due, |retry| due.max(retry)))
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
@@ -1033,26 +1253,50 @@ impl Worker {
 
     fn write_journal(&mut self) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
-        let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
-        let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t1 = Instant::now();
         let unix = unix_now();
         let mut meta = self.meta.clone();
         meta.saved_unix = unix;
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
-        meta.bytes = bytes.len();
-        // Snapshot first, then the meta that makes it a candidate.
-        let r = filmcraft_format::atomic_write(&self.session_dir.join(SNAPSHOT), &bytes)
-            .and_then(|_| filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta).unwrap_or_default()));
-        let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let mut serialize_ms = 0.0;
+        let r = (|| -> io::Result<usize> {
+            let path = self.session_dir.join(SNAPSHOT);
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
+                let store = self.checkpoints.get_or_insert_with(|| filmcraft_format::project_folder::CheckpointStore::new(&self.session_dir));
+                // The record file is durable before publication. Serialization is interleaved
+                // with appends, so its elapsed time is included in write_ms.
+                let written = store.write(&s.project, |checkpoint| {
+                    let mut pointer = CHECKPOINT.to_vec();
+                    serde_json::to_writer(&mut pointer, checkpoint)?;
+                    publish_pointer(&path, &pointer, || {
+                        #[cfg(unix)]
+                        File::open(&self.session_dir)?.sync_all()?;
+                        Ok(())
+                    })
+                })?;
+                return Ok(written as usize);
+            }
+            let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
+            let bytes = filmcraft_format::encode(&stored, false);
+            serialize_ms = start.elapsed().as_secs_f64() * 1000.0;
+            filmcraft_format::atomic_write(&path, &bytes)?;
+            Ok(bytes.len())
+        })()
+        .and_then(|bytes| {
+            meta.bytes = bytes;
+            filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta)?)?;
+            Ok(bytes)
+        });
+        let write_ms = start.elapsed().as_secs_f64() * 1000.0 - serialize_ms;
         match r {
-            Ok(()) => {
+            Ok(bytes) => {
+                self.space_retry = Default::default();
                 self.journaled = s.revision;
                 self.first_pending = None;
-                let _ = self.events.send(WorkerEvent::Journaled { revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                let _ = self.events.send(WorkerEvent::Journaled { revision: s.revision, unix, serialize_ms, write_ms, bytes });
                 Ok(s.revision)
             }
             Err(e) => {
@@ -1060,15 +1304,26 @@ impl Worker {
                 self.first_pending = Some(Instant::now());
                 self.last_change = Instant::now();
                 let message = format!("recovery journal: {e}");
-                self.error(message.clone());
+                if self.space_retry.report(e.kind(), self.last_change) {
+                    self.error(message.clone());
+                }
                 Err(message)
             }
         }
     }
 
     fn clear_journal(&mut self) {
-        let _ = fs::remove_file(self.session_dir.join(META));
-        let _ = fs::remove_file(self.session_dir.join(SNAPSHOT));
+        for name in [META, SNAPSHOT] {
+            let path = self.session_dir.join(name);
+            log_io("remove journal file", fs::remove_file(&path));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.session_dir.join(SNAPSHOT).try_exists(), Ok(false))
+            && let Some(mut store) = self.checkpoints.take()
+        {
+            log_io("clear checkpoint records", store.clear());
+        }
+        self.space_retry = Default::default();
         self.journaled = 0;
     }
 
@@ -1087,21 +1342,29 @@ impl Worker {
             }
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
+        let unix = unix_now();
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
+        // Stored paths are relative to the file holding them: the timestamped copy in the
+        // auto-save directory, and the project file when Auto Save also saves the project (#3067).
+        let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
+        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+        let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let unix = unix_now();
         let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
             Ok(path) => {
                 self.autosaved = s.revision;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                // An ordinary version is a complete .fcproj. Only a checked folder
+                // revision can replace the manifest.
                 if self.prefs.save_current_project
                     && let Some(p) = &s.path
+                    && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
-                    match filmcraft_format::atomic_write(Path::new(p), &bytes) {
+                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
+                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

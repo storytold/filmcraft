@@ -632,8 +632,9 @@ fn a_render_finishing_after_a_project_switch_changes_nothing() {
     s.ec_links.push(EcLink { project: "a.ecproj".into(), comp: "A".into(), render: "r.mov".into(), stamp: None, cli: None, app: None });
     s.ec_pending.insert("r.mov".into());
     s.ec_imports.push(EcImport { item, project: "a.ecproj".into(), comp: "A".into(), render: "r.mov".into(), progress: prog, done });
-    // another project, whose first item has the same id
-    s.execute("file.newProject", json!({"name": "Second"})).unwrap();
+    // another project, whose first item has the same id (`force`: the import is an unsaved change,
+    // which a new project otherwise refuses to discard)
+    s.execute("file.newProject", json!({"name": "Second", "force": true})).unwrap();
     s.execute("file.importDemoFootage", json!({"scene": "Aurora"})).unwrap();
     let before = s.project.item(item).and_then(|i| i.as_media()).map(|m| m.media.clone());
     assert!(before.is_some(), "the new project has an item with the old item's id");
