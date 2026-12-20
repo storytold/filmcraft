@@ -21,19 +21,6 @@ pub(super) fn grid(app: &FilmcraftApp, seq: &Sequence, track: TrackId) -> Option
     (app.ui.extras.audio_between_frames && audio && seq.settings.sample_rate > 0).then(|| FrameRate::new(i64::from(seq.settings.sample_rate), 1))
 }
 
-/// The grid the keys Effect Controls shows are dragged on, when that is not the frames: the audio samples of the
-/// sequence while the switch is on and every key a drag takes belongs to an audio clip. A drag takes the selected keys,
-/// or the key it presses, which the press selects before the drag moves; with none selected yet, every clip `shown`
-/// counts. A picture's keys stay on frames, so a key of a video clip among them keeps the frames for all.
-pub(crate) fn key_grid(app: &FilmcraftApp, shown: &[ClipId]) -> Option<FrameRate> {
-    let seq = app.session.active_sequence()?;
-    let selected: Vec<ClipId> = app.ui.keyframe_selection.iter().map(|key| ClipId(key.clip)).collect();
-    let taken = if selected.is_empty() { shown } else { &selected };
-    let track = |clip: &ClipId| seq.find_item(*clip).map(|(track, _)| track);
-    let first = track(taken.first()?)?;
-    taken.iter().all(|clip| track(clip).is_some_and(|track| grid(app, seq, track).is_some())).then(|| grid(app, seq, first)).flatten()
-}
-
 /// `edit` as it is shown and applied: on frames again where it takes anything but audio clips. An edit that moves what
 /// comes after it on other tracks (a ripple trim, an insert, a track select drag, a cut through all tracks) takes
 /// pictures and captions with it, so it stays on frames too. An insert lands on a frame, switch on or off: it cuts every
