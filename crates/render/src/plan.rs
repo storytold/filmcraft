@@ -14,8 +14,9 @@
 //! A Push transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
 //! side is drawn into its own image, the two are pushed together, and the result is composited (Normal) over
 //! the canvas of the lower tracks, which is preserved for the blends above it. An adjustment layer
-//! is a [`PlanStep::Adjust`] on the canvas of the tracks below it. [`execute_cpu`] runs the same
-//! steps on the CPU and is the reference.
+//! is a [`PlanStep::Adjust`] on the canvas of the tracks below it: the adjusted picture is mixed
+//! back over that canvas by the layer's opacity, as the CPU renderer mixes it. [`execute_cpu`] runs
+//! the same steps on the CPU and is the reference.
 
 use std::sync::Arc;
 
@@ -102,10 +103,11 @@ pub enum PlanStep {
         blend: Blend,
     },
     /// An adjustment layer: `ops` run on the whole canvas of the tracks below, and the result
-    /// replaces it (full frame, opacity 100 %, Normal, no masks: anything else plans the frame on
-    /// the CPU).
+    /// is mixed back over that canvas by `opacity` (full frame, Normal, no masks: anything else
+    /// plans the frame on the CPU). Opacity 100 % replaces the canvas.
     Adjust {
         ops: Vec<FxOp>,
+        opacity: f32,
     },
 }
 
@@ -176,11 +178,11 @@ impl PlanStack {
         self.steps.push(PlanStep::Transition { inputs, effect, progress, scale, blend });
     }
 
-    fn push_adjust(&mut self, ops: Vec<FxOp>) {
-        if self.exhausted || ops.is_empty() {
+    fn push_adjust(&mut self, ops: Vec<FxOp>, opacity: f32) {
+        if self.exhausted || ops.is_empty() || opacity <= 0.0 {
             return;
         }
-        self.steps.push(PlanStep::Adjust { ops });
+        self.steps.push(PlanStep::Adjust { ops, opacity });
     }
 
     fn into_layers(self, width: usize, height: usize) -> Option<Vec<PlanLayer>> {
@@ -326,22 +328,18 @@ fn is_adjustment(project: &Project, it: &TrackItem) -> bool {
     project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }))
 }
 
-/// The ops of an adjustment layer that can be a [`PlanStep::Adjust`] at `t` and render `scale` on
-/// a device that runs `caps`: the device adjusts a frame of this size, and the layer is opaque,
+/// The ops and opacity of an adjustment layer that can be a [`PlanStep::Adjust`] at `t` and render
+/// `scale` on a device that runs `caps`: the device adjusts a frame of this size, and the layer is
 /// Normal, unmasked, covering the whole frame, with every enabled standard effect unmasked and
 /// evaluating to an op the GPU runs (at the frame's size, as `adjustment_layer` applies them on the
-/// CPU). None sends the frame to the CPU. [`layered_at`] and [`push_adjustment`] both ask this, so
-/// [`is_cpu_frame`] knows which frames plan as one CPU image.
-fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, scale: f32, caps: DeviceCaps) -> Option<Vec<FxOp>> {
+/// CPU). Opacity below 100 % is carried on the step: the adjusted picture is mixed over the canvas
+/// as the CPU mixes it. None sends the frame to the CPU. [`layered_at`] and [`push_adjustment`] both
+/// ask this, so [`is_cpu_frame`] knows which frames plan as one CPU image.
+fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, scale: f32, caps: DeviceCaps) -> Option<(Vec<FxOp>, f32)> {
     let mt = it.effect_time_at(t);
     let (op, bl) = crate::opacity_blend(it, mt);
     let (w, h) = output_size(seq, scale);
-    if !caps.adjusts(w, h)
-        || op < 1.0 - 1e-6
-        || bl != Blend::Normal
-        || it.has_opacity_masks()
-        || !crate::adjustment_covers_output(seq, it, project, mt, scale, w, h)
-    {
+    if !caps.adjusts(w, h) || bl != Blend::Normal || it.has_opacity_masks() || !crate::adjustment_covers_output(seq, it, project, mt, scale, w, h) {
         return None;
     }
     let cx = crate::effects::FxCtx {
@@ -356,14 +354,16 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         frame_rate: seq.settings.frame_rate.as_f64(),
         working: seq.settings.color.working,
     };
-    it.effects
+    let ops: Option<Vec<FxOp>> = it
+        .effects
         .iter()
         .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
         .map(|e| {
             let gpu = e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str());
             if gpu { FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok) } else { None }
         })
-        .collect()
+        .collect();
+    ops.map(|ops| (ops, op))
 }
 
 /// Whether the frame of `seq` at `t` and render `scale` can be planned as layers for a device that
@@ -400,7 +400,7 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
 /// already then).
 fn push_adjustment(sc: Scene, item: &TrackItem, out: &mut PlanStack) {
     match adjustment_ops(sc.project, sc.seq, item, sc.t, sc.opts.scale, sc.caps) {
-        Some(ops) => out.push_adjust(ops),
+        Some((ops, opacity)) => out.push_adjust(ops, opacity),
         None => out.cpu_only = true,
     }
 }
@@ -749,9 +749,14 @@ pub fn execute_cpu(plan: &FramePlan) -> crate::Image {
                         let mixed = crate::transitions::apply_scaled(effect, &a, &b, *progress, *scale);
                         crate::blend::composite(&mut canvas, &mixed, 1.0, *blend);
                     }
-                    PlanStep::Adjust { ops } => {
+                    PlanStep::Adjust { ops, opacity } => {
+                        let original = (*opacity < 1.0 - 1e-6).then(|| canvas.clone());
                         for op in ops {
                             op.apply(&mut canvas);
+                        }
+                        if let Some(original) = original {
+                            let cov = vec![opacity.clamp(0.0, 1.0); canvas.w.saturating_mul(canvas.h)];
+                            crate::mask::mix(&mut canvas, &original, &cov);
                         }
                     }
                 }
