@@ -228,9 +228,7 @@ pub fn open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -
         let Some(hal) = adapter.as_hal::<Vulkan>() else { return Ok(None) };
         let vk = hal.shared_instance().raw_instance();
         let physical = hal.raw_physical_device();
-        let mut id = vk::PhysicalDeviceIDProperties::default();
-        vk.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id));
-        if id.device_uuid != open_cuda()?.uuid {
+        if device_uuid(vk, physical) != open_cuda()?.uuid {
             return Ok(None);
         }
         let extensions = vk.enumerate_device_extension_properties(physical).map_err(message)?;
@@ -345,6 +343,17 @@ impl Drop for SharedBuffer {
             self.device.free_memory(self.memory, None);
         }
     }
+}
+
+/// The UUID Vulkan reports for `physical`. CUDA reports the same UUID for the same GPU.
+///
+/// # Safety
+/// `physical` is a live physical device from `instance`.
+unsafe fn device_uuid(instance: &ash::Instance, physical: vk::PhysicalDevice) -> [u8; 16] {
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    // SAFETY: the caller supplies a live adapter and the properties chain is live and writable.
+    unsafe { instance.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id)) };
+    id.device_uuid
 }
 
 fn open_cuda() -> Result<Cuda> {
@@ -468,20 +477,40 @@ fn shares_timeline(hal: &wgpu::hal::vulkan::Device) -> bool {
 
 /// Enable resident NV12 only for the initialized desktop device and its own queue.
 /// Devices without the external-handle extensions or an exportable timeline
-/// semaphore keep using the normal decoder output.
+/// semaphore keep using the normal decoder output, and so do devices on another
+/// GPU than the CUDA device NVDEC decodes on.
 pub fn install(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Arc<AtomicBool>> {
-    // SAFETY: this only queries extensions and features of the live Vulkan device and
-    // compares it with the device that owns the queue.
-    let enabled = unsafe { device.as_hal::<Vulkan>().zip(queue.as_hal::<Vulkan>()) }.is_some_and(|(hal, queue)| {
-        hal.enabled_device_extensions().contains(&khr::external_memory_fd::NAME)
+    install_with(device, queue, open_cuda)
+}
+
+/// `install` with a mismatched CUDA device UUID, which a single-GPU machine cannot provide.
+#[cfg(test)]
+pub(super) fn install_on_other_gpu(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Arc<AtomicBool>> {
+    install_with(device, queue, || {
+        open_cuda().map(|mut cuda| {
+            cuda.uuid[0] ^= 0xff;
+            cuda
+        })
+    })
+}
+
+fn install_with(device: &wgpu::Device, queue: &wgpu::Queue, cuda: impl FnOnce() -> Result<Cuda>) -> Option<Arc<AtomicBool>> {
+    // SAFETY: this only queries extensions, features and the UUID of the live Vulkan
+    // device and compares it with the device that owns the queue.
+    let uuid = unsafe { device.as_hal::<Vulkan>().zip(queue.as_hal::<Vulkan>()) }.and_then(|(hal, queue)| {
+        let enabled = hal.enabled_device_extensions().contains(&khr::external_memory_fd::NAME)
             && hal.enabled_device_extensions().contains(&khr::external_semaphore_fd::NAME)
             && queue.raw_device().handle() == hal.raw_device().handle()
-            && shares_timeline(&hal)
-    });
-    if !enabled {
+            && shares_timeline(&hal);
+        // SAFETY: the HAL guard keeps the device and its physical adapter alive.
+        enabled.then(|| unsafe { device_uuid(hal.shared_instance().raw_instance(), hal.raw_physical_device()) })
+    })?;
+    let cuda = cuda().ok()?;
+    // The bridge is bound once per process: a device on another GPU must not take it.
+    if uuid != cuda.uuid {
         return None;
     }
-    let cuda = Arc::new(open_cuda().ok()?);
+    let cuda = Arc::new(cuda);
     let bridge = BRIDGE.get_or_init(|| Bridge { device: device.clone(), queue: queue.clone(), cuda, enabled: Arc::new(AtomicBool::new(true)) });
     (bridge.device == *device).then(|| bridge.enabled.clone())
 }

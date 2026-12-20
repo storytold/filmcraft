@@ -31,6 +31,7 @@ fn h264_4k_nvdec_feeds_vulkan_plane_textures_without_host_pixels() {
     // first, so the process-wide bridge cannot have been set up by the matching pair
     let (_other_device, other_queue) = open();
     assert!(vulkan::install(&device, &other_queue).is_none(), "a queue of another device must be refused");
+    assert!(vulkan::install_on_other_gpu(&device, &queue).is_none(), "a device on another GPU than CUDA's must be refused");
     let enabled = vulkan::install(&device, &queue).expect("install the matching Vulkan device");
 
     let ffmpeg = filmcraft_testkit::ffmpeg().expect("ffmpeg required for the NVDEC oracle");
