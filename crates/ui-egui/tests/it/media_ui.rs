@@ -337,6 +337,20 @@ fn link_media_dialog_relinks_moved_media() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(!d.ids("linkMedia.locate").is_empty() && !d.ids("linkMedia.offlineAll").is_empty());
     d.snapshot("media-link-dialog");
+    // opened with a clip selected (as from its item menu): the dialog starts on that clip (#2392 review)
+    let fields = |d: &mut Driver| {
+        let inspect = d.ok("ui.inspect", json!({}));
+        inspect["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == "linkMedia").expect("Link Media is open")["fields"].clone()
+    };
+    let second = fields(&mut d)["rows"][1]["item"].as_u64().unwrap();
+    d.click("linkMedia.cancel");
+    d.exec("project.select", json!({"items": [second]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    d.frames(3);
+    assert_eq!(fields(&mut d)["row"], 1);
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "row", "value": 0}));
+    d.frames(2);
     // search the moved folder for the selected clip
     let folder = root.join("Moved").to_string_lossy().into_owned();
     let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
@@ -519,6 +533,48 @@ fn a_browser_locate_asks_the_script_marks_question() {
         .and_then(|doc| doc.take(filmcraft_project::ScriptTakeId(take)))
         .map_or(0, |t| t.marks.len());
     assert_eq!(marks, 1, "the Script marks are kept");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn item_menu_acts_on_the_whole_selection() {
+    // #2352: Make Offline… on one of two selected clips takes both
+    let root = tmp_dir("item-menu");
+    let paths: Vec<String> = [("a.mov", DemoScene::OceanSunset), ("b.mov", DemoScene::CityNight)]
+        .into_iter()
+        .map(|(name, scene)| {
+            let p = root.join(name);
+            make_movie(&p, scene, 64, 36, 6);
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    let mut s = Session::default();
+    let ids = s.execute("file.import", json!({"paths": paths})).unwrap();
+    let items: Vec<u64> = ids["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(items.len(), 2, "{ids}");
+    let mut d = Driver::new(s);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.frames(4);
+    let offline = |d: &mut Driver| -> Vec<bool> {
+        let project = &d.app().session.project;
+        items.iter().map(|&i| project.item(filmcraft_engine::project::ItemId(i)).and_then(|i| i.as_media()).unwrap().offline).collect()
+    };
+    let make_offline_from = |d: &mut Driver, item: u64| {
+        d.ok("ui.click", json!({"id": format!("project.item.{item}"), "button": "right"}));
+        d.frames(3);
+        d.click("project.itemMenu.makeOffline");
+        d.frames(3);
+        d.click("makeOffline.ok");
+        d.frames(3);
+    };
+    // an item outside the selection: the menu acts on that item alone
+    d.exec("project.select", json!({"items": [items[0]]}));
+    make_offline_from(&mut d, items[1]);
+    assert_eq!(offline(&mut d), [false, true]);
+    d.exec("edit.undo", json!({}));
+    d.exec("project.select", json!({"items": items}));
+    make_offline_from(&mut d, items[1]);
+    assert_eq!(offline(&mut d), [true, true]);
     let _ = std::fs::remove_dir_all(&root);
 }
 
