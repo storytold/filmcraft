@@ -91,6 +91,12 @@ fn a_rejected_placement_keeps_one_wav_and_rolls_back_the_import() {
     use filmcraft_media::MediaSource;
 
     let (mut s, track, _) = demo();
+    // An undone import can still own the cache slot the next project item would use.
+    let bytes = crate::voiceover::write_wav_f32(&[0.25; 480], 48_000);
+    let id = crate::commands::import_bytes(&mut s, "previous.wav", bytes.into(), None).unwrap();
+    s.undo().unwrap();
+    let cached = s.media.cached(id).unwrap();
+    let sources = s.media.open_sources();
     // An overlap on another track prevents the recording edit from passing sequence validation.
     let seq = s.state.active_sequence.unwrap();
     Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[1].start = Tick::ZERO;
@@ -103,6 +109,9 @@ fn a_rejected_placement_keeps_one_wav_and_rolls_back_the_import() {
     assert!(error.contains("overlap"), "{error}");
     assert_eq!(s.project, before);
     assert_eq!(s.history.undo.len(), undo);
+    assert_eq!(s.media.open_sources(), sources, "failed take leaked a source");
+    assert!(Arc::ptr_eq(&cached, &s.media.cached(id).unwrap()), "the redo source was replaced");
+    assert!(s.history.can_redo());
     assert!(s.is_enabled("audio.voiceover.start"));
     assert!(s.execute("audio.voiceover.stop", stop).is_err());
 

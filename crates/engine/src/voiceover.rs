@@ -519,10 +519,9 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;
     let track = rec.track;
-    let placement = s.one_undo_step_or_none("Record Voice-over", |s| {
-        let item = crate::commands::import_bytes(s, &path, bytes.into(), None)?;
+    let placement = s.one_undo_step("Record Voice-over", |s| {
         let rate = s.project.sequence(rec.seq).map(|q| q.settings.frame_rate).unwrap_or_default();
-        let clip = s.edit("Record Voice-over", |pr, _| {
+        crate::commands::import_bytes_with(s, &path, bytes.into(), None, |pr, item| {
             let mut it = pr
                 .make_track_item(item, TrackKind::Audio, at, TimeRange::new(Tick::ZERO, dur), rate)
                 .ok_or(EngineError::Other("recording not importable".into()))?;
@@ -539,9 +538,8 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
             filmcraft_edit::overwrite(seq, vec![(track, it)], &mut ctx)?;
             seq.check().map_err(EngineError::Other)?;
             pr.next_id = next;
-            Ok(id)
-        })?;
-        Ok((item, clip))
+            Ok((item, id))
+        })
     });
     // The WAV is the recovery copy even if placement failed. Another stop must not save it again.
     s.voiceover.rec = None;
