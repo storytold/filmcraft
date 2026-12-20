@@ -128,7 +128,7 @@ fn gray_of(img: &Image) -> Gray {
 /// step estimates stop depending on 8-bit rounding). Smoothing the input does not smooth the
 /// camera path: the shake is many pixels per frame; the filter only removes sub-pixel aliasing
 /// the tracker would otherwise invent.
-pub(super) fn smooth_gray(g: &Gray) -> Gray {
+pub fn smooth_gray(g: &Gray) -> Gray {
     let (w, h) = (g.w, g.h);
     if w == 0 || h == 0 {
         return g.clone();
@@ -660,8 +660,31 @@ pub fn stabilizer_path_with(
     let (steps, (w, h)) = chunked_steps_with(
         n,
         ANALYSIS_BLOCK,
-        |k| env.source_frame(k as f64 / fps - now, scale).filter(|f| f.w > 0 && f.h > 0).map(|f| Prepared::new(smooth_gray(&gray_of(&f)))),
-        |p: &Prepared| (p.base().w, p.base().h),
+        |k| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let td = crate::track::prof::start();
+            let f = env.source_frame(k as f64 / fps - now, scale).filter(|f| f.w > 0 && f.h > 0);
+            crate::track::prof::add(&crate::track::prof::DECODE_NS, td);
+            if f.is_some() && crate::track::prof::on() {
+                crate::track::prof::FRAMES.fetch_add(1, Relaxed);
+            }
+            f.map(|f| {
+                let tg = crate::track::prof::start();
+                let g = gray_of(&f);
+                crate::track::prof::add(&crate::track::prof::GRAY_NS, tg);
+                if crate::track::prof::on() {
+                    crate::track::prof::GRID.store(((g.w as u64) << 32) | g.h as u64, Relaxed);
+                }
+                let tp = crate::track::prof::start();
+                let s = crate::stab_gpu::get().and_then(|gpu| (gpu.smooth_gray)(&g)).unwrap_or_else(|| smooth_gray(&g));
+                crate::track::prof::add(&crate::track::prof::PREFILTER_NS, tp);
+                let ty = crate::track::prof::start();
+                let p = Prepared::new(s);
+                crate::track::prof::add(&crate::track::prof::PYRAMID_NS, ty);
+                p
+            })
+        },
+        |p: &Prepared| p.size(),
         |a: &Prepared, b: &Prepared, (w, h)| {
             let m = 8.0;
             let region = [Vec2::new(m, m), Vec2::new(w as f64 - m, m), Vec2::new(w as f64 - m, h as f64 - m), Vec2::new(m, h as f64 - m)];

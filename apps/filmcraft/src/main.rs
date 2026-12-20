@@ -571,6 +571,17 @@ fn app_creator(
 ) -> eframe::AppCreator<'static> {
     let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
+        // Warp Stabilizer's analysis runs its prefilter, features, LK and refinement on the GPU
+        // when this host has an adapter (its own device, created on first analysis);
+        // FILMCRAFT_STAB_GPU=0 keeps it on the CPU, which is also the fallback without an adapter.
+        // Installed here, from the app creator, once the graphics mode that actually started the
+        // window is final: a start that fell back (including after a step_down retry) must not
+        // load the driver that failed. The hook keeps the first installed hook, so it cannot be
+        // installed earlier and replaced later.
+        if lock_graphics(&graphics).mode() == Mode::Default {
+            filmcraft_gpu::install_stabilizer();
+        }
+
         let wake = cc.egui_ctx.clone();
         let (files_service, panels): (craft::dialogs::service::FileService, craft::dialogs::service::FilePanels) =
             craft::dialogs::service::FileService::new(craft::host::Wake::new(move || wake.request_repaint()));

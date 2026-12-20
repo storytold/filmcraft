@@ -32,6 +32,76 @@ const FB_MAX: f32 = 0.5;
 const RANSAC_THRESHOLD: f64 = 1.0;
 const RANSAC_ITERS: usize = 300;
 
+/// Profiling of the stabilizer analysis, on with `FILMCRAFT_STAB_PROFILE=1`: thread-wall time
+/// summed over calls per stage, in nanoseconds, and call counters. Print with [`prof::report`].
+pub mod prof {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("FILMCRAFT_STAB_PROFILE").is_ok_and(|v| v == "1"))
+    }
+    pub static DECODE_NS: AtomicU64 = AtomicU64::new(0);
+    pub static GRAY_NS: AtomicU64 = AtomicU64::new(0);
+    pub static PREFILTER_NS: AtomicU64 = AtomicU64::new(0);
+    pub static PYRAMID_NS: AtomicU64 = AtomicU64::new(0);
+    pub static FEATURES_NS: AtomicU64 = AtomicU64::new(0);
+    pub static LK_NS: AtomicU64 = AtomicU64::new(0);
+    pub static FIT_NS: AtomicU64 = AtomicU64::new(0);
+    pub static REFINE_NS: AtomicU64 = AtomicU64::new(0);
+    pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+    pub static PAIRS: AtomicU64 = AtomicU64::new(0);
+    pub static FEATURES_FOUND: AtomicU64 = AtomicU64::new(0);
+    pub static TRACKED: AtomicU64 = AtomicU64::new(0);
+    /// analysis frame size, `w << 32 | h`
+    pub static GRID: AtomicU64 = AtomicU64::new(0);
+
+    /// Starts a stage timer only when profiling is on: `web_time::Instant` works on wasm too,
+    /// and a disabled profile constructs no clock reads at all.
+    pub fn start() -> Option<web_time::Instant> {
+        on().then(web_time::Instant::now)
+    }
+    pub fn add(c: &AtomicU64, t: Option<web_time::Instant>) {
+        if let Some(t) = t {
+            c.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+    pub fn report() {
+        if !on() {
+            return;
+        }
+        let ms = |c: &AtomicU64| c.load(Relaxed) as f64 / 1e6;
+        let frames = FRAMES.load(Relaxed).max(1) as f64;
+        let pairs = PAIRS.load(Relaxed).max(1) as f64;
+        let g = GRID.load(Relaxed);
+        let stages = [
+            ("decode+scale", ms(&DECODE_NS), frames),
+            ("gray", ms(&GRAY_NS), frames),
+            ("prefilter", ms(&PREFILTER_NS), frames),
+            ("pyramid", ms(&PYRAMID_NS), frames),
+            ("features", ms(&FEATURES_NS), pairs),
+            ("lk", ms(&LK_NS), pairs),
+            ("fit", ms(&FIT_NS), pairs),
+            ("refine", ms(&REFINE_NS), pairs),
+        ];
+        let total: f64 = stages.iter().map(|s| s.1).sum();
+        eprintln!(
+            "[stab-prof] grid {}x{} frames {} pairs {} features avg {:.0} tracked avg {:.0}",
+            (g >> 32) as u32,
+            g as u32,
+            FRAMES.load(Relaxed),
+            PAIRS.load(Relaxed),
+            FEATURES_FOUND.load(Relaxed) as f64 / pairs,
+            TRACKED.load(Relaxed) as f64 / pairs
+        );
+        for (name, v, n) in stages {
+            eprintln!("[stab-prof] {:>13}: {:9.1} ms total  {:7.1} ms/unit  {:5.1}%", name, v, v / n, 100.0 * v / total.max(1e-9));
+        }
+        eprintln!("[stab-prof] summed stage time {:.1} s", total / 1000.0);
+    }
+}
+
 /// A single-channel f32 image (0..1, display-referred luma).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gray {
@@ -196,6 +266,14 @@ pub fn features(g: &Gray, region: &[Vec2], max: usize, min_dist: f32) -> Vec<[f3
             }
         }
     }
+    pick_features(cand, max, min_dist)
+}
+
+/// From candidates `(response, x, y)` (already past the threshold and the 3×3 non-maximum
+/// suppression, in any order): strongest first, ties by position, greedily keeping at least
+/// `min_dist` apart, at most `max` points. Shared by the CPU features and the GPU backend, which
+/// only computes the response and the suppression.
+pub fn pick_features(mut cand: Vec<(f32, i32, i32)>, max: usize, min_dist: f32) -> Vec<[f32; 2]> {
     cand.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     let mut out: Vec<[f32; 2]> = Vec::new();
     let md2 = min_dist * min_dist;
@@ -373,6 +451,16 @@ pub fn fit_robust(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) -> Option<(Af
     if best.len() < k {
         return None;
     }
+    // refit on inliers, then once more on the refit's inliers
+    for _ in 0..2 {
+        let (s, d): (Vec<Vec2>, Vec<Vec2>) = best.iter().map(|&q| (src[q], dst[q])).unzip();
+        let m = fit_ls(method, &s, &d)?;
+        let inl = inliers_of(&m);
+        if inl.len() < best.len() {
+            break;
+        }
+        best = inl;
+    }
     let (s, d): (Vec<Vec2>, Vec<Vec2>) = best.iter().map(|&q| (src[q], dst[q])).unzip();
     let mut model = fit_ls(method, &s, &d)?;
     // Robust refinement over every tracked match. RANSAC draws a finite random sample, so on
@@ -407,10 +495,44 @@ pub fn fit_robust(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) -> Option<(Af
     Some((model, inliers))
 }
 
-/// Photometric refinement of a similarity step (tx, ty, angle, log scale) by Gauss–Newton over the
-/// whole frame at half resolution. LK tracks a sparse set of points; this aligns all the agreeing
-/// texture instead and gives rotation the lever arm of the whole picture.
-fn refine_similarity(a: &Gray, b: &Gray, region: &[Vec2], init: Affine) -> Option<Affine> {
+/// Grid points of the step refinement: `step` px apart (4 px on a frame larger than 400 000 px,
+/// 2 px on a smaller one), inside `region` and more than 4 px from its boundary — the border the
+/// photometric fit cannot sample across. Shared by the CPU refinement and the GPU backend so both
+/// fit the same points.
+pub fn refine_points(w: usize, h: usize, region: &[Vec2]) -> Vec<[f32; 2]> {
+    if w < 32 || h < 32 || region.len() < 3 {
+        return Vec::new();
+    }
+    let step = if w * h > 400_000 { 4i32 } else { 2i32 };
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for v in region {
+        x0 = x0.min(v.x);
+        y0 = y0.min(v.y);
+        x1 = x1.max(v.x);
+        y1 = y1.max(v.y);
+    }
+    let (x0, y0) = ((x0.floor() as i32).max(0), (y0.floor() as i32).max(0));
+    let (x1, y1) = ((x1.ceil() as i32).min(w as i32 - 1), (y1.ceil() as i32).min(h as i32 - 1));
+    let mut pts = Vec::new();
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            let pt = Vec2::new(x as f64, y as f64);
+            if point_in(region, pt.x, pt.y) && dist_to_poly(region, pt) > 4.0 && x >= 2 && y >= 2 && x <= w as i32 - 3 && y <= h as i32 - 3 {
+                pts.push([x as f32, y as f32]);
+            }
+            x += step;
+        }
+        y += step;
+    }
+    pts
+}
+
+/// Dense photometric (ECC-like) refinement of a similarity step: Gauss–Newton over (tx, ty, θ,
+/// ln scale) on the grid points [`refine_points`] gives, with Cauchy weights on the luma residual
+/// and guards on how far the fit may move from `init`. The CPU reference of the GPU backend.
+pub fn refine_similarity(a: &Gray, b: &Gray, region: &[Vec2], init: Affine) -> Option<Affine> {
     if a.w != b.w || a.h != b.h || a.w < 32 || a.h < 32 || region.len() < 3 {
         return None;
     }
@@ -425,32 +547,12 @@ fn refine_similarity(a: &Gray, b: &Gray, region: &[Vec2], init: Affine) -> Optio
     let c0 = init.apply(Vec2::new(cx, cy));
     let (ax, ay) = (c0.x - cx, c0.y - cy);
     let mut p = [ax, ay, th0, phi0];
-    let step = if a.w * a.h > 400_000 { 4i32 } else { 2i32 };
-    let mut av = Vec::new();
-    let mut gx = Vec::new();
-    let mut gy = Vec::new();
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for v in region {
-        x0 = x0.min(v.x);
-        y0 = y0.min(v.y);
-        x1 = x1.max(v.x);
-        y1 = y1.max(v.y);
-    }
-    let (x0, y0) = ((x0.floor() as i32).max(0), (y0.floor() as i32).max(0));
-    let (x1, y1) = ((x1.ceil() as i32).min(a.w as i32 - 1), (y1.ceil() as i32).min(a.h as i32 - 1));
-    let mut y = y0;
-    while y <= y1 {
-        let mut x = x0;
-        while x <= x1 {
-            let pt = Vec2::new(x as f64, y as f64);
-            if point_in(region, pt.x, pt.y) && dist_to_poly(region, pt) > 4.0 && x >= 2 && y >= 2 && x <= a.w as i32 - 3 && y <= a.h as i32 - 3 {
-                av.push(a.sample(x as f32, y as f32));
-                gx.push(x as f64);
-                gy.push(y as f64);
-            }
-            x += step;
-        }
-        y += step;
+    let pts = refine_points(a.w, a.h, region);
+    let (mut av, mut gx, mut gy) = (Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()));
+    for q in pts {
+        av.push(a.sample(q[0], q[1]));
+        gx.push(q[0] as f64);
+        gy.push(q[1] as f64);
     }
     if av.len() < 100 {
         return None;
@@ -523,7 +625,7 @@ fn refine_similarity(a: &Gray, b: &Gray, region: &[Vec2], init: Affine) -> Optio
     Some(Affine { a: a_, b: b_, c: -b_, d: a_, e, f })
 }
 
-fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
+pub fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
     for c in 0..4 {
         let mut piv = c;
         for r in c + 1..4 {
@@ -565,27 +667,82 @@ pub struct Step {
     pub inliers: usize,
 }
 
-/// A frame prepared for tracking (its pyramid).
+/// A frame prepared for tracking (its pyramid), or a frame that lives on the GPU in a resident
+/// slot (`gpu` set, no CPU copy — the analysis path of D2, §11.4 of the plan).
+#[derive(Clone)]
 pub struct Prepared {
     levels: Vec<Gray>,
+    gpu: Option<u64>,
+    dims: (usize, usize),
 }
 
 impl Prepared {
     pub fn new(g: Gray) -> Self {
-        Self { levels: g.pyramid() }
+        let dims = (g.w, g.h);
+        Self { levels: g.pyramid(), gpu: None, dims }
     }
-    pub fn base(&self) -> &Gray {
-        &self.levels[0]
+    /// The frame without its pyramid: the GPU block LK (`StabGpu::lk_block`) builds the levels
+    /// from this base level itself, so the analysis does not pay the CPU pyramid (30 ms a frame
+    /// on the 6K clip, §7.17 of the plan). The base level is all the refinement and the features
+    /// read; the CPU LK path builds the pyramid when it is reached (`full`).
+    pub fn flat(g: Gray) -> Self {
+        let dims = (g.w, g.h);
+        Self { levels: vec![g], gpu: None, dims }
+    }
+    /// A frame that lives in a resident GPU slot (prefiltered there by `StabGpu::resident_frame`):
+    /// no CPU copy; the block stages read the slot, and the CPU fallbacks download the gray
+    /// through `StabGpu::resident_gray` when they are reached.
+    pub fn resident(id: u64, w: usize, h: usize) -> Self {
+        Self { levels: Vec::new(), gpu: Some(id), dims: (w, h) }
+    }
+    /// The frame size, with or without a CPU copy.
+    pub fn size(&self) -> (usize, usize) {
+        self.dims
+    }
+    /// The frame as the GPU block stages take it: the resident slot, or the gray to upload.
+    pub fn frame(&self) -> crate::stab_gpu::BlockFrame<'_> {
+        match self.gpu {
+            Some(id) => crate::stab_gpu::BlockFrame::Resident(id),
+            None => crate::stab_gpu::BlockFrame::Gray(&self.levels[0]),
+        }
+    }
+    pub fn base(&self) -> Option<&Gray> {
+        self.levels.first()
+    }
+    /// The pyramid levels, level 0 first.
+    pub fn levels(&self) -> &[Gray] {
+        &self.levels
     }
 }
 
-/// Track the picture inside `region` (polygon in frame pixels) from `a` to `b`.
-pub fn track_step(a: &Prepared, b: &Prepared, region: &[Vec2], method: TrackMethod) -> Option<Step> {
-    let feats = features(a.base(), region, MAX_FEATURES, 5.0);
-    if feats.len() < 3 {
-        return None;
+/// The base gray of a frame: its own, or read back from its resident GPU slot. `None` when the
+/// frame is resident and there is no backend to read it (cannot happen in a run that made it
+/// resident; a safety for tests).
+fn base_gray(p: &Prepared) -> Option<std::borrow::Cow<'_, Gray>> {
+    if !p.levels.is_empty() {
+        return Some(std::borrow::Cow::Borrowed(&p.levels[0]));
     }
-    let pairs: Vec<(Vec2, Vec2)> = feats
+    let id = p.gpu?;
+    let f = crate::stab_gpu::get().and_then(|g| g.resident_gray)?;
+    f(id).map(std::borrow::Cow::Owned)
+}
+
+/// `p` with its pyramid for the CPU LK (both frames' levels are needed): a flat or resident
+/// frame gets them here (levels 1.. built as `Prepared::new` does).
+fn full(p: &Prepared) -> Option<std::borrow::Cow<'_, Prepared>> {
+    if p.levels.len() > 1 { Some(std::borrow::Cow::Borrowed(p)) } else { Some(std::borrow::Cow::Owned(Prepared::new(base_gray(p)?.into_owned()))) }
+}
+
+/// The forward–backward LK matches of `feats` from `a` to `b` — the CPU reference of the GPU LK
+/// (`stab_gpu::StabGpu::lk_pairs`): each feature tracked forward, then back, kept when the
+/// backward track lands within [`FB_MAX`] of where it started.
+pub fn track_pairs_cpu(a: &Prepared, b: &Prepared, feats: &[[f32; 2]]) -> Vec<(Vec2, Vec2)> {
+    // Flat and resident frames have no CPU pyramid (a resident one has no levels at all): build
+    // it here (the resident base is read back through the backend) instead of indexing an empty
+    // level slice; an unreadable resident frame yields no matches.
+    let (Some(fa), Some(fb)) = (full(a), full(b)) else { return Vec::new() };
+    let (a, b) = (&*fa, &*fb);
+    feats
         .par_iter()
         .filter_map(|&p| {
             let q = lk(&a.levels, &b.levels, p)?;
@@ -593,18 +750,256 @@ pub fn track_step(a: &Prepared, b: &Prepared, region: &[Vec2], method: TrackMeth
             let fb = ((back[0] - p[0]).powi(2) + (back[1] - p[1]).powi(2)).sqrt();
             (fb < FB_MAX).then(|| (Vec2::new(p[0] as f64, p[1] as f64), Vec2::new(q[0] as f64, q[1] as f64)))
         })
-        .collect();
+        .collect()
+}
+
+/// Track the picture inside `region` (polygon in frame pixels) from `a` to `b`.
+pub fn track_step(a: &Prepared, b: &Prepared, region: &[Vec2], method: TrackMethod) -> Option<Step> {
+    let ga = base_gray(a)?;
+    let t = prof::start();
+    let feats = crate::stab_gpu::get()
+        .and_then(|g| g.features.and_then(|f| f(&ga, region, MAX_FEATURES, 5.0)))
+        .unwrap_or_else(|| features(&ga, region, MAX_FEATURES, 5.0));
+    if prof::on() {
+        prof::add(&prof::FEATURES_NS, t);
+        prof::PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        prof::FEATURES_FOUND.fetch_add(feats.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    if feats.len() < 3 {
+        return None;
+    }
+    let t = prof::start();
+    let pairs: Vec<(Vec2, Vec2)> = match crate::stab_gpu::get().and_then(|g| g.lk_pairs.and_then(|f| f(a, b, &feats))) {
+        Some(v) => v,
+        None => {
+            let (fa, fb) = (full(a)?, full(b)?);
+            track_pairs_cpu(&fa, &fb, &feats)
+        }
+    };
+    prof::add(&prof::LK_NS, t);
     let (src, dst): (Vec<Vec2>, Vec<Vec2>) = pairs.into_iter().unzip();
+    if prof::on() {
+        prof::TRACKED.fetch_add(src.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    let t = prof::start();
     let (transform, inliers) = fit_robust(method, &src, &dst)?;
+    prof::add(&prof::FIT_NS, t);
     if inliers < 3 {
         return None;
     }
     // Dense photometric refinement (Gauss-Newton similarity over the whole frame) for the
     // stabilizer's Position/Scale/Rotation steps: it cuts the frame-to-frame noise of the
     // tracked angle and shift, which the sparse LK fit leaves at about half a pixel at 6K.
-    let transform =
-        if method == TrackMethod::PositionScaleRotation { refine_similarity(a.base(), b.base(), region, transform).unwrap_or(transform) } else { transform };
+    let transform = if method == TrackMethod::PositionScaleRotation {
+        let t = prof::start();
+        // The GPU backend refines the same grid points with the same Gauss–Newton; the CPU code is
+        // the reference and the fallback (no backend, no adapter, or a fit it refuses).
+        let gb = base_gray(b)?;
+        let gpu = crate::stab_gpu::get().and_then(|g| (g.refine_similarity?)(&ga, &gb, region, transform));
+        let r = gpu.unwrap_or_else(|| refine_similarity(&ga, &gb, region, transform).unwrap_or(transform));
+        prof::add(&prof::REFINE_NS, t);
+        r
+    } else {
+        transform
+    };
     Some(Step { transform, features: feats.len(), tracked: src.len(), inliers })
+}
+
+/// Whether a frame's pixels are still reachable (its own CPU copy, or a resident slot the backend
+/// can read back). A resident frame whose backend latched `FAILED` is unavailable: the analysis
+/// must not turn that into identity transforms and publish a path from untracked pairs.
+pub fn frame_available(p: &Prepared) -> bool {
+    if !p.levels.is_empty() {
+        return true;
+    }
+    match p.gpu {
+        Some(id) => match crate::stab_gpu::get().and_then(|g| g.resident_live) {
+            Some(live) => live(id),
+            None => base_gray(p).is_some(),
+        },
+        None => false,
+    }
+}
+
+/// Whether every frame a block needs is readable (CPU copy or live resident slot).
+fn block_inputs_available(pairs: &[(&Prepared, &Prepared)]) -> bool {
+    pairs.iter().all(|(a, b)| frame_available(a) && frame_available(b))
+}
+
+/// Track a block of consecutive pairs at once (`pairs[i]` is the step from frame i to frame i+1
+/// of the block): the GPU backend takes the whole block in one call — its LK runs one submission
+/// over all pairs, the pyramids of the block's distinct frames built on the GPU from their base
+/// levels (`StabGpu::lk_block`) — with the features, the fit and the refinement per pair as in
+/// `track_step`. Without a backend the pairs go through `track_step` in parallel. Returns `None`
+/// when a frame needed by the block cannot be read (its resident slot and no backend): the
+/// analysis must fail and be retried on the CPU, not treat the pairs as identity. One affine per
+/// pair, the identity where a readable pair could not be tracked.
+pub fn track_block(pairs: &[(&Prepared, &Prepared)], region: &[Vec2], method: TrackMethod) -> Option<Vec<Affine>> {
+    if pairs.is_empty() {
+        return Some(Vec::new());
+    }
+    if !block_inputs_available(pairs) {
+        return None;
+    }
+    if crate::stab_gpu::get().and_then(|g| g.lk_block).is_some()
+        && let Some(v) = track_block_gpu(pairs, region, method)
+    {
+        return Some(v);
+    }
+    // the backend may have latched FAILED while the block was running: the check above was
+    // before the GPU stages, so re-check before the per-pair fallback turns unreadable into identity
+    if !block_inputs_available(pairs) {
+        return None;
+    }
+    let out: Vec<Affine> = pairs.par_iter().map(|(a, b)| track_step(a, b, region, method).map(|s| s.transform).unwrap_or(Affine::IDENTITY)).collect();
+    // the fallback itself can lose the backend (FAILED) halfway through: re-check before publishing
+    if !block_inputs_available(pairs) {
+        return None;
+    }
+    Some(out)
+}
+
+/// The block path of [`track_block`]: features of every pair from the block's frames, one
+/// batched LK over the distinct frames of the block, the fit per pair, then one batched
+/// refinement of the pairs. The stages share one block token, so the frames go up to the GPU once
+/// (the first stage uploads them); the frames only carry their base level (`Prepared::flat`) —
+/// the pyramids are built on the GPU from it. Returns `None` when the batch path refuses the
+/// block (then the caller runs `track_step` pair by pair).
+fn track_block_gpu(pairs: &[(&Prepared, &Prepared)], region: &[Vec2], method: TrackMethod) -> Option<Vec<Affine>> {
+    let g = crate::stab_gpu::get()?;
+    let lk = g.lk_block?;
+    // The distinct frames of the block (the pairs share them: pair i ends where pair i+1 starts)
+    // are uploaded once each: consecutive addresses of the same `Prepared`.
+    fn intern<'a>(keys: &mut Vec<usize>, frames: &mut Vec<crate::stab_gpu::BlockFrame<'a>>, p: &'a Prepared) -> usize {
+        let k = p as *const Prepared as usize;
+        match keys.iter().position(|&x| x == k) {
+            Some(i) => i,
+            None => {
+                keys.push(k);
+                frames.push(p.frame());
+                frames.len() - 1
+            }
+        }
+    }
+    let mut keys: Vec<usize> = Vec::new();
+    let mut frames: Vec<crate::stab_gpu::BlockFrame<'_>> = Vec::new();
+    let mut ids: Vec<(usize, usize)> = Vec::with_capacity(pairs.len());
+    for &(a, b) in pairs {
+        ids.push((intern(&mut keys, &mut frames, a), intern(&mut keys, &mut frames, b)));
+    }
+    let token = next_block_token();
+    let all_feats: Vec<Vec<[f32; 2]>> = match g.features_block {
+        Some(fb) => {
+            let t = prof::start();
+            let f = fb(token, &frames, &ids, region, MAX_FEATURES, 5.0)?;
+            prof::add(&prof::FEATURES_NS, t);
+            f
+        }
+        None => pairs
+            .par_iter()
+            .map(|(a, _)| {
+                let t = prof::start();
+                let ga = base_gray(a)?;
+                let f = g.features.and_then(|f| f(&ga, region, MAX_FEATURES, 5.0)).unwrap_or_else(|| features(&ga, region, MAX_FEATURES, 5.0));
+                prof::add(&prof::FEATURES_NS, t);
+                Some(f)
+            })
+            .collect::<Option<Vec<_>>>()?,
+    };
+    if prof::on() {
+        prof::PAIRS.fetch_add(all_feats.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        for f in &all_feats {
+            prof::FEATURES_FOUND.fetch_add(f.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let mut out = vec![Affine::IDENTITY; pairs.len()];
+    let active: Vec<usize> = (0..pairs.len()).filter(|&i| all_feats[i].len() >= 3).collect();
+    if active.is_empty() {
+        return block_inputs_available(pairs).then_some(out);
+    }
+    let feats_ref: Vec<&[[f32; 2]]> = active.iter().map(|&i| all_feats[i].as_slice()).collect();
+    let active_ids: Vec<(usize, usize)> = active.iter().map(|&i| ids[i]).collect();
+    let t = prof::start();
+    let matches = lk(token, &frames, &active_ids, &feats_ref)?;
+    prof::add(&prof::LK_NS, t);
+    // The fit of every pair in parallel (the whole block is one call, so the parallelism of the
+    // sixteen pairs is inside it).
+    let fitted: Vec<(usize, Affine)> = active
+        .par_iter()
+        .zip(matches)
+        .filter_map(|(&i, pairs_xy)| {
+            let (src, dst): (Vec<Vec2>, Vec<Vec2>) = pairs_xy.into_iter().unzip();
+            if prof::on() {
+                prof::TRACKED.fetch_add(src.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            let t = prof::start();
+            let (transform, inliers) = fit_robust(method, &src, &dst)?;
+            prof::add(&prof::FIT_NS, t);
+            (inliers >= 3).then_some((i, transform))
+        })
+        .collect();
+    if method != TrackMethod::PositionScaleRotation {
+        for (i, transform) in fitted {
+            out[i] = transform;
+        }
+        return block_inputs_available(pairs).then_some(out);
+    }
+    // Dense photometric refinement: one batched call for the pairs whose fit held, else the
+    // per-pair path (CPU reference, or the single-pair GPU hook when it is installed).
+    let inits: Vec<Affine> = fitted.iter().map(|&(_, t)| t).collect();
+    let ref_ids: Vec<(usize, usize)> = fitted.iter().map(|&(i, _)| ids[i]).collect();
+    let batch = g.refine_block.and_then(|rb| {
+        let t = prof::start();
+        let r = rb(token, &frames, &ref_ids, region, &inits);
+        prof::add(&prof::REFINE_NS, t);
+        r
+    });
+    match batch {
+        Some(vals) => {
+            for ((i, fit), refined) in fitted.into_iter().zip(vals) {
+                out[i] = if let Some(t) = refined {
+                    t
+                } else {
+                    // a frame that cannot be read back is unavailable input, not an untrackable
+                    // pair: refuse the block instead of keeping the sparse fit (the caller retries
+                    // on the CPU or fails), while readable frames keep the sparse-fit fallback
+                    let (Some(ga), Some(gb)) = (base_gray(pairs[i].0), base_gray(pairs[i].1)) else {
+                        return None;
+                    };
+                    let t = prof::start();
+                    let r = refine_similarity(&ga, &gb, region, fit).unwrap_or(fit);
+                    prof::add(&prof::REFINE_NS, t);
+                    r
+                };
+            }
+        }
+        None => {
+            let refined: Vec<(usize, Affine)> = fitted
+                .par_iter()
+                .map(|&(i, fit)| {
+                    let t = prof::start();
+                    let (a, b) = pairs[i];
+                    let (ga, gb) = (base_gray(a)?, base_gray(b)?);
+                    let gpu = g.refine_similarity.and_then(|f| f(&ga, &gb, region, fit));
+                    let r = gpu.unwrap_or_else(|| refine_similarity(&ga, &gb, region, fit).unwrap_or(fit));
+                    prof::add(&prof::REFINE_NS, t);
+                    Some((i, r))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            for (i, transform) in refined {
+                out[i] = transform;
+            }
+        }
+    }
+    // the backend may latch FAILED or lose resident slots while refinement ran: do not publish
+    // a block whose inputs are no longer readable
+    block_inputs_available(pairs).then_some(out)
+}
+
+/// A fresh block token: the stages of one block share it so the GPU keeps its frames across them.
+fn next_block_token() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]
