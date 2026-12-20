@@ -258,34 +258,10 @@ fn prepare_linked_composition(composition: &mut Option<std::path::PathBuf>) -> e
     Ok(())
 }
 
-/// Run the desktop inside an embedding executable with the same startup checks.
-pub fn run() -> eframe::Result {
-    let Some(arguments) = prepare_launch() else { return Ok(()) };
-    let nightly = launch_profile::current().is_nightly();
-    // Windows: the update helper is a copy of this program started with `--finish-update`. A
-    // Nightly is updated by ArtCraft Launcher, never by the stable updater.
-    #[cfg(windows)]
-    if !nightly && let Some(result) = craft::update::self_update::finish(&filmcraft_ui_egui::UPDATE_APP, &arguments) {
-        std::process::exit(i32::from(result.is_err()));
-    }
-    // Windows: the graphics test start is this program started with
-    // `--test-graphics-start <mode>`. It creates the device the window would, then exits.
-    let args: Vec<std::ffi::OsString> = arguments.clone();
-    let test_setup = |mode| {
-        let mut options = native_options(false);
-        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            apply_graphics(setup, mode);
-        }
-        options.wgpu_options.wgpu_setup
-    };
-    if let Some(code) = probe::child_main(&args, test_setup) {
-        std::process::exit(code);
-    }
-    // First, so the panic hook and every start-up record are logged.
-    let logger = craft::platform::logs::install(craft::platform::logs::LogNames::new("filmcraft"));
+fn desktop_launch(arguments: Vec<std::ffi::OsString>, nightly: bool) -> Result<Option<Launch>, eframe::Error> {
     // A Nightly start inherits no stable control server: the Launcher protocol has no per-launch
     // options, and a nightly must never share stable's socket or port.
-    let mut launch = match args::parse(arguments.clone()) {
+    let mut launch = match args::parse(arguments) {
         Ok(Cli::Run(l)) => l,
         Ok(Cli::Help) => {
             #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
@@ -297,14 +273,14 @@ pub fn run() -> eframe::Result {
                     ),
                     false,
                 );
-                return Ok(());
+                return Ok(None);
             }
             tell(args::USAGE, false);
-            return Ok(());
+            return Ok(None);
         }
         Ok(Cli::Version) => {
             tell(&format!("filmcraft {}\n", version_text()), false);
-            return Ok(());
+            return Ok(None);
         }
         Err(e) => {
             tell(&format!("filmcraft: {e}\n\n{}", args::USAGE), true);
@@ -318,6 +294,34 @@ pub fn run() -> eframe::Result {
         tell(&format!("filmcraft: {e}\n\n{}", args::USAGE), true);
         std::process::exit(2);
     }
+    Ok(Some(launch))
+}
+
+/// Run the desktop inside an embedding executable with the same startup checks.
+pub fn run() -> eframe::Result {
+    let Some(arguments) = prepare_launch() else { return Ok(()) };
+    let nightly = launch_profile::current().is_nightly();
+    // Windows: the update helper is a copy of this program started with `--finish-update`. A
+    // Nightly is updated by ArtCraft Launcher, never by the stable updater.
+    #[cfg(windows)]
+    if !nightly && let Some(result) = craft::update::self_update::finish(&filmcraft_ui_egui::UPDATE_APP, &arguments) {
+        std::process::exit(i32::from(result.is_err()));
+    }
+    // Windows: the graphics test start is this program started with
+    // `--test-graphics-start <mode>`. It creates the device the window would, then exits.
+    let test_setup = |mode| {
+        let mut options = native_options(false);
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+            apply_graphics(setup, mode);
+        }
+        options.wgpu_options.wgpu_setup
+    };
+    if let Some(code) = probe::child_main(&arguments, test_setup) {
+        std::process::exit(code);
+    }
+    // First, so the panic hook and every start-up record are logged.
+    let logger = craft::platform::logs::install(craft::platform::logs::LogNames::new("filmcraft"));
+    let Some(launch) = desktop_launch(arguments, nightly)? else { return Ok(()) };
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
     #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     if !nightly && let Some(root) = data_root.as_deref().and_then(|path| std::path::absolute(path).ok()) {
