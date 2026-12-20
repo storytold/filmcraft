@@ -184,13 +184,7 @@ fn what_nvenc_does_not_take_goes_to_the_software_encoder() {
     // with only VA-API behind an absent NVENC, VA-API takes it after NVENC's decline (uncounted: hardware took the export)
     let hardware_available = filmcraft_platform::nvenc::available() || amf_available() || qsv_h264_available();
     let odd = run("odd.mp4", &|s| s.frame_size = Some((641, 359)));
-    let odd_expected = if hardware_available {
-        (24, 0)
-    } else if vaapi_h264_available() {
-        (24, 0)
-    } else {
-        (0, declines_per_ask)
-    };
+    let odd_expected = if hardware_available || vaapi_h264_available() { (24, 0) } else { (0, declines_per_ask) };
     assert_eq!(odd, odd_expected);
     // Off never touches the hardware encoder
     assert_eq!(run("off.mp4", &|s| s.hardware_encoding = HardwareEncoding::Off), (0, 0));

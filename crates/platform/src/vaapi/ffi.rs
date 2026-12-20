@@ -1004,6 +1004,9 @@ pub mod enc_hevc_slice_bits {
 
 /// `VAEntrypointEncSlice`: hardware encoding of a whole picture (`va.h`).
 pub const VAEntrypointEncSlice: VAEntrypoint = 6;
+/// `VAEntrypointEncSliceLP`: low-power hardware encoding of a whole picture (`va.h`); some
+/// Intel drivers (Ubuntu's `intel-media-va-driver`) expose only this entrypoint.
+pub const VAEntrypointEncSliceLP: VAEntrypoint = 8;
 pub const VAConfigAttribRateControl: VAConfigAttribType = 5;
 pub const VAConfigAttribEncPackedHeaders: VAConfigAttribType = 10;
 

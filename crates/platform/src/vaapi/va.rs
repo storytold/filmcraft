@@ -906,7 +906,20 @@ impl EncSession {
     fn on(display: Arc<Display>, profile: ffi::VAProfile, rc: u32, rt_format: c_uint, bits: u32, size: (u32, u32)) -> Result<Self, String> {
         let api = display.api;
         let dpy = display.dpy;
-        // The render-target format and the rate-control mode must be offered for EncSlice.
+        // Some Intel drivers (Ubuntu's intel-media-va-driver) expose only the low-power
+        // EncSliceLP entrypoint, not EncSlice. Fall back to it for H.264 only: an HEVC LP
+        // session hung the GPU in tester reports (i915 hang on sync), while H.264 LP encoded
+        // cleanly on the same machines. The trial encode in `VaEncoder::new` still gates
+        // every node before a session is trusted.
+        let entrypoint = if matches!(profile, ffi::VAProfileH264Main | ffi::VAProfileH264High | ffi::VAProfileH264ConstrainedBaseline) {
+            let mut probe = VAConfigAttrib { type_: ffi::VAConfigAttribRTFormat, value: 0 };
+            // SAFETY: `dpy` is initialised; `probe` is one live attribute (count 1).
+            let st = unsafe { (api.get_config_attributes)(dpy, profile, ffi::VAEntrypointEncSlice, &mut probe, 1) };
+            if st == ffi::VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT { ffi::VAEntrypointEncSliceLP } else { ffi::VAEntrypointEncSlice }
+        } else {
+            ffi::VAEntrypointEncSlice
+        };
+        // The render-target format and the rate-control mode must be offered for the entrypoint.
         // Packed headers are the application's (sequence, picture and slice; the Mesa and
         // Intel drivers write no SPS/PPS of their own without them), so those modes must be
         // offered too.
@@ -919,7 +932,7 @@ impl EncSession {
         {
             let mut attr = VAConfigAttrib { type_, value: 0 };
             // SAFETY: `dpy` is initialised; `attr` is one live attribute (count 1).
-            let st = unsafe { (api.get_config_attributes)(dpy, profile, ffi::VAEntrypointEncSlice, &mut attr, 1) };
+            let st = unsafe { (api.get_config_attributes)(dpy, profile, entrypoint, &mut attr, 1) };
             display.check(st, "vaGetConfigAttributes")?;
             if attr.value & want != want {
                 return Err(format!("profile {profile} does not encode {bits}-bit ({want:#x} not offered, {attr:#x} is)", attr = attr.value));
@@ -932,7 +945,7 @@ impl EncSession {
         ];
         let mut config = ffi::VA_INVALID_ID;
         // SAFETY: `dpy` is initialised; `attribs` are live attributes (count 3); `config` is a live output.
-        let st = unsafe { (api.create_config)(dpy, profile, ffi::VAEntrypointEncSlice, attribs.as_mut_ptr(), 3, &mut config) };
+        let st = unsafe { (api.create_config)(dpy, profile, entrypoint, attribs.as_mut_ptr(), 3, &mut config) };
         display.check(st, "vaCreateConfig")?;
         // From here on `Drop` releases what was made.
         let mut s = Self {
