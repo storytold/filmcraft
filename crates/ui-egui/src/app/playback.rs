@@ -130,6 +130,12 @@ impl FilmcraftApp {
     }
 
     pub fn stop(&mut self) {
+        self.stop_before_voiceover();
+        panels::voiceover::on_stop(self);
+    }
+
+    /// Stop the transport first so the record toggle can finish the take and return any error.
+    pub(crate) fn stop_before_voiceover(&mut self) {
         self.playback.playing = false;
         self.playback.tts_preview = false;
         self.playback.stop_at = None;
@@ -153,7 +159,6 @@ impl FilmcraftApp {
             }
         }
         panels::multicam::on_stop(self);
-        panels::voiceover::on_stop(self);
     }
 
     /// [`stop`](Self::stop) where playback ends by itself (its end or a stop point) rather than at a

@@ -86,6 +86,35 @@ fn a_failed_recording_save_keeps_the_take_for_retry() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_rejected_placement_keeps_one_wav_and_rolls_back_the_import() {
+    use filmcraft_media::MediaSource;
+
+    let (mut s, track, _) = demo();
+    // An overlap on another track prevents the recording edit from passing sequence validation.
+    let seq = s.state.active_sequence.unwrap();
+    Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[1].start = Tick::ZERO;
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    let dir = tempfile::tempdir().unwrap();
+    s.execute("audio.voiceover.start", json!({"track":track, "time":0, "preroll":0})).unwrap();
+    let stop = json!({"time":sec(1.0), "dir":dir.path()});
+    let error = s.execute("audio.voiceover.stop", stop.clone()).unwrap_err().to_string();
+    assert!(error.contains("overlap"), "{error}");
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), undo);
+    assert!(s.is_enabled("audio.voiceover.start"));
+    assert!(s.execute("audio.voiceover.stop", stop).is_err());
+
+    let mut files = std::fs::read_dir(dir.path()).unwrap();
+    let path = files.next().unwrap().unwrap().path();
+    assert!(files.next().is_none(), "another stop must not write a second copy");
+    assert!(error.contains(path.to_str().unwrap()), "{error}");
+    let wav = filmcraft_media::wav::WavSource::parse("take.wav", std::fs::read(path).unwrap().into()).unwrap();
+    assert_eq!(wav.info().duration, Tick(sec(1.0)));
+    assert!(wav.audio(0, 1, 48_000).unwrap().channels[0][0] > 0.49);
+}
+
 /// A take started in a project that has since been replaced is not placed into the new one.
 #[test]
 fn a_take_of_a_replaced_project_is_not_placed() {

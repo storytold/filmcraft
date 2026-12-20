@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use craft::theme::variant::Tone;
 use craft::timeline::{ActionId, TrackAction};
-use craft::ui::contract::{Bind, Props as _};
+use craft::ui::contract::{Bind, Politeness, Props as _, announce};
 use craft::ui::display::StatusCard;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
@@ -32,7 +32,8 @@ use crate::FilmcraftApp;
 pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, String> {
     if app.session.voiceover.recording() {
         if app.playback.playing {
-            app.stop(); // runs `audio.voiceover.stop` (see `on_stop`)
+            app.stop_before_voiceover();
+            stop(app)?;
             return Ok(json!({"recording": false}));
         }
         return stop(app);
@@ -81,6 +82,11 @@ pub fn on_stop(app: &mut FilmcraftApp) {
     }
 }
 
+fn report_error(app: &mut FilmcraftApp, ctx: &egui::Context, message: &str) {
+    app.status(message);
+    announce(ctx, message.to_owned(), Politeness::Assertive);
+}
+
 /// Countdown cue beeps of the recording in progress, for an output at `sr`: (start sample, tone).
 pub fn cues(s: &filmcraft_engine::Session, sr: u32) -> (Vec<i64>, Vec<f32>) {
     match &s.voiceover.rec {
@@ -124,7 +130,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, p: &Value, d
                     }
                 }
             };
-            Some(toggle(app, track))
+            Some(toggle(app, track).inspect_err(|e| report_error(app, ctx, e)))
         }
         "voiceover.settingsDialog" if !dialogs => Some(app.session.execute("audio.voiceover.settings", json!({})).map_err(|e| e.to_string())),
         "voiceover.settingsDialog" => Some(open_settings(app, ctx)),
@@ -321,7 +327,7 @@ pub(crate) fn on_action(app: &mut FilmcraftApp, ctx: &egui::Context, track: Trac
         return;
     };
     if let Err(e) = result {
-        app.ui.status = e;
+        report_error(app, ctx, &e);
     }
 }
 

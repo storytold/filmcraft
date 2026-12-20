@@ -501,6 +501,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     if !sequence.audio_tracks.iter().any(|track| track.id == rec.track && !track.locked) {
         return Err(bad("audio.voiceover.stop", "the record track was deleted or locked; restore it before saving the take"));
     }
+    let track_label = crate::mixer::strip_label(sequence, rec.track);
     // write the file
     let dir = record_dir(s, p)?;
     let base = s.prefs.voice_over.name.clone();
@@ -510,12 +511,15 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
     let bytes = write_wav_f32(samples, sr as u32);
+    if bytes.is_empty() {
+        return Err(EngineError::Other("could not encode the voice-over WAV".into()));
+    }
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     // import + place as one undo step
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;
     let track = rec.track;
-    let (item, clip) = s.one_undo_step("Record Voice-over", |s| -> Result<_> {
+    let placement = s.one_undo_step_or_none("Record Voice-over", |s| {
         let item = crate::commands::import_bytes(s, &path, bytes.into(), None)?;
         let rate = s.project.sequence(rec.seq).map(|q| q.settings.frame_rate).unwrap_or_default();
         let clip = s.edit("Record Voice-over", |pr, _| {
@@ -538,11 +542,12 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(id)
         })?;
         Ok((item, clip))
-    })?;
-    let track_label = crate::mixer::strip_label(s.project.sequence(rec.seq).ok_or(EngineError::NoSequence)?, track);
+    });
+    // The WAV is the recovery copy even if placement failed. Another stop must not save it again.
     s.voiceover.rec = None;
     s.voiceover.pending_stop = None;
     s.voiceover.captured.clear();
+    let (item, clip) = placement.map_err(|e| EngineError::Other(format!("Voice-over was not placed: {e}. Audio saved to {path}")))?;
     Ok(json!({
         "recording": false,
         "placed": true,
