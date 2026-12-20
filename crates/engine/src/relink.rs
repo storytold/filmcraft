@@ -15,8 +15,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -363,6 +364,34 @@ struct Plan {
     cand: Candidate,
 }
 
+/// Keep Motion's Anchor Point on the same spot of the picture when media item `item` changes size
+/// from `from` to `to`. The anchor is measured in source pixels, so a number left as it was would
+/// pin another spot of the new picture to Position: the centre of a 960×540 proxy, (480, 270), is
+/// the top-left quarter of its 1920×1080 original. Scales the static value and every keyframe, in
+/// every clip that shows `item` (through subclips too). An "auto" (NaN) anchor stays auto.
+/// Position (sequence pixels) and Scale (relative to the source) do not depend on the source size
+/// and are left as they are.
+fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
+    if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
+        return;
+    }
+    let ((fw, fh), (tw, th)) = ((f64::from(from.0), f64::from(from.1)), (f64::from(to.0), f64::from(to.1)));
+    let shows: Vec<ItemId> = proj.items.keys().copied().filter(|&i| proj.resolve_media(i).is_some_and(|(media, _, _)| media == item)).collect();
+    let shown_in = |q: &filmcraft_project::Sequence| q.video_tracks.iter().flat_map(|t| t.items.iter()).any(|c| shows.contains(&c.item));
+    let seqs: Vec<ItemId> = proj.sequences().filter(|i| i.as_sequence().is_some_and(shown_in)).map(|i| i.id).collect();
+    for seq in seqs {
+        let Some(q) = proj.sequence_mut(seq) else { continue };
+        for clip in q.video_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).filter(|c| shows.contains(&c.item)) {
+            if let Some(anchor) = clip.effect_mut("motion").and_then(|m| m.param_mut("anchor")) {
+                anchor.map_values(|v| match v {
+                    ParamValue::Vec2(v) => ParamValue::Vec2(Vec2::new(v.x * tw / fw, v.y * th / fh)),
+                    other => other,
+                });
+            }
+        }
+    }
+}
+
 fn script_users(s: &Session, media: ItemId) -> Vec<ItemId> {
     s.project.items.keys().copied().filter(|source| s.project.resolve_media(*source).is_some_and(|(root, _, _)| root == media)).collect()
 }
@@ -426,6 +455,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     let stabilizers = stabilizer_clips(s, &changed);
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
+            let old_size = proj.source_size(p.item);
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
@@ -465,11 +495,15 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 }
             }
             if p.cand.info.is_some() {
-                // The item's size is now the file's own. Clips that came from an interchange import
-                // while the file was missing still have an "auto" (NaN) anchor waiting for it:
-                // centre it in the real picture. Points that are numbers are not touched, and
-                // neither are points measured in the frame: one still "auto" in a saved project
-                // renders where it always did, which resolving it with today's default would move.
+                // The item's size is now the file's own. An anchor that is a number keeps its spot
+                // in the picture (the proxy's centre is the original's centre). Clips that came
+                // from an interchange import while the file was missing still have an "auto" (NaN)
+                // anchor waiting for it: centre it in the real picture. Points measured in the
+                // frame are not touched: one still "auto" in a saved project renders where it
+                // always did, which resolving it with today's default would move.
+                if let (Some(from), Some(to)) = (old_size, proj.source_size(p.item)) {
+                    rescale_anchors(proj, p.item, from, to);
+                }
                 proj.resolve_placed_anchors(|source| source.id == p.item);
             }
         }

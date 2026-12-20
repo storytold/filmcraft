@@ -68,11 +68,13 @@ USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
 
 SUBCOMMANDS
-  exec <id> [key=value ...]     run one command; prints its result as JSON
+  exec <id> [key=value ...]     run one command; prints its result as JSON. A command that starts
+                                a background job (export, export queue, proxies, scene detection…)
+                                waits for it unless its params say \"wait\": false
   exec <id> '<json params>'     same, params as one JSON object
   run <script.jsonl | ->        run commands, one {\"id\",\"params\"} per line (# comments ok), in
-                                order: file.exportMedia waits for its file before the next line
-                                (and before exit) unless its params say \"wait\": false
+                                order: a command that starts a background job waits for it before
+                                the next line (and before exit) unless its params say \"wait\": false
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
@@ -179,6 +181,12 @@ fn fail(msg: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+/// Whether command `id` has a `wait` parameter: it can return while its job still runs in the
+/// background.
+fn takes_wait(id: &str) -> bool {
+    filmcraft_engine::find_command(id).is_some_and(|c| c.params.contains("\"wait\""))
+}
+
 /// Where commands go: an in-process session, or the desktop app's control channel.
 enum Backend {
     Local(Box<Session>),
@@ -210,15 +218,19 @@ impl Backend {
 
     async fn exec(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         match self {
-            // this process exits after the command, so a background export would never be written:
-            // long commands wait unless the caller says otherwise (#2342)
+            // this process exits after the command, so a background job (an export, mask tracking,
+            // scene detection, proxies, Project Manager, the export queue…) would never finish:
+            // commands that take `wait` wait unless the caller says otherwise (#2342, #3302, #4143)
             Backend::Local(s) => {
-                // mask tracking is applied when its job finishes, which this process never sees (#3302)
-                if (filmcraft_automation::long_job::LONG_COMMANDS.contains(&id) || id == "masks.track")
-                    && let Some(p) = params.as_object_mut()
-                {
-                    // anything but an explicit `false` (missing, null, a typo'd value) waits
-                    if p.get("wait").and_then(Value::as_bool) != Some(false) {
+                if takes_wait(id) {
+                    // `"params": null` in a script is no params, as `{}` is
+                    if params.is_null() {
+                        params = json!({});
+                    }
+                    if let Some(p) = params.as_object_mut()
+                        // anything but an explicit `false` (missing, null, a typo'd value) waits
+                        && p.get("wait").and_then(Value::as_bool) != Some(false)
+                    {
                         p.insert("wait".into(), json!(true));
                     }
                 }
@@ -835,6 +847,28 @@ mod format_tests {
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    }
+
+    /// #4143: commands that can leave a job running take `wait`, so a one-shot run waits for them.
+    #[test]
+    fn background_job_commands_wait() {
+        let jobs = [
+            "file.exportMedia",
+            "masks.track",
+            "clip.sceneEditDetection",
+            "media.createProxies",
+            "file.projectManager",
+            "sequence.renderInToOut",
+            "export.queue.start",
+            "export.quick",
+            "tts.render",
+        ];
+        for id in jobs {
+            assert!(super::takes_wait(id), "{id}");
+        }
+        for id in ["file.save", "sequence.inspect", "no.such.command"] {
+            assert!(!super::takes_wait(id), "{id}");
+        }
     }
 
     #[test]

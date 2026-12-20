@@ -647,7 +647,9 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             crate::export_tools::expand_home(path)
         }
         None => {
-            let dir = s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).unwrap_or_else(|| std::path::Path::new(""));
+            let dir = crate::export_tools::configured_export_dir(s)
+                .or_else(|| s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf))
+                .unwrap_or_default();
             let base = sanitize(&target.name);
             let candidate =
                 (1..=9999).map(|n| dir.join(format!("{base}.Still{n:03}.{ext}")).to_string_lossy().into_owned()).find(|p| s.services.file_size(p).is_err());
@@ -676,6 +678,11 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         u32::try_from(img.h).map_err(|_| bad("file.exportFrame", "image height exceeds limits"))?,
     );
     let bytes = filmcraft_export::still::encode(&img, format, depth).map_err(|e| EngineError::Other(e.to_string()))?;
+    // The folder may be missing (a preferred folder that was deleted or unmounted, as the dialog
+    // passes it as an explicit path); create it like video exports do.
+    if let Some(dir) = std::path::Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
+        let _ = std::fs::create_dir_all(dir);
+    }
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut out =
         json!({"path": path, "width": w, "height": h, "depth": depth, "target": if target.source { "source" } else { "program" }, "time": target.time.0});
