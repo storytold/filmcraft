@@ -243,16 +243,22 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     let mut maps = Vec::new();
     for i in &items {
         let Some(m) = s.project.item(*i).and_then(|it| it.as_media()) else { continue };
-        let n = m.info.audio().map_or(2, |a| a.channels) as u16;
+        let source_width = m
+            .info
+            .audio()
+            .map(|audio| u16::try_from(audio.channels).map_err(|_| bad(command, format!("unsupported project media source channel count: {}", audio.channels))))
+            .transpose()?;
         let fmt = format.unwrap_or_else(|| m.interpret.audio_channels.as_ref().map_or(AudioChannels::Stereo, |a| a.format));
         let map = match &custom {
             Some(c) => {
-                if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch >= n)) {
-                    return Err(bad("clip.audioChannels", format!("each clip needs source channels between 0 and {}", n - 1)));
+                let last_channel =
+                    source_width.and_then(|width| width.checked_sub(1)).ok_or_else(|| bad(command, "project media has no known source channels"))?;
+                if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch > last_channel)) {
+                    return Err(bad(command, format!("each clip needs source channels between 0 and {last_channel}")));
                 }
                 AudioChannelMap { format: fmt, clips: c.clone() }
             }
-            None => AudioChannelMap::for_format(fmt, n),
+            None => AudioChannelMap::for_format(fmt, source_width.unwrap_or(2)),
         };
         out.push(json!({"item": i.0, "format": format!("{:?}", map.format), "clips": map.clips}));
         maps.push((*i, map));
