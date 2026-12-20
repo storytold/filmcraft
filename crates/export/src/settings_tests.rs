@@ -2222,7 +2222,7 @@ fn matroska_export_muxes_pcm_audio() {
     let audio = AudioSettings { codec: AudioCodec::Pcm, ..Default::default() };
     let s = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mkv, audio, path: path.clone(), range, ..Default::default() };
     assert_eq!((s.extension(), s.audio_codec()), ("mkv", AudioCodec::Pcm));
-    let summary = s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
+    let summary = s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND), false);
     assert!(summary.format.contains("Matroska"), "{}", summary.format);
     assert!(summary.audio.contains("PCM") && !summary.audio.contains("AAC"), "{}", summary.audio);
     export(&p, seq, &s, &m, &Progress::default()).unwrap();
@@ -2258,7 +2258,7 @@ fn matroska_audio_selects_aac_flac_and_pcm() {
         let audio = AudioSettings { codec, ..Default::default() };
         let s = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mkv, audio, path: path.clone(), range, ..Default::default() };
         assert_eq!(s.audio_codec(), if codec == AudioCodec::Flac { AudioCodec::Flac } else { AudioCodec::Aac }, "{label}");
-        let summary = s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
+        let summary = s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND), false);
         assert_eq!(summary.audio.contains("AAC"), want == "aac", "{label}: {}", summary.audio);
         export(&p, seq, &s, &m, &Progress::default()).unwrap();
         let bytes = std::fs::read(&path).unwrap();
@@ -2357,7 +2357,7 @@ fn a_leftover_multiplexer_does_not_steer_other_formats() {
         assert_ne!(s.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
         assert_eq!(s.audio_codec(), plain.audio_codec(), "{format:?}: the audio codec");
         assert_eq!(s.extension(), plain.extension(), "{format:?}: the extension");
-        let sum = |x: &ExportSettings| x.summary(64, 36, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND)).format;
+        let sum = |x: &ExportSettings| x.summary(64, 36, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND), false).format;
         assert!(!sum(&s).contains("Matroska"), "{format:?}: {}", sum(&s));
         // the derived values ignore it; an explicit Matroska request on such a format is still refused
         assert!(s.validate().is_err(), "{format:?}: explicit Matroska is refused");
@@ -2411,13 +2411,13 @@ fn cqp_validation_rejection_and_summary() {
 
     // 5. summary() shows the QP, and H.265 + CQP + HardwareEncoding::Off validates (matching the panel default)
     s_h264.qp = Some(18);
-    let summary = s_h264.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND));
+    let summary = s_h264.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND), false);
     assert!(summary.video.contains("QP 18"), "{}", summary.video);
     register_cqp_probe(Format::Hevc, || true);
     let s_hevc =
         ExportSettings { format: Format::Hevc, bitrate_mode: BitrateMode::Cqp, hardware_encoding: HardwareEncoding::Off, qp: Some(30), ..Default::default() };
     assert!(s_hevc.validate().is_ok(), "H.265 CQP should validate with HardwareEncoding::Off (panel hides the toggle)");
-    let summary_hevc = s_hevc.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND));
+    let summary_hevc = s_hevc.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND), false);
     assert!(summary_hevc.video.contains("QP 30"), "{}", summary_hevc.video);
 }
 
@@ -2475,7 +2475,7 @@ fn uncompressed_quicktime_settings_and_names() {
 
     // QuickTime with PCM, and a size that is the picture's own bytes, not a bitrate estimate
     assert_eq!((s.audio_codec(), s.extension()), (AudioCodec::Pcm, "mov"));
-    let sum = s.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND));
+    let sum = s.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND), false);
     assert_eq!(sum.format, "QuickTime (Uncompressed) (QuickTime)");
     assert!(sum.video.contains("v210 10-bit 4:2:2"), "{}", sum.video);
     // 10 s of 1920x1080 at 25 fps: 250 pictures of the layout's own bytes (1920 pixels are a

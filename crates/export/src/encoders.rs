@@ -782,6 +782,9 @@ pub(crate) fn hevc_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
         BitrateMode::Crf => {
             return Some(Err(ExportError::Unsupported("the software H.265 encoder does not support CRF: choose VBR, 1 pass".into())));
         }
+        BitrateMode::Cqp => {
+            return Some(Err(ExportError::Unsupported("the software H.265 encoder does not support CQP: choose VBR, 1 pass".into())));
+        }
     }
     let mut cfg = craft_video::hevc::EncoderConfig::new(w, h, rate.num as u32, rate.den as u32);
     cfg.keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (rate.num as f64 / rate.den as f64 * 2.0).round().max(1.0) as u32);

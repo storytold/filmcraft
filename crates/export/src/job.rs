@@ -264,7 +264,25 @@ pub(crate) fn hdr_output(working_hdr: bool, sdr: bool, format: Format, hdr_avail
 }
 
 fn make_venc(settings: &ExportSettings, w: u32, h: u32, rate: FrameRate) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
-    pick_encoder(&video_factories().read().unwrap_or_else(|e| e.into_inner()).clone(), settings.video_format(), w, h, rate, settings)
+    make_venc_with_options(settings, w, h, rate, false)
+}
+
+fn make_venc_with_options(
+    settings: &ExportSettings,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+    clear_derived_max_for_sw_hevc: bool,
+) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
+    pick_encoder_with_options(
+        &video_factories().read().unwrap_or_else(|e| e.into_inner()).clone(),
+        settings.video_format(),
+        w,
+        h,
+        rate,
+        settings,
+        clear_derived_max_for_sw_hevc,
+    )
 }
 
 /// What the report says when FilmCraft's own encoder runs where a hardware one was asked for (H.264
@@ -296,6 +314,7 @@ fn software_fallback(settings: &ExportSettings, venc: &dyn VideoEncoder, decline
 /// otherwise the software encoder"), and for H.265 there is no software encoder at all, so the
 /// next factory may be the only one that can take the export. When no factory takes it, the
 /// first failure is what the user is told — the same message as before.
+#[cfg(test)]
 fn pick_encoder(
     factories: &[EncoderFactory],
     format: Format,
@@ -304,10 +323,30 @@ fn pick_encoder(
     rate: FrameRate,
     settings: &ExportSettings,
 ) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
+    pick_encoder_with_options(factories, format, w, h, rate, settings, false)
+}
+
+fn pick_encoder_with_options(
+    factories: &[EncoderFactory],
+    format: Format,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+    settings: &ExportSettings,
+    clear_derived_max_for_sw_hevc: bool,
+) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
     let mut walk = HwEncodeWalk::begin();
     let mut first_failure: Option<ExportError> = None;
     for fac in factories {
-        match fac(format, w, h, rate, settings) {
+        let mut sw_hevc_settings;
+        let fac_settings = if clear_derived_max_for_sw_hevc && std::ptr::fn_addr_eq(*fac, crate::encoders::hevc_factory as EncoderFactory) {
+            sw_hevc_settings = settings.clone();
+            sw_hevc_settings.max_bitrate_kbps = None;
+            &sw_hevc_settings
+        } else {
+            settings
+        };
+        match fac(format, w, h, rate, fac_settings) {
             Some(Ok(enc)) => {
                 if enc.hardware().is_some() {
                     // A hardware encoder earlier in the walk declined, but this one took the
@@ -366,16 +405,7 @@ impl Exporter {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             progress.set_status(format!("Exporting {} frames ({})", nframes, settings.format.label()));
         }
-        let (venc, declined) = match make_venc(&settings, pipe.w, pipe.h, pipe.rate) {
-            Ok(v) => v,
-            Err(_) if settings.video_format() == Format::Hevc && user_max_bitrate.is_none() => {
-                // Hardware HEVC factories expect the resolved max bitrate, while the built-in
-                // software HEVC encoder rejects any max bitrate; clear the derived value on fallback.
-                settings.max_bitrate_kbps = None;
-                make_venc(&settings, pipe.w, pipe.h, pipe.rate)?
-            }
-            Err(e) => return Err(e),
-        };
+        let (venc, declined) = make_venc_with_options(&settings, pipe.w, pipe.h, pipe.rate, user_max_bitrate.is_none())?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
         let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
         for w in &warnings {
