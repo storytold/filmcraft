@@ -149,7 +149,7 @@ fn mix_stereo(
             return Err(MediaError::Decode("incorrect stereo composition mix length".into()));
         }
         let offset = (pos - start) as usize;
-        for (index, stereo) in samples.chunks_exact(2).enumerate() {
+        for (index, stereo) in samples.as_chunks::<2>().0.iter().enumerate() {
             out.channels[0][offset + index] = stereo[0];
             out.channels[1][offset + index] = stereo[1];
         }
