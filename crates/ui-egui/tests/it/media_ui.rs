@@ -360,6 +360,35 @@ fn link_media_dialog_relinks_moved_media() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Every tick box of Link Media says what it does when the pointer rests on it.
+#[test]
+fn link_media_tick_boxes_explain_themselves_on_hover() {
+    let root = tmp_dir("link-hints");
+    let path = moved_project(&root);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    for id in [
+        "match.fileName",
+        "match.extension",
+        "match.clipId",
+        "match.duration",
+        "match.mediaStart",
+        "match.metadata",
+        "alignTimecode",
+        "relinkOthers",
+        "exactName",
+    ] {
+        let key = format!("linkMedia.{id}");
+        let want = key.clone();
+        let explained =
+            egui_kittest::kittest::by().predicate(move |n| n.author_id() == Some(want.as_str()) && n.description().is_some_and(|text| text.len() > 20));
+        assert!(d.harness.query_all(explained).count() > 0, "{key} has no explanation");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A clip with a proxy attached: its project item, its media file and its proxy file.
 struct Proxied {
     item: u64,
