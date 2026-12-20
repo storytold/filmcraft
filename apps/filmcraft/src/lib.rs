@@ -231,6 +231,16 @@ pub fn run_with_link(connect: link::Connect) -> eframe::Result {
 #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 static CONNECT: OnceLock<link::Connect> = OnceLock::new();
 
+/// Only a stable local desktop may remember a composition grant. The root
+/// follows --data-dir and portable mode, never the active project directory.
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+static COMPOSITION_GRANTS: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+pub fn composition_grants() -> Option<&'static std::path::Path> {
+    COMPOSITION_GRANTS.get().map(std::path::PathBuf::as_path)
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 fn prepare_linked_composition(composition: &mut Option<std::path::PathBuf>) -> eframe::Result {
     if let Some(path) = composition {
@@ -309,6 +319,10 @@ pub fn run() -> eframe::Result {
         std::process::exit(2);
     }
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+    if !nightly && let Some(root) = data_root.as_deref().and_then(|path| std::path::absolute(path).ok()) {
+        let _ = COMPOSITION_GRANTS.set(root.join("trusted-compositions"));
+    }
     let log_dir = data_root.as_ref().map(|d| d.join("Logs"));
     log::info!("{} {} ({} {})", filmcraft_ui_egui::os_window::name(), version_text(), std::env::consts::OS, std::env::consts::ARCH);
     // The log file lives next to the crash logs; opened after the arguments, so `--help`,

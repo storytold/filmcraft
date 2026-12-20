@@ -2,6 +2,7 @@
 mod footage;
 mod lane;
 mod provider;
+mod trust;
 use eframe::wgpu;
 use filmcraft::link::OpenError;
 use sha2::{Digest, Sha256};
@@ -19,7 +20,9 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Retain the renderer cache only while this desktop owns the event loop.
     let _owner = install()?;
-    filmcraft::run_with_link(connect)?;
+    let result = filmcraft::run_with_link(connect);
+    effectcraft_linked_render::stop_desktop_helpers();
+    result?;
     Ok(())
 }
 

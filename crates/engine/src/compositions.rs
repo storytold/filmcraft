@@ -22,10 +22,20 @@ pub struct Entry {
     pub height: u32,
     pub duration: Tick,
     pub frame_rate: FrameRate,
+    pub par: (u32, u32),
+    pub has_audio: bool,
     pub root: bool,
 }
 
-type List = fn(&Path) -> Result<Vec<Entry>, String>;
+/// The desktop picker can request local consent for this exact revision.
+/// The closure stays in memory. Commands and saved links only get the entries.
+pub type Confirm = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+pub struct Selection {
+    pub entries: Vec<Entry>,
+    pub confirm: Option<Confirm>,
+}
+
+type List = fn(&Path) -> Result<Selection, String>;
 type Open = fn(&Path, u64) -> Result<SharedSource, String>;
 type Validate = fn(&Path, &[u64]) -> Result<(), String>;
 struct Provider {
@@ -57,7 +67,7 @@ pub fn media_info(entry: &Entry) -> MediaInfo {
             width: entry.width,
             height: entry.height,
             frame_rate: entry.frame_rate,
-            par: (1, 1),
+            par: entry.par,
             codec: "Composition".into(),
             pixel_format: "RGBA 32-bit float".into(),
             color: filmcraft_color::ColorInfo { transfer: filmcraft_color::Transfer::Linear, ..filmcraft_color::ColorInfo::SRGB_FULL },
@@ -68,7 +78,11 @@ pub fn media_info(entry: &Entry) -> MediaInfo {
             dolby_vision: None,
             dolby_vision_switches: false,
         }),
-        audio_streams: Vec::new(),
+        audio_streams: entry
+            .has_audio
+            .then(|| filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "PCM (composition)".into(), bits_per_sample: Some(32) })
+            .into_iter()
+            .collect(),
         container: "EffectCraft".into(),
         start_timecode: None,
         drop_frame_timecode: false,
@@ -88,18 +102,22 @@ fn provider(path: &Path, services: &dyn Services) -> Result<&'static Provider, M
 
 /// Enumerate metadata without creating a renderer per composition.
 pub fn list(path: &Path, services: &dyn Services) -> Result<Vec<Entry>, MediaError> {
-    entries(path, provider(path, services)?)
+    Ok(list_for_picker(path, services)?.entries)
 }
 
-fn entries(path: &Path, provider: &Provider) -> Result<Vec<Entry>, MediaError> {
-    let entries = (provider.list)(path).map_err(MediaError::Decode)?;
+pub fn list_for_picker(path: &Path, services: &dyn Services) -> Result<Selection, MediaError> {
+    selection(path, provider(path, services)?)
+}
+
+fn selection(path: &Path, provider: &Provider) -> Result<Selection, MediaError> {
+    let selection = (provider.list)(path).map_err(MediaError::Decode)?;
     let mut ids = BTreeSet::new();
-    for entry in &entries {
+    for entry in &selection.entries {
         if !ids.insert(entry.id) {
             return Err(MediaError::Decode(format!("duplicate composition ID {}", entry.id)));
         }
     }
-    Ok(entries)
+    Ok(selection)
 }
 
 pub(crate) struct Catalog {
@@ -112,7 +130,7 @@ pub(crate) fn catalog(file: &str, services: &dyn Services, selected: Option<&[u6
     let path = Path::new(file);
     let provider = provider(path, services)?;
     let record = read_record(file, services, Identify::Required)?;
-    let entries: BTreeMap<_, _> = entries(path, provider)?.into_iter().map(|e| (e.id, e)).collect();
+    let entries: BTreeMap<_, _> = selection(path, provider)?.entries.into_iter().map(|e| (e.id, e)).collect();
     if let Some(selected) = selected {
         let mut unique = BTreeSet::new();
         for &id in selected {
@@ -157,7 +175,8 @@ fn list_command(s: &mut Session, p: &Value) -> crate::Result<Value> {
     let entries = list(Path::new(path), &*s.services)?;
     Ok(json!({"compositions": entries.iter().map(|e| json!({
         "id": e.id, "name": e.name, "folder": e.folder, "width": e.width, "height": e.height,
-        "duration": e.duration.seconds(), "frameRate": e.frame_rate.as_f64(), "root": e.root
+        "duration": e.duration.seconds(), "frameRate": e.frame_rate.as_f64(), "root": e.root,
+        "pixelAspect": e.par, "hasAudio": e.has_audio
     })).collect::<Vec<_>>()}))
 }
 

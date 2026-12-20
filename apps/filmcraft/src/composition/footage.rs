@@ -2,7 +2,7 @@
 //! The timeline maps each clip to its own media time before requesting a frame.
 use effectcraft_linked_render::{Composition, CompositionEntry, Footage, ItemId};
 use eframe::wgpu;
-use filmcraft_engine::compositions::{Entry, media_info};
+use filmcraft_engine::compositions::{Entry, Selection, media_info};
 use filmcraft_frame::{AudioBuffer, CompositionPicture, PixelData, VideoFrame};
 use filmcraft_gpu::CompositionTarget;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedSource};
@@ -19,30 +19,50 @@ fn entry(e: &CompositionEntry) -> Entry {
         width: e.width,
         height: e.height,
         frame_rate: FrameRate::new(i64::from(e.rate_num), i64::from(e.rate_den)),
+        par: filmcraft_project::sane_par(((e.pixel_aspect * 1_000_000.).round() as u32, 1_000_000)),
+        has_audio: e.has_audio,
         duration: Tick(e.duration.0),
         root: e.root,
     }
 }
 
-pub(super) fn catalog(path: &Path) -> Result<Vec<Entry>, String> {
-    Ok(effectcraft_linked_render::catalog(path)?.iter().map(entry).collect())
+pub(super) fn catalog(path: &Path) -> Result<Selection, String> {
+    let (entries, bytes) = effectcraft_linked_render::catalog_snapshot(path)?;
+    Ok(Selection { entries: entries.iter().map(entry).collect(), confirm: super::trust::confirmation(path, &bytes) })
 }
 
 pub(super) fn validate(path: &Path, ids: &[u64]) -> Result<(), String> {
     let items = ids.iter().copied().map(ItemId).collect::<Vec<_>>();
-    effectcraft_linked_render::validate_selection(path, &items)
+    if let Some((canonical, bytes)) = super::trust::verified(path) {
+        effectcraft_linked_render::validate_trusted_selection(&canonical, &items, &bytes)
+    } else {
+        effectcraft_linked_render::validate_selection(path, &items).map_err(restricted)
+    }
 }
 
 pub(super) fn open(path: &Path, id: u64) -> Result<SharedSource, String> {
-    let footage = Footage::open(path, ItemId(id))?;
+    let (path, footage, trusted) = if let Some((canonical, bytes)) = super::trust::verified(path) {
+        let footage = Footage::open_trusted(&canonical, ItemId(id), &bytes)?;
+        (canonical, footage, true)
+    } else {
+        (path.to_owned(), Footage::open(path, ItemId(id)).map_err(restricted)?, false)
+    };
+    if footage.entry().has_audio && !footage.has_audio() {
+        return Err(restricted("The selected composition has audio.".to_owned()));
+    }
     let info = media_info(&entry(footage.entry()));
     let frame = u64::from(footage.entry().width) * u64::from(footage.entry().height) * 16;
-    Ok(Arc::new(Source { info, scene: Arc::new(Scene { frame, path: path.to_owned(), footage: Mutex::new(footage) }) }))
+    Ok(Arc::new(Source { info, scene: Arc::new(Scene { frame, path, trusted, footage: Mutex::new(footage) }) }))
+}
+
+fn restricted(error: String) -> String {
+    format!("{error} To use the full EffectCraft renderer, trust this saved project in Import or Replace Footage.")
 }
 
 struct Scene {
     frame: u64,
     path: PathBuf,
+    trusted: bool,
     footage: Mutex<Footage>,
 }
 
@@ -79,8 +99,44 @@ impl MediaSource for Source {
         ))
     }
 
-    fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-        Err(MediaError::NoStream("audio"))
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        if !self.info.has_audio() {
+            return Err(MediaError::NoStream("audio"));
+        }
+        if sample_rate == 0 {
+            return Err(MediaError::Decode("invalid composition sample rate".into()));
+        }
+        filmcraft_media::validate_audio_buffer_shape(2, frames)?;
+        let mut out = AudioBuffer::silence(sample_rate, 2, frames);
+        let end = self.info.duration.to_units_floor(i64::from(sample_rate));
+        let first = start.max(0);
+        let last = start.saturating_add(frames as i64).min(end);
+        if last <= first {
+            return Ok(out);
+        }
+        // Keep EC's intermediate stereo blocks bounded even for long exports.
+        let mut pos = first;
+        while pos < last {
+            let t = Tick::from_units(pos, i64::from(sample_rate));
+            let count = (last - pos).min(1 << 20) as usize;
+            let samples = self
+                .scene
+                .footage
+                .lock()
+                .map_err(|_| MediaError::Decode("composition unavailable".into()))?
+                .audio(effectcraft_linked_render::Tick(t.0), count, sample_rate)
+                .map_err(MediaError::Decode)?;
+            if samples.len() != count * 2 {
+                return Err(MediaError::Decode("incorrect stereo composition mix length".into()));
+            }
+            let offset = (pos - start) as usize;
+            for (index, stereo) in samples.chunks_exact(2).enumerate() {
+                out.channels[0][offset + index] = stereo[0];
+                out.channels[1][offset + index] = stereo[1];
+            }
+            pos += count as i64;
+        }
+        Ok(out)
     }
 }
 
@@ -187,14 +243,13 @@ fn claim(target: &CompositionTarget, frame: u64, extra: bool) -> Result<Claim, S
 impl Picture {
     fn prepare(&self, target: &CompositionTarget, frame: u64, claim: Claim) -> Result<Workspace, String> {
         let source = self.scene.footage.lock().map_err(|_| "composition unavailable")?;
-        let mut renderer = super::provider::current()?.cache.open_verified(
-            &self.scene.path,
-            Some(source.entry().id),
-            &target.adapter,
-            &target.device,
-            &target.queue,
-            source.bytes(),
-        )?;
+        let cache = &super::provider::current()?.cache;
+        let open = if self.scene.trusted {
+            effectcraft_linked_render::DeviceCache::open_trusted_verified
+        } else {
+            effectcraft_linked_render::DeviceCache::open_verified
+        };
+        let mut renderer = open(cache, &self.scene.path, Some(source.entry().id), &target.adapter, &target.device, &target.queue, source.bytes())?;
         renderer.limit_clip_caches();
         let buffer = target.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("filmcraft-composition-source"),

@@ -18,6 +18,8 @@ fn entries(path: &Path) -> Result<Vec<Entry>, String> {
         height: 90,
         duration: Tick::from_seconds_f64(3.0),
         frame_rate: FrameRate::FPS_24,
+        par: (1, 1),
+        has_audio: false,
         root: id == 41,
     };
     Ok(if saved { vec![entry(42, 480)] } else { vec![entry(41, 160), entry(42, 320), entry(43, 320)] })
@@ -35,7 +37,12 @@ fn width(s: &Session, item: ItemId) -> u32 {
 
 #[test]
 fn shared_project_keeps_composition_identity_through_replace_undo_reopen_and_refresh() {
-    register(entries, source, |_, ids| if ids.contains(&43) { Err("cannot render a template".into()) } else { Ok(()) }).unwrap();
+    register(
+        |path| Ok(Selection { entries: entries(path)?, confirm: Some(Box::new(|| panic!("commands cannot grant project trust"))) }),
+        source,
+        |_, ids| if ids.contains(&43) { Err("cannot render a template".into()) } else { Ok(()) },
+    )
+    .unwrap();
     let dir = tmp_dir("composition");
     let file = dir.join("titles.ecproj");
     let path = file.to_str().unwrap();

@@ -134,6 +134,7 @@ type Listing = Result<Vec<Entry>, String>;
 struct Picker {
     request: Request,
     entries: Arc<OnceLock<Listing>>,
+    confirm: Arc<OnceLock<compositions::Confirm>>,
     browse: Arc<OnceLock<String>>,
     announced: bool,
 }
@@ -190,6 +191,11 @@ impl FormOwner for Picker {
         let Some((id, params)) = self.request.command(entries, &result.fields) else {
             return Accepted::Refused(tl!("Select a composition.").into());
         };
+        if let Some(confirm) = self.confirm.get()
+            && let Err(error) = confirm()
+        {
+            return Accepted::Refused(error);
+        }
         match app.session.execute(id, params) {
             Ok(value) => {
                 let message = match self.request.target {
@@ -308,7 +314,8 @@ pub(super) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let data = entries.clone();
         let dialog = HostedParamDialog::command(ctx, request.key(), DialogFields::new(), move |fields| form(&build, data.get(), fields));
         let path = request.path.clone();
-        let owner = Picker { request, entries: entries.clone(), browse: Arc::default(), announced: false };
+        let confirm = Arc::default();
+        let owner = Picker { request, entries: entries.clone(), confirm: Arc::clone(&confirm), browse: Arc::default(), announced: false };
         if let Err(e) = command_forms::open(app, ctx, dialog, Box::new(owner)) {
             app.status(e);
             continue;
@@ -323,8 +330,11 @@ pub(super) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let reply = entries.clone();
         let wake = ctx.clone();
         if let Err(e) = std::thread::Builder::new().name("composition-list".into()).spawn(move || {
-            let result = compositions::list(Path::new(&path), services.as_ref())
-                .map(|mut entries| {
+            let result = compositions::list_for_picker(Path::new(&path), services.as_ref())
+                .map(|compositions::Selection { mut entries, confirm: ask }| {
+                    if let Some(ask) = ask {
+                        let _ = confirm.set(ask);
+                    }
                     entries.sort_by_key(|e| !e.root);
                     entries
                 })
@@ -355,6 +365,8 @@ mod tests {
                 height: 1080,
                 duration: Tick::from_seconds_f64(3.0),
                 frame_rate: FrameRate::FPS_24,
+                par: (1, 1),
+                has_audio: false,
                 root: true,
             })
             .collect()
