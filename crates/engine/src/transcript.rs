@@ -1313,7 +1313,6 @@ fn run_transcription(
         let count = w.ranges.len().max(1);
         let mut out = w.base.clone().unwrap_or_default();
         let mut stores = Vec::new();
-        let mut completed_ranges = 0;
         for (n, part) in w.ranges.iter().enumerate() {
             if stop() {
                 return Err(stopped());
@@ -1336,9 +1335,6 @@ fn run_transcription(
                 Err(RangeError::Memory(message)) => {
                     log::warn!("transcript.generate: item {} was skipped because of memory pressure: {message}", w.item.0);
                     failed.push((w.item.0, message));
-                    if completed_ranges > 0 {
-                        done.push(Recognised { item: w.item, transcript: out, stores });
-                    }
                     continue 'work;
                 }
                 Err(RangeError::Read(e)) => {
@@ -1349,7 +1345,6 @@ fn run_transcription(
             };
             // a one-pass run also supersedes an older run's parts
             stores.extend(part.store.clone());
-            completed_ranges += 1;
             tr.normalize();
             if w.whole {
                 out = tr;
@@ -1364,7 +1359,22 @@ fn run_transcription(
         done.push(Recognised { item: w.item, transcript: out, stores });
         prog.done.store(base + PROGRESS_STEPS, Ordering::Relaxed);
     }
+    preserve_failed_checkpoints(work, &mut done, &failed);
     Ok((done, failed))
+}
+
+/// A completed item must not remove a resume directory that a refused item still needs.
+fn preserve_failed_checkpoints(work: &[TranscribeWork], done: &mut Vec<Recognised>, failed: &[(u64, String)]) {
+    // A timeline item may produce more than one work entry (for example, separate clips).
+    // If any entry is refused, don't apply an earlier partial transcript for that same item.
+    done.retain(|completed| !failed.iter().any(|(item, _)| completed.item.0 == *item));
+    for (item, _) in failed {
+        let Some(failed_work) = work.iter().find(|w| w.item.0 == *item) else { continue };
+        let needed: Vec<_> = failed_work.ranges.iter().filter_map(|range| range.store.as_ref()).collect();
+        for completed in done.iter_mut() {
+            completed.stores.retain(|store| !needed.iter().any(|needed| store.shares_directory(needed)));
+        }
+    }
 }
 
 /// Store transcripts as one undo step. Items deleted or changed since the transcription started

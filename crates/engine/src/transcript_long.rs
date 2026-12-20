@@ -265,11 +265,14 @@ thread_local! {
     pub(crate) static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
 fn root() -> Option<PathBuf> {
-    #[cfg(test)]
-    if let Some(r) = TEST_ROOT.with(|r| r.borrow().clone()) {
-        return Some(r);
-    }
+    // Engine tests must never fall back to a real user's resume directory.
+    TEST_ROOT.with(|r| r.borrow().clone())
+}
+
+#[cfg(not(test))]
+fn root() -> Option<PathBuf> {
     crate::autosave::default_data_dir().map(|d| d.join("transcribe-resume"))
 }
 
@@ -345,6 +348,10 @@ impl Store {
     pub fn remove(&self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+
+    pub fn shares_directory(&self, other: &Store) -> bool {
+        self.dir == other.dir
+    }
 }
 
 /// Remove resume folders untouched for [`KEEP_DAYS`].
@@ -358,6 +365,13 @@ pub(crate) fn cleanup_old() {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn test_storage_is_disabled_without_an_override() {
+    TEST_ROOT.with(|root| *root.borrow_mut() = None);
+    assert!(root().is_none(), "tests must not fall back to the user's resume directory");
 }
 
 #[cfg(test)]
