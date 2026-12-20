@@ -1503,8 +1503,19 @@ fn h265_is_a_format_that_needs_a_registered_encoder() {
     assert!(!available(Format::Hevc));
     HERE.store(true, Ordering::SeqCst);
     assert!(available(Format::Hevc));
+    assert!(Format::Hevc.available_for_sequence(true, false), "Main can take a tone-mapped HDR sequence");
     HERE.store(false, Ordering::SeqCst);
     assert!(!available(Format::Hevc));
+    assert!(!Format::Hevc.available_for_sequence(true, false));
+
+    // Only Main 10 works. The job can keep HDR, but it cannot deliver SDR.
+    static MAIN10: AtomicBool = AtomicBool::new(false);
+    register_hdr_probe(Format::Hevc, || MAIN10.load(Ordering::SeqCst));
+    MAIN10.store(true, Ordering::SeqCst);
+    assert!(Format::Hevc.available_for_sequence(true, false));
+    assert!(!Format::Hevc.available_for_sequence(true, true));
+    assert!(!Format::Hevc.available_for_sequence(false, false));
+    MAIN10.store(false, Ordering::SeqCst);
 }
 
 #[test]
