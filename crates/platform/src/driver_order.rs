@@ -6,45 +6,70 @@
 //! thread and a first `cuInit` on another (a decode starting while an export opens NVENC, two
 //! tests at once) can each hold the lock the other waits for: both threads hang inside the driver.
 //!
-//! So every first use goes through [`ready`]: it opens the shared VA-API display first (which loads
-//! the VA-API driver and keeps it loaded) and then runs `cuInit` once, and everyone else waits for
-//! both. The VA-API entries ([`crate::vaapi::va::probe`] and the sessions' shared display) and the
-//! CUDA ones (the CUDA device NVENC, NVDEC and the GPU export open, and the NVENC and NVDEC library
-//! loads) call it. Without libva, a render node or the NVIDIA driver each step fails fast.
+//! [`ready`] opens the shared VA-API display first, then starts CUDA. A later CUDA user can retry
+//! a failed `cuInit`. Those retries must also exclude a VA-API display opening after a failure or
+//! GPU reset. VA-API itself only waits for the first attempt.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 type Init = unsafe extern "C" fn(u32) -> i32;
 
-/// `libcuda.so.1`, kept loaded for the life of the process once `cuInit` succeeded, or why not
-/// (kept too, like the VA-API probe's answer: a driver installed later needs a restart).
-static CUDA: OnceLock<Result<libloading::Library, String>> = OnceLock::new();
-
-/// Load the VA-API driver and then initialise CUDA, once per process. Returns why CUDA is not
-/// usable; a missing VA-API driver is not an error here (VA-API reports it through its probe).
-pub(crate) fn ready() -> Result<(), String> {
-    CUDA.get_or_init(|| {
-        // The VA-API driver first, so its `cuInit` never runs under the loader lock while another
-        // thread's first `cuInit` is loading a library.
-        let _ = crate::vaapi::va::open_shared_probe();
-        init_cuda()
-    })
-    .as_ref()
-    .map(|_| ())
-    .map_err(Clone::clone)
+struct DriverOrder<T> {
+    driver: OnceLock<Result<T, String>>,
+    initialized: Mutex<bool>,
 }
 
-fn init_cuda() -> Result<libloading::Library, String> {
+impl<T> DriverOrder<T> {
+    const fn new() -> Self {
+        Self { driver: OnceLock::new(), initialized: Mutex::new(false) }
+    }
+
+    fn ready(&self, load: impl FnOnce() -> Result<T, String>, init: impl FnOnce(&T) -> i32) -> Result<(), String> {
+        // Loading includes the initial VA-API probe, which takes this same mutex in vaInitialize.
+        let driver = self.driver.get_or_init(load).as_ref().map_err(Clone::clone)?;
+        let mut initialized = self.initialized.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*initialized {
+            let st = init(driver);
+            if st != 0 {
+                return Err(format!("cuInit failed ({st})"));
+            }
+            *initialized = true;
+        }
+        Ok(())
+    }
+}
+
+// Keep the library and its entry point together. A missing driver still needs a restart.
+static CUDA: DriverOrder<(libloading::Library, Init)> = DriverOrder::new();
+
+pub(crate) fn ready() -> Result<(), String> {
+    CUDA.ready(load_cuda, |(_, init)| {
+        // SAFETY: the library supplying this function remains loaded and cuInit takes flags 0.
+        unsafe { init(0) }
+    })
+}
+
+/// VA-API users need the ordering but should not keep retrying CUDA on a VA-only machine.
+pub(crate) fn warm_up() {
+    static FIRST: OnceLock<()> = OnceLock::new();
+    FIRST.get_or_init(|| {
+        let _ = ready();
+    });
+}
+
+pub(crate) fn with_va_init<T>(initialize: impl FnOnce() -> T) -> T {
+    let _guard = CUDA.initialized.lock().unwrap_or_else(PoisonError::into_inner);
+    initialize()
+}
+
+fn load_cuda() -> Result<(libloading::Library, Init), String> {
+    let _ = crate::vaapi::va::open_shared_probe();
     // SAFETY: loading the CUDA driver runs its library initialisers only; `cuInit` has the
     // signature in NVIDIA's public CUDA Driver API reference and takes flags 0.
     unsafe {
         let library = libloading::Library::new("libcuda.so.1").map_err(|e| format!("no NVIDIA CUDA driver: {e}"))?;
-        let init: libloading::Symbol<Init> = library.get(b"cuInit\0").map_err(|e| e.to_string())?;
-        let st = init(0);
-        if st != 0 {
-            return Err(format!("cuInit failed ({st})"));
-        }
-        Ok(library)
+        let init: Init = *library.get(b"cuInit\0").map_err(|e| e.to_string())?;
+        Ok((library, init))
     }
 }
 
@@ -56,6 +81,46 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const CHILD: &str = "FILMCRAFT_DRIVER_ORDER_CHILD";
+
+    #[test]
+    fn failed_cuda_start_retries_without_reloading_and_keeps_success() {
+        let order = super::DriverOrder::new();
+        let mut attempts = 0;
+        let mut ready = || {
+            order.ready(
+                || {
+                    assert!(order.initialized.try_lock().is_ok(), "the VA-API probe must be able to take the lock");
+                    Ok(std::cell::Cell::new(false))
+                },
+                |driver| {
+                    assert!(order.initialized.try_lock().is_err(), "a VA-API display must not open during cuInit");
+                    attempts += 1;
+                    if driver.replace(true) { 0 } else { 802 }
+                },
+            )
+        };
+        assert_eq!(ready(), Err("cuInit failed (802)".into()));
+        assert_eq!(ready(), Ok(()));
+        assert_eq!(ready(), Ok(()));
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn missing_cuda_library_is_only_looked_up_once() {
+        let order = super::DriverOrder::<()>::new();
+        let mut loads = 0;
+        for _ in 0..2 {
+            let result = order.ready(
+                || {
+                    loads += 1;
+                    Err("no driver".into())
+                },
+                |_| panic!("no cuInit without a library"),
+            );
+            assert_eq!(result, Err("no driver".into()));
+        }
+        assert_eq!(loads, 1);
+    }
 
     /// The first VA-API display, NVENC session, NVDEC probe and CUDA device of a process, all
     /// started at once, finish instead of hanging inside the driver. First use happens once per
