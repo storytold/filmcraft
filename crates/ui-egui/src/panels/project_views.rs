@@ -497,7 +497,7 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         }
         _ => {}
     }
-    nodes.push(label_node(app, id));
+    nodes.push(label_node(app, targets));
     let file = |m: &filmcraft_project::MediaRef| matches!(m, filmcraft_project::MediaRef::File { .. });
     let can_reveal = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| file(&m.media));
     nodes.push(row("file.reveal", json!({"items": [id.0]}), "Reveal in Finder", k("file.reveal")).enabled(can_reveal));
@@ -524,8 +524,9 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     nodes
 }
 
-/// The Label submenu: the user's label names and colours, then the custom colours.
-fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
+/// The Label submenu: the user's label names and colours, then the custom colours, for `targets` (the selection when
+/// the menu was opened on a selected item, else that item).
+fn label_node(app: &FilmcraftApp, targets: &[u64]) -> Node {
     let prefs = &app.session.prefs.labels;
     let prefix = "project.itemMenu.label";
     let mut children: Vec<Node> = filmcraft_project::Label::ALL
@@ -533,7 +534,7 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
         .map(|l| {
             Node::from(
                 Item::new(
-                    CommandRef::with_params("projectPanel.forItems", json!({"items": [id.0], "command": "edit.label", "params": {"label": l.name()}})),
+                    CommandRef::with_params("projectPanel.forItems", json!({"items": targets, "command": "edit.label", "params": {"label": l.name()}})),
                     super::labels::menu_name(prefs, l),
                 )
                 .swatch(super::labels::rgba(prefs, l, None))
@@ -541,7 +542,7 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
             )
         })
         .collect();
-    children.extend(super::custom_colors::items(app, &json!({"items": [id.0]}), prefix));
+    children.extend(super::custom_colors::items(app, &json!({"items": targets}), prefix));
     Node::submenu(I18N.t(lang(), "Label").to_string(), children).keyed(prefix)
 }
 
