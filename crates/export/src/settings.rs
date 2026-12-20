@@ -115,6 +115,9 @@ pub enum BitrateMode {
     /// Constant quality: every frame is coded at [`ExportSettings::crf`] and the bitrate follows the
     /// picture (H.264, built-in encoder only).
     Crf,
+    /// Constant quantizer parameter (QP): fixed quantization for hardware and supported encoders.
+    #[serde(rename = "cqp")]
+    Cqp,
 }
 
 impl BitrateMode {
@@ -124,6 +127,7 @@ impl BitrateMode {
             BitrateMode::Vbr1Pass => "VBR, 1 pass",
             BitrateMode::Vbr2Pass => "VBR, 2 pass",
             BitrateMode::Crf => "CRF (constant quality)",
+            BitrateMode::Cqp => "CQP (constant quantizer)",
         }
     }
 }
@@ -136,6 +140,31 @@ pub enum Multiplexer {
     Mp4,
     /// QuickTime.
     Mov,
+    /// Matroska (`.mkv`). Video is H.264, H.265, AV1, ProRes or Motion-JPEG; audio is AAC, FLAC or
+    /// uncompressed PCM.
+    Mkv,
+}
+
+impl Multiplexer {
+    pub const ALL: [Multiplexer; 3] = [Multiplexer::Mp4, Multiplexer::Mov, Multiplexer::Mkv];
+    pub fn id(self) -> &'static str {
+        match self {
+            Multiplexer::Mp4 => "mp4",
+            Multiplexer::Mov => "mov",
+            Multiplexer::Mkv => "mkv",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Multiplexer::Mp4 => "MP4",
+            Multiplexer::Mov => "QuickTime",
+            Multiplexer::Mkv => "Matroska (MKV)",
+        }
+    }
+    /// Whether this is the Matroska container.
+    pub fn is_mkv(self) -> bool {
+        self == Multiplexer::Mkv
+    }
 }
 
 /// Video codec of an MXF export.
@@ -214,9 +243,59 @@ impl ExrCompression {
     }
 }
 
-/// Audio codec. `Auto` = AAC in MP4 and AAC Audio, PCM in QuickTime / WAV / AIFF, FLAC in FLAC,
-/// MP3 in MP3.
-/// MP4 and QuickTime can also carry FLAC; MXF is always PCM.
+/// Pixel layout of an uncompressed QuickTime movie ([`Format::Uncompressed`]).
+/// The layouts differ in storage size, chroma resolution and sample depth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UncompressedPixelFormat {
+    /// 8-bit 4:2:2 (`2vuy`) stores each pixel pair in four bytes, ordered `U Y0 V Y1`.
+    #[default]
+    Uyvy8,
+    /// 10-bit 4:2:2 (`v210`) from an 8-bit SDR render. Each group uses 16 bytes for 6 pixels.
+    /// Rows are padded to a multiple of 48 pixels (128 bytes).
+    V210,
+    /// 8-bit R, G, B with no chroma subsampling (`raw `), for graphics, keys and mattes.
+    Rgb24,
+}
+
+impl UncompressedPixelFormat {
+    pub const ALL: [UncompressedPixelFormat; 3] = [UncompressedPixelFormat::Uyvy8, UncompressedPixelFormat::V210, UncompressedPixelFormat::Rgb24];
+
+    /// The sample entry fourcc this layout is stored under.
+    pub fn fourcc(self) -> [u8; 4] {
+        match self {
+            UncompressedPixelFormat::Uyvy8 => *b"2vuy",
+            UncompressedPixelFormat::V210 => *b"v210",
+            UncompressedPixelFormat::Rgb24 => *b"raw ",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UncompressedPixelFormat::Uyvy8 => "UYVY 8-bit 4:2:2",
+            UncompressedPixelFormat::V210 => "v210 10-bit 4:2:2",
+            UncompressedPixelFormat::Rgb24 => "RGB 24-bit",
+        }
+    }
+
+    /// Bytes one `width`-wide row takes: `v210` pads its rows to 48 pixels, the others are tight.
+    pub fn row_bytes(self, width: u32) -> usize {
+        let w = width as usize;
+        match self {
+            UncompressedPixelFormat::Uyvy8 => w.div_ceil(2) * 4,
+            UncompressedPixelFormat::V210 => (w.div_ceil(48) * 48) / 6 * 16,
+            UncompressedPixelFormat::Rgb24 => w * 3,
+        }
+    }
+
+    /// Bytes a `width`×`height` picture takes, its row padding included.
+    pub fn frame_bytes(self, width: u32, height: u32) -> usize {
+        self.row_bytes(width) * height as usize
+    }
+}
+
+/// Audio codec. `Auto` = AAC in MP4, Matroska and AAC Audio, PCM in QuickTime / WAV / AIFF, FLAC
+/// in FLAC, MP3 in MP3. MP4, QuickTime and Matroska can also carry FLAC; MXF is always PCM.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioCodec {
@@ -521,9 +600,28 @@ impl ExportSettings {
         if self.format.is_mxf() { self.mxf_video_codec.encoder_format() } else { self.format }
     }
 
+    /// The container the export uses: the chosen [`Multiplexer`] where it fits the format. A setting
+    /// left over from another format (Matroska on a WAV export, MP4 on ProRes, QuickTime on AV1)
+    /// would otherwise steer the audio codec, file extension and summary of an export the Multiplexer
+    /// section is hidden for, so it reads as what that format uses instead.
+    pub fn effective_multiplexer(&self) -> Multiplexer {
+        let mkv = matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg);
+        match (self.multiplexer, self.format) {
+            (Multiplexer::Mkv, _) if mkv => Multiplexer::Mkv,
+            (Multiplexer::Mkv, _) => Multiplexer::Mov,
+            (Multiplexer::Mp4, f) if !f.is_mp4_video() => Multiplexer::Mov,
+            (Multiplexer::Mov, Format::Av1) => Multiplexer::Mp4,
+            (m, _) => m,
+        }
+    }
+
     /// Whether the output can carry an alpha channel ([`ExportSettings::alpha`]): PNG, TIFF,
     /// Targa and OpenEXR sequences, GIF (binary transparency), and ProRes 4444 / 4444 XQ movies.
     pub fn supports_alpha(&self) -> bool {
+        if self.effective_multiplexer() == Multiplexer::Mkv {
+            // Matroska's ProRes mapping here does not signal an alpha channel.
+            return false;
+        }
         match self.format {
             Format::PngSequence | Format::TiffSequence | Format::TgaSequence | Format::ExrSequence | Format::Gif => true,
             Format::ProRes => crate::prores_profile(&self.prores_profile).chroma() == craft_video::prores::ChromaFormat::Yuv444,
@@ -534,6 +632,17 @@ impl ExportSettings {
     /// Whether the exported frames keep their alpha channel instead of being flattened over black.
     pub fn keeps_alpha(&self) -> bool {
         self.alpha && self.supports_alpha()
+    }
+
+    /// Whether the video encoder codes more than 8 bits per sample: ProRes, APV and DNxHR HQX, on
+    /// their own or in MXF. An SDR export hands these encoded floats instead of RGBA8, which
+    /// would leave 8-bit content in a 10-bit file.
+    pub fn encodes_above_8_bit(&self) -> bool {
+        match self.video_format() {
+            Format::ProRes | Format::Apv => true,
+            Format::DnxHr => crate::dnx_profile(&self.dnx_profile) == craft_video::dnx::Profile::Hqx,
+            _ => false,
+        }
     }
 
     /// Whether the output is a numbered image sequence.
@@ -594,6 +703,13 @@ impl ExportSettings {
 
     /// The audio codec actually used.
     pub fn audio_codec(&self) -> AudioCodec {
+        if self.effective_multiplexer() == Multiplexer::Mkv {
+            // Matroska carries AAC, FLAC and PCM: Auto picks AAC like MP4 does.
+            return match self.audio.codec {
+                AudioCodec::Auto => AudioCodec::Aac,
+                codec => codec,
+            };
+        }
         match (self.format, self.audio.codec) {
             (Format::Flac, _) => AudioCodec::Flac,
             (Format::Wav | Format::Aiff | Format::MxfOp1a | Format::MxfOpAtom, _) => AudioCodec::Pcm,
@@ -601,7 +717,7 @@ impl ExportSettings {
             (Format::Mp3, _) => AudioCodec::Mp3,
             // MP4 and QuickTime both carry FLAC (`fLaC` + `dfLa`)
             (_, AudioCodec::Flac) => AudioCodec::Flac,
-            (f, _) if f.is_mp4_with(self.multiplexer) => AudioCodec::Aac,
+            (f, _) if f.is_mp4_with(self.effective_multiplexer()) => AudioCodec::Aac,
             (_, AudioCodec::Auto | AudioCodec::Mp3) if self.format.is_mp4_video() => AudioCodec::Aac,
             (_, AudioCodec::Auto | AudioCodec::Mp3) => AudioCodec::Pcm,
             (_, c) => c,
@@ -620,7 +736,18 @@ impl ExportSettings {
 
     /// File extension of the output.
     pub fn extension(&self) -> &'static str {
-        if self.format.is_h26x() && self.multiplexer == Multiplexer::Mov { "mov" } else { self.format.extension() }
+        if self.effective_multiplexer() == Multiplexer::Mkv
+            && self.has_video()
+            && !self.format.is_mxf()
+            && !self.format.is_image_sequence()
+            && self.format != Format::Gif
+        {
+            "mkv"
+        } else if self.format.is_h26x() && self.effective_multiplexer() == Multiplexer::Mov {
+            "mov"
+        } else {
+            self.format.extension()
+        }
     }
 
     /// Estimated output size in bytes for `duration` of a sequence (`seq_w`×`seq_h` at `seq_rate`).
@@ -654,6 +781,8 @@ impl ExportSettings {
             }
             Format::Mjpeg | Format::JpegSequence => px * 8.0 * (0.4 + self.quality as f64 / 100.0 * 2.0) * fps / 8.0,
             Format::PngSequence => px * if self.keeps_alpha() { 4.0 } else { 3.0 } * 0.45 * 8.0 * fps,
+            // uncompressed: exactly the picture's samples (row padding included), not an estimate
+            Format::Uncompressed => self.uncompressed_pixel_format.frame_bytes(r.width, r.height) as f64 * fps * 8.0,
             Format::BmpSequence => px * 3.0 * 8.0 * fps,
             Format::TiffSequence => px * if self.keeps_alpha() { 4.0 } else { 3.0 } * 8.0 * fps,
             Format::TgaSequence => px * if self.keeps_alpha() { 4.0 } else { 3.0 } * 8.0 * fps,
@@ -716,6 +845,7 @@ impl ExportSettings {
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
                         BitrateMode::Crf => format!(" {}", self.crf),
+                        BitrateMode::Cqp => format!(", QP {}", self.qp.unwrap_or(23)),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };
                     v += &if self.h264_intra_only { ", every frame a keyframe".to_string() } else { format!(", keyframe every {} frames", r.keyint) };
@@ -726,14 +856,17 @@ impl ExportSettings {
                     v += &format!(", {profile} (hardware encoder), {}", self.bitrate_mode.label());
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
+                        BitrateMode::Cqp => format!(", QP {}", self.qp.unwrap_or(23)),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };
                     v += &format!(", keyframe every {} frames", r.keyint);
                 }
                 Format::Av1 => {
-                    v += &format!(", AV1 Main (hardware encoder), {}", self.bitrate_mode.label());
+                    let profile = if crate::hdr_available(Format::Av1) { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
+                    v += &format!(", {profile} (hardware encoder), {}", self.bitrate_mode.label());
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
+                        BitrateMode::Cqp => format!(", QP {}", self.qp.unwrap_or(23)),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };
                     v += &format!(", keyframe every {} frames", r.keyint);
@@ -752,6 +885,7 @@ impl ExportSettings {
                 Format::DnxHr => v += &format!(", DNxHR {}", if self.dnx_profile.is_empty() { "HQ".into() } else { self.dnx_profile.to_ascii_uppercase() }),
                 Format::Apv => v += &format!(", {}", crate::apv_profile(&self.apv_profile).name()),
                 Format::Mjpeg | Format::JpegSequence => v += &format!(", quality {}", self.quality),
+                Format::Uncompressed => v += &format!(", {}", self.uncompressed_pixel_format.label()),
                 Format::DpxSequence => v += ", 10-bit RGB",
                 Format::ExrSequence => {
                     v += ", 16-bit half float, linear";
@@ -788,9 +922,10 @@ impl ExportSettings {
             "No audio".to_string()
         };
         let container = match self.format {
-            Format::H264 | Format::Hevc if self.multiplexer == Multiplexer::Mov => "QuickTime",
+            _ if self.effective_multiplexer() == Multiplexer::Mkv => "Matroska",
+            Format::H264 | Format::Hevc if self.effective_multiplexer() == Multiplexer::Mov => "QuickTime",
             Format::H264 | Format::Hevc | Format::Av1 => "MP4",
-            Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg => "QuickTime",
+            Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Uncompressed => "QuickTime",
             Format::MxfOp1a | Format::MxfOpAtom => self.mxf_video_codec.label(),
             f if f.is_image_sequence() => "Image sequence",
             _ => "",

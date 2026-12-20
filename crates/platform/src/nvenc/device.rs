@@ -71,6 +71,7 @@ pub(crate) mod cuda {
     use super::c_void;
     use std::marker::PhantomData;
     use std::rc::Rc;
+    #[cfg(target_os = "windows")]
     type Init = unsafe extern "C" fn(u32) -> i32;
     type GetDevice = unsafe extern "C" fn(*mut i32, i32) -> i32;
     type Retain = unsafe extern "C" fn(*mut *mut c_void, i32) -> i32;
@@ -124,18 +125,27 @@ pub(crate) mod cuda {
         #[cfg(target_os = "linux")]
         pub const KIND: u32 = super::super::ffi::NV_ENC_DEVICE_TYPE_CUDA;
         pub fn new() -> Result<Self, String> {
+            // `cuInit` runs once per process, in the order that keeps it from racing the VA-API
+            // driver's own (crate::driver_order, Linux).
+            #[cfg(target_os = "linux")]
+            crate::driver_order::ready()?;
             // SAFETY: CUDA driver API signatures from NVIDIA's public Driver API reference.
             // Resolve all symbols before retaining; keep the library alive until after release.
             unsafe {
                 let library = load_driver_library(LIBRARY).map_err(|e| format!("no NVIDIA CUDA driver: {e}"))?;
-                let init: libloading::Symbol<Init> = library.get(b"cuInit\0").map_err(|e| e.to_string())?;
+                // Linux runs `cuInit` through crate::driver_order (above); Windows has no VA-API
+                // driver to race, so it initialises CUDA here (repeated calls are harmless)
+                #[cfg(target_os = "windows")]
+                {
+                    let init: libloading::Symbol<Init> = library.get(b"cuInit\0").map_err(|e| e.to_string())?;
+                    let st = init(0);
+                    if st != 0 {
+                        return Err(format!("cuInit failed ({st})"));
+                    }
+                }
                 let get: libloading::Symbol<GetDevice> = library.get(b"cuDeviceGet\0").map_err(|e| e.to_string())?;
                 let retain: libloading::Symbol<Retain> = library.get(b"cuDevicePrimaryCtxRetain\0").map_err(|e| e.to_string())?;
                 let release: Release = *library.get(b"cuDevicePrimaryCtxRelease_v2\0").map_err(|e| e.to_string())?;
-                let st = init(0);
-                if st != 0 {
-                    return Err(format!("cuInit failed ({st})"));
-                }
                 let mut ordinal = 0;
                 let st = get(&mut ordinal, 0);
                 if st != 0 {
@@ -188,6 +198,50 @@ pub(crate) mod cuda {
                 return Err(format!("cuMemcpyDtoH failed ({st})"));
             }
             Ok(())
+        }
+
+        // (the Linux Vulkan hand-off of NVDEC pictures)
+        #[cfg(target_os = "linux")]
+        pub fn uuid(&self) -> Result<[u8; 16], String> {
+            type GetUuid = unsafe extern "C" fn(*mut [u8; 16], i32) -> i32;
+            let mut uuid = [0; 16];
+            // SAFETY: the retained device is live, and CUDA writes its UUID into
+            // the provided 16-byte output.
+            let st = unsafe {
+                let get = self._library.get::<GetUuid>(b"cuDeviceGetUuid_v2\0").map_err(|e| e.to_string())?;
+                get(&mut uuid, self.ordinal)
+            };
+            if st == 0 { Ok(uuid) } else { Err(format!("cuDeviceGetUuid failed ({st})")) }
+        }
+
+        // (the Linux Vulkan hand-off of NVDEC pictures)
+        #[cfg(target_os = "linux")]
+        pub fn allocate(&self, bytes: usize) -> Result<u64, String> {
+            type Allocate = unsafe extern "C" fn(*mut u64, usize) -> i32;
+            let _current = self.push_current()?;
+            let mut address = 0;
+            // SAFETY: the CUDA context is current and the output pointer points
+            // to a writable CUdeviceptr. The owning session releases it.
+            let st = unsafe {
+                let allocate = self._library.get::<Allocate>(b"cuMemAlloc_v2\0").map_err(|e| e.to_string())?;
+                allocate(&mut address, bytes)
+            };
+            if st == 0 && address != 0 { Ok(address) } else { Err(format!("cuMemAlloc failed ({st})")) }
+        }
+
+        // (the Linux Vulkan hand-off of NVDEC pictures)
+        #[cfg(target_os = "linux")]
+        /// # Safety
+        /// The address comes from this device and no operation retains it.
+        pub unsafe fn free(&self, address: u64) {
+            type Free = unsafe extern "C" fn(u64) -> i32;
+            let Ok(_current) = self.push_current() else { return };
+            // SAFETY: the caller supplies an unowned allocation from the current device.
+            unsafe {
+                if let Ok(free) = self._library.get::<Free>(b"cuMemFree_v2\0") {
+                    free(address);
+                }
+            }
         }
     }
 

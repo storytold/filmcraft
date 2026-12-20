@@ -1,1253 +1,723 @@
-//! Synchronized script rows, setup thumbnails, candles, and mark interactions.
+//! The document shown in the lined script: rows, setups, takes and marks mapped onto the framework's script, what
+//! the user does there applied to the panel's state and the project, its context menus, and the Project drop target.
+
+use std::collections::HashMap;
+
+use crate::drag::DragPayload;
+use craft::behavior::DropOperation;
+use craft::timeline::ui::{
+    LinedScript, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins, ScriptMarkInfo, ScriptMenu, ScriptRowInfo, ScriptSelection,
+    ScriptSetupInfo, ScriptTakeInfo, ScriptTarget as MenuOn, ScriptView,
+};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::Divider;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::primitives::{ContentPainterCx, LineBreak};
+use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, zone_target};
+use craft::ui::runtime::env::Label;
+use egui::{Rect, pos2};
 
 use super::{
-    Action, Align2, Arc, CANDLE_CAP_H, Color32, DEFAULT_TEXT_INSET, FilmcraftApp, HashMap, ItemId, MIN_ROW_H, Rect, SCRIPT_FONT_SIZE, SLATE_GAP, ScriptColor,
-    ScriptDocument, ScriptLine, ScriptTake, Sense, Stroke, TAKE_HEADER_H, TAKE_NUMBER_H, TAKE_W, Tick, Tokens, candle_row_bounds, coverage_rows, first_visible,
-    json, pos2, recovery, row_layout, script_color, select_line, selected_range, selected_take_lines, shift_click, thumbnail_height, thumbnail_width,
-    toggle_offscreen, truncate, vec2,
+    Action, Arc, FilmcraftApp, ItemId, MenuAct, ScriptColor, ScriptDocument, ScriptTake, Tick, candle_distance, candle_width, json, recovery, row_spacing,
+    script_color, select_line, selected_range, selected_take_lines, take_by_id, thumbnail_width, toggle_offscreen, truncate,
 };
-
-struct SlateHeader<'a> {
-    id: u64,
-    first_column: usize,
-    center_x: f32,
-    start_index: usize,
-    source: Option<ItemId>,
-    source_time: Option<Tick>,
-    source_name: &'a str,
-    last_take: &'a ScriptTake,
-    display_take: &'a ScriptTake,
-}
 
 enum ProjectDropTarget {
     Rebind(u64),
     Thumbnail { slate: u64, start: u64, end: u64 },
 }
 
-pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc: &Arc<ScriptDocument>, actions: &mut Vec<Action>) {
-    let t = app.tokens;
-    let thumb_w = thumbnail_width(&app.ui.script);
-    let min_left = 180.0_f32.min((rect.width() - 85.0).max(100.0));
-    let max_left = (rect.width() - 85.0).max(min_left);
-    let default_left = (rect.width() * if rect.width() < 520.0 { 0.63 } else { 0.49 }).clamp(min_left, 490.0_f32.max(min_left)).min(max_left);
-    let left_w = app.ui.script.text_column_width.unwrap_or(default_left).clamp(min_left, max_left);
-    let min_inset = 54.0_f32.min((left_w - 48.0).max(42.0));
-    let max_inset = (left_w - 48.0).max(min_inset);
-    let text_inset = app.ui.script.text_inset.unwrap_or(DEFAULT_TEXT_INSET).clamp(min_inset, max_inset);
-    row_layout(app, ui, doc, left_w, text_inset);
-    let line_indices: HashMap<u64, usize> = doc.lines.iter().enumerate().map(|(index, line)| (line.id.0, index)).collect();
-    // A coverage trim keeps annotations in the model, but a previously selected or
-    // dragged mark must stop being interactive as soon as its row is hidden.
+enum ScriptDrop {
+    Object(ItemId, ProjectDropTarget, Rect),
+    Rows(ItemId, usize, usize, f32, Rect),
+}
+
+struct ScriptTarget<F>(F);
+
+impl<F: Fn(&DragPayload, egui::Pos2) -> Option<ScriptDrop>> DropTarget<DragPayload> for ScriptTarget<F> {
+    type Drop = ScriptDrop;
+
+    fn accept(&self, payload: &DragPayload, at: egui::Pos2, _op: DropOperation) -> Option<ScriptDrop> {
+        (self.0)(payload, at)
+    }
+
+    fn mark(&self, drop: &ScriptDrop) -> DropMark {
+        match drop {
+            ScriptDrop::Object(_, _, rect) | ScriptDrop::Rows(_, _, _, _, rect) => DropMark::Into(*rect),
+        }
+    }
+
+    fn mark_node(&self, drop: &ScriptDrop) -> Option<(Arc<str>, Label)> {
+        let (key, name) = match drop {
+            ScriptDrop::Rows(..) => ("script.dropPreview", tl!("Drop clip on these script lines")),
+            ScriptDrop::Object(_, ProjectDropTarget::Thumbnail { .. }, _) => ("script.addCandlePreview", tl!("Add candle to this setup")),
+            ScriptDrop::Object(_, ProjectDropTarget::Rebind(_), _) => ("script.rebindPreview", tl!("Reconnect matching candles")),
+        };
+        Some((Arc::from(key), Label::from(name)))
+    }
+}
+
+/// One take's rows, colours and marks as row indexes: the storage the framework's take infos borrow.
+struct TakeRows {
+    id: u64,
+    first: usize,
+    last: usize,
+    color: Option<craft::theme::color::Srgba>,
+    row_colors: Vec<(usize, Option<craft::theme::color::Srgba>)>,
+    offscreen: Vec<usize>,
+    marks: Vec<ScriptMarkInfo>,
+    number: String,
+}
+
+/// One setup: its takes, the row its thumbnail sits above, its stored place, and the take its thumbnail shows.
+struct SetupRows {
+    id: u64,
+    anchor: usize,
+    x: Option<f32>,
+    caption: String,
+    shown: usize,
+    takes: Vec<TakeRows>,
+    /// The picture its thumbnail shows (`picture_of` its shown take), found in the same pass over its takes.
+    picture: Option<(ItemId, Tick)>,
+}
+
+/// The setups of `doc` in document order, each take's rows as indexes; a take whose lines are not in the script is
+/// left out, and a setup left with no take with it.
+fn setup_rows(app: &FilmcraftApp, doc: &ScriptDocument, indices: &HashMap<u64, usize>) -> Vec<SetupRows> {
+    let mut setups = Vec::with_capacity(doc.slates.len());
+    for slate in &doc.slates {
+        let mut takes = Vec::with_capacity(slate.takes.len());
+        let mut shown = 0;
+        let mut caption = String::new();
+        for (ordinal, take) in slate.takes.iter().enumerate() {
+            let (Some(&first), Some(&last)) = (indices.get(&take.start_line.0), indices.get(&take.end_line.0)) else { continue };
+            if app.ui.script.selected_take == Some(take.id.0) || takes.is_empty() {
+                shown = takes.len();
+                caption.clone_from(&take.source_name);
+            }
+            // The take number is the source's own Take metadata, else the candle's place under the thumbnail.
+            let number = take
+                .source
+                .and_then(|id| super::practice::source_session(app, id).project.item(id))
+                .and_then(|item| item.metadata.get("Take"))
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .map_or_else(|| (ordinal + 1).to_string(), |value| value.to_string());
+            takes.push(TakeRows {
+                id: take.id.0,
+                first,
+                last,
+                color: script_color(app, take.color),
+                row_colors: take.line_colors.iter().filter_map(|entry| Some((*indices.get(&entry.line.0)?, script_color(app, entry.color)))).collect(),
+                offscreen: take.offscreen_lines.iter().filter_map(|line| indices.get(&line.0).copied()).collect(),
+                marks: take.marks.iter().filter_map(|mark| Some(ScriptMarkInfo::new(mark.id.0, *indices.get(&mark.line.0)?))).collect(),
+                number,
+            });
+        }
+        let Some(first_row) = takes.iter().map(|take| take.first.min(take.last)).min() else { continue };
+        let anchor = slate.thumbnail_line.and_then(|line| indices.get(&line.0).copied()).unwrap_or(first_row);
+        // the take `shown_take` gives, without a second search of the setups
+        let picture = slate
+            .takes
+            .iter()
+            .find(|take| app.ui.script.selected_take == Some(take.id.0))
+            .or_else(|| slate.takes.first())
+            .and_then(|take| picture_of(app, doc, take));
+        setups.push(SetupRows { id: slate.id.0, anchor, x: slate.thumbnail_x, caption, shown, takes, picture });
+    }
+    setups
+}
+
+/// The take a setup's thumbnail shows: the selected one of its takes, else its first.
+fn shown_take<'d>(app: &FilmcraftApp, doc: &'d ScriptDocument, slate: u64) -> Option<&'d ScriptTake> {
+    let slate = doc.slates.iter().find(|candidate| candidate.id.0 == slate)?;
+    slate.takes.iter().find(|take| app.ui.script.selected_take == Some(take.id.0)).or_else(|| slate.takes.first())
+}
+
+/// The source frame a take's thumbnail shows: its own thumbnail time, its first visible mark, else the start of its
+/// source; with the item the picture comes from.
+fn picture_of(app: &FilmcraftApp, doc: &ScriptDocument, take: &ScriptTake) -> Option<(ItemId, Tick)> {
+    let project = &super::practice::source_session(app, take.source?).project;
+    let source = project.item(take.source?)?;
+    let resolved = project.resolve_media(source.id);
+    let item = resolved.map_or(source.id, |value| value.0);
+    let time = take
+        .thumbnail_time
+        .or_else(|| doc.first_visible_mark_time(take))
+        .unwrap_or_else(|| resolved.and_then(|(_, _, span)| span.map(|range| range.start)).unwrap_or(Tick::ZERO));
+    Some((item, time))
+}
+
+pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<ScriptDocument>, actions: &mut Vec<Action>) {
+    let indices: HashMap<u64, usize> = doc.lines.iter().enumerate().map(|(index, line)| (line.id.0, index)).collect();
+    // A coverage trim keeps annotations in the model, but a selected mark stops being selected as soon as its row is
+    // hidden.
     let visible_mark = |take_id: u64, mark_id: u64| {
         doc.take(filmcraft_project::ScriptTakeId(take_id)).is_some_and(|take| {
-            let Some((&start, &end)) = line_indices.get(&take.start_line.0).zip(line_indices.get(&take.end_line.0)) else { return false };
-            take.marks.iter().any(|mark| mark.id.0 == mark_id && line_indices.get(&mark.line.0).is_some_and(|row| (start..=end).contains(row)))
+            let Some((&start, &end)) = indices.get(&take.start_line.0).zip(indices.get(&take.end_line.0)) else { return false };
+            take.marks.iter().any(|mark| mark.id.0 == mark_id && indices.get(&mark.line.0).is_some_and(|row| (start..=end).contains(row)))
         })
     };
     if app.ui.script.selected_mark.is_some_and(|mark| app.ui.script.selected_take.is_none_or(|take| !visible_mark(take, mark))) {
         app.ui.script.selected_mark = None;
     }
-    if app.ui.script.drag_mark.is_some_and(|(take, mark)| !visible_mark(take, mark)) {
-        app.ui.script.drag_mark = None;
-        app.ui.script.drag_mark_target = None;
-    }
-    // Script text, setup thumbnails and candles share one canvas. The wrap margin only
-    // controls text layout; it is not a clipping boundary for setups.
-    let canvas = rect;
-    let columns: Vec<_> = doc
-        .slates
+    let hide_pages = app.ui.script.hide_page_numbers;
+    let pages: Vec<Option<String>> = doc.lines.iter().map(|line| line.page.as_deref().filter(|_| !hide_pages).map(|page| truncate(page, 3))).collect();
+    let rows: Vec<ScriptRowInfo<'_>> =
+        doc.lines.iter().zip(&pages).map(|(line, page)| ScriptRowInfo::new(line.id.0, &line.text).scene(line.scene.as_deref()).page(page.as_deref())).collect();
+    let setup_data = setup_rows(app, doc, &indices);
+    // A recording pass makes its take's rows timing buttons.
+    let recording = app.ui.script.screening.filter(|pass| pass.recording).map(|pass| pass.take());
+    // Help staggers its examples in two lanes beside its text.
+    let practicing = app.ui.script.item.is_none();
+    let setups: Vec<ScriptSetupInfo<'_>> = setup_data
         .iter()
-        .flat_map(|slate| {
-            if slate.takes.is_empty() {
-                vec![(slate.id.0, None, slate.name.as_str())]
-            } else {
-                slate.takes.iter().map(|take| (slate.id.0, Some(take), slate.name.as_str())).collect()
-            }
-        })
-        .collect();
-    // Keep setup placement independent of the two text margin markers. The
-    // default happens to start near the initial wrap edge, but moving that edge
-    // must only reflow text, never slide thumbnails or candles horizontally.
-    // Reserve a small page-number gutter between the initial text margin and
-    // the first setup. Both stay anchored if the user later moves a margin.
-    let take_origin = default_left + 70.0;
-    let mut first_column = 0;
-    let mut next_group_x = 0.0;
-    let mut take_right = 0.0_f32;
-    let mut column_centers = Vec::with_capacity(columns.len());
-    let mut slate_headers = Vec::new();
-    for slate in &doc.slates {
-        let count = slate.takes.len().max(1);
-        let group_width = (count as f32 * TAKE_W).max(thumb_w + 8.0);
-        let preview_x = if app.ui.script.drag_slate == Some(slate.id.0) { app.ui.script.drag_slate_delta.x } else { 0.0 };
-        let center_x = slate.thumbnail_x.map_or(take_origin + next_group_x + group_width * 0.5, |x| x * canvas.width()) + preview_x;
-        take_right = take_right.max(center_x + group_width * 0.5 + SLATE_GAP);
-        let candle_left = center_x - count as f32 * TAKE_W * 0.5;
-        for column in 0..count {
-            column_centers.push(candle_left + (column as f32 + 0.5) * TAKE_W);
-        }
-        if let (Some(last_take), Some(first_candle_index)) = (
-            slate.takes.last(),
-            slate
+        .enumerate()
+        .map(|(index, setup)| {
+            let takes = setup
                 .takes
                 .iter()
-                .filter_map(|take| {
-                    let preview = if app.ui.script.drag_endpoint == Some((take.id.0, true)) {
-                        app.ui.script.drag_target.and_then(|index| doc.lines.get(index)).map_or(take.start_line, |line| line.id)
-                    } else {
-                        take.start_line
-                    };
-                    line_indices.get(&preview.0).copied()
-                })
-                .min(),
-        ) {
-            let start_index = slate.thumbnail_line.and_then(|line| line_indices.get(&line.0).copied()).unwrap_or(first_candle_index);
-            let display_take = slate.takes.iter().find(|take| app.ui.script.selected_take == Some(take.id.0)).or_else(|| slate.takes.first());
-            slate_headers.push(SlateHeader {
-                id: slate.id.0,
-                first_column,
-                center_x,
-                start_index,
-                source: display_take.and_then(|take| take.source),
-                source_time: display_take.and_then(|take| take.thumbnail_time.or_else(|| doc.first_visible_mark_time(take))),
-                source_name: display_take.map_or("", |take| take.source_name.as_str()),
-                last_take,
-                display_take: display_take.unwrap_or(last_take),
-            });
-        }
-        first_column += count;
-        next_group_x += group_width + SLATE_GAP;
-    }
-    let take_total = take_right.max(canvas.width());
-    let max_scroll = (take_total - canvas.width()).max(0.0);
-    app.ui.script.take_scroll = if app.ui.script.take_scroll.is_finite() { app.ui.script.take_scroll.clamp(0.0, max_scroll) } else { 0.0 };
-    let canvas = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 16.0), rect.max);
-    let body = if max_scroll > 0.0 { Rect::from_min_max(canvas.min, pos2(canvas.max.x, canvas.max.y - 18.0)) } else { canvas };
-    let slider_r = Rect::from_min_max(pos2(canvas.min.x, body.max.y + 2.0), pos2(canvas.max.x, canvas.max.y - 2.0));
-    if slider_r.width() > 48.0 && max_scroll > 0.0 {
-        take_scrollbar(app, ui, slider_r, canvas.width(), take_total, max_scroll);
-    }
-    margin_ruler(app, ui, Rect::from_min_max(rect.min, pos2(rect.max.x, canvas.min.y)), left_w, text_inset, min_left, max_left, min_inset, max_inset);
-    if body.height() < MIN_ROW_H {
-        return;
-    }
-    let (pointer, alt_pressed, primary_down, released) = ui.input(|input| {
-        (input.pointer.hover_pos(), input.modifiers.alt && input.pointer.primary_pressed(), input.pointer.primary_down(), input.pointer.any_released())
-    });
-    if alt_pressed && let Some(pointer) = pointer.filter(|pointer| body.contains(*pointer)) {
-        app.ui.script.lasso_start = Some(pointer);
-        app.ui.script.lasso_end = Some(pointer);
-    }
-    if app.ui.script.lasso_start.is_some()
-        && primary_down
-        && let Some(pointer) = pointer
-    {
-        app.ui.script.lasso_end = Some(pointer);
-        ui.ctx().request_repaint();
-    }
-    let empty_canvas = ui.interact(body, egui::Id::unique("script.emptyCanvas"), Sense::click());
-    app.auto.add("script.emptyCanvas", empty_canvas.rect, "Clear script selection");
-    let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-    let project_drag = crate::panels::dragged_project_item(ui).is_some();
-    let mut canvas_drop = None;
-    let mut clicked_mark = None;
-    let mut clicked_candle = None;
-    let mut foreground_click = false;
-    let mut take_click = false;
-    let selecting_section = app.ui.script.lasso_start.is_some();
-    let mut scroll_origin = body.min.y;
-    let range = selected_range(doc, app.ui.script.selected_lines);
-    let tops = app.ui.script.row_tops.clone();
-    egui::ScrollArea::vertical().id_salt("script.rows").auto_shrink([false, false]).show_viewport(&mut scroll_ui, |ui, viewport| {
-        let total = tops.last().copied().unwrap_or_default();
-        ui.set_height(total);
-        let base_y = ui.max_rect().top();
-        scroll_origin = base_y;
-        let start = first_visible(&tops, viewport.min.y).min(doc.lines.len());
-        let end = first_visible(&tops, viewport.max.y).saturating_add(2).min(doc.lines.len());
-        // A Project drag belongs to its source widget, so ordinary widget hover is
-        // suppressed. Hit-test the whole canvas, including the open take columns.
-        let project_drop_row = pointer
-            .filter(|_| project_drag && ui.rect_contains_pointer(body) && !doc.lines.is_empty())
-            .map(|pointer| first_visible(&tops, (pointer.y - base_y).max(0.0)).min(doc.lines.len() - 1));
-        let object_drop = pointer.filter(|_| project_drop_row.is_some()).and_then(|pointer| {
-            project_object_drop_target(app, pointer, body, base_y, &slate_headers, &columns, &column_centers, &line_indices, &tops, thumb_w)
-        });
-        if let Some((object, target)) = &object_drop {
-            ui.painter().rect_stroke(target.intersect(body), 3.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
-            match object {
-                ProjectDropTarget::Rebind(_) => app.auto.add("script.rebindPreview", target.intersect(body), "Reconnect matching candles"),
-                ProjectDropTarget::Thumbnail { .. } => app.auto.add("script.addCandlePreview", target.intersect(body), "Add candle to this setup"),
-            }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
-            if released && let Some(source) = crate::panels::dragged_project_item(ui) {
-                match object {
-                    ProjectDropTarget::Rebind(take) => actions.push(Action::Rebind { take: *take, source: source.0 }),
-                    ProjectDropTarget::Thumbnail { slate, start, end } => {
-                        let (start, end) = range.and_then(|(a, b)| doc.lines.get(a).zip(doc.lines.get(b))).map_or((*start, *end), |(a, b)| (a.id.0, b.id.0));
-                        actions.push(Action::Command(
-                            "script.addTake",
-                            json!({"item": app.ui.script.item, "slate": slate, "source": source.0, "startLine": start, "endLine": end}),
-                        ));
-                    }
-                }
-                crate::panels::clear_drag(ui);
-            }
-        }
-        let project_drop_range = project_drop_row.filter(|_| object_drop.is_none()).map(|index| range.unwrap_or((index, index)));
-        if let Some((a, b)) = project_drop_range
-            && let Some((&y0, &y1)) = tops.get(a).zip(tops.get(b + 1))
-        {
-            let preview = Rect::from_min_max(pos2(body.left(), base_y + y0), pos2(body.right(), base_y + y1)).intersect(body);
-            if preview.is_positive() {
-                ui.painter().rect_filled(preview, 0.0, t.accent.gamma_multiply(0.18));
-                ui.painter().rect_stroke(preview, 0.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-                app.auto.add("script.dropPreview", preview, "Drop clip on these script lines");
-            }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
-            if released && let Some(source) = crate::panels::dragged_project_item(ui) {
-                let x = pointer.map_or(0.0, |pointer| {
-                    ((pointer.x - body.left() + app.ui.script.take_scroll) / body.width().max(1.0)).clamp(0.0, ScriptDocument::MAX_THUMBNAIL_X)
-                });
-                canvas_drop = Some((source, a, b, x));
-                // Selected rows anchor the new setup even when the pointer is over
-                // another row or a candle. Thumbnails own explicit setup drops.
-                if range.is_some() {
-                    crate::panels::clear_drag(ui);
-                }
-            }
-        }
-        let drag_hover_row =
-            app.ui.script.drag_mark.and_then(|_| ui.input(|input| input.pointer.hover_pos())).filter(|pointer| body.contains(*pointer)).and_then(|pointer| {
-                let row = first_visible(&tops, (pointer.y - base_y).max(0.0)).min(doc.lines.len().saturating_sub(1));
-                let (take_id, _) = app.ui.script.drag_mark?;
-                let take = doc.slates.iter().flat_map(|slate| &slate.takes).find(|take| take.id.0 == take_id)?;
-                let (&start, &end) = line_indices.get(&take.start_line.0).zip(line_indices.get(&take.end_line.0))?;
-                Some(row.clamp(start, end))
-            });
-        if app.ui.script.drag_mark.is_some() {
-            if let Some(target) = drag_hover_row {
-                app.ui.script.drag_mark_target = Some(target);
-            }
-            ui.ctx().request_repaint();
-        }
-        for index in start..end {
-            let (Some(&y0), Some(&y1)) = (tops.get(index), tops.get(index + 1)) else { continue };
-            let row = Rect::from_min_max(pos2(body.left(), base_y + y0), pos2(body.right(), base_y + y1));
-            if app.ui.script.show_row_colors.unwrap_or(true) && index % 2 == 1 {
-                let stripe = if t.field_bg.r() < 128 { Color32::from_white_alpha(4) } else { Color32::from_black_alpha(6) };
-                ui.painter().rect_filled(row.intersect(body), 0.0, stripe);
-            }
-            if range.is_some_and(|(a, b)| (a..=b).contains(&index)) {
-                ui.painter().rect_filled(row.intersect(body), 0.0, t.hover.gamma_multiply(0.7));
-            }
-            if drag_hover_row == Some(index) {
-                ui.painter().rect_filled(row.intersect(body), 0.0, t.hover.gamma_multiply(0.9));
-            }
-        }
-        paint_take_connectors(
-            app,
-            ui,
-            doc,
-            &slate_headers,
-            ConnectorLayout { column_centers: &column_centers, line_indices: &line_indices, tops: &tops, base_y, body },
-        );
-        for index in start..end {
-            let (Some(line), Some(&y0), Some(&y1)) = (doc.lines.get(index), tops.get(index), tops.get(index + 1)) else { continue };
-            let row = Rect::from_min_size(pos2(ui.max_rect().left(), base_y + y0), vec2(body.width().max(1.0), y1 - y0));
-            if row.intersects(body) {
-                row_view(
-                    app,
-                    ui,
-                    row,
-                    left_w,
-                    text_inset,
-                    index,
-                    line,
-                    &columns,
-                    &column_centers,
-                    &line_indices,
-                    &tops,
-                    &mut clicked_mark,
-                    &mut clicked_candle,
-                    &mut foreground_click,
-                    &mut take_click,
-                    actions,
-                );
-            }
-        }
-        // Avid's off-screen notation sits on top of the take line. Keep the
-        // straight candle and its script marks beneath this narrow overlay.
-        paint_offscreen_paths(app, ui, doc, &columns, &column_centers, &line_indices, &tops, base_y, body, start, end);
-        for header in &slate_headers {
-            let Some(&row_y) = tops.get(header.start_index) else { continue };
-            let thumbnail = thumbnail_rect(body.min.x, base_y + row_y, header, app.ui.script.take_scroll, thumb_w);
-            if thumbnail.intersects(body) {
-                thumbnail_interaction(app, ui, header, thumbnail, body, &tops, base_y, doc, &mut foreground_click, &mut take_click, actions);
-            }
-        }
-        for index in start..end {
-            let (Some(&y0), Some(&y1)) = (tops.get(index), tops.get(index + 1)) else { continue };
-            let row = Rect::from_min_size(pos2(ui.max_rect().left(), base_y + y0), vec2(body.width().max(1.0), y1 - y0));
-            if !row.intersects(body) {
-                continue;
-            }
-            for (column, (slate, maybe_take, _)) in columns.iter().enumerate() {
-                let Some(take) = maybe_take else { continue };
-                if app.ui.script.drag_slate == Some(*slate) && app.ui.script.drag_slate_group {
-                    continue;
-                }
-                let (Some(&take_start), Some(&take_end)) = (line_indices.get(&take.start_line.0), line_indices.get(&take.end_line.0)) else { continue };
-                if index != take_start && index != take_end {
-                    continue;
-                }
-                let cx = body.min.x + column_centers[column] - app.ui.script.take_scroll;
-                if cx + TAKE_W * 0.5 < body.min.x || cx - TAKE_W * 0.5 > body.max.x {
-                    continue;
-                }
-                endpoint_interaction(
-                    app,
-                    ui,
-                    take,
-                    row,
-                    body,
-                    cx,
-                    index,
-                    take_start,
-                    take_end,
-                    &tops,
-                    base_y,
-                    doc,
-                    &mut foreground_click,
-                    &mut take_click,
-                    actions,
-                );
-            }
-        }
-        // Paint last so a setup may sit over the script text, like a floating slate.
-        for header in &slate_headers {
-            let Some(&row_y) = tops.get(header.start_index) else { continue };
-            let thumbnail = thumbnail_rect(body.min.x, base_y + row_y, header, app.ui.script.take_scroll, thumb_w);
-            if thumbnail.intersects(body) {
-                thumbnail_paint(app, ui, header, thumbnail, body);
-                take_metadata_paint(app, ui, doc, header, &column_centers, thumbnail, body);
-            }
-        }
-        if let Some(target) = app.ui.script.scroll_to_line
-            && let Some(index) = doc.lines.iter().position(|line| line.id.0 == target)
-            && let (Some(&y0), Some(&y1)) = (tops.get(index), tops.get(index + 1))
-        {
-            let target_rect = Rect::from_min_max(pos2(ui.max_rect().left(), base_y + y0), pos2(ui.max_rect().right(), base_y + y1));
-            ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
-            app.ui.script.scroll_to_line = None;
-        }
-    });
-    if let (Some(start), Some(end)) = (app.ui.script.lasso_start, app.ui.script.lasso_end) {
-        let lasso = Rect::from_two_pos(start, end).intersect(body);
-        ui.painter().rect_filled(lasso, 0.0, t.accent.gamma_multiply(0.14));
-        ui.painter().rect_stroke(lasso, 0.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-        if released {
-            foreground_click = true;
-            let rows: Vec<_> = (0..doc.lines.len())
-                .filter(|index| {
-                    tops.get(*index).zip(tops.get(index + 1)).is_some_and(|(&a, &b)| {
-                        Rect::from_min_max(pos2(body.left(), scroll_origin + a), pos2(body.right(), scroll_origin + b)).intersects(lasso)
-                    })
+                .map(|take| {
+                    ScriptTakeInfo::new(take.id, take.first, take.last, take.number.clone())
+                        .color(take.color)
+                        .row_colors(&take.row_colors)
+                        .offscreen(&take.offscreen)
+                        .marks(&take.marks)
+                        .timing(recording == Some(take.id))
                 })
                 .collect();
-            if let (Some(&first), Some(&last)) = (rows.first(), rows.last()) {
-                app.ui.script.selected_lines = Some((doc.lines[first].id.0, doc.lines[last].id.0));
-                app.ui.script.selected_section_slates = slate_headers
-                    .iter()
-                    .filter(|header| {
-                        let thumbnail = thumbnail_rect(body.min.x, scroll_origin + tops[header.start_index], header, app.ui.script.take_scroll, thumb_w);
-                        thumbnail.intersects(lasso)
-                            || doc.slates.iter().find(|slate| slate.id.0 == header.id).is_some_and(|slate| {
-                                slate.takes.iter().enumerate().any(|(local, take)| {
-                                    let Some((&a, &b)) = line_indices.get(&take.start_line.0).zip(line_indices.get(&take.end_line.0)) else { return false };
-                                    let cx = body.left() + column_centers[header.first_column + local] - app.ui.script.take_scroll;
-                                    let candle = Rect::from_min_max(
-                                        pos2(cx - TAKE_W * 0.5, scroll_origin + tops[a]),
-                                        pos2(cx + TAKE_W * 0.5, scroll_origin + tops[b + 1]),
-                                    );
-                                    candle.intersects(lasso)
-                                })
-                            })
-                    })
-                    .map(|header| header.id)
-                    .collect();
-            }
-            app.ui.script.lasso_start = None;
-            app.ui.script.lasso_end = None;
-        }
-    }
-    if empty_canvas.clicked() && !foreground_click {
-        app.ui.script.selected_lines = None;
-    }
-    if (empty_canvas.clicked() || foreground_click) && !take_click && !selecting_section {
-        app.ui.script.clear_object_selection();
-    }
-    if let Some((take, mark, focus_source)) = clicked_mark {
-        actions.push(Action::CueMark { take, mark, focus_source });
-    } else if let Some((take, line)) = clicked_candle {
-        actions.push(Action::CueLine { take, line });
-    }
-    if let Some((take, mark)) = app.ui.script.drag_mark
-        && ui.input(|input| input.pointer.any_released())
-    {
-        if let Some(target) = app.ui.script.drag_mark_target
-            && let Some(line) = doc.lines.get(target)
-            && ui.input(|input| input.pointer.hover_pos().is_some_and(|pointer| body.contains(pointer)))
-        {
-            actions.push(Action::Command("script.moveMark", json!({"item": app.ui.script.item, "take": take, "mark": mark, "line": line.id.0})));
-        }
-        app.ui.script.drag_mark = None;
-        app.ui.script.drag_mark_target = None;
-    }
-    if let Some((source, start, end, x)) = canvas_drop
-        && (range.is_some() || crate::panels::dragged_project_item(ui) == Some(source))
-    {
-        if let (Some(a), Some(b)) = (doc.lines.get(start), doc.lines.get(end)) {
-            // Without a row selection, explicit thumbnail and candle targets may
-            // consume the payload first. Otherwise commit the exact preview range.
-            actions.push(Action::Command(
-                "script.addTake",
-                json!({"item": app.ui.script.item, "source": source.0, "startLine": a.id.0, "endLine": b.id.0, "x": x}),
-            ));
-        }
-        crate::panels::clear_drag(ui);
-    }
-}
-
-/// Explicit thumbnail targets and missing sources precede row-range setup creation.
-/// Topmost thumbnails own their rectangle, including when they overlap a candle.
-#[allow(clippy::too_many_arguments)]
-fn project_object_drop_target(
-    app: &FilmcraftApp,
-    pointer: egui::Pos2,
-    body: Rect,
-    base_y: f32,
-    headers: &[SlateHeader<'_>],
-    columns: &[(u64, Option<&ScriptTake>, &str)],
-    centers: &[f32],
-    indices: &HashMap<u64, usize>,
-    tops: &[f32],
-    thumb_w: f32,
-) -> Option<(ProjectDropTarget, Rect)> {
-    for header in headers.iter().rev() {
-        let Some(&row_y) = tops.get(header.start_index) else { continue };
-        let rect = thumbnail_rect(body.left(), base_y + row_y, header, app.ui.script.take_scroll, thumb_w);
-        if rect.contains(pointer) {
-            let target = if recovery::needs_rebind(app, header.display_take) {
-                ProjectDropTarget::Rebind(header.display_take.id.0)
-            } else {
-                ProjectDropTarget::Thumbnail { slate: header.id, start: header.last_take.start_line.0, end: header.last_take.end_line.0 }
+            let info = ScriptSetupInfo::new(setup.id, setup.anchor, takes).x(setup.x).caption(setup.caption.clone()).shown(setup.shown);
+            if practicing { info.lane(index % 2) } else { info }
+        })
+        .collect();
+    // Thumbnails are fetched before the show, which holds the panel's state; the component paints what was fetched.
+    // Which setups are in view is known only from the show's geometry: the component paints only the thumbnails in
+    // view, so the setups it painted last pass are the ones whose textures are asked for (`app.thumbnail` returns a
+    // cached texture after the first). A setup that comes into view gets its picture a pass later.
+    let width = thumbnail_width(&app.ui.script).round() as u32;
+    let in_view = std::mem::take(&mut app.ui.script.thumbnails_in_view);
+    let wanted: Vec<(u64, ItemId, Tick)> =
+        setup_data.iter().filter(|setup| in_view.contains(&setup.id)).filter_map(|setup| setup.picture.map(|(item, time)| (setup.id, item, time))).collect();
+    // An example clip of Help draws from Help's private project.
+    let textures: HashMap<u64, (egui::TextureId, egui::Vec2)> = wanted
+        .into_iter()
+        .filter_map(|(setup, item, time)| {
+            let picture = match super::practice::examples(app, item) {
+                Some(examples) => app.thumbnail_in(ui.ctx(), examples, item, time, width, 0),
+                None => app.thumbnail(ui.ctx(), item, time, width),
             };
-            return Some((target, rect));
+            Some((setup, picture?))
+        })
+        .collect();
+    let painted = std::cell::Cell::new(Vec::new());
+    let paint = |setup: u64, cx: &ContentPainterCx<'_>, rect: Rect| {
+        let mut seen = painted.take();
+        seen.push(setup);
+        painted.set(seen);
+        if let Some((texture, size)) = textures.get(&setup) {
+            cx.picture(*texture, crate::panels::monitor::fit(rect, size.x, size.y), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
         }
+    };
+    let state = &app.ui.script;
+    let range = selected_range(doc, state.selected_lines);
+    let rows_selected = state.selected_lines.and_then(|(anchor, focus)| Some((*indices.get(&anchor)?, *indices.get(&focus)?)));
+    let mut chosen = state.selected_section_slates.clone();
+    if let Some(slate) = state.selected_slate.filter(|slate| !chosen.contains(slate)) {
+        chosen.push(slate);
     }
-    for (column, (_, take, _)) in columns.iter().enumerate().rev() {
-        let Some(take) = take else { continue };
-        let Some((start, end)) = coverage_rows(&app.ui.script, take, indices) else { continue };
-        let Some((&top, &bottom)) = tops.get(start).zip(tops.get(end.saturating_add(1))) else { continue };
-        let Some(&center) = centers.get(column) else { continue };
-        let x = body.left() + center - app.ui.script.take_scroll;
-        let rect = Rect::from_min_max(pos2(x - TAKE_W * 0.5, base_y + top), pos2(x + TAKE_W * 0.5, base_y + bottom));
-        if rect.contains(pointer) {
-            return recovery::needs_rebind(app, take).then_some((ProjectDropTarget::Rebind(take.id.0), rect));
-        }
-    }
-    None
-}
-
-fn take_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, visible: f32, total: f32, max_scroll: f32) {
-    // Match the Timeline's rounded track and thumb, with standard egui scrolling
-    // and no zoom handles. Only take columns move; script text stays fixed.
-    let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar));
-    scroll_ui.set_clip_rect(bar);
-    let style = egui::style::ScrollStyle { bar_width: 9.0, handle_min_length: 34.0, ..egui::style::ScrollStyle::solid() };
-    scroll_ui.spacing_mut().scroll = style;
-    let t = app.tokens;
-    let visuals = scroll_ui.visuals_mut();
-    visuals.extreme_bg_color = t.separator;
-    for (widget, fill) in [
-        (&mut visuals.widgets.inactive, t.scroll_thumb),
-        (&mut visuals.widgets.hovered, t.scroll_thumb_hover),
-        (&mut visuals.widgets.active, t.scroll_thumb_hover),
-    ] {
-        widget.bg_fill = fill;
-        widget.corner_radius = egui::CornerRadius::same(5);
-    }
-    let output = egui::ScrollArea::horizontal()
-        .id_salt("script.takeScroll")
-        .auto_shrink([false, false])
-        .min_scrolled_height(0.0)
-        .max_height(bar.height())
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-        .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR)
-        .horizontal_scroll_offset(app.ui.script.take_scroll)
-        .animated(false)
-        .show(&mut scroll_ui, |ui| {
-            ui.allocate_space(vec2(total, 1.0));
-        });
-    app.ui.script.take_scroll = output.state.clamped_offset().x.clamp(0.0, max_scroll);
-    let track = Rect::from_min_max(pos2(bar.left(), output.inner_rect.bottom() + style.bar_inner_margin), bar.max);
-    let width = (track.width() * visible / total.max(1.0)).max(style.handle_min_length).min(track.width());
-    let thumb =
-        Rect::from_min_size(pos2(track.left() + (track.width() - width) * app.ui.script.take_scroll / max_scroll, track.top()), vec2(width, track.height()));
-    app.auto.add("script.takeScroll", track, "Scroll take columns");
-    app.auto.add("script.takeScroll.thumb", thumb, "Visible take columns");
-}
-
-#[allow(clippy::too_many_arguments)]
-fn margin_ruler(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    rect: Rect,
-    left_w: f32,
-    text_inset: f32,
-    min_left: f32,
-    max_left: f32,
-    min_inset: f32,
-    max_inset: f32,
-) {
-    let t = app.tokens;
-    let paint = ui.painter();
-    paint.line_segment([pos2(rect.left(), rect.bottom() - 1.0), pos2(rect.right(), rect.bottom() - 1.0)], Stroke::new(1.0, t.separator.gamma_multiply(0.55)));
-    for tick in 0..=((rect.width() / 20.0).ceil() as usize) {
-        let x = rect.left() + tick as f32 * 20.0;
-        if x > rect.right() {
-            break;
-        }
-        let length = if tick % 4 == 0 { 7.0 } else { 3.0 };
-        paint.line_segment([pos2(x, rect.bottom() - 2.0), pos2(x, rect.bottom() - length - 2.0)], Stroke::new(1.0, t.text_dim.gamma_multiply(0.45)));
-    }
-    for (id, x, description, left_marker) in [
-        ("script.margin.left", rect.left() + text_inset, tl!("Drag to change the script's left margin"), true),
-        ("script.margin.right", rect.left() + left_w, tl!("Drag to change script wrapping"), false),
-    ] {
-        let marker = Rect::from_center_size(pos2(x, rect.center().y), vec2(16.0, rect.height()));
-        let response = ui.interact(marker, egui::Id::unique(id), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(description);
-        app.auto.add(id, response.rect, description);
-        paint.add(egui::Shape::convex_polygon(
-            vec![pos2(x - 4.0, rect.top() + 2.0), pos2(x + 4.0, rect.top() + 2.0), pos2(x, rect.top() + 9.0)],
-            t.text_dim.gamma_multiply(0.85),
-            Stroke::NONE,
-        ));
-        if response.dragged() {
-            if left_marker {
-                app.ui.script.text_inset = Some((text_inset + response.drag_delta().x).clamp(min_inset, max_inset));
-            } else {
-                app.ui.script.text_column_width = Some((left_w + response.drag_delta().x).clamp(min_left, max_left));
-            }
-            ui.ctx().request_repaint();
-        }
-    }
-}
-
-fn thumbnail_rect(right_x: f32, row_y: f32, header: &SlateHeader<'_>, scroll: f32, width: f32) -> Rect {
-    let group_center = right_x + header.center_x - scroll;
-    let height = thumbnail_height(width);
-    Rect::from_min_size(pos2(group_center - width * 0.5, row_y - TAKE_HEADER_H - height), vec2(width, height))
-}
-
-/// Paint one narrow overlay for each contiguous off-screen passage. Restarting on every
-/// script row leaves visible seams at the zigzag joins.
-#[allow(clippy::too_many_arguments)]
-fn paint_offscreen_paths(
-    app: &FilmcraftApp,
-    ui: &egui::Ui,
-    doc: &ScriptDocument,
-    columns: &[(u64, Option<&ScriptTake>, &str)],
-    column_centers: &[f32],
-    line_indices: &HashMap<u64, usize>,
-    tops: &[f32],
-    base_y: f32,
-    clip: Rect,
-    visible_start: usize,
-    visible_end: usize,
-) {
-    let paint = ui.painter().with_clip_rect(clip);
-    for (column, (slate, maybe_take, _)) in columns.iter().enumerate() {
-        let Some(take) = maybe_take else { continue };
-        let Some((start, end)) = coverage_rows(&app.ui.script, take, line_indices) else { continue };
-        let cx = clip.left() + column_centers[column] - app.ui.script.take_scroll;
-        if cx + TAKE_W * 0.5 < clip.left() || cx - TAKE_W * 0.5 > clip.right() {
-            continue;
-        }
-        let mut overlay = Vec::new();
-        let flush = |overlay: &mut Vec<egui::Pos2>| {
-            if overlay.len() > 1 {
-                paint.add(egui::Shape::line(std::mem::take(overlay), Stroke::new(2.25, app.tokens.text_dim.gamma_multiply(0.9))));
-            }
-        };
-        let preview_y = if app.ui.script.drag_slate == Some(*slate) && app.ui.script.drag_slate_group { app.ui.script.drag_slate_delta.y } else { 0.0 };
-        for index in start.max(visible_start.saturating_sub(1))..=end.min(visible_end) {
-            let Some(line) = doc.lines.get(index) else { continue };
-            if !take.offscreen_lines.contains(&line.id) {
-                flush(&mut overlay);
-                continue;
-            }
-            let row = Rect::from_min_max(pos2(cx, base_y + tops[index] + preview_y), pos2(cx, base_y + tops[index + 1] + preview_y));
-            let (y0, y1) = candle_row_bounds(row);
-            let delta = (y1 - y0).max(0.0);
-            let points = [pos2(cx, y0), pos2(cx - 5.0, y0 + delta / 3.0), pos2(cx + 5.0, y0 + delta * 2.0 / 3.0), pos2(cx, y1)];
-            overlay.extend(points.iter().copied().skip(usize::from(!overlay.is_empty())));
-        }
-        flush(&mut overlay);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn row_view(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    row: Rect,
-    left_w: f32,
-    text_inset: f32,
-    index: usize,
-    line: &ScriptLine,
-    columns: &[(u64, Option<&ScriptTake>, &str)],
-    column_centers: &[f32],
-    line_indices: &HashMap<u64, usize>,
-    tops: &[f32],
-    clicked_mark: &mut Option<(u64, u64, bool)>,
-    clicked_candle: &mut Option<(u64, u64)>,
-    foreground_click: &mut bool,
-    take_click: &mut bool,
-    actions: &mut Vec<Action>,
-) {
-    let t = app.tokens;
-    let left = Rect::from_min_size(row.min, vec2(left_w, row.height()));
-    let right = row;
-    let interaction = ui.interact(row, egui::Id::unique(("script.line", line.id.0)), Sense::click());
-    app.auto.add(&format!("script.line.{}", line.id.0), interaction.rect, &line.text);
-    // Select on press: a slight pointer slip or releasing Shift before the
-    // mouse button must not leave the range at the previous row.
-    let select_pressed =
-        interaction.contains_pointer() && interaction.is_pointer_button_down_on() && ui.input(|input| input.pointer.primary_pressed() && !input.modifiers.alt);
-    let select_activated = interaction.clicked() && !interaction.clicked_by(egui::PointerButton::Primary);
-    if select_pressed || select_activated {
-        select_line(&mut app.ui.script, line, shift_click(ui));
-    }
-    *foreground_click |= select_pressed || interaction.clicked();
-    if interaction.double_clicked() {
-        app.ui.script.edit_line = Some(line.id.0);
-        app.ui.script.edit_text = line.text.clone();
-    }
-    interaction.clone().context_menu(|ui| {
-        if ui.button(tl!("Edit Line")).clicked() {
-            app.ui.script.edit_line = Some(line.id.0);
-            app.ui.script.edit_text = line.text.clone();
-            ui.close();
-        }
-        if ui.button(tl!("Insert Line Below")).clicked() {
-            actions.push(Action::Command("script.insertLine", json!({"item": app.ui.script.item, "after": line.id.0, "text": ""})));
-            ui.close();
-        }
-        if ui.button(tl!("Delete Line")).clicked() {
-            actions.push(Action::Command("script.deleteLine", json!({"item": app.ui.script.item, "line": line.id.0})));
-            ui.close();
-        }
-    });
-    row_labels(app, ui, line, RowLabelLayout { left, text_inset, index }, foreground_click, actions);
-    let text_x = left.min.x + text_inset;
-    if app.ui.script.edit_line == Some(line.id.0) {
-        let edit_rect = Rect::from_min_max(pos2(text_x, left.min.y + 2.0), pos2(left.max.x, left.max.y - 2.0));
-        row_text_editor(app, ui, line, index, edit_rect, actions);
+    let selection = ScriptSelection::default().rows(rows_selected).take(state.selected_take).mark(state.selected_mark).setups(&chosen);
+    let defaults = ScriptView::default();
+    let view = ScriptView::default()
+        .text_size(state.font_size.unwrap_or(defaults.text_size))
+        .thumbnail_width(thumbnail_width(state))
+        .stripes(state.show_row_colors.unwrap_or(defaults.stripes))
+        .numbers(state.show_line_numbers.unwrap_or(defaults.numbers))
+        .margins(ScriptMargins::new(state.text_inset, state.text_column_width))
+        .row_spacing(Some(f32::from(row_spacing(state))))
+        .candle_width(Some(candle_width(state)))
+        .candle_distance(Some(f32::from(candle_distance(state))))
+        .pin_setups(state.keep_thumbnails_visible);
+    let reveal = state.scroll_to_line.and_then(|line| indices.get(&line).copied());
+    let revision = state.shown_revision;
+    let focus = state.focus_editor;
+    let editing = if let Some(line) = state.edit_line {
+        Some((ScriptField::Text, line))
+    } else if let Some(line) = state.edit_scene {
+        Some((ScriptField::Scene, line))
     } else {
-        let text_rect = Rect::from_min_max(pos2(text_x, left.min.y + 2.0), pos2(left.max.x, left.max.y - 2.0));
-        let galley = ui.painter().layout(
-            line.text.clone(),
-            Tokens::ui(app.ui.script.font_size.unwrap_or(SCRIPT_FONT_SIZE).clamp(10.0, 24.0)),
-            t.text,
-            text_rect.width().max(48.0),
-        );
-        let clipped = galley.size().y > text_rect.height();
-        ui.painter().with_clip_rect(text_rect).galley(text_rect.min, galley, t.text);
-        if clipped {
-            interaction.on_hover_text(&line.text);
+        state.edit_page.map(|line| (ScriptField::Page, line))
+    };
+    let editing = editing.and_then(|(field, line)| Some((field, line, *indices.get(&line)?)));
+    let text_before = app.ui.script.edit_text.clone();
+    let script = &mut app.ui.script;
+    let editor = match editing {
+        Some((ScriptField::Text, _, row)) => {
+            let caret = script.edit_caret_byte.get_or_insert(script.edit_text.len());
+            Some(ScriptEditor::new(row, ScriptField::Text, Bind::bound(&mut script.edit_text)).caret(Bind::bound(caret)).focus(focus))
         }
+        Some((ScriptField::Scene, _, row)) => Some(ScriptEditor::new(row, ScriptField::Scene, Bind::bound(&mut script.scene_text)).focus(focus)),
+        Some((field, _, row)) => Some(ScriptEditor::new(row, field, Bind::bound(&mut script.page_text)).focus(focus)),
+        None => None,
+    };
+    let out = LinedScript::new(tl!("Script"), &rows, &setups, &selection, Bind::bound(&mut script.take_scroll))
+        .rows_scroll(Bind::bound(&mut script.rows_scroll))
+        .view(view)
+        .revision(revision)
+        .editor(editor)
+        .reveal(reveal)
+        .pictures(&paint)
+        .automation_key("script")
+        .show(ui);
+    let mut painted = painted.take();
+    painted.sort_unstable();
+    painted.dedup();
+    // a thumbnail in view whose texture was not asked for this pass asks on the next
+    if painted.iter().any(|setup| !in_view.contains(setup)) {
+        ui.ctx().request_repaint();
     }
-    let clip = Rect::from_min_max(right.min, row.max);
-    for (column, (slate, maybe_take, _name)) in columns.iter().enumerate() {
-        let Some(take) = maybe_take else { continue };
-        let cx = right.min.x + column_centers[column] - app.ui.script.take_scroll;
-        if cx + TAKE_W * 0.5 < right.min.x || cx - TAKE_W * 0.5 > right.max.x {
-            continue;
-        }
-        let Some((start, end)) = coverage_rows(&app.ui.script, take, line_indices) else { continue };
-        if !(start..=end).contains(&index) {
-            continue;
-        }
-        let preview_y = if app.ui.script.drag_slate == Some(*slate) && app.ui.script.drag_slate_group { app.ui.script.drag_slate_delta.y } else { 0.0 };
-        let draw_row = row.translate(vec2(0.0, preview_y));
-        let draw_clip = clip.translate(vec2(0.0, preview_y)).intersect(ui.clip_rect());
-        let row_color = take.line_colors.iter().find(|entry| entry.line == line.id).map_or(take.color, |entry| entry.color);
-        let color = script_color(app, row_color);
-        let selected_take = app.ui.script.selected_take == Some(take.id.0);
-        let stroke = Stroke::new(5.0, color);
-        // Strokes are centered on the same path: selection adds a thicker gray
-        // outline equally on both sides of the colored candle.
-        let halo = Stroke::new(if selected_take { 9.0 } else { 7.0 }, t.text_dim);
-        let paint = ui.painter().with_clip_rect(draw_clip);
-        let (candle_top, candle_bottom) = candle_row_bounds(draw_row);
-        paint.line_segment([pos2(cx, candle_top), pos2(cx, candle_bottom)], halo);
-        paint.line_segment([pos2(cx, candle_top), pos2(cx, candle_bottom)], stroke);
-        // Keep short equal caps in the outline color at the coverage boundaries.
-        let segment_height = (candle_bottom - candle_top).max(0.0);
-        let cap_height = if start == end {
-            CANDLE_CAP_H.min(segment_height * 0.5)
-        } else {
-            let first_span = tops.get(start).zip(tops.get(start + 1)).map_or(0.0, |(&top, &bottom)| (bottom - top).max(0.0));
-            let last_span = tops.get(end).zip(tops.get(end + 1)).map_or(0.0, |(&top, &bottom)| (bottom - top).max(0.0));
-            CANDLE_CAP_H.min(first_span).min(last_span)
-        };
-        if index == start {
-            paint.rect_filled(Rect::from_min_size(pos2(cx - halo.width * 0.5, candle_top), vec2(halo.width, cap_height)), 0.0, t.text_dim);
-        }
-        if index == end {
-            paint.rect_filled(Rect::from_min_size(pos2(cx - halo.width * 0.5, candle_bottom - cap_height), vec2(halo.width, cap_height)), 0.0, t.text_dim);
-        }
-        let candle = Rect::from_min_size(pos2(cx - TAKE_W * 0.5, draw_row.min.y), vec2(TAKE_W, draw_row.height()));
-        let response = ui.interact(candle.intersect(draw_clip), egui::Id::unique(("script.candle", take.id.0, line.id.0)), Sense::click());
-        app.auto.add(&format!("script.take.{}.line.{}", take.id.0, line.id.0), response.rect, "Take coverage");
-        if response.clicked() {
-            *foreground_click = true;
-            *take_click = true;
-            let extend = shift_click(ui)
-                && app.ui.script.selected_take == Some(take.id.0)
-                && app.ui.script.selected_lines.is_some_and(|(anchor, _)| line_indices.get(&anchor).is_some_and(|at| (start..=end).contains(at)));
-            let anchor = if extend { app.ui.script.selected_lines.map_or(line.id.0, |pair| pair.0) } else { line.id.0 };
-            app.ui.script.selected_slate = Some(*slate);
-            app.ui.script.selected_thumbnail = None;
-            app.ui.script.selected_take = Some(take.id.0);
-            app.ui.script.selected_lines = Some((anchor, line.id.0));
-            app.ui.script.selected_mark = None;
-        }
-        if response.double_clicked() && !shift_click(ui) {
-            *clicked_candle = Some((take.id.0, line.id.0));
-        }
-        response.clone().context_menu(|ui| take_menu(app, ui, take, actions));
-        if response.contains_pointer()
-            && ui.input(|input| input.pointer.any_released())
-            && let Some(source) = crate::panels::dragged_project_item(ui)
-        {
-            actions.push(Action::Rebind { take: take.id.0, source: source.0 });
-            crate::panels::clear_drag(ui);
-        }
-        // Draw the dragged mark on top of an existing mark at the destination row.
-        // Otherwise the preview can disappear until the pointer is released.
-        let dragged_here = take.marks.iter().find(|mark| {
-            app.ui.script.drag_mark == Some((take.id.0, mark.id.0))
-                && line_indices.get(&mark.line.0).is_some_and(|row| (start..=end).contains(row))
-                && app.ui.script.drag_mark_target == Some(index)
-        });
-        let mark = dragged_here.or_else(|| take.marks.iter().find(|mark| app.ui.script.drag_mark != Some((take.id.0, mark.id.0)) && mark.line == line.id));
-        if let Some(mark) = mark {
-            let mark_y = draw_row.center().y;
-            let mark_rect = Rect::from_center_size(pos2(cx, mark_y), vec2(23.0, 18.0));
-            let marker = ui.painter().with_clip_rect(draw_clip);
-            marker.add(egui::Shape::convex_polygon(
-                vec![pos2(cx - 4.0, mark_y - 5.0), pos2(cx - 11.0, mark_y), pos2(cx - 4.0, mark_y + 5.0)],
-                t.text_dim,
-                Stroke::NONE,
-            ));
-            marker.add(egui::Shape::convex_polygon(
-                vec![pos2(cx + 4.0, mark_y - 5.0), pos2(cx + 11.0, mark_y), pos2(cx + 4.0, mark_y + 5.0)],
-                t.text_dim,
-                Stroke::NONE,
-            ));
-            let response = ui
-                .interact(mark_rect.intersect(draw_clip), egui::Id::unique(("script.mark", mark.id.0)), Sense::click_and_drag())
-                .on_hover_text(tl!("Click to cue Source; Command/Ctrl-drag to move this mark to another script line"));
-            app.auto.add(&format!("script.mark.{}", mark.id.0), response.rect, "Open this mark in Source monitor");
-            if response.drag_started() && ui.input(|input| input.modifiers.command) {
-                app.ui.script.drag_mark = Some((take.id.0, mark.id.0));
-                app.ui.script.drag_mark_target = Some(index);
-            }
-            *take_click |= response.clicked();
-            if response.clicked() && shift_click(ui) {
-                *foreground_click = true;
-                let extend = app.ui.script.selected_take == Some(take.id.0);
-                app.ui.script.selected_slate = Some(*slate);
-                app.ui.script.selected_thumbnail = None;
-                app.ui.script.selected_take = Some(take.id.0);
-                select_line(&mut app.ui.script, line, extend);
-            } else if response.clicked() && !ui.input(|input| input.modifiers.command) {
-                *foreground_click = true;
-                app.ui.script.selected_slate = Some(*slate);
-                app.ui.script.selected_thumbnail = None;
-                app.ui.script.selected_take = Some(take.id.0);
-                select_line(&mut app.ui.script, line, false);
-                app.ui.script.selected_mark = Some(mark.id.0);
-                *clicked_mark = Some((take.id.0, mark.id.0, response.double_clicked()));
-            }
-            response.context_menu(|ui| {
-                if ui.button(tl!("Delete Mark")).clicked() {
-                    actions.push(Action::Command("script.deleteMark", json!({"item": app.ui.script.item, "take": take.id.0, "mark": mark.id.0})));
-                    ui.close();
+    app.ui.script.thumbnails_in_view = painted;
+    // The focus request went to the field in the pass that showed it; a row out of view shows none yet.
+    if out.editor.is_some() {
+        app.ui.script.focus_editor = false;
+    }
+    if reveal.is_some() {
+        app.ui.script.scroll_to_line = None;
+    }
+    if let Some(editing) = editing
+        && let Some(response) = out.editor.as_ref()
+    {
+        finish_editor(app, doc, editing, &text_before, response, actions);
+    }
+    let anchors: HashMap<u64, usize> = setup_data.iter().map(|setup| (setup.id, setup.anchor)).collect();
+    for event in out.events.iter().cloned() {
+        apply_event(app, doc, &anchors, event, actions);
+    }
+    if let Some(menu) = out.menu.as_ref() {
+        show_menu(app, ui, doc, menu, actions);
+    }
+    project_drop(app, ui, doc, &out.geometry, range, actions);
+}
+
+/// What the row editor reported: a line break goes to the host's split, join or paste; leaving the field commits
+/// the text as one edit when it changed, and closes the editor. A label editor commits on Enter or on leaving.
+/// `editing` is the field, the line id and the row index of the editor shown; `text_before` its text before the pass.
+fn finish_editor(
+    app: &mut FilmcraftApp,
+    doc: &ScriptDocument,
+    editing: (ScriptField, u64, usize),
+    text_before: &str,
+    response: &craft::ui::contract::EditResponse<String>,
+    actions: &mut Vec<Action>,
+) {
+    let (field, line, row) = editing;
+    let state = &mut app.ui.script;
+    if field != ScriptField::Text {
+        if response.escaped {
+            state.edit_scene = None;
+            state.edit_page = None;
+        } else if response.submitted || response.text_lost_focus {
+            if let Some(stored) = doc.lines.get(row).filter(|stored| stored.id.0 == line) {
+                let typed = if field == ScriptField::Scene { state.scene_text.trim() } else { state.page_text.trim() };
+                let typed = (!typed.is_empty()).then_some(typed);
+                let (scene, page) = if field == ScriptField::Scene { (typed, stored.page.as_deref()) } else { (stored.scene.as_deref(), typed) };
+                if scene != stored.scene.as_deref() || page != stored.page.as_deref() {
+                    actions.push(Action::Command("script.setLabel", json!({"item": state.item, "line": line, "scene": scene, "page": page})));
                 }
-            });
+            }
+            state.edit_scene = None;
+            state.edit_page = None;
         }
+        return;
+    }
+    if state.edit_text != text_before {
+        state.text_paste_revision = None;
+    }
+    match &response.line_break {
+        // the editor stays open until the split is made: a refused split keeps the draft
+        Some(LineBreak::Split { at, .. }) => {
+            actions.push(Action::SplitLine { line, text: state.edit_text.clone(), at: *at });
+        }
+        Some(LineBreak::JoinPrevious) if row > 0 => {
+            actions.push(Action::MergeWithPrevious { line, text: state.edit_text.clone() });
+        }
+        Some(LineBreak::Paste { text, selection, .. }) => {
+            actions.push(Action::PasteText { line, text: text.clone(), start: selection.start, end: selection.end });
+        }
+        _ if response.escaped => {
+            state.edit_line = None;
+            state.edit_caret_byte = None;
+        }
+        // a changed text closes the editor once it is saved; a refused save keeps the draft open
+        _ if response.text_lost_focus => {
+            if doc.lines.get(row).is_some_and(|stored| stored.id.0 == line && stored.text != state.edit_text) {
+                actions.push(Action::CommitLine { line, text: state.edit_text.clone() });
+            } else {
+                state.edit_line = None;
+                state.edit_caret_byte = None;
+            }
+        }
+        _ => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn endpoint_interaction(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    take: &ScriptTake,
-    row: Rect,
-    clip: Rect,
-    cx: f32,
-    index: usize,
-    start: usize,
-    end: usize,
-    tops: &[f32],
-    base_y: f32,
-    doc: &ScriptDocument,
-    foreground_click: &mut bool,
-    take_click: &mut bool,
-    actions: &mut Vec<Action>,
-) {
-    let (candle_top, candle_bottom) = candle_row_bounds(row);
-    for (top, y) in [(true, candle_top), (false, candle_bottom)] {
-        if (top && index != start) || (!top && index != end) {
-            continue;
-        }
-        let handle = Rect::from_center_size(pos2(cx, y), vec2(24.0, 14.0)).intersect(clip);
-        let response = ui
-            .interact(handle, egui::Id::unique(("script.endpoint", take.id.0, top)), Sense::click_and_drag())
-            .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-            .on_hover_text(tl!("Command-drag (Mac) or Ctrl-drag (Windows) to adjust candle length"));
-        app.auto.add(&format!("script.take.{}.{}Handle", take.id.0, if top { "top" } else { "bottom" }), response.rect, "Adjust candle length");
-        if response.clicked() || response.drag_started() {
-            *foreground_click = true;
-            *take_click = true;
-        }
-        if response.clicked() {
-            let line = if top { take.start_line } else { take.end_line };
-            let extend = shift_click(ui) && app.ui.script.selected_take == Some(take.id.0);
-            let anchor = if extend { app.ui.script.selected_lines.map_or(line.0, |pair| pair.0) } else { line.0 };
-            app.ui.script.selected_slate = doc.slates.iter().find(|slate| slate.takes.iter().any(|candidate| candidate.id == take.id)).map(|slate| slate.id.0);
-            app.ui.script.selected_thumbnail = None;
-            app.ui.script.selected_take = Some(take.id.0);
-            app.ui.script.selected_lines = Some((anchor, line.0));
-            app.ui.script.selected_mark = None;
-        }
-        if response.drag_started() && ui.input(|input| input.modifiers.command) {
-            app.ui.script.drag_endpoint = Some((take.id.0, top));
-            app.ui.script.drag_target = Some(index);
-        }
-        if app.ui.script.drag_endpoint == Some((take.id.0, top)) {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                let target = first_visible(tops, (pointer.y - base_y).max(0.0)).min(doc.lines.len().saturating_sub(1));
-                app.ui.script.drag_target = Some(if top { target.min(end) } else { target.max(start) });
-            }
-            if response.drag_stopped() {
-                if let Some(target) = app.ui.script.drag_target.and_then(|index| doc.lines.get(index)) {
-                    actions.push(Action::Command(
-                        "script.setCoverage",
-                        json!({"item": app.ui.script.item, "take": take.id.0,
-                        "startLine": if top { target.id.0 } else { take.start_line.0 },
-                        "endLine": if top { take.end_line.0 } else { target.id.0 }}),
-                    ));
-                }
-                app.ui.script.drag_endpoint = None;
-                app.ui.script.drag_target = None;
-            }
-        }
-    }
+/// The slate holding `take`.
+fn slate_of(doc: &ScriptDocument, take: u64) -> Option<u64> {
+    doc.slates.iter().find(|slate| slate.takes.iter().any(|candidate| candidate.id.0 == take)).map(|slate| slate.id.0)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn thumbnail_interaction(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    header: &SlateHeader<'_>,
-    thumbnail: Rect,
-    clip: Rect,
-    tops: &[f32],
-    base_y: f32,
-    doc: &ScriptDocument,
-    foreground_click: &mut bool,
-    take_click: &mut bool,
-    actions: &mut Vec<Action>,
-) {
-    let response = ui
-        .interact(thumbnail.intersect(clip), egui::Id::unique(("script.thumbnail", header.id)), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Grab);
-    app.auto.add(&format!("script.slate.{}.thumbnail", header.id), response.rect, "Setup thumbnail");
-    if response.clicked() || response.drag_started() {
-        *foreground_click = true;
-        *take_click = true;
-    }
-    if response.drag_started() && app.ui.script.lasso_start.is_none() {
-        app.ui.script.drag_slate = Some(header.id);
-        app.ui.script.drag_slate_target = Some(header.start_index);
-        app.ui.script.drag_slate_group = ui.input(|input| input.modifiers.command);
-        app.ui.script.drag_slate_delta = egui::Vec2::ZERO;
-        app.ui.script.drag_slate_origin_x = thumbnail.center().x;
-        app.ui.script.drag_slate_grab_y = response.interact_pointer_pos().map_or(-thumbnail.height() * 0.5, |pointer| pointer.y - thumbnail.bottom());
-    }
-    if response.dragged() && app.ui.script.drag_slate == Some(header.id) {
-        app.ui.script.drag_slate_delta.x += response.drag_delta().x;
-    }
-    if app.ui.script.drag_slate == Some(header.id) {
-        if let Some(pointer) = response.interact_pointer_pos() {
-            let bottom_y = (pointer.y - app.ui.script.drag_slate_grab_y + TAKE_HEADER_H - base_y).max(0.0);
-            let lower = first_visible(tops, bottom_y).min(doc.lines.len().saturating_sub(1));
-            let upper = (lower + 1).min(doc.lines.len().saturating_sub(1));
-            let mut target = if (tops[upper] - bottom_y).abs() < (tops[lower] - bottom_y).abs() { upper } else { lower };
-            if app.ui.script.drag_slate_group
-                && let Some(slate) = doc.slates.iter().find(|slate| slate.id.0 == header.id)
+/// Applies one thing the user did in the script, as production's click and drag rules do.
+fn apply_event(app: &mut FilmcraftApp, doc: &ScriptDocument, anchors: &HashMap<u64, usize>, event: ScriptEvent, actions: &mut Vec<Action>) {
+    let item = app.ui.script.item;
+    let state = &mut app.ui.script;
+    match event {
+        ScriptEvent::SelectRows { anchor, focus, .. } => {
+            let (Some(from), Some(to)) = (doc.lines.get(anchor), doc.lines.get(focus)) else { return };
+            select_line(state, to, false);
+            state.selected_lines = Some((from.id.0, to.id.0));
+            state.clear_object_selection();
+        }
+        ScriptEvent::ClearRows => {
+            state.selected_lines = None;
+            state.clear_object_selection();
+        }
+        ScriptEvent::ClickTake { take, row, extend, .. } => {
+            let (Some(line), Some(info)) = (doc.lines.get(row), take_by_id(doc, Some(take))) else { return };
+            let coverage = doc.line_range(info.start_line, info.end_line);
+            // Shift extends from the anchor only while the anchor lies inside this take's rows.
+            let keeps = extend
+                && state.selected_take == Some(take)
+                && state.selected_lines.is_some_and(|(anchor, _)| {
+                    doc.lines.iter().position(|line| line.id.0 == anchor).zip(coverage).is_some_and(|(at, (start, end))| (start..=end).contains(&at))
+                });
+            let anchor = if keeps { state.selected_lines.map_or(line.id.0, |pair| pair.0) } else { line.id.0 };
+            state.selected_slate = slate_of(doc, take);
+            state.selected_thumbnail = None;
+            state.selected_take = Some(take);
+            state.selected_lines = Some((anchor, line.id.0));
+            state.selected_mark = None;
+        }
+        ScriptEvent::TimeRow { take, row, .. } => {
+            // A recording pass times the clicked row: it is selected, and its mark is added or retimed.
+            let Some(line) = doc.lines.get(row) else { return };
+            state.selected_slate = slate_of(doc, take);
+            state.selected_thumbnail = None;
+            state.selected_take = Some(take);
+            state.selected_lines = Some((line.id.0, line.id.0));
+            state.selected_mark = None;
+            actions.push(Action::AddMarkAtSelection);
+        }
+        ScriptEvent::OpenTake { take, row, .. } => {
+            if let Some(line) = doc.lines.get(row) {
+                actions.push(Action::CueLine { take, line: line.id.0 });
+            }
+        }
+        ScriptEvent::ClickEdge { take, top, extend, .. } => {
+            let Some(info) = take_by_id(doc, Some(take)) else { return };
+            let line = if top { info.start_line.0 } else { info.end_line.0 };
+            let keeps = extend && state.selected_take == Some(take);
+            let anchor = if keeps { state.selected_lines.map_or(line, |pair| pair.0) } else { line };
+            state.selected_slate = slate_of(doc, take);
+            state.selected_thumbnail = None;
+            state.selected_take = Some(take);
+            state.selected_lines = Some((anchor, line));
+            state.selected_mark = None;
+        }
+        ScriptEvent::ClickMark { take, mark, extend, .. } => {
+            let Some(line) = take_by_id(doc, Some(take))
+                .and_then(|info| info.marks.iter().find(|candidate| candidate.id.0 == mark))
+                .and_then(|found| doc.lines.iter().find(|line| line.id == found.line))
+            else {
+                return;
+            };
+            let same_take = state.selected_take == Some(take);
+            state.selected_slate = slate_of(doc, take);
+            state.selected_thumbnail = None;
+            state.selected_take = Some(take);
+            if extend {
+                select_line(state, line, same_take);
+            } else {
+                select_line(state, line, false);
+                state.selected_mark = Some(mark);
+                actions.push(Action::CueMark { take, mark, focus_source: false });
+            }
+        }
+        ScriptEvent::OpenMark { take, mark, .. } => actions.push(Action::CueMark { take, mark, focus_source: true }),
+        ScriptEvent::ClickSetup { setup, .. } => {
+            state.selected_slate = Some(setup);
+            state.selected_thumbnail = Some(setup);
+            state.selected_mark = None;
+            if let Some(slate) = doc.slates.iter().find(|slate| slate.id.0 == setup)
+                && !slate.takes.iter().any(|take| state.selected_take == Some(take.id.0))
             {
-                // A whole setup cannot move past either script edge. Stop at the nearest
-                // valid row instead of previewing a move that the document will reject.
-                let bounds = slate
-                    .takes
-                    .iter()
-                    .flat_map(|take| [take.start_line, take.end_line])
-                    .filter_map(|line| doc.line_index(line))
-                    .fold((header.start_index, header.start_index), |(lo, hi), at| (lo.min(at), hi.max(at)));
-                let offset = target as i64 - header.start_index as i64;
-                let offset = offset.clamp(-(bounds.0 as i64), doc.lines.len() as i64 - 1 - bounds.1 as i64);
-                target = (header.start_index as i64 + offset) as usize;
+                state.selected_take = slate.takes.first().map(|take| take.id.0);
             }
-            app.ui.script.drag_slate_target = Some(target);
-            app.ui.script.drag_slate_delta.y = tops[target] - tops[header.start_index];
+            state.thumbnail_shuttle_count = 0;
         }
-        if response.drag_stopped() {
-            if let Some(target) = app.ui.script.drag_slate_target {
-                let x = ((app.ui.script.drag_slate_origin_x + app.ui.script.drag_slate_delta.x - clip.left() + app.ui.script.take_scroll)
-                    / clip.width().max(1.0))
-                .clamp(0.0, ScriptDocument::MAX_THUMBNAIL_X);
-                if app.ui.script.drag_slate_group {
-                    let delta = target as i64 - header.start_index as i64;
-                    actions.push(Action::Command("script.shiftSlate", json!({"item": app.ui.script.item, "slate": header.id, "delta": delta, "x": x})));
-                } else if let Some(line) = doc.lines.get(target) {
-                    actions.push(Action::Command("script.moveThumbnail", json!({"item": app.ui.script.item, "slate": header.id, "line": line.id.0, "x": x})));
+        ScriptEvent::OpenSetup { setup, .. } => {
+            let shown = shown_take(app, doc, setup);
+            match shown.and_then(|take| Some((take.source?, take))) {
+                Some((source, take)) => {
+                    actions.push(Action::CueThumbnail { source, time: take.thumbnail_time.or_else(|| doc.first_visible_mark_time(take)) });
                 }
+                None => app.ui.status = tl!("Reattach this candle's source first.").into(),
             }
-            // Keep painting the release-frame preview until the queued command commits.
-            // Clearing it here briefly paints the old stored position before the edit runs.
-            actions.push(Action::FinishSlateDrag);
         }
-    }
-    if response.clicked() {
-        app.ui.script.selected_slate = Some(header.id);
-        app.ui.script.selected_thumbnail = Some(header.id);
-        app.ui.script.selected_mark = None;
-        if let Some(slate) = doc.slates.iter().find(|slate| slate.id.0 == header.id)
-            && !slate.takes.iter().any(|take| app.ui.script.selected_take == Some(take.id.0))
-        {
-            app.ui.script.selected_take = slate.takes.first().map(|take| take.id.0);
+        ScriptEvent::EditRow { row, .. } => {
+            if let Some(line) = doc.lines.get(row) {
+                super::open_editor(state, line.id.0, line.text.clone(), None);
+            }
         }
-        app.ui.script.thumbnail_shuttle_count = 0;
-    }
-    if response.double_clicked() && !shift_click(ui) {
-        if let Some(source) = header.source {
-            actions.push(Action::CueThumbnail { source, time: header.source_time });
-        } else {
-            app.ui.status = tl!("Reattach this candle's source first.").into();
+        ScriptEvent::EditLabel { row, field, .. } => {
+            let Some(line) = doc.lines.get(row) else { return };
+            select_line(state, line, false);
+            state.edit_line = None;
+            if field == ScriptField::Scene {
+                state.scene_text = line.scene.clone().unwrap_or_default();
+                state.edit_scene = Some(line.id.0);
+                state.edit_page = None;
+            } else {
+                state.page_text = line.page.clone().unwrap_or_default();
+                state.edit_page = Some(line.id.0);
+                state.edit_scene = None;
+            }
+            state.focus_editor = true;
         }
-    }
-    response.clone().context_menu(|ui| {
-        recovery::source_menu(app, ui, header.display_take, actions);
-        if let Some(source) = header.last_take.source
-            && ui.button(tl!("Add Another Candle")).clicked()
-        {
-            actions.push(Action::Command(
-                "script.addTake",
-                json!({"item": app.ui.script.item, "slate": header.id,
-                    "source": source.0, "startLine": header.last_take.start_line.0, "endLine": header.last_take.end_line.0}),
-            ));
-            ui.close();
+        ScriptEvent::Lasso { first, last, setups, .. } => {
+            if let (Some(first), Some(last)) = (doc.lines.get(first), doc.lines.get(last)) {
+                state.selected_lines = Some((first.id.0, last.id.0));
+                state.selected_section_slates = setups;
+            }
         }
-    });
-}
-
-fn thumbnail_paint(app: &mut FilmcraftApp, ui: &egui::Ui, header: &SlateHeader<'_>, thumbnail: Rect, clip: Rect) {
-    let t = app.tokens;
-    let shown = if app.ui.script.drag_slate == Some(header.id) { thumbnail.translate(vec2(0.0, app.ui.script.drag_slate_delta.y)) } else { thumbnail };
-    let picture = Rect::from_min_size(shown.min, vec2(shown.width(), shown.width() * 9.0 / 16.0));
-    let chin = Rect::from_min_max(pos2(shown.left(), picture.bottom()), shown.max);
-    let paint = ui.painter().with_clip_rect(clip);
-    paint.rect_filled(shown, 3.0, t.field_bg);
-    let selected = app.ui.script.selected_slate == Some(header.id) || app.ui.script.selected_section_slates.contains(&header.id);
-    paint.rect_filled(chin, 1.0, if selected { t.hover } else { t.field_bg });
-    if let Some(source) = header.source.and_then(|id| app.session.project.item(id)) {
-        let resolved = app.session.project.resolve_media(source.id);
-        let thumb_item = resolved.map_or(source.id, |value| value.0);
-        let thumb_time = header.source_time.unwrap_or_else(|| resolved.and_then(|(_, _, span)| span.map(|range| range.start)).unwrap_or(Tick::ZERO));
-        if let Some((texture, size)) = app.thumbnail(ui.ctx(), thumb_item, thumb_time, shown.width().round() as u32) {
-            paint.image(texture, crate::panels::monitor::fit(picture, size.x, size.y), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        ScriptEvent::Edge { take, top, row, .. } => {
+            let (Some(line), Some(info)) = (doc.lines.get(row), take_by_id(doc, Some(take))) else { return };
+            let (start, end) = if top { (line.id.0, info.end_line.0) } else { (info.start_line.0, line.id.0) };
+            actions.push(Action::Command("script.setCoverage", json!({"item": item, "take": take, "startLine": start, "endLine": end})));
         }
-    }
-    paint.with_clip_rect(chin.shrink2(vec2(4.0, 0.0))).text(
-        pos2(chin.left() + 5.0, chin.center().y),
-        Align2::LEFT_CENTER,
-        header.source_name,
-        Tokens::ui(10.0),
-        t.text,
-    );
-    paint.rect_stroke(shown, 3.0, Stroke::new(if selected { 1.75 } else { 1.25 }, t.text_dim), egui::StrokeKind::Middle);
-}
-
-/// Each candle's take number hangs from the shared setup thumbnail, even when the
-/// thumbnail floats above or below the candle's first script line.
-fn take_metadata_paint(app: &mut FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, header: &SlateHeader<'_>, centers: &[f32], thumbnail: Rect, clip: Rect) {
-    let Some(slate) = doc.slates.iter().find(|slate| slate.id.0 == header.id) else { return };
-    let preview_y = if app.ui.script.drag_slate == Some(header.id) { app.ui.script.drag_slate_delta.y } else { 0.0 };
-    let bottom = thumbnail.bottom() + preview_y;
-    let paint = ui.painter().with_clip_rect(clip);
-    for (ordinal, take) in slate.takes.iter().enumerate() {
-        let Some(&center) = centers.get(header.first_column + ordinal) else { continue };
-        let cx = clip.left() + center - app.ui.script.take_scroll;
-        let take_number = take
-            .source
-            .and_then(|id| app.session.project.item(id))
-            .and_then(|item| item.metadata.get("Take"))
-            .and_then(|value| value.trim().parse::<u32>().ok())
-            .map_or_else(|| (ordinal + 1).to_string(), |value| value.to_string());
-        let meta = take_metadata_rect(cx, bottom);
-        paint.rect_filled(meta, 2.0, app.tokens.panel_bg);
-        paint.rect_stroke(meta, 2.0, Stroke::new(1.25, app.tokens.text_dim), egui::StrokeKind::Inside);
-        paint.text(meta.center(), Align2::CENTER_CENTER, &take_number, Tokens::ui(if take_number.len() > 2 { 7.0 } else { 9.5 }), app.tokens.text);
-        app.auto.add(&format!("script.take.{}.metadata", take.id.0), meta, "Take metadata");
+        ScriptEvent::Mark { take, mark, row, .. } => {
+            if let Some(line) = doc.lines.get(row) {
+                actions.push(Action::Command("script.moveMark", json!({"item": item, "take": take, "mark": mark, "line": line.id.0})));
+            }
+        }
+        ScriptEvent::Setup { setup, row, x, group, .. } => {
+            let x = if x.is_finite() { x.clamp(0.0, ScriptDocument::MAX_THUMBNAIL_X) } else { 0.0 };
+            if group {
+                let Some(&anchor) = anchors.get(&setup) else { return };
+                let delta = row as i64 - anchor as i64;
+                actions.push(Action::Command("script.shiftSlate", json!({"item": item, "slate": setup, "delta": delta, "x": x})));
+            } else if let Some(line) = doc.lines.get(row) {
+                actions.push(Action::Command("script.moveThumbnail", json!({"item": item, "slate": setup, "line": line.id.0, "x": x})));
+            }
+        }
+        ScriptEvent::Margins(margins) => {
+            state.text_inset = margins.inset;
+            state.text_column_width = margins.wrap;
+        }
+        _ => {}
     }
 }
 
-fn take_metadata_rect(cx: f32, thumbnail_bottom: f32) -> Rect {
-    Rect::from_min_size(pos2(cx - 8.0, thumbnail_bottom), vec2(16.0, TAKE_NUMBER_H))
+/// Shows `entries` as rows of the open menu level, keyed as their entries are, and gives the value of the one that ran.
+fn entry_items(ui: &mut egui::Ui, entries: &[Entry<MenuAct>]) -> Option<MenuAct> {
+    let mut ran = None;
+    for entry in entries {
+        if entry.is_separator() {
+            Divider::horizontal().show(ui);
+            continue;
+        }
+        let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled());
+        if let Some(key) = entry.full_key_text() {
+            row = row.automation_key(key.to_owned());
+        }
+        if let Some(why) = entry.why_disabled().or(entry.description_text()) {
+            row = row.tooltip(why.clone());
+        }
+        if row.show(ui).ran {
+            ran = entry.value().cloned();
+        }
+    }
+    ran
 }
 
-fn take_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, take: &ScriptTake, actions: &mut Vec<Action>) {
-    if let Some(doc) = app.ui.script.item.and_then(|id| app.session.project.item(ItemId(id))).and_then(|item| item.as_script())
-        && let Some(slate) = doc.slates.iter().find(|slate| slate.takes.iter().any(|candidate| candidate.id == take.id))
+/// The context menu the script asked for, built from what it is on.
+fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, menu: &ScriptMenu, actions: &mut Vec<Action>) {
+    let picked = match menu.on {
+        MenuOn::Row(row) => doc.lines.get(row).and_then(|line| {
+            let entries = [
+                Entry::new(MenuAct::EditLine(line.id.0), tl!("Edit Line")),
+                Entry::new(MenuAct::InsertBelow(line.id.0), tl!("Insert Line Below")),
+                Entry::new(MenuAct::DeleteLine(line.id.0), tl!("Delete Line")),
+            ];
+            Menu::context(tl!("Script line"), &menu.opener).pick(ui, &entries).picked
+        }),
+        MenuOn::Take { take, .. } => take_by_id(doc, Some(take)).and_then(|take| take_menu(app, ui, doc, take, &menu.opener)),
+        MenuOn::Mark { take, mark, .. } => {
+            let entries = [Entry::new(MenuAct::DeleteMark { take, mark }, tl!("Delete Mark"))];
+            Menu::context(tl!("Script mark"), &menu.opener).pick(ui, &entries).picked
+        }
+        MenuOn::Setup(setup) => {
+            let mut entries = shown_take(app, doc, setup).map(|take| recovery::source_entries(app, take)).unwrap_or_default();
+            let last = doc.slates.iter().find(|slate| slate.id.0 == setup).and_then(|slate| slate.takes.last());
+            if last.is_some_and(|take| take.source.is_some()) {
+                entries.push(Entry::new(MenuAct::AddCandle(setup), tl!("Add Another Candle")));
+            }
+            Menu::context(tl!("Setup"), &menu.opener).pick(ui, &entries).picked
+        }
+        _ => None,
+    };
+    if let Some(act) = picked {
+        apply_menu(app, doc, act, actions);
+    }
+}
+
+/// A candle's menu: Move Left and Right among several takes, the source rows, Candle Color, and Mark or Clear
+/// Offscreen over the selected rows of the take.
+fn take_menu(app: &FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, take: &ScriptTake, opener: &egui::Response) -> Option<MenuAct> {
+    let id = take.id.0;
+    let mut moves = Vec::new();
+    if let Some(slate) = doc.slates.iter().find(|slate| slate.takes.iter().any(|candidate| candidate.id == take.id))
         && slate.takes.len() > 1
     {
         let index = slate.takes.iter().position(|candidate| candidate.id == take.id).unwrap_or(0);
-        let left = ui.add_enabled(index > 0, egui::Button::new(tl!("Move Left")));
-        app.auto.add(&format!("script.take.{}.moveLeft", take.id.0), left.rect, "Move candle left");
-        if left.clicked() {
-            actions.push(Action::Command("script.moveTake", json!({"item":app.ui.script.item,"take":take.id.0,"direction":-1})));
-            ui.close();
-        }
-        let right = ui.add_enabled(index + 1 < slate.takes.len(), egui::Button::new(tl!("Move Right")));
-        app.auto.add(&format!("script.take.{}.moveRight", take.id.0), right.rect, "Move candle right");
-        if right.clicked() {
-            actions.push(Action::Command("script.moveTake", json!({"item":app.ui.script.item,"take":take.id.0,"direction":1})));
-            ui.close();
-        }
-        ui.separator();
-    }
-    recovery::source_menu(app, ui, take, actions);
-    ui.menu_button(tl!("Candle Color"), |ui| {
-        for color in ScriptColor::ALL {
-            if ui.selectable_label(take.color == color, crate::i18n::t(color.name())).clicked() {
-                actions.push(Action::Command("script.setTakeStyle", json!({"item": app.ui.script.item, "take": take.id.0, "color": color.name()})));
-                ui.close();
-            }
-        }
-    });
-    let selected_ids = app
-        .ui
-        .script
-        .item
-        .and_then(|id| app.session.project.item(ItemId(id)))
-        .and_then(|item| item.as_script())
-        .map(|doc| selected_take_lines(doc, &app.ui.script, take));
-    if let Some(ids) = selected_ids.filter(|ids| !ids.is_empty()) {
-        let all_offscreen = ids.iter().all(|id| take.offscreen_lines.contains(id));
-        if ui.button(if all_offscreen { tl!("Clear Offscreen") } else { tl!("Mark Offscreen") }).clicked() {
-            toggle_offscreen(app, take, ids, actions);
-            ui.close();
-        }
-    }
-}
-
-fn row_text_editor(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine, index: usize, edit_rect: Rect, actions: &mut Vec<Action>) {
-    let edit_id = ui.scope_id().with(("script.line.edit", line.id.0));
-    let pasted = if ui.memory(|memory| memory.has_focus(edit_id)) {
-        ui.input_mut(|input| {
-            let index = input.events.iter().position(|event| matches!(event, egui::Event::Paste(_)))?;
-            match input.events.remove(index) {
-                egui::Event::Paste(text) => Some(text),
-                _ => None,
-            }
-        })
-    } else {
-        None
-    };
-    let paste_cursor = egui::text_edit::TextEditState::load(ui.ctx(), edit_id).and_then(|state| state.cursor.char_range());
-    let response = crate::widgets::accessible_name(
-        ui.put(edit_rect, egui::TextEdit::singleline(&mut app.ui.script.edit_text).id(edit_id).desired_width(edit_rect.width())),
-        "Edit script line",
-    );
-    app.auto.add_response(&format!("script.line.{}.edit", line.id.0), &response, "Edit script line");
-    if response.changed() {
-        app.ui.script.text_paste_revision = None;
-    }
-    if let Some(at) = app.ui.script.edit_caret.take()
-        && let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), response.id)
-    {
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
-        state.store(ui.ctx(), response.id);
-        response.request_focus();
-    }
-    let cursor = egui::text_edit::TextEditState::load(ui.ctx(), response.id).and_then(|state| state.cursor.char_range());
-    if let Some(text) = pasted {
-        let (start, end) = paste_cursor.map_or_else(
-            || {
-                let end = app.ui.script.edit_text.chars().count();
-                (end, end)
-            },
-            |range| {
-                let a = usize::from(range.primary.index);
-                let b = usize::from(range.secondary.index);
-                (a.min(b), a.max(b))
-            },
+        moves.push(Entry::new(MenuAct::MoveTake(id, -1), tl!("Move Left")).full_key(format!("script.take.{id}.moveLeft")).enabled(index > 0));
+        moves.push(
+            Entry::new(MenuAct::MoveTake(id, 1), tl!("Move Right")).full_key(format!("script.take.{id}.moveRight")).enabled(index + 1 < slate.takes.len()),
         );
-        actions.push(Action::PasteText { line: line.id.0, text, start, end });
-    } else if response.has_focus()
-        && index > 0
-        && ui.input(|input| input.key_pressed(egui::Key::Backspace))
-        && cursor.is_some_and(|range| usize::from(range.primary.index) == 0 && usize::from(range.secondary.index) == 0)
-    {
-        actions.push(Action::MergeWithPrevious { line: line.id.0, text: app.ui.script.edit_text.clone() });
-    } else if (response.has_focus() || response.lost_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-        let at = cursor.map_or(app.ui.script.edit_text.chars().count(), |range| range.primary.index.into());
-        actions.push(Action::SplitLine { line: line.id.0, text: app.ui.script.edit_text.clone(), at });
-        app.ui.script.edit_line = None;
-    } else if response.lost_focus() {
-        if app.ui.script.edit_text != line.text {
-            actions.push(Action::Command("script.editLine", json!({"item": app.ui.script.item, "line": line.id.0, "text": app.ui.script.edit_text})));
-        }
-        app.ui.script.edit_line = None;
+        moves.push(Entry::separator());
     }
-}
-
-struct ConnectorLayout<'a> {
-    column_centers: &'a [f32],
-    line_indices: &'a HashMap<u64, usize>,
-    tops: &'a [f32],
-    base_y: f32,
-    body: Rect,
-}
-
-fn paint_take_connectors(app: &FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, slate_headers: &[SlateHeader<'_>], layout: ConnectorLayout<'_>) {
-    let ConnectorLayout { column_centers, line_indices, tops, base_y, body } = layout;
-    let t = app.tokens;
-    // Each take has its own connector from its number box to its candle.
-    // During a drag, use the stepped preview rows so every connector stays attached.
-    for header in slate_headers {
-        let Some(slate) = doc.slates.iter().find(|slate| slate.id.0 == header.id) else { continue };
-        let shown_index =
-            if app.ui.script.drag_slate == Some(header.id) { app.ui.script.drag_slate_target.unwrap_or(header.start_index) } else { header.start_index };
-        let Some(&shown_top) = tops.get(shown_index).or_else(|| tops.get(header.start_index)) else { continue };
-        let box_top = base_y + shown_top;
-        let preview_y = if app.ui.script.drag_slate == Some(header.id) && app.ui.script.drag_slate_group { app.ui.script.drag_slate_delta.y } else { 0.0 };
-        for (ordinal, take) in slate.takes.iter().enumerate() {
-            let Some(&center) = column_centers.get(header.first_column + ordinal) else { continue };
-            let Some((take_start, _)) = coverage_rows(&app.ui.script, take, line_indices) else { continue };
-            let Some(&row_top) = tops.get(take_start) else { continue };
-            let cx = body.min.x + center - app.ui.script.take_scroll;
-            if cx < body.left() || cx > body.right() {
-                continue;
+    let sources = recovery::source_entries(app, take);
+    let ids = selected_take_lines(doc, &app.ui.script, take);
+    let offscreen: Vec<Entry<MenuAct>> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        let all = ids.iter().all(|line| take.offscreen_lines.contains(line));
+        vec![Entry::new(MenuAct::Offscreen(id), if all { tl!("Clear Offscreen") } else { tl!("Mark Offscreen") })]
+    };
+    let mut picked = None;
+    let _ = Menu::context(tl!("Candle"), opener).show(ui, |ui, _| {
+        picked = entry_items(ui, &moves).or(picked.take());
+        picked = entry_items(ui, &sources).or(picked.take());
+        Menu::submenu_row_keyed(ui, tl!("Candle Color"), format!("script.take.{id}.color"), true, None, |ui, _| {
+            for color in ScriptColor::ALL {
+                if MenuItem::new(crate::i18n::t(color.name())).check(take.color == color).show(ui).ran {
+                    picked = Some(MenuAct::Color(id, color));
+                }
             }
-            let box_bottom = take_metadata_rect(cx, box_top - TAKE_HEADER_H).bottom();
-            let candle_top = base_y + row_top + preview_y;
-            if (box_bottom - candle_top).abs() > 1.0 {
-                ui.painter().with_clip_rect(body).line_segment([pos2(cx, box_bottom), pos2(cx, candle_top)], Stroke::new(1.0, t.text_dim));
+        });
+        picked = entry_items(ui, &offscreen).or(picked.take());
+    });
+    picked
+}
+
+/// Runs a context menu row.
+fn apply_menu(app: &mut FilmcraftApp, doc: &ScriptDocument, act: MenuAct, actions: &mut Vec<Action>) {
+    let item = app.ui.script.item;
+    match act {
+        MenuAct::EditLine(line) => {
+            if let Some(stored) = doc.lines.iter().find(|stored| stored.id.0 == line) {
+                super::open_editor(&mut app.ui.script, line, stored.text.clone(), None);
             }
         }
+        MenuAct::InsertBelow(line) => actions.push(Action::Command("script.insertLine", json!({"item": item, "after": line, "text": ""}))),
+        MenuAct::DeleteLine(line) => actions.push(Action::Command("script.deleteLine", json!({"item": item, "line": line}))),
+        MenuAct::MoveTake(take, direction) => {
+            actions.push(Action::Command("script.moveTake", json!({"item": item, "take": take, "direction": direction})));
+        }
+        MenuAct::FindInProject(source) => actions.push(Action::FindInProject(source)),
+        MenuAct::RebindSelected(take) => {
+            if let Some(source) = recovery::selected_source(app) {
+                actions.push(Action::Rebind { take, source: source.0 });
+            }
+        }
+        MenuAct::Color(take, color) => {
+            actions.push(Action::Command("script.setTakeStyle", json!({"item": item, "take": take, "color": color.name()})));
+        }
+        MenuAct::Offscreen(take) => {
+            if let Some(take) = take_by_id(doc, Some(take)) {
+                let ids = selected_take_lines(doc, &app.ui.script, take);
+                if !ids.is_empty() {
+                    toggle_offscreen(app, take, ids, actions);
+                }
+            }
+        }
+        MenuAct::DeleteMark { take, mark } => actions.push(Action::Command("script.deleteMark", json!({"item": item, "take": take, "mark": mark}))),
+        MenuAct::AddCandle(slate) => {
+            if let Some(last) = doc.slates.iter().find(|candidate| candidate.id.0 == slate).and_then(|slate| slate.takes.last())
+                && let Some(source) = last.source
+            {
+                actions.push(Action::Command(
+                    "script.addTake",
+                    json!({"item": item, "slate": slate, "source": source.0, "startLine": last.start_line.0, "endLine": last.end_line.0}),
+                ));
+            }
+        }
     }
 }
 
-struct RowLabelLayout {
-    left: Rect,
-    text_inset: f32,
-    index: usize,
+/// Explicit thumbnail targets and missing sources precede row-range setup creation, in the order the script's parts
+/// take presses (the topmost thumbnail, then the candle on top).
+fn project_object_drop_target(
+    app: &FilmcraftApp,
+    doc: &ScriptDocument,
+    geometry: &ScriptGeometry,
+    at: egui::Pos2,
+    selected_rows: bool,
+) -> Option<(ProjectDropTarget, Rect)> {
+    let hit = geometry.hit(at)?;
+    let rect = geometry.hit_rect(hit)?;
+    match hit {
+        ScriptHit::Setup(setup) => {
+            let shown = shown_take(app, doc, setup)?;
+            let last = doc.slates.iter().find(|slate| slate.id.0 == setup)?.takes.last()?;
+            let target = if recovery::needs_rebind(app, shown) {
+                ProjectDropTarget::Rebind(shown.id.0)
+            } else {
+                ProjectDropTarget::Thumbnail { slate: setup, start: last.start_line.0, end: last.end_line.0 }
+            };
+            Some((target, rect))
+        }
+        ScriptHit::Take { take, .. } => {
+            let take = take_by_id(doc, Some(take))?;
+            // Selected rows anchor the new setup, so a take that needs no rebind is no target; without a selection a
+            // drop on any take rebinds it.
+            (!selected_rows || recovery::needs_rebind(app, take)).then_some((ProjectDropTarget::Rebind(take.id.0), rect))
+        }
+        _ => None,
+    }
 }
 
-fn row_labels(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine, layout: RowLabelLayout, foreground_click: &mut bool, actions: &mut Vec<Action>) {
-    let RowLabelLayout { left, text_inset, index } = layout;
-    let t = app.tokens;
-    let label_y = left.center().y;
-    let mut scene_start = 6.0;
-    if app.ui.script.show_line_numbers.unwrap_or(true) {
-        let number = (index + 1).to_string();
-        let font = Tokens::ui(10.0);
-        scene_start += ui.painter().layout_no_wrap(number.clone(), font.clone(), t.text_dim).size().x + 5.0;
-        ui.painter().text(pos2(left.min.x + 6.0, label_y), Align2::LEFT_CENTER, number, font, t.text_dim.gamma_multiply(0.55));
-    }
-    let page_rect = Rect::from_min_size(pos2(left.max.x, left.min.y + 1.0), vec2(52.0, MIN_ROW_H - 2.0));
-    let scene_rect =
-        Rect::from_min_size(pos2(left.min.x + scene_start, left.min.y + 1.0), vec2((text_inset - scene_start - 4.0).clamp(1.0, 72.0), MIN_ROW_H - 2.0));
-    if app.ui.script.edit_page == Some(line.id.0) {
-        let response = ui.put(page_rect, egui::TextEdit::singleline(&mut app.ui.script.page_text).hint_text(tl!("Page")));
-        *foreground_click |= response.clicked();
-        if app.ui.script.label_focus == Some(2) {
-            response.request_focus();
-            app.ui.script.label_focus = None;
+/// The Project drop target over the script's body: a thumbnail or a candle that takes the clip, else the selected
+/// rows (or the row under the pointer) for a new setup at the pointer's place across the take columns.
+fn project_drop(app: &FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, geometry: &ScriptGeometry, range: Option<(usize, usize)>, actions: &mut Vec<Action>) {
+    let body = geometry.body();
+    let target = ScriptTarget(|payload: &DragPayload, at: egui::Pos2| {
+        let source = match payload {
+            DragPayload::Item(items) => *items.first()?,
+            DragPayload::Source(source) => source.item,
+            _ => return None,
+        };
+        if doc.lines.is_empty() {
+            return None;
         }
-        app.auto.add_response(&format!("script.page.{}.edit", line.id.0), &response, "Edit page label");
-        if response.lost_focus() || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            let page = app.ui.script.page_text.trim();
-            actions.push(Action::Command(
-                "script.setLabel",
-                json!({"item": app.ui.script.item, "line": line.id.0,
-                "scene": line.scene.as_deref(), "page": if page.is_empty() { None } else { Some(page) }}),
-            ));
-            app.ui.script.edit_page = None;
+        if let Some((object, rect)) = project_object_drop_target(app, doc, geometry, at, range.is_some()) {
+            return Some(ScriptDrop::Object(source, object, rect.intersect(body)));
         }
-    } else if let Some(page) = &line.page {
-        let response = ui
-            .put(
-                page_rect,
-                egui::Label::new(egui::RichText::new(format!("Pg {}", truncate(page, 3))).italics().color(t.text_dim).size(10.5)).sense(Sense::click()),
-            )
-            .on_hover_text(tl!("Double-click to edit Page"));
-        *foreground_click |= response.clicked();
-        app.auto.add(&format!("script.page.{}", line.id.0), response.rect, "Page label");
-        if response.double_clicked() {
-            select_line(&mut app.ui.script, line, false);
-            app.ui.script.edit_page = Some(line.id.0);
-            app.ui.script.label_focus = Some(2);
+        let row = geometry.row_at(at.y)?;
+        let (first, last) = range.unwrap_or((row, row));
+        let rect = geometry.rows_rect(first, last)?.intersect(body);
+        let x = geometry.x_share(at.x).clamp(0.0, ScriptDocument::MAX_THUMBNAIL_X);
+        Some(ScriptDrop::Rows(source, first, last, x, rect))
+    });
+    let item = app.ui.script.item;
+    match zone_target::<DragPayload, _>(ui, ui.scope_id().with("script-project-drop"), DropZone::new(ui.layer_id(), body), &target) {
+        Some(ScriptDrop::Object(source, ProjectDropTarget::Rebind(take), _)) => actions.push(Action::Rebind { take, source: source.0 }),
+        Some(ScriptDrop::Object(source, ProjectDropTarget::Thumbnail { slate, start, end }, _)) => {
+            let (start, end) = range.and_then(|(a, b)| doc.lines.get(a).zip(doc.lines.get(b))).map_or((start, end), |(a, b)| (a.id.0, b.id.0));
+            actions.push(Action::Command("script.addTake", json!({"item": item, "slate": slate, "source": source.0, "startLine": start, "endLine": end})));
         }
-    }
-    if app.ui.script.edit_scene == Some(line.id.0) {
-        let response = ui.put(scene_rect, egui::TextEdit::singleline(&mut app.ui.script.scene_text).hint_text(tl!("Scene")));
-        *foreground_click |= response.clicked();
-        if app.ui.script.label_focus == Some(1) {
-            response.request_focus();
-            app.ui.script.label_focus = None;
+        Some(ScriptDrop::Rows(source, start, end, x, _)) => {
+            if let (Some(a), Some(b)) = (doc.lines.get(start), doc.lines.get(end)) {
+                actions.push(Action::Command("script.addTake", json!({"item": item, "source": source.0, "startLine": a.id.0, "endLine": b.id.0, "x": x})));
+            }
         }
-        app.auto.add_response(&format!("script.scene.{}.edit", line.id.0), &response, "Edit scene label");
-        if response.lost_focus() || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            let scene = app.ui.script.scene_text.trim();
-            actions.push(Action::Command(
-                "script.setLabel",
-                json!({"item": app.ui.script.item, "line": line.id.0,
-                "scene": if scene.is_empty() { None } else { Some(scene) }, "page": line.page.as_deref()}),
-            ));
-            app.ui.script.edit_scene = None;
-        }
-    } else if let Some(scene) = &line.scene {
-        let response = ui
-            .put(
-                scene_rect,
-                egui::Label::new(egui::RichText::new(format!("Sc {scene}")).italics().color(t.text_dim).size(11.0)).truncate().sense(Sense::click()),
-            )
-            .on_hover_text(tl!("Double-click to edit Scene"));
-        *foreground_click |= response.clicked();
-        app.auto.add(&format!("script.scene.{}", line.id.0), response.rect, "Scene label");
-        if response.double_clicked() {
-            select_line(&mut app.ui.script, line, false);
-            app.ui.script.edit_scene = Some(line.id.0);
-            app.ui.script.label_focus = Some(1);
-        }
+        None => {}
     }
 }
