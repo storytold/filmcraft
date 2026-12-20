@@ -420,6 +420,44 @@ pub fn run() -> eframe::Result {
     let os_requests = OsRequests::new();
     #[cfg(target_os = "macos")]
     let _apple_events = craft::platform::open::apple_events::install(os_requests.intake.sender());
+    let (started, next_saved) = launch_window(&launch, &graphics, session_notice.as_ref(), &os_requests, &nightly_session);
+    // However it ended, this start no longer counts as one that died.
+    lock_graphics(&graphics).finish();
+    // A controlled return (including a handled startup error): finish the record here, once.
+    // On macOS a window that was created already finished it in the exit hook, so this is a no-op.
+    nightly_session::finish_once(&nightly_session, unclean_notice_shown.load(Ordering::Relaxed));
+    // The window could not be created (no usable GPU / graphics driver, no display): say so
+    // instead of exiting silently, and keep the reason in the crash log.
+    if let Err(e) = &started {
+        // `--control-input-only` without a control server: the session is unreachable by design,
+        // and an unattended launch cannot dismiss a dialog. Exit directly with the reason in the
+        // log (#3436); every other start failure keeps the window-failure dialog below.
+        if let eframe::Error::AppCreation(inner) = e
+            && inner.downcast_ref::<control_server::ControlServerRequired>().is_some()
+        {
+            log::error!("{inner}");
+            std::process::exit(1);
+        }
+        let graphics = lock_graphics(&graphics);
+        let mut msg = graphics::failure_message(&e.to_string(), graphics.failed(), log_file.as_deref());
+        // A panic saved the next mode, and this start could not go on in it: the next one will.
+        if next_saved {
+            msg.push_str(&format!("\n\nThe next start uses {}.", graphics::label(graphics.mode())));
+        }
+        log::error!("{msg}");
+        craft::platform::logs::crash::record(&msg);
+        let _ = rfd::MessageDialog::new().set_title("FilmCraft").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
+    }
+    started
+}
+
+fn launch_window(
+    launch: &Launch,
+    graphics: &Arc<Mutex<Start>>,
+    session_notice: Option<&SessionNotice>,
+    os_requests: &OsRequests,
+    nightly_session: &nightly_session::Shared,
+) -> (eframe::Result, bool) {
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
     #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
@@ -427,7 +465,7 @@ pub fn run() -> eframe::Result {
     let started = loop {
         let mut options = native_options(launch.control.port.is_some());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
-        let mode = lock_graphics(&graphics).mode();
+        let mode = lock_graphics(graphics).mode();
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
             apply_graphics(setup, mode);
         }
@@ -447,7 +485,7 @@ pub fn run() -> eframe::Result {
             launch.clone(),
             graphics.clone(),
             Arc::clone(&app_created),
-            session_notice.clone(),
+            session_notice.cloned(),
             os_requests.clone(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             preview,
@@ -489,11 +527,11 @@ pub fn run() -> eframe::Result {
                 log::warn!("graphics start failed: {what}");
                 // Logged; not for the in-app error window of a start that follows.
                 let _ = craft::platform::logs::crash::take_last();
-                let mut graphics = lock_graphics(&graphics);
+                let mut graphics = lock_graphics(graphics);
                 let previous_mode = graphics.mode();
                 // A relaunched process must be able to acquire the nightly profile lease, so it
                 // is released just before the spawn; a process that does not relaunch keeps it.
-                if let Some(code) = graphics.relaunch_once(&what, || nightly_session::release(&nightly_session)) {
+                if let Some(code) = graphics.relaunch_once(&what, || nightly_session::release(nightly_session)) {
                     std::process::exit(code);
                 }
                 next_saved = graphics.mode() != previous_mode;
@@ -503,44 +541,17 @@ pub fn run() -> eframe::Result {
         match &result {
             // wgpu reported the failure (no adapter, device creation failed) before the app
             // existed: try the next mode in this process.
-            Err(e) if !app_created && startup::is_graphics_failure(e) && lock_graphics(&graphics).step_down(&e.to_string()) => {
+            Err(e) if !app_created && startup::is_graphics_failure(e) && lock_graphics(graphics).step_down(&e.to_string()) => {
                 log::warn!("graphics start failed: {e}");
                 continue;
             }
             // Closed before the second frame: the window still came up.
-            Ok(()) if app_created => lock_graphics(&graphics).confirm(),
+            Ok(()) if app_created => lock_graphics(graphics).confirm(),
             _ => {}
         }
         break result;
     };
-    // However it ended, this start no longer counts as one that died.
-    lock_graphics(&graphics).finish();
-    // A controlled return (including a handled startup error): finish the record here, once.
-    // On macOS a window that was created already finished it in the exit hook, so this is a no-op.
-    nightly_session::finish_once(&nightly_session, unclean_notice_shown.load(Ordering::Relaxed));
-    // The window could not be created (no usable GPU / graphics driver, no display): say so
-    // instead of exiting silently, and keep the reason in the crash log.
-    if let Err(e) = &started {
-        // `--control-input-only` without a control server: the session is unreachable by design,
-        // and an unattended launch cannot dismiss a dialog. Exit directly with the reason in the
-        // log (#3436); every other start failure keeps the window-failure dialog below.
-        if let eframe::Error::AppCreation(inner) = e
-            && inner.downcast_ref::<control_server::ControlServerRequired>().is_some()
-        {
-            log::error!("{inner}");
-            std::process::exit(1);
-        }
-        let graphics = lock_graphics(&graphics);
-        let mut msg = graphics::failure_message(&e.to_string(), graphics.failed(), log_file.as_deref());
-        // A panic saved the next mode, and this start could not go on in it: the next one will.
-        if next_saved {
-            msg.push_str(&format!("\n\nThe next start uses {}.", graphics::label(graphics.mode())));
-        }
-        log::error!("{msg}");
-        craft::platform::logs::crash::record(&msg);
-        let _ = rfd::MessageDialog::new().set_title("FilmCraft").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
-    }
-    started
+    (started, next_saved)
 }
 
 /// The message for the status bar (and the log) when a start-up step failed; the launch goes on
