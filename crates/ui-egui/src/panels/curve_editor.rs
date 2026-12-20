@@ -10,6 +10,7 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
     use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurvePlot, CurveSampler};
     use craft::imaging::ui::histogram::ChannelColor;
     use craft::ui::contract::{Bind, Props as _, Show as _};
+    use craft::ui::style::DataChannel;
 
     let mut points = stored.to_vec();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -17,12 +18,12 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
     let shown: Vec<([f32; 2], [f32; 2])> = points.into_iter().map(|p| ([(p[0] * LEVELS).round(), (p[1] * LEVELS).round()], p)).collect();
     let curve = Curve::smooth(shown.iter().map(|(level, _)| *level).collect());
     let domain = domain_for(id, hue_family);
-    let color = match id {
-        "curve_red" => ChannelColor::Red,
-        "curve_green" => ChannelColor::Green,
-        "curve_blue" => ChannelColor::Blue,
-        _ => ChannelColor::Neutral,
-    };
+    let color = ChannelColor::Channel(match id {
+        "curve_red" => DataChannel::Red,
+        "curve_green" => DataChannel::Green,
+        "curve_blue" => DataChannel::Blue,
+        _ => DataChannel::Luma,
+    });
     let channels = [CurveChannel::new(label.to_string(), color)];
     let mut graph = CurveGraph::new(label.to_string(), Bind::given(curve.clone()))
         .channels(&channels)
