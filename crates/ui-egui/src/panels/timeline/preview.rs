@@ -102,7 +102,8 @@ pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta:
             ClipEdge::In => (o.end() <= it.start).then(|| it.start - o.end()),
         })
     });
-    let held = reached.filter(|room| grow > *room && grow - *room < stick).max();
+    // the nearest clip still holding the edge: one passed for good no longer holds it
+    let held = reached.filter(|room| grow > *room && grow - *room < stick).min();
     let grow = held.unwrap_or(grow);
     (clips, if edge == ClipEdge::Out { grow } else { -grow })
 }

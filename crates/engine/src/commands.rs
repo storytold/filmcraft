@@ -1030,6 +1030,10 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
     let room = |id: ClipId| -> Option<(Tick, Option<u64>, bool)> {
         let (tid, it) = q.find_item(id)?;
         let track = q.track(tid)?;
+        // a locked clip stays where it is, so it takes no part in its partners' room
+        if track.locked {
+            return None;
+        }
         let others = track.items.iter().filter(|o| o.id != id && clips.contains(&o.id));
         let room = match edge {
             Edge::Out => others.filter(|o| o.start >= it.end()).map(|o| o.start - it.end()).min(),
@@ -3702,7 +3706,7 @@ fn build() -> Vec<CommandSpec> {
                             crate::sequence_tools::ripple_markers(&mut q.markers, from, shift);
                         }
                     } else if mode == TrimMode::Overwrite {
-                        over_trim(q, &clips, c, edge, d, ctx)?;
+                        dd = over_trim(q, &clips, c, edge, d, ctx)?;
                     } else {
                         for c in &clips {
                             match edit::trim(q, *c, edge, mode, dd, ctx) {

@@ -553,3 +553,26 @@ fn trim_delta_stops_at_the_end_of_the_media() {
     let back = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, -small).unwrap();
     assert_eq!(back, -small, "a trim within the media is not clamped");
 }
+
+/// An overwrite trim of a selection answers with the delta it gave the clip that was dragged: here that clip stops where
+/// the next selected clip begins, so the reply is its room, not the delta asked for.
+#[test]
+fn an_overwrite_trim_of_a_selection_answers_with_the_lead_clips_delta() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Overwrite reply"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = |f: i64| s.sequence_rate().tick_of(f).0;
+    let (second, two, one) = (frame(25), frame(50), frame(25));
+    for at in [0, second, two] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": one})).unwrap();
+    }
+    let ids: Vec<u64> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id.0).collect();
+    let (a, c) = (ids[0], ids[2]);
+    let r = s.execute("timeline.trim", json!({"clip": a, "edge": "out", "mode": "regular", "overwrite": true, "deltaFrames": 40, "clips": [a, c]})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let end_a = q.find_item(filmcraft_project::ClipId(a)).unwrap().1.end();
+    assert_eq!(end_a.0, two, "the dragged clip stops where the other selected clip begins");
+    assert_eq!(r["delta"], json!(second), "and the reply is the delta it got, not the 40 frames asked for");
+}
