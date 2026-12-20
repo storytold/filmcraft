@@ -360,6 +360,35 @@ fn link_media_dialog_relinks_moved_media() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Renamed files: with File Name unticked, Search offers the selected clip's file and Link brings back every clip.
+#[test]
+fn link_media_finds_renamed_files_with_file_name_unticked() {
+    let root = tmp_dir("link-renamed");
+    let path = moved_project(&root);
+    let media = root.join("Moved").join("Media");
+    std::fs::rename(media.join("Harbour.mov"), media.join("Morning take.mov")).unwrap();
+    std::fs::rename(media.join("Night.mov"), media.join("Evening take.mov")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": root.join("Moved").to_string_lossy()}));
+    let candidates =
+        |d: &mut Driver| d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).count();
+    d.click("linkMedia.search");
+    assert_eq!(candidates(&mut d), 0, "by name there is nothing");
+    d.click("linkMedia.match.fileName");
+    d.click("linkMedia.search");
+    assert_eq!(candidates(&mut d), 1, "the renamed file of this clip");
+    d.click("linkMedia.link");
+    d.frames(4);
+    let st = d.exec("media.status", json!({}));
+    let online = st.as_array().unwrap().iter().filter(|m| m["status"] == "online").count();
+    assert_eq!(online, 2, "the other renamed file is linked with it: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A clip with a proxy attached: its project item, its media file and its proxy file.
 struct Proxied {
     item: u64,

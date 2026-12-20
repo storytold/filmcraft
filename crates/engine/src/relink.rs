@@ -540,7 +540,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
 }
 
 /// Other missing items that the remap (or the new file's folder) finds, checked.
-fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
+fn others(s: &Session, skip: ItemId, old: &str, new: &str, folder: Option<&str>, o: &MatchOptions) -> Vec<Plan> {
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
     let mut out = Vec::new();
@@ -570,6 +570,56 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
             }
         }
     }
+    // With any name allowed, the rest may have been renamed: looked for in the folder searched, or beside the file
+    // chosen, and linked only where there is no doubt which file is theirs.
+    let folder = folder.filter(|f| !f.trim().is_empty()).map(PathBuf::from).or_else(|| new_dir.clone());
+    if !o.file_name
+        && let Some(folder) = folder
+    {
+        out.extend(renamed_others(s, skip, new, &folder, &out, o));
+    }
+    out
+}
+
+/// The missing items other than `skip` and those `planned` whose file in `folder` is certain: one with the original's
+/// fingerprint, else the only passing file of the original's size that is no other item's media and no other item wants.
+fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planned: &[Plan], o: &MatchOptions) -> Vec<Plan> {
+    let index = index_folder(folder, 20_000);
+    let mut taken: BTreeSet<String> = s
+        .project
+        .items
+        .values()
+        .filter_map(|i| i.as_media())
+        .filter_map(|m| match &m.media {
+            MediaRef::File { path } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    taken.insert(chosen.to_string());
+    taken.extend(planned.iter().map(|p| p.cand.path.clone()));
+    let mut out: Vec<Plan> = Vec::new();
+    for m in scan(&s.project, &s.media, &*s.services) {
+        let id = ItemId(m.item);
+        if id == skip || m.status != "missing" || planned.iter().any(|p| p.item == id) {
+            continue;
+        }
+        // never a guess: only a file of the original's size, which a rename or a move keeps
+        let Some(size) = s.project.item(id).and_then(|i| i.as_media()).and_then(|m| m.identity).map(|i| i.size) else { continue };
+        let Ok(found) = any_name_candidates(s, id, &index, o) else { continue };
+        let sized = |c: &&Candidate| std::fs::metadata(&c.path).is_ok_and(|m| m.len() == size);
+        let mut free = found.iter().filter(|c| !taken.contains(&c.path)).filter(sized);
+        let pick = found.iter().find(|c| c.identity_match == Some(true)).or_else(|| free.next().filter(|_| free.next().is_none()));
+        let Some(path) = pick.map(|c| c.path.clone()) else { continue };
+        // opened again, to have the source the item reads
+        if let Ok(c) = check_candidate(s, id, &path, o)
+            && c.ok
+        {
+            out.push(Plan { item: id, cand: c });
+        }
+    }
+    let claims = |path: &str| out.iter().filter(|p| p.cand.path == path).count();
+    let unsure: Vec<ItemId> = out.iter().filter(|p| p.cand.identity_match != Some(true) && claims(&p.cand.path) > 1).map(|p| p.item).collect();
+    out.retain(|p| !unsure.contains(&p.item));
     out
 }
 
@@ -606,7 +656,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let mut plans = vec![Plan { item, cand: c }];
     let mut needs_review = Vec::new();
     if o.relink_others {
-        for plan in others(s, item, &old, &path, &o) {
+        for plan in others(s, item, &old, &path, str_p(p, "folder"), &o) {
             if needs_script_review(s, plan.item, plan.cand.identity()) {
                 needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
             } else {
@@ -703,6 +753,39 @@ pub fn index_folder(root: &Path, limit: usize) -> BTreeMap<String, Vec<PathBuf>>
     out
 }
 
+/// How many files a search that allows any name opens at most, per item.
+const ANY_NAME_LIMIT: usize = 2000;
+
+/// The files of `index` that pass every check as the new file of `item` when the name need not match. A renamed or moved
+/// file keeps its size, so the media files of the recorded size are opened first and, where one passes, they are the
+/// answer; only otherwise are the other media files opened, up to [`ANY_NAME_LIMIT`].
+fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<PathBuf>>, o: &MatchOptions) -> Result<Vec<Candidate>> {
+    let Some(m) = s.project.item(item).and_then(|i| i.as_media()) else { return Ok(Vec::new()) };
+    let MediaRef::File { path } = &m.media else { return Ok(Vec::new()) };
+    let extension = split_ext(file_name(path)).1;
+    let size = m.identity.map(|i| i.size);
+    let (same, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = index
+        .iter()
+        .filter(|(name, _)| !o.extension || split_ext(name).1.eq_ignore_ascii_case(extension))
+        .flat_map(|(_, paths)| paths)
+        .filter(|f| filmcraft_media::is_importable(f))
+        .partition(|f| size.is_some_and(|size| std::fs::metadata(f).is_ok_and(|m| m.len() == size)));
+    let passing = |files: &[&PathBuf]| -> Vec<Candidate> {
+        let checked = files.iter().filter_map(|f| check_candidate(s, item, &f.to_string_lossy(), o).ok());
+        // results are listed, not played: the decoder is opened again for the file chosen
+        checked.filter(|c| c.ok).map(|c| Candidate { source: None, ..c }).collect()
+    };
+    let found = passing(&same);
+    // no file of another size can pass the fingerprint check
+    if !found.is_empty() || (o.clip_id && size.is_some()) {
+        return Ok(found);
+    }
+    if rest.len() > ANY_NAME_LIMIT {
+        return Err(bad("media.search", format!("{} files to open without the file name; choose a smaller folder", rest.len())));
+    }
+    Ok(passing(&rest))
+}
+
 /// `media.search {folder, item?, exactName?}`: candidate files for one missing item (or all).
 pub fn search(s: &Session, p: &Value) -> Result<Value> {
     let folder = str_p(p, "folder").ok_or_else(|| bad("media.search", "need `folder`"))?;
@@ -719,12 +802,9 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
         let fname = file_name(&path).to_ascii_lowercase();
         let stem = split_ext(&fname).0.to_string();
         let mut cands: Vec<Candidate> = Vec::new();
-        for (name, paths) in &index {
-            let hit = if exact { *name == fname } else { split_ext(name).0 == stem || name.contains(&stem) };
-            if !hit {
-                continue;
-            }
-            for f in paths {
+        if o.file_name {
+            let named = index.iter().filter(|(name, _)| if exact { **name == fname } else { split_ext(name).0 == stem || name.contains(&stem) });
+            for f in named.flat_map(|(_, paths)| paths) {
                 if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
                     // results are listed, not played: holding every candidate's decoder (and a
                     // decoded still for each alias of one image) kept them all in memory;
@@ -733,6 +813,8 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                     cands.push(c);
                 }
             }
+        } else {
+            cands = any_name_candidates(s, id, &index, &o)?;
         }
         cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.cmp(&b.path)));
         out.push(json!({"item": id.0, "candidates": cands}));
@@ -896,7 +978,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Relink Media",
             menu: &[],
             shortcut: None,
-            params: r#"{"item":id,"path":str,"force":bool=false,"confirmScriptSameFootage":bool=false,"relinkOthers":bool=true,"alignTimecode":bool=false,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?}"#,
+            params: r#"{"item":id,"path":str,"force":bool=false,"confirmScriptSameFootage":bool=false,"relinkOthers":bool=true,"folder":str?,"alignTimecode":bool=false,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?}"#,
             enabled: always,
             run: relink,
             journal: true,
