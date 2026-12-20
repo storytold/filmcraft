@@ -59,7 +59,7 @@ impl VideoGroup {
 impl Out {
     pub(crate) fn create_video(settings: &ExportSettings, linked: bool) -> Result<Out> {
         #[cfg(not(target_arch = "wasm32"))]
-        if linked && !settings.exclusive_output && settings.output_file.is_none() && settings.sink.is_none() {
+        if (linked || settings.stage_compositions) && !settings.exclusive_output && settings.output_file.is_none() && settings.sink.is_none() {
             return Destination::stage(&settings.path, settings.caption_sidecar.is_some()).map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
         }
         #[cfg(target_arch = "wasm32")]
@@ -69,7 +69,11 @@ impl Out {
 
     pub(crate) fn create_new_video_path(settings: &ExportSettings, path: &str, linked: bool) -> Result<Out> {
         #[cfg(not(target_arch = "wasm32"))]
-        if linked && !settings.exclusive_output && (path != settings.path || settings.output_file.is_none()) && settings.sink.is_none() {
+        if (linked || settings.stage_compositions)
+            && !settings.exclusive_output
+            && (path != settings.path || settings.output_file.is_none())
+            && settings.sink.is_none()
+        {
             return Destination::stage(path, true).map_err(|e| ExportError::Io(format!("{path}: {e}")));
         }
         #[cfg(target_arch = "wasm32")]
@@ -95,6 +99,9 @@ impl Out {
     }
 
     pub(crate) fn finish_video_path(self, settings: &ExportSettings, path: &str, progress: &crate::Progress, group: Option<&mut VideoGroup>) -> Result<u64> {
+        if progress.cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Self::Staged(writer, destination) = self {
             return destination.publish(writer, progress, group);
@@ -128,10 +135,6 @@ impl Out {
     }
 
     /// Flush (and hand in-memory output to the sink); returns the file size.
-    pub(crate) fn finish(self, settings: &ExportSettings) -> Result<u64> {
-        self.finish_path(settings, &settings.path)
-    }
-
     pub(crate) fn finish_path(self, settings: &ExportSettings, path: &str) -> Result<u64> {
         match self {
             Out::File(mut w) => {

@@ -438,6 +438,10 @@ pub struct ExportSettings {
     /// Presets and automation cannot opt Program exports out of a required composition.
     #[serde(skip)]
     pub source_only: bool,
+    /// Only publish a movie or sound mix after all composition sources succeeded.
+    /// Set from the actual sequence by the engine, never from a saved preset.
+    #[serde(skip)]
+    pub stage_compositions: bool,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -547,6 +551,7 @@ impl Default for ExportSettings {
             output_file: None,
             exclusive_output: false,
             source_only: false,
+            stage_compositions: false,
         }
     }
 }

@@ -707,6 +707,28 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
     }
 }
 
+/// A helper can fail on the last frame or the last audio block. Preserve
+/// the destination until every composition in a nested edit has succeeded.
+fn uses_composition(project: &Project, seq: ItemId) -> bool {
+    let mut pending = vec![seq];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(sequence) = project.sequence(id) else { continue };
+        for clip in sequence.all_tracks().flat_map(|track| &track.items) {
+            if project.resolve_media(clip.item).is_some_and(|(_, media, _)| media.interpret.composition.is_some()) {
+                return true;
+            }
+            if project.sequence(clip.item).is_some() {
+                pending.push(clip.item);
+            }
+        }
+    }
+    false
+}
+
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
 fn start_export(
     s: &mut Session,
@@ -722,6 +744,7 @@ fn start_export(
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
     let mut provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
+    settings.stage_compositions = uses_composition(&project, seq);
     let (prog, res) = (job.progress.clone(), job.result.clone());
     provider.composition_issues = crate::compositions::RenderIssues::for_export(prog.cancel.clone());
     let offline = s.export_offline.entry(id).or_default().clone();

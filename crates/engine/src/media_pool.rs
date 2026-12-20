@@ -931,6 +931,9 @@ impl MediaPool {
                     }
                     Err(e) => {
                         log::warn!("media offline: {path}: {e}");
+                        if m.interpret.composition.is_some() {
+                            self.composition_issues.report(&e.to_string());
+                        }
                         let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
                         (
                             Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason)),

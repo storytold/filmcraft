@@ -42,7 +42,7 @@ pub(crate) fn export(
     a.measure(&s, sources, &cancelled)?;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
-    let mut out = Out::create(settings)?;
+    let mut out = Out::create_video(settings, false)?;
     while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
         if cancelled() {
             return Err(ExportError::Cancelled);
@@ -54,7 +54,7 @@ pub(crate) fn export(
         }
     }
     out.write_all(&enc.flush()).map_err(io)?;
-    let n = out.finish(settings)?;
+    let n = out.finish_video(settings, progress)?;
     if settings.part_of_batch {
         progress.done.store(1, Ordering::Relaxed);
     }

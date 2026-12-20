@@ -173,7 +173,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             }
             a.measure(settings, sources, &cancelled)?;
             *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = a.loudness;
-            let mut out = Out::create(settings)?;
+            let mut out = Out::create_video(settings, false)?;
             let io = |e: std::io::Error| ExportError::Io(e.to_string());
             out.write_all(&head).map_err(io)?;
             let mut buf = Vec::new();
@@ -206,7 +206,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     out.seek(SeekFrom::End(0)).map_err(io)?;
                 }
             }
-            let n = out.finish(settings)?;
+            let n = out.finish_video(settings, progress)?;
             if settings.part_of_batch {
                 progress.done.store(1, Ordering::Relaxed);
             }
@@ -239,6 +239,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 let end = (f + batch).min(f1);
                 if let Some(enc) = gif.as_mut() {
                     let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
+                    if cancelled() {
+                        return Err(ExportError::Cancelled);
+                    }
                     for (fi, mut rgba) in (f..end).zip(frames) {
                         // GIF89a has one transparent palette index, not partial alpha. Decide
                         // coverage before quantization and keep the straight colour of visible pixels.
@@ -268,6 +271,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                                 settings.quality,
                                 settings.exr_compression,
                             )?;
+                            if cancelled() {
+                                return Err(ExportError::Cancelled);
+                            }
                             write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
                         })
                         .collect();
@@ -279,6 +285,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 f = end;
             }
             if let Some(enc) = gif {
+                if cancelled() {
+                    return Err(ExportError::Cancelled);
+                }
                 let buf = gif_buf.clone();
                 drop(enc);
                 let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));

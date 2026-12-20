@@ -41,7 +41,8 @@ impl filmcraft_media::MediaSource for BrokenMix {
         &self.0
     }
     fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
-        Err(MediaError::NoStream("video"))
+        self.1.report("failed to render the selected composition");
+        Err(MediaError::Decode("failed picture".into()))
     }
     fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
         self.1.report("failed to mix the selected composition");
@@ -68,7 +69,7 @@ fn install() {
 }
 
 #[test]
-fn composition_audio_failure_cannot_succeed_as_a_silent_export() {
+fn composition_failure_cannot_publish_silence_or_a_missing_picture() {
     install();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mix.ecproj");
@@ -78,18 +79,25 @@ fn composition_audio_failure_cannot_succeed_as_a_silent_export() {
     let item = ItemId(result["items"][0].as_u64().unwrap());
     let p = Arc::make_mut(&mut s.project);
     let rate = FrameRate::FPS_24;
-    let seq = p.new_sequence("Test", SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let seq = p.new_sequence("Test", SequenceSettings { width: 160, height: 90, frame_rate: rate, ..Default::default() }, 1, 1, None);
     let clip = p.make_track_item(item, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(2)), rate).unwrap();
     p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(clip);
+    let picture = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(2)), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(picture);
     s.state.active_sequence = Some(seq);
     s.state.open_sequences = vec![seq];
-    let result = s.execute("file.exportMedia", json!({"path":dir.path().join("mix.wav"),"format":"wav","wait":true}));
-    let reason = match result {
-        Err(e) => e.to_string(),
-        Ok(_) => s.jobs.last().unwrap().progress.error.lock().unwrap().clone().unwrap_or_default(),
-    };
-    assert!(reason.contains("failed to mix the selected composition"), "{reason}");
-    assert!(s.media.composition_issues.take().is_none(), "export failures cannot leak into the monitor");
+    for (format, failure) in [("wav", "failed to mix"), ("gif", "failed to render")] {
+        let output = dir.path().join(format!("mix.{format}"));
+        std::fs::write(&output, b"previous").unwrap();
+        let result = s.execute("file.exportMedia", json!({"path":output,"format":format,"wait":true}));
+        let reason = match result {
+            Err(e) => e.to_string(),
+            Ok(_) => s.jobs.last().unwrap().progress.error.lock().unwrap().clone().unwrap_or_default(),
+        };
+        assert!(reason.contains(failure), "{format}: {reason}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+        assert!(s.media.composition_issues.take().is_none(), "export failures cannot leak into the monitor");
+    }
 }
 
 #[test]

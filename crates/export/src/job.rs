@@ -770,6 +770,9 @@ impl Exporter {
         }
         let finishing = web_time::Instant::now();
         let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
+        if progress.cancel.load(Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
@@ -879,7 +882,7 @@ impl Exporter {
         };
         // An explicitly requested external composition must never silently
         // disappear on a CPU fallback, a worker error or an unsupported codec.
-        if linked && progress.cancel.load(Ordering::Relaxed) {
+        if (linked || self.settings.stage_compositions) && progress.cancel.load(Ordering::Acquire) {
             return Err(ExportError::Cancelled);
         }
         if linked && frames.iter().any(|frame| !matches!(frame, Frame::Yuv420(data) if data.linked())) {
@@ -919,7 +922,7 @@ impl Exporter {
         if let Some(t) = encode_done {
             note_stage(Stage::Wait, t.elapsed());
         }
-        if linked && progress.cancel.load(Ordering::Relaxed) {
+        if (linked || self.settings.stage_compositions) && progress.cancel.load(Ordering::Acquire) {
             return Err(ExportError::Cancelled);
         }
         match encoded? {
