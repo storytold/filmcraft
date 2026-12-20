@@ -2,7 +2,10 @@
 
 use craft::behavior::EditEvent;
 
-const LEVELS: f32 = 1000.0;
+// Scaling by a power of two preserves every normalized f32 coordinate on round trip.
+const GRAPH_LEVELS: u32 = 1024;
+const GRAPH_SCALE: f32 = GRAPH_LEVELS as f32;
+const FIELD_LEVELS: u32 = 1000;
 
 /// Show an editable graph without rounding stored coordinates of untouched points.
 pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, bool), key: String, mut changed: impl FnMut(EditEvent<Vec<[f32; 2]>>)) {
@@ -12,11 +15,9 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
     use craft::ui::contract::{Bind, Props as _, Show as _};
     use craft::ui::style::DataChannel;
 
-    let mut points = stored.to_vec();
+    let mut points: Vec<_> = stored.iter().copied().map(to_graph_point).collect();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    // The graph works in whole levels; each stored point keeps its own coordinates while the graph leaves it alone.
-    let shown: Vec<([f32; 2], [f32; 2])> = points.into_iter().map(|p| ([(p[0] * LEVELS).round(), (p[1] * LEVELS).round()], p)).collect();
-    let curve = Curve::smooth(shown.iter().map(|(level, _)| *level).collect());
+    let curve = Curve::smooth(points);
     let domain = domain_for(id, hue_family);
     let color = ChannelColor::Channel(match id {
         "curve_red" => DataChannel::Red,
@@ -25,9 +26,10 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
         _ => DataChannel::Luma,
     });
     let channels = [CurveChannel::new(label.to_string(), color)];
-    let mut graph = CurveGraph::new(label.to_string(), Bind::given(curve.clone()))
+    let mut graph = CurveGraph::new(label.to_string(), Bind::given(curve))
         .channels(&channels)
-        .levels(1000)
+        .levels(GRAPH_LEVELS)
+        .field_levels(FIELD_LEVELS)
         .domain(domain)
         .plot(CurvePlot::Bare)
         .fill_width()
@@ -35,9 +37,10 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
     if hue_family {
         let periodic = domain == CurveDomain::Hue;
         graph = graph.sampler(CurveSampler::new(move |points| {
-            let points: Vec<_> = points.iter().map(|p| [p[0] / LEVELS, p[1] / LEVELS]).collect();
-            let values = if periodic { filmcraft_render::effects::hue_lut(&points, 1001) } else { filmcraft_render::effects::vs_sat_lut(&points, 1001) };
-            values.unwrap_or_else(|| vec![0.5; 1001]).into_iter().map(|v| v * LEVELS).collect()
+            let points: Vec<_> = points.iter().copied().map(from_graph_point).collect();
+            let samples = GRAPH_LEVELS as usize + 1;
+            let values = if periodic { filmcraft_render::effects::hue_lut(&points, samples) } else { filmcraft_render::effects::vs_sat_lut(&points, samples) };
+            values.unwrap_or_else(|| vec![0.5; samples]).into_iter().map(|v| v * GRAPH_SCALE).collect()
         }));
     }
     // As wide as the panel, and as tall up to its size role's cap (`size.plot.grown`).
@@ -45,27 +48,16 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
     for event in output.edit.events {
         // Map every carried value, including the gesture's original value, so the
         // shared edit path retains Begin/Update/Commit/Cancel semantics.
-        changed(event.map(|value| restore_points(value.points().unwrap_or_default(), &shown)));
+        changed(event.map(|value| value.points().unwrap_or_default().iter().copied().map(from_graph_point).collect()));
     }
 }
 
-/// Restore each untouched stored point at most once, even when two points round
-/// to the same graph coordinates. The graph returns points in host-list order.
-fn restore_points(levels: &[[f32; 2]], shown: &[([f32; 2], [f32; 2])]) -> Vec<[f32; 2]> {
-    let mut used = vec![false; shown.len()];
-    levels
-        .iter()
-        .map(|p| {
-            let original = shown.iter().enumerate().find(|(i, (level, _))| !used[*i] && level == p);
-            match original {
-                Some((i, (_, stored))) => {
-                    used[i] = true;
-                    *stored
-                }
-                None => [p[0] / LEVELS, p[1] / LEVELS],
-            }
-        })
-        .collect()
+fn to_graph_point(point: [f32; 2]) -> [f32; 2] {
+    point.map(|coordinate| coordinate * GRAPH_SCALE)
+}
+
+fn from_graph_point(point: [f32; 2]) -> [f32; 2] {
+    point.map(|level| level / GRAPH_SCALE)
 }
 
 /// Hue-input curves wrap at the colour-wheel seam. Other "vs" curves use a free domain.
@@ -82,16 +74,26 @@ fn domain_for(id: &str, hue_family: bool) -> craft::imaging::ui::curve::CurveDom
 
 #[cfg(test)]
 mod tests {
-    use super::{domain_for, restore_points};
-    use craft::imaging::ui::curve::CurveDomain;
+    use super::{GRAPH_SCALE, domain_for, from_graph_point, to_graph_point};
+    use craft::imaging::ui::curve::{CurveDomain, CurveRules};
 
     #[test]
-    fn unrelated_edit_preserves_distinct_points_at_the_same_level() {
+    fn deleting_or_moving_a_nearby_point_preserves_the_other_point() {
         let first = [0.23441, 0.76541];
         let second = [0.23444, 0.76544];
-        let shown = [([234.0, 765.0], first), ([234.0, 765.0], second)];
-        let levels = [[234.0, 765.0], [234.0, 765.0], [750.0, 250.0]];
-        assert_eq!(restore_points(&levels, &shown), vec![first, second, [0.75, 0.25]]);
+        let stored = [[0.0, 0.0], first, second, [1.0, 1.0]];
+        let graph = stored.map(to_graph_point);
+        assert_ne!(graph[1], graph[2]);
+        assert_eq!(graph.map(from_graph_point), stored);
+
+        let rules = CurveRules::new(GRAPH_SCALE, stored.len());
+        let mut deleted = graph.to_vec();
+        assert!(rules.delete_point(&mut deleted, 1));
+        assert_eq!(deleted.into_iter().map(from_graph_point).collect::<Vec<_>>(), vec![stored[0], second, stored[3]]);
+
+        let mut moved = graph;
+        assert!(rules.move_to(&mut moved, 1, [233.0, 800.0]));
+        assert_eq!(moved.map(from_graph_point), [stored[0], from_graph_point([233.0, 800.0]), second, stored[3]]);
     }
 
     #[test]
