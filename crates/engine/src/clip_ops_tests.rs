@@ -917,7 +917,7 @@ fn audio_channels_validates_supplied_targets_before_editing() {
 fn project_audio_channels_rejects_unusable_width_without_editing() {
     let too_wide = u32::from(u16::MAX) + 2;
     for (width, diagnostic) in [
-        (None, "project media has no known source channels"),
+        (None, "each item must identify project media with audio"),
         (Some(0), "project media has no known source channels"),
         (Some(too_wide), "unsupported project media source channel count"),
     ] {
@@ -939,7 +939,7 @@ fn project_audio_channels_rejects_unusable_width_without_editing() {
         let params = json!({"items": [ocean.0, bars.0], "format": "mono", "clips": [[0]]});
         let error = s.execute("clip.audioChannels", params).unwrap_err();
         assert!(error.to_string().contains(diagnostic), "{error}");
-        if width == Some(too_wide) {
+        if width.is_none() || width == Some(too_wide) {
             let error = s.execute("clip.audioChannels", json!({"items": [bars.0], "format": "mono"})).unwrap_err();
             assert!(error.to_string().contains(diagnostic), "{error}");
         }
@@ -949,12 +949,6 @@ fn project_audio_channels_rejects_unusable_width_without_editing() {
         let mapped = s.execute("clip.audioChannels", json!({"items": [ocean.0], "format": "mono", "clips": [[0]]})).unwrap();
         assert_eq!(mapped["items"][0]["clips"], json!([[0]]));
         assert_eq!(s.history.undo.len(), history + 1);
-
-        if width.is_none() {
-            let default_map = s.execute("clip.audioChannels", json!({"items": [bars.0], "format": "mono"})).unwrap();
-            assert_eq!(default_map["items"][0]["clips"], json!([[0], [1]]));
-            assert_eq!(s.history.undo.len(), history + 2);
-        }
     }
 }
 
