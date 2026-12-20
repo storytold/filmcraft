@@ -775,8 +775,10 @@ fn export_says_when_the_software_encoder_ran_instead_of_hardware() {
     let dir = std::env::temp_dir().join(format!("fc-cli-hw-fallback-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let auto = r#"{"hardwareEncoding":"auto","bitrateMode":"vbr2Pass"}"#;
-    let off = r#"{"bitrateMode":"vbr2Pass"}"#;
+    let default = r#"{"bitrateMode":"vbr2Pass"}"#;
+    let off = r#"{"hardwareEncoding":"off","bitrateMode":"vbr2Pass"}"#;
     for (name, queued, settings, report, warned) in [
+        ("default.mp4", false, default, "/result", true),
         ("direct.mp4", false, auto, "/result", true),
         ("queued.mp4", true, auto, "/items/0/result", true),
         ("direct-off.mp4", false, off, "/result", false),

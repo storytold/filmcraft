@@ -36,7 +36,7 @@ pub fn device_input_enabled() -> bool {
 }
 
 fn device_input_requested() -> bool {
-    std::env::var("FILMCRAFT_AMF_VULKAN").as_deref() == Ok("1") && std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1")
+    filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_AMF_VULKAN") && filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_GPU_NV12")
 }
 
 static HEVC_AVAILABLE: OnceLock<bool> = OnceLock::new();

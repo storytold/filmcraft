@@ -34,8 +34,8 @@ high-frame-rate sequence to avoid counting the same due image more than once.
 Unset the variable for normal playback. Other values preserve the normal policy.
 
 Linux uses the host presentation policy unless a benchmark is requested.
-On NVIDIA Linux hosts, set `FILMCRAFT_NVDEC_VULKAN=1` for the shared decoder
-path and verify resident layers in `perf.stats`. Check the actual window
+On NVIDIA Linux hosts, verify resident layers in `perf.stats`. Set
+`FILMCRAFT_NVDEC_VULKAN=0` for a comparison without decoder sharing. Check the actual window
 system because Wayland and X11 can advertise different presentation modes.
 
 The override requests Mailbox only on supported single-window Vulkan playback.
@@ -355,9 +355,8 @@ Every Auto row rendered all its frames on the GPU, without fallbacks.
 
 On a plain clip the export is decoding- and encoding-bound and both take the same time; with
 layers and effects the GPU is 2.4× (1080p) to 3.2× (4K) faster, with a third to a quarter of the
-CPU. GPU rendering is nevertheless **Off by default** (opt-in per export) until it has been
-measured on Windows and macOS: the GPU result matches the CPU within the compositor's parity
-tolerance, not bit for bit, and Off keeps exports byte-reproducible on every machine. (The 4K row used the same scene with the sequence, clip and positions scaled to 4K.)
+CPU. GPU rendering and H.264 hardware encoding default to **Auto**. GPU results may vary
+within the compositor's parity tolerance. Choose Off for both to reproduce CPU output across machines. (The 4K row used the same scene with the sequence, clip and positions scaled to 4K.)
 
 ### On a laptop with integrated and discrete graphics
 
@@ -488,7 +487,7 @@ next step (issue #30).
 ## Results (HW2: VideoToolbox hardware H.264 encoding, built-in → hardware)
 
 Apple M1 (8 cores, 16 GB), 2026-10-06, single runs on an otherwise idle machine, release build.
-Hardware encoding is opt-in per export (`hardware_encoding: auto`); the built-in encoder is unchanged.
+Hardware encoding defaults to Auto (`hardwareEncoding: auto`); the built-in encoder is unchanged.
 
 ### The encoder alone (100 frames of 1920×1080 25 fps camera footage, High, one-pass VBR, keyframe every 50)
 
@@ -668,7 +667,7 @@ use per-code tables built from the same expressions.
 
 Apple M1 (8 cores, 16 GB), 2026-10-07, single runs on an otherwise idle machine, release build. Both
 encoders are the M1's media engine. H.265 is `Format::Hevc` (Main, 8-bit 4:2:0, one-pass VBR, no
-B-frames); H.264 is the opt-in hardware encoder of HW2 (High).
+B-frames); H.264 uses the hardware encoder of HW2 (High).
 
 ### Speed
 

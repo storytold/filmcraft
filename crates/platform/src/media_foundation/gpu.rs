@@ -338,6 +338,7 @@ mod budget;
 pub(crate) use budget::window_sample;
 mod resident;
 pub(super) use resident::try_resident;
+pub(crate) use resident::vulkan_enabled;
 pub use resident::{install_dx12, install_vulkan, open_vulkan};
 
 fn sample_texture(sample: &IMFSample, format: SurfaceFormat) -> Result<(ID3D11Texture2D, u32, D3D11_TEXTURE2D_DESC), String> {

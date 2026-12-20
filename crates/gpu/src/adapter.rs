@@ -25,6 +25,12 @@ use std::fmt;
 
 use wgpu::{Adapter, Backend, DeviceType, PowerPreference, Surface};
 
+/// Video bridges are automatic on supported devices. An explicit value other
+/// than 1 disables that bridge, including a non-Unicode value.
+pub fn video_interop_enabled(key: &str) -> bool {
+    std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none() && std::env::var_os(key).is_none_or(|value| value == "1")
+}
+
 /// One enumerated adapter as plain data, so that [`choose`] is a pure function tests run without
 /// a GPU.
 #[derive(Clone, Debug, PartialEq, Eq)]

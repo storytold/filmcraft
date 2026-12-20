@@ -20,7 +20,7 @@
 //! decoder and Windows' software decoding is never used in its place. Streams the GPU's DXVA
 //! decoder does not list (profile, bit depth, chroma format, size) are declined up front.
 //!
-//! CPU consumers use `gpu::Readback`. Opt-in resident 8-bit previews instead
+//! CPU consumers use `gpu::Readback`. Supported resident 8-bit previews instead
 //! copy to a private NV12 texture and import it into the monitor's GPU device.
 //!
 //! The modules that call into Windows (`gpu`, `mft`) are the FFI modules of this backend
@@ -48,6 +48,35 @@ pub use self::gpu::{install_dx12, install_vulkan, open_vulkan};
 use self::mft::{MfApi, Mft, Poll};
 use self::stream::Stream;
 use crate::biplanar::{self, Geometry};
+
+/// Request Win32 external memory only for bridges on this adapter.
+pub fn vulkan_video_enabled(adapter: &wgpu::Adapter) -> bool {
+    use filmcraft_gpu::adapter::video_interop_enabled;
+    let info = adapter.get_info();
+    info.backend == wgpu::Backend::Vulkan
+        && (video_interop_enabled("FILMCRAFT_MF_VULKAN")
+            || (video_interop_enabled("FILMCRAFT_GPU_NV12")
+                && match info.vendor {
+                    0x10de => video_interop_enabled("FILMCRAFT_NVENC_VULKAN"),
+                    0x1002 => video_interop_enabled("FILMCRAFT_AMF_VULKAN"),
+                    _ => false,
+                }))
+}
+
+/// Match the decoder and encoder to the selected Vulkan physical device.
+/// A failed match leaves the caller's ordinary device creation path available.
+pub fn open_video_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)> {
+    if !vulkan_video_enabled(adapter) {
+        return None;
+    }
+    let open = || {
+        let luid = crate::amf::vulkan_luid(adapter).ok_or("no Vulkan adapter LUID")?;
+        let pair = open_vulkan(adapter, desc)?;
+        select_video_adapter(luid)?;
+        Ok::<_, String>(pair)
+    };
+    open().map_err(|why| log::warn!("Vulkan video sharing unavailable: {why}")).ok()
+}
 
 /// Pictures the decoder may hold back (a DPB is at most 16 frames; more means it lost track).
 const MAX_IN_FLIGHT: usize = 64;

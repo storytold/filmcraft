@@ -406,19 +406,8 @@ fn register_gpu_frame_renderer() {
         let renderer = GpuFrameRenderer(filmcraft_gpu::ExportRenderer::new()?);
         #[cfg(windows)]
         let renderer = {
-            use filmcraft_platform::media_foundation::{install_dx12, install_vulkan, open_vulkan};
-            let mut renderer = filmcraft_gpu::ExportRenderer::with_device_opener(|adapter, desc| {
-                if let Err(why) = filmcraft_platform::amf::select_export_adapter(adapter) {
-                    eprintln!("filmcraft-cli: AMF adapter selection unavailable: {why}");
-                }
-                if std::env::var("FILMCRAFT_MF_VULKAN").as_deref() != Ok("1")
-                    && std::env::var("FILMCRAFT_NVENC_VULKAN").as_deref() != Ok("1")
-                    && !filmcraft_platform::amf::device_input_enabled()
-                {
-                    return None;
-                }
-                open_vulkan(adapter, desc).map_err(|why| eprintln!("filmcraft-cli: Vulkan decoder unavailable during export: {why}")).ok()
-            })?;
+            use filmcraft_platform::media_foundation::{install_dx12, install_vulkan, open_video_device};
+            let mut renderer = filmcraft_gpu::ExportRenderer::with_device_opener(open_video_device)?;
             renderer.attach_decoder(|device, queue| install_vulkan(device, queue).or_else(|| install_dx12(device)));
             GpuFrameRenderer(renderer, Default::default())
         };
@@ -471,7 +460,9 @@ async fn cli() {
         return;
     }
     register_hardware_decoders();
-    register_gpu_frame_renderer();
+    if std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none() {
+        register_gpu_frame_renderer();
+    }
     filmcraft_engine::perf::register_video_counters(filmcraft_platform::transfers::counters);
     let _trace = filmcraft_engine::perf::trace_from_env();
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };

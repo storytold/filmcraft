@@ -59,7 +59,7 @@ pub fn open_vulkan(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -
 /// Attach only a Vulkan queue from this device. The linked-preview device can
 /// already import Win32 memory and need not be reopened.
 pub fn install_vulkan(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Arc<AtomicBool>> {
-    if std::env::var_os("FILMCRAFT_MF_VULKAN").as_deref() != Some(std::ffi::OsStr::new("1")) {
+    if !filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_MF_VULKAN") {
         return None;
     }
     // SAFETY: both guards live through the comparison. No raw handles escape.

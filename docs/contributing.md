@@ -40,7 +40,11 @@ cargo xtask web --serve 8765                          # the web app on http://12
 |---|---|
 | `FILMCRAFT_CONTROL_PORT` | Same as `--control <port>` |
 | `FILMCRAFT_CONTROL_TOKEN` | Required for `--control`: 64 random hex characters, inherited by authorized clients; [setup](control-protocol.md) |
-| `FILMCRAFT_CPU_COMPOSITE=1` | Disables the GPU compositor |
+| `FILMCRAFT_CPU_COMPOSITE=1` | Disables the GPU compositor for playback and export |
+| `FILMCRAFT_MF_VULKAN=0` / `FILMCRAFT_MF_DX12=0` / `FILMCRAFT_NVDEC_VULKAN=0` | Disable individual automatic decoder bridges. Unsupported devices use host frames. |
+| `FILMCRAFT_MF_DEFER_NV12=0` / `FILMCRAFT_MF_PARALLEL_VIEWS=0` | Disable deferred NV12 downloads or parallel preparation of visible planes on Windows. |
+| `FILMCRAFT_NVENC_VULKAN=0` / `FILMCRAFT_AMF_VULKAN=0` | Disable Windows device input for that encoder. Mapped NV12 transfers the frame through host memory. |
+| `FILMCRAFT_GPU_NV12=0` | Disable automatic Windows GPU NV12 output. Linked foregrounds still need planar output and use I420. |
 | `FILMCRAFT_DEV_DESKTOP_ENTRY=1` | Linux, opt-in: a run from a source tree installs a user-level desktop entry (and the icons from `assets/app-icon`) so the taskbar shows the FilmCraft icon. Nothing is written without it; packaged runs never write one |
 | `FILMCRAFT_DATA_DIR` | Same as `--data-dir <dir>`: auto-save, crash recovery, settings and logs |
 | `RUST_LOG` | Log levels for standard error and the log file (see [Logs](#logs)) |

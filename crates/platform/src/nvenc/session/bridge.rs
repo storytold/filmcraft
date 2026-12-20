@@ -1,4 +1,4 @@
-//! Opt-in Windows NV12 handoff. The render thread owns Vulkan until the
+//! Windows NV12 handoff. The render thread owns Vulkan until the
 //! release fence completes. Only the encoder thread maps the exported handle.
 use super::super::ffi::{
     Handle, NV_ENC_BUFFER_FORMAT_NV12, NV_ENC_INPUT_IMAGE, NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR, NV_ENC_MAP_INPUT_RESOURCE, NV_ENC_MAP_INPUT_RESOURCE_VER,
@@ -144,8 +144,8 @@ fn import<T>(cached: &mut Option<T>, create: impl FnOnce() -> Result<T, String>)
 
 fn direct_requested() -> bool {
     matches!(crate::media_foundation::selected_vendor(), 0 | 0x10de)
-        && std::env::var("FILMCRAFT_NVENC_VULKAN").as_deref() == Ok("1")
-        && std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1")
+        && filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_NVENC_VULKAN")
+        && filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_GPU_NV12")
 }
 
 pub(super) fn requested() -> Option<usize> {

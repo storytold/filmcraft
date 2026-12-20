@@ -44,11 +44,18 @@ pub fn install_dx12(device: &wgpu::Device) -> Option<Arc<AtomicBool>> {
     if let Some(old) = slot.take() {
         old.enabled.store(false, Ordering::Release);
     }
-    if std::env::var_os("FILMCRAFT_MF_DX12").as_deref() != Some(std::ffi::OsStr::new("1")) || !device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
+    if !filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_MF_DX12") || !device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
         return None;
     }
     // SAFETY: clone a COM reference under the HAL guard. Target keeps the owning device alive.
     let raw = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?.raw_device().clone();
+    // SAFETY: the retained device returns its adapter identifier by value.
+    let id = unsafe { raw.GetAdapterLuid() };
+    let luid = ((i64::from(id.HighPart) << 32) | i64::from(id.LowPart)).to_le_bytes();
+    if let Err(why) = super::select_video_adapter(luid) {
+        log::warn!("Media Foundation DX12 adapter unavailable: {why}");
+        return None;
+    }
     let enabled = Arc::new(AtomicBool::new(true));
     *slot = Some(Arc::new(Target { device: device.clone(), backend: Backend::Dx12(raw), enabled: enabled.clone() }));
     Some(enabled)
@@ -75,7 +82,7 @@ impl Nv12Surface for Picture {
     }
 }
 
-pub(super) fn vulkan_enabled() -> bool {
+pub(crate) fn vulkan_enabled() -> bool {
     TARGET.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|t| matches!(t.backend, Backend::Vulkan(_)) && t.enabled.load(Ordering::Acquire))
 }
 

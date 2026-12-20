@@ -363,7 +363,7 @@ pub fn run() -> eframe::Result {
     }
     // The GPU export renderer creates its own wgpu instance with every backend; after a start
     // fell back, that would load the driver that failed. Exports then composite on the CPU.
-    if graphics.mode() == Mode::Default {
+    if graphics.mode() == Mode::Default && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none() {
         register_gpu_frame_renderer();
     }
     let graphics = Arc::new(Mutex::new(graphics));
@@ -420,13 +420,9 @@ pub fn run() -> eframe::Result {
         {
             break Err(eframe::Error::AppCreation(message.clone().into()));
         }
-        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
         if mode == Mode::Default {
-            graphics::enable_nvdec_vulkan(&mut options);
-        }
-        #[cfg(windows)]
-        if mode == Mode::Default {
-            graphics::enable_mf_vulkan(&mut options);
+            graphics::enable_video_vulkan(&mut options);
         }
         let creator = app_creator(
             launch.clone(),
@@ -542,7 +538,7 @@ fn apply_graphics(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew, mode: Mode)
         let mut descriptor = device_descriptor(adapter);
         descriptor.required_features |= filmcraft_gpu::optional_features(adapter);
         #[cfg(windows)]
-        if std::env::var_os("FILMCRAFT_MF_DX12").as_deref() == Some(std::ffi::OsStr::new("1")) && adapter.get_info().backend == eframe::wgpu::Backend::Dx12 {
+        if filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_MF_DX12") && adapter.get_info().backend == eframe::wgpu::Backend::Dx12 {
             descriptor.required_features |= adapter.features() & eframe::wgpu::Features::TEXTURE_FORMAT_NV12;
         }
         descriptor
@@ -638,7 +634,9 @@ fn install_preview_gpu(app: &mut FilmcraftApp, cc: &eframe::CreationContext<'_>)
         && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
     {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        let resident_nv12 = filmcraft_platform::nvdec::vulkan::install(&rs.device, &rs.queue);
+        let resident_nv12 = filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_NVDEC_VULKAN")
+            .then(|| filmcraft_platform::nvdec::vulkan::install(&rs.device, &rs.queue))
+            .flatten();
         #[cfg(windows)]
         let resident_nv12 = filmcraft_platform::media_foundation::install_vulkan(&rs.device, &rs.queue)
             .or_else(|| filmcraft_platform::media_foundation::install_dx12(&rs.device));
@@ -1048,12 +1046,7 @@ fn register_gpu_frame_renderer() {
         let renderer = GpuFrameRenderer(filmcraft_gpu::ExportRenderer::new()?);
         #[cfg(windows)]
         let renderer = {
-            let gpu = filmcraft_gpu::ExportRenderer::with_device_opener(|adapter, desc| {
-                if std::env::var("FILMCRAFT_NVENC_VULKAN").as_deref() != Ok("1") && !filmcraft_platform::amf::device_input_enabled() {
-                    return None;
-                }
-                filmcraft_platform::media_foundation::open_vulkan(adapter, desc).ok()
-            })?;
+            let gpu = filmcraft_gpu::ExportRenderer::with_device_opener(filmcraft_platform::media_foundation::open_video_device)?;
             GpuFrameRenderer(gpu, Default::default())
         };
         Some(Box::new(renderer) as Box<dyn filmcraft_export::FrameRenderer>)

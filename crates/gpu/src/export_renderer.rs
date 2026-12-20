@@ -479,7 +479,7 @@ impl ExportRenderer {
                 log::info!("export rendering on {} ({:?})", info.name, info.backend);
                 let mut required_features = crate::optional_features(&adapter);
                 #[cfg(windows)]
-                if std::env::var_os("FILMCRAFT_MF_DX12").as_deref() == Some(std::ffi::OsStr::new("1")) && adapter.get_info().backend == wgpu::Backend::Dx12 {
+                if crate::adapter::video_interop_enabled("FILMCRAFT_MF_DX12") && adapter.get_info().backend == wgpu::Backend::Dx12 {
                     required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
                 }
                 if crate::timestamps::enabled() {

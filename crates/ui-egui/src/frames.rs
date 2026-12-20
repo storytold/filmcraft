@@ -2116,7 +2116,7 @@ fn plan_job(
     #[cfg(windows)]
     if job.prefetch && caps.resident_nv12 && !job.key.draft {
         static PARALLEL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *PARALLEL.get_or_init(|| std::env::var("FILMCRAFT_MF_PARALLEL_VIEWS").as_deref() == Ok("1"))
+        if *PARALLEL.get_or_init(|| filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_MF_PARALLEL_VIEWS"))
             && job.project.sequence(seq).is_some_and(|q| q.video_tracks.iter().filter(|tr| tr.enabled).nth(1).is_some())
         {
             let plan = filmcraft_frame::with_deferred_nv12_views(plan);

@@ -364,10 +364,22 @@ fn permits_gpu_yuv420(settings: &ExportSettings) -> bool {
     settings.gpu_rendering == crate::GpuRendering::Auto && settings.signal == ColorSignal::default() && !settings.keeps_alpha()
 }
 
-fn output_layout(enc: &dyn VideoEncoder, layout: crate::Yuv420Layout, linked: bool) -> Option<crate::Yuv420Layout> {
+fn requested_layout(nv12: Option<&std::ffi::OsStr>, i420: bool, linked: bool, native_nv12: bool) -> Option<crate::Yuv420Layout> {
+    use crate::Yuv420Layout::{I420, Nv12};
+    match nv12 {
+        Some(value) if value == "1" => Some(Nv12),
+        _ if i420 => Some(I420),
+        None if native_nv12 || linked => Some(Nv12),
+        // A linked foreground needs a planar output even with NV12 disabled.
+        _ if linked => Some(I420),
+        _ => None,
+    }
+}
+
+fn output_layout(enc: &dyn VideoEncoder, layout: crate::Yuv420Layout) -> Option<crate::Yuv420Layout> {
     if enc.accepts_yuv420(layout) {
         Some(layout)
-    } else if linked && enc.accepts_yuv420(crate::Yuv420Layout::I420) {
+    } else if layout == crate::Yuv420Layout::Nv12 && enc.accepts_yuv420(crate::Yuv420Layout::I420) {
         Some(crate::Yuv420Layout::I420)
     } else {
         None
@@ -390,7 +402,7 @@ fn pick_for_output(
             Some(Ok(enc)) => {
                 // A required composition exists only in the direct YUV output.
                 // Keep walking if this encoder could only take the plain sequence.
-                if linked && settings.gpu_yuv420.is_some_and(|layout| output_layout(enc.as_ref(), layout, true).is_none()) {
+                if linked && settings.gpu_yuv420.is_some_and(|layout| output_layout(enc.as_ref(), layout).is_none()) {
                     first_failure.get_or_insert_with(missing_composition);
                     continue;
                 }
@@ -450,15 +462,14 @@ impl Exporter {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             progress.set_status(format!("Exporting {} frames ({})", nframes, settings.format.label()));
         }
-        let requested = if std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1") {
-            Some(crate::Yuv420Layout::Nv12)
-        } else if std::env::var("FILMCRAFT_GPU_I420").as_deref() == Ok("1") {
-            Some(crate::Yuv420Layout::I420)
-        } else if settings.requires_linked_composition() {
-            Some(crate::Yuv420Layout::Nv12)
-        } else {
-            None
-        };
+        // Windows hands NV12 to NVENC or AMF. Linux NVENC already accepts
+        // resident RGBA and would have to download a planar frame.
+        let requested = requested_layout(
+            std::env::var_os("FILMCRAFT_GPU_NV12").as_deref(),
+            std::env::var("FILMCRAFT_GPU_I420").as_deref() == Ok("1"),
+            settings.requires_linked_composition(),
+            cfg!(windows),
+        );
         settings.gpu_yuv420 = requested.filter(|_| permits_gpu_yuv420(&settings) && pipe.supports_yuv420(f0));
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
@@ -846,7 +857,7 @@ impl Exporter {
         let prepare = self.venc.prepare_ahead();
         let linked = self.settings.requires_linked_composition();
         let linked_cancel = linked.then_some(&progress.cancel);
-        let yuv420 = self.settings.gpu_yuv420.and_then(|layout| output_layout(self.venc.as_ref(), layout, linked));
+        let yuv420 = self.settings.gpu_yuv420.and_then(|layout| output_layout(self.venc.as_ref(), layout));
         let input = match yuv420 {
             Some(layout) => EncoderInput::Yuv420(layout),
             None if linked => return Err(if progress.cancel.load(Ordering::Relaxed) { ExportError::Cancelled } else { missing_composition() }),
@@ -1017,6 +1028,24 @@ pub(crate) use tests::{a_frame_the_renderer_already_drew_on_the_cpu_is_not_rende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_input_defaults_to_nv12_and_respects_overrides() {
+        use crate::Yuv420Layout::{I420, Nv12};
+        assert_eq!(requested_layout(None, false, false, true), Some(Nv12));
+        assert_eq!(requested_layout(None, false, false, false), None);
+        assert_eq!(requested_layout(None, true, false, true), Some(I420));
+        assert_eq!(requested_layout(Some("0".as_ref()), false, false, true), None);
+        assert_eq!(requested_layout(Some("0".as_ref()), false, true, true), Some(I420));
+        assert_eq!(requested_layout(Some("1".as_ref()), true, false, true), Some(Nv12));
+        let mut settings = ExportSettings::default();
+        assert!(permits_gpu_yuv420(&settings));
+        settings.gpu_rendering = crate::GpuRendering::Off;
+        assert!(!permits_gpu_yuv420(&settings));
+        settings.gpu_rendering = crate::GpuRendering::Auto;
+        settings.signal = ColorSignal::PQ;
+        assert!(!permits_gpu_yuv420(&settings));
+    }
 
     #[test]
     fn yuv_negotiation_uses_output_alpha_instead_of_a_retained_setting() {
@@ -1349,9 +1378,9 @@ mod tests {
         let (venc, declined) = taken(pick_encoder(&[factory(takes_in_hardware), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
         assert_eq!(venc.hardware(), Some("NVENC"));
         assert_eq!(software_fallback(&auto, venc.as_ref(), declined), None);
-        // Hardware encoding Off (the default), or Auto on a format no hardware encoder takes
+        // Hardware encoding Off, or Auto on a format no hardware encoder takes
         let (venc, _) = taken(pick_encoder(&[factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
-        let off = ExportSettings { format: Format::H264, ..Default::default() };
+        let off = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Off, ..Default::default() };
         let prores = ExportSettings { format: Format::ProRes, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
         assert_eq!(software_fallback(&off, venc.as_ref(), None), None);
         assert_eq!(software_fallback(&prores, venc.as_ref(), None), None);

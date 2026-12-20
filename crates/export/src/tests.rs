@@ -504,6 +504,18 @@ fn hdr_exports_signal_pq_and_hlg() {
 /// process-global and parallel tests would see each other's factories.
 #[test]
 fn gpu_hook_scenarios() {
+    // All exports now try a renderer by default. Keep the fake factories
+    // out of concurrent tests that check real output pixels and files.
+    const CHILD: &str = "FILMCRAFT_TEST_GPU_HOOKS";
+    if std::env::var_os(CHILD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::gpu_hook_scenarios", "--nocapture"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(run.success());
+        return;
+    }
     gpu_hook_declining_and_producing();
     gpu_hook_hostile_frame_sizes();
     gpu_hook_panicking_renderer_retires_pool();
@@ -528,7 +540,8 @@ fn gpu_hook_declining_and_producing() {
         let mut s = ExportSettings { format: Format::PngSequence, path: path.clone(), ..Default::default() };
         s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(2)));
         s.gpu_rendering = match gpu {
-            Some(true) | None => crate::GpuRendering::Auto,
+            Some(true) => crate::GpuRendering::Auto,
+            None => s.gpu_rendering,
             Some(false) => crate::GpuRendering::Off,
         };
         export(&p, seq, &s, &m, &Progress::default()).unwrap()
@@ -546,6 +559,8 @@ fn gpu_hook_declining_and_producing() {
     mk(&tmp("fake-gpu.png"), Some(true));
     assert!(gpu_render_stats().frames >= 2, "gpu frames counted: {:?}", gpu_render_stats());
     assert_eq!(gpu_render_stats().fallbacks, 0);
+    mk(&tmp("fake-default.png"), None);
+    assert_eq!(std::fs::read(tmp("fake-default000.png")).unwrap(), std::fs::read(tmp("fake-gpu000.png")).unwrap());
     mk(&tmp("fake-off.png"), Some(false));
     assert_eq!(gpu_render_stats().fallbacks, 0, "Off must not count as fallback");
     assert_ne!(std::fs::read(tmp("fake-gpu000.png")).unwrap(), std::fs::read(tmp("fake-off000.png")).unwrap(), "the fake GPU picture must reach the export");
@@ -1170,8 +1185,9 @@ fn the_report_names_the_encoder_and_says_when_hardware_was_not_used() {
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["encoder"], "software");
     assert_eq!(json["warnings"][0], r.warnings[0].as_str());
-    // hardware encoding Off (the default): the encoder is named, and there is nothing to warn about
-    let r = export(&p, seq, &ExportSettings { format: Format::ProRes, path: tmp("hw-off.mov"), ..Default::default() }, &m, &Progress::default()).unwrap();
+    // With hardware encoding Off, the encoder is named and there is nothing to warn about.
+    let off = ExportSettings { format: Format::ProRes, path: tmp("hw-off.mov"), hardware_encoding: HardwareEncoding::Off, ..Default::default() };
+    let r = export(&p, seq, &off, &m, &Progress::default()).unwrap();
     assert_eq!(r.encoder.as_deref(), Some("software"));
     assert!(serde_json::to_value(&r).unwrap().get("warnings").is_none(), "no empty list");
     // an export without a video encoder names none
