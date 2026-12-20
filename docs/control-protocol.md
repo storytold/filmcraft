@@ -113,6 +113,14 @@ OS window or prove physical-keyboard delivery.
 Element ids are stable, e.g. `timeline.clip.<id>`, `timeline.track.V1.lock`, `tools.Razor`,
 `project.item.<id>`, `effects.item.gaussian_blur`, `panel.tab.Timeline`, `program.transport.playback.toggle`.
 
+Right-click a video track header to move the track up, down, to the top or to the bottom.
+For example, `sequence.moveVideoTrack {"track":"V3","direction":"bottom"}` moves V3 to V1
+in one undo step. `track` also accepts a track id. The directions `up`, `down`, `top` and `bottom`
+correspond to `timeline.track.V3.menu.<moveUp|moveDown|moveToTop|moveToBottom>` for V3.
+Moves that would leave the order unchanged or shift any locked track are disabled.
+Clips and custom names follow their track. Effects that refer to a video track by number
+still read that numbered position.
+
 Audio mixing: `mixer.*` commands (strips `"A1"`, `"S1"`, `"Mix"` or ids; lanes `volume`, `pan`,
 `mute`, `send.<i>.level`, `fx.<slot>.<param>`): `mixer.inspect`, `mixer.setStrip` (volume, pan, mute,
 solo, record arm, solo safe, mode Off/Read/Latch/Touch/Write, output, input map, channels),

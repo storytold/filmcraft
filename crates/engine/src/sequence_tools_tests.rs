@@ -456,6 +456,55 @@ fn add_tracks_places_and_types_them() {
     assert_eq!(*s.active_sequence().unwrap(), before);
 }
 
+#[test]
+fn moving_a_video_track_keeps_its_contents_and_targeting_through_undo() {
+    let mut s = demo();
+    s.edit_sequence("Rename Track", |q, _, _| {
+        q.video_tracks[0].name = "Main footage".into();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("timeline.setTargeting", json!({"track": "V1", "sourcePatch": true})).unwrap();
+    let targeting = s.targeting();
+    let before = s.active_sequence().unwrap().clone();
+    let id = before.video_tracks[0].id;
+    let mut after = before.clone();
+    after.video_tracks.rotate_left(1);
+    after.video_tracks[0].name = "Video 1".into();
+    after.video_tracks[1].name = "Video 2".into();
+
+    let cmd = "sequence.moveVideoTrack";
+    s.execute(cmd, json!({"track": id.0, "direction": "top"})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), after);
+    assert_eq!(s.targeting(), targeting);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), after);
+    s.execute(cmd, json!({"track": "V3", "direction": "down"})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[1].id, id);
+    s.execute(cmd, json!({"track": "V2", "direction": "up"})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), after);
+}
+
+#[test]
+fn invalid_and_locked_video_moves_do_not_add_an_undo_step() {
+    let mut s = demo();
+    let before = s.active_sequence().unwrap().clone();
+    s.edit_sequence("Lock Track", |q, _, _| {
+        q.video_tracks[1].locked = true;
+        Ok(())
+    })
+    .unwrap();
+    let locked = s.active_sequence().unwrap().clone();
+    for (track, direction) in [("V2", "up"), ("V1", "up"), ("V3", "bottom"), ("V1", "down"), ("V3", "top"), ("A1", "up"), ("V4", "down"), ("V1", "left")] {
+        assert!(s.execute("sequence.moveVideoTrack", json!({"track": track, "direction": direction})).is_err(), "{track} {direction}");
+    }
+    assert_eq!(*s.active_sequence().unwrap(), locked);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active_sequence().unwrap(), before);
+}
+
 /// Amounts and places come from a dialog, a script or the control channel: a wrong one is an
 /// error that changes nothing, and no amount can make the sequence grow without bound.
 #[test]
