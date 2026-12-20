@@ -25,7 +25,7 @@ use filmcraft_project::TrackMethod;
 use rayon::prelude::*;
 
 /// Most features tracked per frame.
-pub const MAX_FEATURES: usize = 160;
+pub const MAX_FEATURES: usize = 480;
 const WIN: i32 = 7;
 const LEVELS: usize = 4;
 const FB_MAX: f32 = 0.5;
@@ -272,27 +272,31 @@ fn lk(pa: &[Gray], pb: &[Gray], p: [f32; 2]) -> Option<[f32; 2]> {
     (q[0].is_finite() && q[1].is_finite() && q[0] >= 0.0 && q[1] >= 0.0 && q[0] < w && q[1] < h).then_some(q)
 }
 
-/// Least-squares fit of `method` mapping `src` → `dst`.
-pub fn fit_ls(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) -> Option<Affine> {
+/// Weighted least-squares fit of `method` mapping `src` → `dst` (2D weighted Procrustes:
+/// `[a −b; b a]` minimising Σ wᵢ |R sᵢ + t − dᵢ|²).
+fn fit_ls_w(method: TrackMethod, src: &[Vec2], dst: &[Vec2], w: &[f64]) -> Option<Affine> {
     let n = src.len();
-    if n == 0 || (method != TrackMethod::Position && n < 2) {
+    if n == 0 || w.len() != n || (method != TrackMethod::Position && n < 2) {
         return None;
     }
-    let inv = 1.0 / n as f64;
-    let cs = src.iter().fold(Vec2::ZERO, |a, p| a + *p) * inv;
-    let cd = dst.iter().fold(Vec2::ZERO, |a, p| a + *p) * inv;
+    let sw: f64 = w.iter().sum();
+    if sw < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / sw;
+    let cs = src.iter().zip(w).fold(Vec2::ZERO, |a, (p, wi)| a + *p * *wi) * inv;
+    let cd = dst.iter().zip(w).fold(Vec2::ZERO, |a, (p, wi)| a + *p * *wi) * inv;
     if method == TrackMethod::Position {
         let t = cd - cs;
         return Some(Affine::translate(t.x, t.y));
     }
-    // 2D Procrustes: [a −b; b a] minimising Σ |R s + t − d|²
     let (mut sa, mut sb, mut ss) = (0.0, 0.0, 0.0);
-    for (s, d) in src.iter().zip(dst) {
+    for ((s, d), wi) in src.iter().zip(dst).zip(w) {
         let (x, y) = (s.x - cs.x, s.y - cs.y);
         let (u, v) = (d.x - cd.x, d.y - cd.y);
-        sa += x * u + y * v;
-        sb += x * v - y * u;
-        ss += x * x + y * y;
+        sa += wi * (x * u + y * v);
+        sb += wi * (x * v - y * u);
+        ss += wi * (x * x + y * y);
     }
     if ss < 1e-12 {
         return None;
@@ -309,6 +313,12 @@ pub fn fit_ls(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) -> Option<Affine>
     let lin = Affine { a, b, c: -b, d: a, e: 0.0, f: 0.0 };
     let t = cd - lin.apply(cs);
     Some(Affine { e: t.x, f: t.y, ..lin })
+}
+
+/// Least-squares fit of `method` mapping `src` → `dst`.
+pub fn fit_ls(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) -> Option<Affine> {
+    let w = vec![1.0f64; src.len()];
+    fit_ls_w(method, src, dst, &w)
 }
 
 /// Deterministic xorshift for RANSAC sampling.
@@ -363,18 +373,186 @@ pub fn fit_robust(method: TrackMethod, src: &[Vec2], dst: &[Vec2]) -> Option<(Af
     if best.len() < k {
         return None;
     }
-    // refit on inliers, then once more on the refit's inliers
-    for _ in 0..2 {
-        let (s, d): (Vec<Vec2>, Vec<Vec2>) = best.iter().map(|&q| (src[q], dst[q])).unzip();
-        let m = fit_ls(method, &s, &d)?;
-        let inl = inliers_of(&m);
-        if inl.len() < best.len() {
+    let (s, d): (Vec<Vec2>, Vec<Vec2>) = best.iter().map(|&q| (src[q], dst[q])).unzip();
+    let mut model = fit_ls(method, &s, &d)?;
+    // Robust refinement over every tracked match. RANSAC draws a finite random sample, so on
+    // borderline frames two runs can land on different near-equal consensus sets (measured:
+    // steps differing by 0.2–0.5 px at analysis resolution, i.e. 1–2 px at 6K). A deterministic
+    // iteratively reweighted fit with Cauchy weights settles on one smooth solution.
+    const C: f64 = 0.6; // px: residuals beyond this lose weight as 1 / (1 + (r/C)²)
+    let mut w = vec![1.0f64; n];
+    for _ in 0..15 {
+        for (i, wi) in w.iter_mut().enumerate() {
+            let r = (model.apply(src[i]) - dst[i]).length();
+            let u = r / C;
+            *wi = 1.0 / (1.0 + u * u);
+        }
+        let next = fit_ls_w(method, src, dst, &w)?;
+        let d = ((next.a - model.a).powi(2) + (next.b - model.b).powi(2) + (next.e - model.e).powi(2) + (next.f - model.f).powi(2)).sqrt();
+        model = next;
+        if d < 1e-9 {
             break;
         }
-        best = inl;
     }
-    let (s, d): (Vec<Vec2>, Vec<Vec2>) = best.iter().map(|&q| (src[q], dst[q])).unzip();
-    fit_ls(method, &s, &d).map(|m| (m, best.len()))
+    // Final plain least-squares refit on the support of that solution: every match within the
+    // consensus radius, so exact data is recovered exactly and gross outliers keep zero say.
+    let support: Vec<usize> = (0..n).filter(|&i| (model.apply(src[i]) - dst[i]).length() < RANSAC_THRESHOLD).collect();
+    if support.len() >= k {
+        let (s, d): (Vec<Vec2>, Vec<Vec2>) = support.iter().map(|&q| (src[q], dst[q])).unzip();
+        if let Some(m) = fit_ls(method, &s, &d) {
+            model = m;
+        }
+    }
+    let inliers = inliers_of(&model).len();
+    Some((model, inliers))
+}
+
+/// Photometric refinement of a similarity step (tx, ty, angle, log scale) by Gauss–Newton over the
+/// whole frame at half resolution. LK tracks a sparse set of points; this aligns all the agreeing
+/// texture instead and gives rotation the lever arm of the whole picture.
+fn refine_similarity(a: &Gray, b: &Gray, region: &[Vec2], init: Affine) -> Option<Affine> {
+    if a.w != b.w || a.h != b.h || a.w < 32 || a.h < 32 || region.len() < 3 {
+        return None;
+    }
+    let (w, h) = (a.w as f64, a.h as f64);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let s0 = (init.a * init.a + init.b * init.b).sqrt();
+    if !(s0.is_finite() && s0 > 1e-6) {
+        return None;
+    }
+    let th0 = init.b.atan2(init.a);
+    let phi0 = s0.ln();
+    let c0 = init.apply(Vec2::new(cx, cy));
+    let (ax, ay) = (c0.x - cx, c0.y - cy);
+    let mut p = [ax, ay, th0, phi0];
+    let step = if a.w * a.h > 400_000 { 4i32 } else { 2i32 };
+    let mut av = Vec::new();
+    let mut gx = Vec::new();
+    let mut gy = Vec::new();
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for v in region {
+        x0 = x0.min(v.x);
+        y0 = y0.min(v.y);
+        x1 = x1.max(v.x);
+        y1 = y1.max(v.y);
+    }
+    let (x0, y0) = ((x0.floor() as i32).max(0), (y0.floor() as i32).max(0));
+    let (x1, y1) = ((x1.ceil() as i32).min(a.w as i32 - 1), (y1.ceil() as i32).min(a.h as i32 - 1));
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            let pt = Vec2::new(x as f64, y as f64);
+            if point_in(region, pt.x, pt.y) && dist_to_poly(region, pt) > 4.0 && x >= 2 && y >= 2 && x <= a.w as i32 - 3 && y <= a.h as i32 - 3 {
+                av.push(a.sample(x as f32, y as f32));
+                gx.push(x as f64);
+                gy.push(y as f64);
+            }
+            x += step;
+        }
+        y += step;
+    }
+    if av.len() < 100 {
+        return None;
+    }
+    for _ in 0..12 {
+        let s = p[3].exp();
+        let (sn, cs) = p[2].sin_cos();
+        let (ra, rb) = (s * cs, s * sn);
+        let mut hm = [[0.0f64; 4]; 4];
+        let mut gv = [0.0f64; 4];
+        let mut used = 0usize;
+        for i in 0..av.len() {
+            let (ux, uy) = (gx[i] - cx, gy[i] - cy);
+            let vx = ra * ux - rb * uy;
+            let vy = rb * ux + ra * uy;
+            let qx = cx + vx + p[0];
+            let qy = cy + vy + p[1];
+            if qx < 2.0 || qy < 2.0 || qx > w - 3.0 || qy > h - 3.0 {
+                continue;
+            }
+            let r = b.sample(qx as f32, qy as f32) - av[i];
+            let bx = 0.5 * (b.sample((qx + 1.0) as f32, qy as f32) - b.sample((qx - 1.0) as f32, qy as f32));
+            let by = 0.5 * (b.sample(qx as f32, (qy + 1.0) as f32) - b.sample(qx as f32, (qy - 1.0) as f32));
+            let (bxf, byf) = (bx as f64, by as f64);
+            let j = [bxf, byf, -bxf * vy + byf * vx, bxf * vx + byf * vy];
+            let u = r as f64 / 0.06;
+            let wt = 1.0 / (1.0 + u * u);
+            for r0 in 0..4 {
+                gv[r0] += wt * j[r0] * r as f64;
+                for c0 in 0..4 {
+                    hm[r0][c0] += wt * j[r0] * j[c0];
+                }
+            }
+            used += 1;
+        }
+        if used < 100 {
+            return None;
+        }
+        let d = solve4(hm, [-gv[0], -gv[1], -gv[2], -gv[3]])?;
+        p[0] += d[0];
+        p[1] += d[1];
+        p[2] += d[2];
+        p[3] += d[3];
+        if !p.iter().all(|v| v.is_finite()) || (p[2] - th0).abs() > 0.03 || (p[3] - phi0).abs() > 0.02 || (p[0] - ax).hypot(p[1] - ay) > 6.0 {
+            return None;
+        }
+        if d[0].abs() + d[1].abs() < 1e-4 && d[2].abs() < 1e-6 && d[3].abs() < 1e-6 {
+            break;
+        }
+    }
+    let s = p[3].exp();
+    let (sn, cs) = p[2].sin_cos();
+    let (a_, b_) = (s * cs, s * sn);
+    // Recount the samples the final transform keeps inside the frame: an update that pushed the
+    // support below the minimum is refused like one that started there.
+    let mut used = 0usize;
+    for i in 0..av.len() {
+        let (ux, uy) = (gx[i] - cx, gy[i] - cy);
+        let qx = cx + a_ * ux - b_ * uy + p[0];
+        let qy = cy + b_ * ux + a_ * uy + p[1];
+        if (2.0..=w - 3.0).contains(&qx) && (2.0..=h - 3.0).contains(&qy) {
+            used += 1;
+        }
+    }
+    if used < 100 {
+        return None;
+    }
+    let e = cx + p[0] - (a_ * cx - b_ * cy);
+    let f = cy + p[1] - (b_ * cx + a_ * cy);
+    Some(Affine { a: a_, b: b_, c: -b_, d: a_, e, f })
+}
+
+fn solve4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
+    for c in 0..4 {
+        let mut piv = c;
+        for r in c + 1..4 {
+            if a[r][c].abs() > a[piv][c].abs() {
+                piv = r;
+            }
+        }
+        if a[piv][c].abs() < 1e-14 {
+            return None;
+        }
+        a.swap(c, piv);
+        b.swap(c, piv);
+        for r in c + 1..4 {
+            let f = a[r][c] / a[c][c];
+            for k in c..4 {
+                a[r][k] -= f * a[c][k];
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    let mut x = [0.0; 4];
+    for r in (0..4).rev() {
+        let mut s = b[r];
+        for k in r + 1..4 {
+            s -= a[r][k] * x[k];
+        }
+        x[r] = s / a[r][r];
+    }
+    x.into_iter().all(|v| v.is_finite()).then_some(x)
 }
 
 /// One tracking step's result.
@@ -421,6 +599,11 @@ pub fn track_step(a: &Prepared, b: &Prepared, region: &[Vec2], method: TrackMeth
     if inliers < 3 {
         return None;
     }
+    // Dense photometric refinement (Gauss-Newton similarity over the whole frame) for the
+    // stabilizer's Position/Scale/Rotation steps: it cuts the frame-to-frame noise of the
+    // tracked angle and shift, which the sparse LK fit leaves at about half a pixel at 6K.
+    let transform =
+        if method == TrackMethod::PositionScaleRotation { refine_similarity(a.base(), b.base(), region, transform).unwrap_or(transform) } else { transform };
     Some(Step { transform, features: feats.len(), tracked: src.len(), inliers })
 }
 
