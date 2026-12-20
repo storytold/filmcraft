@@ -583,13 +583,17 @@ impl NalStreamInfo {
         type HevcSps = craft_video::hevc::decode::params::Sps;
         type HevcPps = craft_video::hevc::decode::params::Pps;
         type HevcVps = craft_video::hevc::decode::params::Vps;
+        // Only a configured set in the same layer (same identity key) may excuse this one:
+        // a same-id set in another layer comparing equal on fields must not hide a change.
+        let key = self.parameter_set_key(nal);
+        let same_layer = |n: &[u8]| self.parameter_set_key(n) == key;
         match nal.first().map(|&h| (h >> 1) & 0x3f) {
             Some(32) => {
                 let parse = |n: &[u8]| param_rbsp(n, 2).and_then(|r| HevcVps::parse(&r).ok());
                 let Some(inband) = parse(nal) else { return false };
                 // Tier, level and compatibility flags signal capabilities; they do not change
                 // how the slices decode.
-                self.sets_of_type(32).filter_map(&parse).any(|c| {
+                self.sets_of_type(32).filter(|n| same_layer(n)).filter_map(&parse).any(|c| {
                     c.id == inband.id
                         && c.max_sub_layers_minus1 == inband.max_sub_layers_minus1
                         && c.ptl.profile_space == inband.ptl.profile_space
@@ -607,7 +611,7 @@ impl NalStreamInfo {
                     let crop = s.crop_rect();
                     (vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range), sar_par(vui.sar))
                 };
-                self.sets_of_type(33).filter_map(&parse).any(|c| {
+                self.sets_of_type(33).filter(|n| same_layer(n)).filter_map(&parse).any(|c| {
                     c.id == inband.id
                         && appearance(&c) == appearance(&inband)
                         && c.ptl.profile_space == inband.ptl.profile_space
@@ -661,7 +665,7 @@ impl NalStreamInfo {
             Some(34) => {
                 let parse = |n: &[u8]| param_rbsp(n, 2).and_then(|r| HevcPps::parse(&r).ok());
                 let Some(inband) = parse(nal) else { return false };
-                self.sets_of_type(34).filter_map(&parse).any(|c| {
+                self.sets_of_type(34).filter(|n| same_layer(n)).filter_map(&parse).any(|c| {
                     c.id == inband.id
                         && fields_eq!(
                             c,
@@ -1116,6 +1120,27 @@ mod tests {
             layer1[1] |= 0x08; // nuh_layer_id 1 (HEVC header bytes 0-1)
             assert_eq!(info.parameter_set_key(&layer1), Some((if name == "SPS" { 33 } else { 34 }, 0, 1)), "layer distinguishes the {name} key");
         }
+    }
+
+    #[test]
+    fn hevc_parameter_comparison_matches_only_the_same_layer() {
+        // `changed` parses (same key id) but differs from `pps` in a compared field; the
+        // layer-1 configured copy parses exactly like it. Matching across layers would
+        // wrongly excuse the layer-0 change.
+        let pps = vec![0x44, 0x01, 0xe0, 0xf7, 0xc0, 0x4c, 0x90, 0x00];
+        let mut changed = pps.clone();
+        changed[2] ^= 0x01;
+        let mut layer1 = changed.clone();
+        layer1[1] |= 0x08; // nuh_layer_id 1
+        let info = StreamInfo::Nal(hevc_info(vec![pps.clone(), layer1.clone()]));
+        let sample = |nal: &[u8]| {
+            let mut v = (nal.len() as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(nal);
+            v
+        };
+        assert_eq!(info.parameter_set_key(&changed), Some((34, 0, 0)), "the mutation parses as PPS id 0 layer 0");
+        assert_eq!(info.parameter_set_key(&layer1), Some((34, 0, 1)), "the twin is layer 1");
+        assert!(info.parameters_changed(&sample(&changed)), "a layer-0 change is not excused by the layer-1 set matching it");
     }
 
     #[test]
