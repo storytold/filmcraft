@@ -636,6 +636,217 @@ pub fn stored_stabilizer_path(env: &dyn FxEnv, e: &EffectInstance, method: Track
 
 /// Analyse the clip `env` describes, or fetch its cached analysis. This is the explicit analysis
 /// the Stabilize button runs (in the background); rendering uses [`cached_stabilizer_path`].
+/// Resident frame slots live in one ring per frame size shared by the whole process: only one
+/// analysis at a time may hold resident handles, or a second analysis of the same grid would wrap
+/// the ring under the first one's handles.
+#[cfg(not(target_arch = "wasm32"))]
+static RESIDENT_ANALYSIS: Mutex<()> = Mutex::new(());
+
+/// Prepare workers of the desktop analysis pipeline: one per eight logical CPUs, at least two and
+/// at most four; `FILMCRAFT_STAB_PREPARE=1..=4` overrides it.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_threads() -> usize {
+    std::env::var("FILMCRAFT_STAB_PREPARE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (1..=4).contains(n))
+        .unwrap_or_else(|| (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) / 8).clamp(2, 4))
+}
+
+/// Desktop analysis pipeline, used when the GPU block stages are installed. One decode thread
+/// (outside the pair pool) reads the frames in order and hands them to the prepare workers; the
+/// prepared frames land in a map by frame index at most `FILMCRAFT_STAB_AHEAD` blocks (default 2)
+/// ahead of the tracking, with backpressure by frame index (the frame the tracking needs next is
+/// never held back by later ones). The tracking takes a block when all its frames are ready and
+/// runs the pair stages while the next frames are already decoded and prepared. `None` when no
+/// frame could be read or the analysis was cancelled. The resident frame ring holds the tracked
+/// block (17 frames), two blocks of prepared frames (32) and the prepares in flight (up to 4).
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn pipeline_steps(
+    n: usize,
+    block: usize,
+    decode: impl Fn(usize) -> Option<Image> + Sync,
+    prepare: impl Fn(Image) -> Prepared + Sync,
+    step: impl Fn(&[(&Prepared, &Prepared)], (usize, usize)) -> Option<Vec<Affine>> + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+    on_frame: Option<&(dyn Fn(usize) + Sync)>,
+) -> Option<(Vec<Affine>, (usize, usize))> {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+    let block = block.max(1);
+    let ahead: usize = std::env::var("FILMCRAFT_STAB_AHEAD").ok().and_then(|v| v.parse().ok()).filter(|n| (1..=2).contains(n)).unwrap_or(2);
+    let max_ready = block * ahead;
+    let workers = prepare_threads();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Option<Image>)>(workers + 2);
+    let rx = Mutex::new(rx);
+    let ready: Mutex<BTreeMap<usize, Option<Prepared>>> = Mutex::new(BTreeMap::new());
+    let space = Condvar::new();
+    let got = Condvar::new();
+    let stop = AtomicBool::new(false);
+    let done = AtomicUsize::new(0);
+    let consumed = AtomicUsize::new(0);
+    struct StopGuard<'a> {
+        stop: &'a AtomicBool,
+        space: &'a Condvar,
+        got: &'a Condvar,
+        ready: &'a Mutex<BTreeMap<usize, Option<Prepared>>>,
+    }
+    impl Drop for StopGuard<'_> {
+        fn drop(&mut self) {
+            // set `stop` under the ready lock: a prepare worker checks it while holding that lock
+            // and then waits on `space` atomically, so the wake-up cannot be lost
+            {
+                let _g = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+                self.stop.store(true, Ordering::Relaxed);
+            }
+            self.space.notify_all();
+            self.got.notify_all();
+        }
+    }
+    let prep = &prepare;
+    let dec = &decode;
+    // the cancellation flag lives on the coordinator's thread: carry it into the workers and the
+    // decoder, as `chunked_steps_with` does for its pool workers
+    let cancel_context = filmcraft_media::cancel::Context::current();
+    std::thread::scope(|scope| {
+        let _guard = StopGuard { stop: &stop, space: &space, got: &got, ready: &ready };
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let context = cancel_context.clone();
+                context.run(|| {
+                    loop {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let msg = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok((idx, raw)) = msg else { break };
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let prepared = raw.map(prep);
+                        let mut g = ready.lock().unwrap_or_else(|e| e.into_inner());
+                        while idx >= consumed.load(Ordering::Relaxed) + max_ready && !stop.load(Ordering::Relaxed) {
+                            g = space.wait(g).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        g.insert(idx, prepared);
+                        got.notify_all();
+                    }
+                    // completion is published under the ready lock so the coordinator, which
+                    // checks `done` under that lock before waiting on `got`, cannot miss it
+                    {
+                        let _g = ready.lock().unwrap_or_else(|e| e.into_inner());
+                        done.fetch_add(1, Ordering::Relaxed);
+                        got.notify_all();
+                    }
+                });
+            });
+        }
+        // the decode loop: a thread of its own, outside the analysis pool (D1, §7.20): it runs
+        // ahead of the tracking and stops only when cancelled, done or the workers are gone
+        scope.spawn(|| {
+            let context = cancel_context.clone();
+            context.run(|| {
+                'decode: for k in 0..n {
+                    if stop.load(Ordering::Relaxed) || cancelled() {
+                        break;
+                    }
+                    let frame = dec(k);
+                    if frame.is_some()
+                        && let Some(cb) = on_frame
+                    {
+                        cb(k);
+                    }
+                    // never block on a full channel while shutting down: a coordinator that
+                    // returns early sets `stop`, and this loop notices it within a millisecond
+                    let mut pending = (k, frame);
+                    loop {
+                        if stop.load(Ordering::Relaxed) || cancelled() {
+                            break 'decode;
+                        }
+                        match tx.try_send(pending) {
+                            Ok(()) => break,
+                            Err(std::sync::mpsc::TrySendError::Full(msg)) => {
+                                pending = msg;
+                                std::thread::sleep(std::time::Duration::from_millis(1));
+                            }
+                            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break 'decode,
+                        }
+                    }
+                }
+                drop(tx);
+            });
+        });
+        let mut steps = Vec::with_capacity(n.saturating_sub(1));
+        let mut dims = None;
+        let mut carried: Option<Option<Prepared>> = None;
+        let mut next = 0usize;
+        while next < n {
+            if cancelled() {
+                return None;
+            }
+            let cnt = block.min(n - next);
+            let mut g = ready.lock().unwrap_or_else(|e| e.into_inner());
+            let prefix = loop {
+                let prefix = (0..cnt).take_while(|i| g.contains_key(&(next + i))).count();
+                if prefix == cnt || done.load(Ordering::Relaxed) == workers {
+                    break prefix;
+                }
+                g = got.wait(g).unwrap_or_else(|e| e.into_inner());
+            };
+            if prefix == 0 {
+                return None;
+            }
+            let short = prefix < cnt;
+            let end = next + prefix;
+            let mut frames: Vec<Option<Prepared>> = Vec::with_capacity(prefix + 1);
+            frames.extend(carried.take());
+            for i in 0..prefix {
+                frames.push(g.remove(&(next + i)).flatten());
+            }
+            // the block is being tracked now: the workers may prepare up to `max_ready` frames
+            // after it (two blocks ahead: the decoder never waits for the tracking). The store is
+            // under the ready lock, so a worker checking the predicate cannot miss it and sleep.
+            consumed.store(end, Ordering::Relaxed);
+            drop(g);
+            space.notify_all();
+            if dims.is_none() {
+                dims = frames.iter().flatten().next().map(|p| p.size());
+            }
+            let mut idx: Vec<usize> = Vec::new();
+            let mut refs: Vec<(&Prepared, &Prepared)> = Vec::new();
+            for i in 0..frames.len().saturating_sub(1) {
+                if let (Some(Some(a)), Some(Some(b))) = (frames.get(i), frames.get(i + 1))
+                    && a.size() == b.size()
+                {
+                    idx.push(i);
+                    refs.push((a, b));
+                }
+            }
+            let mut out = vec![Affine::IDENTITY; frames.len().saturating_sub(1)];
+            if !refs.is_empty() && dims.is_some() {
+                let steps = step(&refs, dims.unwrap_or((0, 0)))?;
+                for (k, i) in idx.into_iter().enumerate() {
+                    if let Some(v) = steps.get(k) {
+                        out[i] = *v;
+                    }
+                }
+            }
+            steps.extend(out);
+            carried = frames.pop();
+            next = end;
+            if short {
+                return None;
+            }
+        }
+        Some((steps, dims?))
+    })
+}
+
 pub fn stabilizer_path(env: &dyn FxEnv, now: f64, method: TrackMethod, detailed: bool) -> Option<Arc<StabilizerPath>> {
     stabilizer_path_with(env, now, method, detailed, None)
 }
@@ -657,42 +868,109 @@ pub fn stabilizer_path_with(
     let scale = (target_w / src_w).min(1.0);
     // A few frames at a time: holding the pyramid of every frame of a long clip (a 10-minute clip
     // at 30 fps is 18,000 of them) took tens of gigabytes and ended the process (#1381).
-    let (steps, (w, h)) = chunked_steps_with(
-        n,
-        ANALYSIS_BLOCK,
-        |k| {
-            use std::sync::atomic::Ordering::Relaxed;
-            let td = crate::track::prof::start();
-            let f = env.source_frame(k as f64 / fps - now, scale).filter(|f| f.w > 0 && f.h > 0);
-            crate::track::prof::add(&crate::track::prof::DECODE_NS, td);
-            if f.is_some() && crate::track::prof::on() {
-                crate::track::prof::FRAMES.fetch_add(1, Relaxed);
+    #[cfg(not(target_arch = "wasm32"))]
+    let gpu_blocks =
+        crate::stab_gpu::get().is_some_and(|g| g.lk_block.is_some() && g.features_block.is_some() && g.refine_block.is_some() && g.resident_frame.is_some());
+    #[cfg(not(target_arch = "wasm32"))]
+    let piped = gpu_blocks.then(|| {
+        // wait for the resident analysis without ignoring cancellation: a cancelled job must
+        // return None promptly instead of sleeping behind the holder; poison is recovered as before
+        let _resident = loop {
+            if filmcraft_media::cancel::cancelled() {
+                return None;
             }
-            f.map(|f| {
+            match RESIDENT_ANALYSIS.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        };
+        // 16-frame blocks: the GPU block stages hold at most one carried frame plus the block
+        // (LK_BLOCK_FRAMES = 18) and three stages share one frame upload per block
+        let r = pipeline_steps(
+            n,
+            16,
+            |k| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let td = crate::track::prof::start();
+                let f = env.source_frame(k as f64 / fps - now, scale).filter(|f| f.w > 0 && f.h > 0);
+                crate::track::prof::add(&crate::track::prof::DECODE_NS, td);
+                if f.is_some() && crate::track::prof::on() {
+                    crate::track::prof::FRAMES.fetch_add(1, Relaxed);
+                }
+                f
+            },
+            |f: Image| {
+                use std::sync::atomic::Ordering::Relaxed;
                 let tg = crate::track::prof::start();
                 let g = gray_of(&f);
                 crate::track::prof::add(&crate::track::prof::GRAY_NS, tg);
                 if crate::track::prof::on() {
                     crate::track::prof::GRID.store(((g.w as u64) << 32) | g.h as u64, Relaxed);
                 }
-                let tp = crate::track::prof::start();
-                let s = crate::stab_gpu::get().and_then(|gpu| (gpu.smooth_gray)(&g)).unwrap_or_else(|| smooth_gray(&g));
-                crate::track::prof::add(&crate::track::prof::PREFILTER_NS, tp);
-                let ty = crate::track::prof::start();
-                let p = Prepared::new(s);
-                crate::track::prof::add(&crate::track::prof::PYRAMID_NS, ty);
-                p
-            })
-        },
-        |p: &Prepared| p.size(),
-        |a: &Prepared, b: &Prepared, (w, h)| {
-            let m = 8.0;
-            let region = [Vec2::new(m, m), Vec2::new(w as f64 - m, m), Vec2::new(w as f64 - m, h as f64 - m), Vec2::new(m, h as f64 - m)];
-            track_step(a, b, &region, method).map(|s| s.transform).unwrap_or(Affine::IDENTITY)
-        },
-        filmcraft_media::cancel::cancelled,
-        on_frame,
-    )?;
+                let gpu = crate::stab_gpu::get();
+                let t = crate::track::prof::start();
+                if let Some(gpu) = gpu
+                    && let Some(prep) = gpu.resident_frame
+                    && let Some(id) = prep(&g)
+                {
+                    crate::track::prof::add(&crate::track::prof::PREFILTER_NS, t);
+                    return Prepared::resident(id, g.w, g.h);
+                }
+                let s = gpu.and_then(|gpu| (gpu.smooth_gray)(&g)).unwrap_or_else(|| smooth_gray(&g));
+                crate::track::prof::add(&crate::track::prof::PREFILTER_NS, t);
+                if gpu.is_some_and(|gpu| gpu.lk_block.is_some()) { Prepared::flat(s) } else { Prepared::new(s) }
+            },
+            |pairs: &[(&Prepared, &Prepared)], (w, h)| {
+                let m = 8.0;
+                let region = [Vec2::new(m, m), Vec2::new(w as f64 - m, m), Vec2::new(w as f64 - m, h as f64 - m), Vec2::new(m, h as f64 - m)];
+                crate::track::track_block(pairs, &region, method)
+            },
+            filmcraft_media::cancel::cancelled,
+            on_frame,
+        );
+        // the resident analysis is over (completed, cancelled or refused): drop its handles so
+        // the grids become evictable and the id metadata does not accumulate across clips
+        if let Some(gpu) = crate::stab_gpu::get()
+            && let Some(rel) = gpu.release_resident
+        {
+            rel();
+        }
+        r
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let pipeline_result = piped.flatten();
+    #[cfg(target_arch = "wasm32")]
+    let pipeline_result: Option<(Vec<Affine>, (usize, usize))> = None;
+    let (steps, (w, h)) = match pipeline_result {
+        Some(finished) => finished,
+        None => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if gpu_blocks {
+                // the GPU pipeline returns None only when cancelled or no frame could be read
+                return None;
+            }
+            chunked_steps_with(
+                n,
+                ANALYSIS_BLOCK,
+                |k| {
+                    env.source_frame(k as f64 / fps - now, scale).filter(|f| f.w > 0 && f.h > 0).map(|f| {
+                        let g = gray_of(&f);
+                        let s = crate::stab_gpu::get().and_then(|gpu| (gpu.smooth_gray)(&g)).unwrap_or_else(|| smooth_gray(&g));
+                        Prepared::new(s)
+                    })
+                },
+                |p: &Prepared| p.size(),
+                |a: &Prepared, b: &Prepared, (w, h)| {
+                    let m = 8.0;
+                    let region = [Vec2::new(m, m), Vec2::new(w as f64 - m, m), Vec2::new(w as f64 - m, h as f64 - m), Vec2::new(m, h as f64 - m)];
+                    track_step(a, b, &region, method).map(|s| s.transform).unwrap_or(Affine::IDENTITY)
+                },
+                filmcraft_media::cancel::cancelled,
+                on_frame,
+            )?
+        }
+    };
     // A stop that arrived during the last block still has to win: do not publish its path.
     if filmcraft_media::cancel::cancelled() {
         return None;
@@ -952,5 +1230,73 @@ pub fn warp_stabilizer(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pipeline_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn img(k: usize) -> Image {
+        let mut im = Image::new(8, 8);
+        im.px[0] = k as f32;
+        im
+    }
+
+    /// Out-of-order preparation (later frames finish first) still yields one identity step per
+    /// pair, with the frame callbacks in decode order and the grid reported from the first frame.
+    #[test]
+    fn pipeline_steps_handles_out_of_order_preparation() {
+        let n = 24usize;
+        let seen = Mutex::new(Vec::new());
+        let res = pipeline_steps(
+            n,
+            4,
+            |k| Some(img(k)),
+            |im: Image| {
+                let k = im.px[0] as usize;
+                std::thread::sleep(std::time::Duration::from_millis(((n - k) % 5) as u64));
+                Prepared::new(Gray::new(im.w, im.h, vec![k as f32; im.w * im.h]))
+            },
+            |pairs, _| Some(vec![Affine::IDENTITY; pairs.len()]),
+            || false,
+            Some(&|k| seen.lock().unwrap().push(k)),
+        );
+        let (steps, dims) = res.expect("the pipeline completes");
+        assert_eq!(steps.len(), n - 1);
+        assert_eq!(dims, (8, 8));
+        assert_eq!(*seen.lock().unwrap(), (0..n).collect::<Vec<_>>());
+    }
+
+    /// Cancellation while the ready map and the decode channel are under backpressure returns
+    /// `None` and lets every worker and the decoder terminate (the scope joins before returning).
+    #[test]
+    fn pipeline_steps_cancels_while_backpressured() {
+        let n = 400usize;
+        let cancel = AtomicBool::new(false);
+        let decoded = AtomicUsize::new(0);
+        let started = std::time::Instant::now();
+        let res = pipeline_steps(
+            n,
+            4,
+            |_k| {
+                let d = decoded.fetch_add(1, Ordering::Relaxed) + 1;
+                if d >= 12 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                Some(img(0))
+            },
+            |im: Image| {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                Prepared::new(Gray::new(im.w, im.h, vec![0.0; im.w * im.h]))
+            },
+            |pairs, _| Some(vec![Affine::IDENTITY; pairs.len()]),
+            || cancel.load(Ordering::Relaxed),
+            None,
+        );
+        assert!(res.is_none(), "a cancelled pipeline returns None");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "cancellation must stop the workers promptly");
     }
 }
