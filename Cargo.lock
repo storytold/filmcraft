@@ -3839,11 +3839,11 @@ dependencies = [
  "effectcraft-color",
  "effectcraft-keyframe",
  "effectcraft-project",
- "filmcraft-geom",
- "filmcraft-interchange",
- "filmcraft-media",
- "filmcraft-project",
- "filmcraft-time",
+ "filmcraft-geom 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-interchange 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-media 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-project 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-time 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -3924,11 +3924,11 @@ dependencies = [
  "effectcraft-raster",
  "effectcraft-render",
  "effectcraft-svg",
- "filmcraft-codecs",
- "filmcraft-color",
- "filmcraft-frame",
- "filmcraft-media",
- "filmcraft-time",
+ "filmcraft-codecs 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-color 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-frame 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-media 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-time 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
  "half",
  "image",
  "log",
@@ -4568,13 +4568,13 @@ dependencies = [
  "filmcraft-engine",
  "filmcraft-export",
  "filmcraft-format",
- "filmcraft-frame",
+ "filmcraft-frame 0.21.1",
  "filmcraft-gpu",
- "filmcraft-media",
+ "filmcraft-media 0.21.1",
  "filmcraft-platform",
- "filmcraft-project",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "filmcraft-ui-egui",
  "log",
  "objc2-foundation 0.3.2",
@@ -4602,7 +4602,7 @@ dependencies = [
  "base64 0.23.1",
  "craft",
  "filmcraft-engine",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "image",
  "rmcp",
  "schemars",
@@ -4621,14 +4621,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-bitstream"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-media",
+]
+
+[[package]]
 name = "filmcraft-captions"
 version = "0.21.1"
 dependencies = [
  "craft-captions",
- "filmcraft-color",
- "filmcraft-project",
+ "filmcraft-color 0.21.1",
+ "filmcraft-project 0.21.1",
  "filmcraft-text",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
 ]
 
 [[package]]
@@ -4639,21 +4647,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-cfb"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-cfb",
+]
+
+[[package]]
 name = "filmcraft-cli"
 version = "0.21.1"
 dependencies = [
  "craft-media",
  "filmcraft-automation",
- "filmcraft-codecs",
+ "filmcraft-codecs 0.21.1",
  "filmcraft-engine",
  "filmcraft-export",
  "filmcraft-gpu",
- "filmcraft-media",
+ "filmcraft-media 0.21.1",
  "filmcraft-platform",
- "filmcraft-project",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
  "filmcraft-testkit",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "same-file",
  "serde_json",
  "tempfile",
@@ -4669,21 +4685,45 @@ dependencies = [
  "craft-media",
  "craft-video",
  "craft-y4m",
- "filmcraft-bitstream",
- "filmcraft-color",
- "filmcraft-dng",
- "filmcraft-frame",
- "filmcraft-isobmff",
- "filmcraft-matroska",
- "filmcraft-media",
+ "filmcraft-bitstream 0.21.1",
+ "filmcraft-color 0.21.1",
+ "filmcraft-dng 0.21.1",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-isobmff 0.21.1",
+ "filmcraft-matroska 0.21.1",
+ "filmcraft-media 0.21.1",
  "filmcraft-testkit",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "image",
  "log",
  "rayon",
  "serde_json",
  "symphonia 0.5.5",
  "tempfile",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
+name = "filmcraft-codecs"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-audio",
+ "craft-jpeg",
+ "craft-media",
+ "craft-video",
+ "craft-y4m",
+ "filmcraft-bitstream 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-color 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-frame 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-isobmff 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-matroska 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-media 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-time 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "log",
+ "rayon",
+ "symphonia 0.5.5",
  "thiserror 2.0.21",
  "web-time",
 ]
@@ -4699,12 +4739,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-color"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-color",
+ "craft-color-transform",
+ "serde",
+]
+
+[[package]]
 name = "filmcraft-dng"
 version = "0.21.1"
 dependencies = [
  "craft-raw",
  "craft-tiff",
- "filmcraft-dng",
+ "filmcraft-dng 0.21.1",
  "image",
  "rayon",
  "serde",
@@ -4713,13 +4763,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-dng"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-raw",
+ "craft-tiff",
+ "image",
+ "rayon",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "filmcraft-edit"
 version = "0.21.1"
 dependencies = [
- "filmcraft-geom",
- "filmcraft-media",
- "filmcraft-project",
- "filmcraft-time",
+ "filmcraft-geom 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
+ "filmcraft-time 0.21.1",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
@@ -4741,24 +4804,24 @@ dependencies = [
  "dirs",
  "filmcraft-audio-dsp",
  "filmcraft-captions",
- "filmcraft-codecs",
- "filmcraft-color",
- "filmcraft-dng",
+ "filmcraft-codecs 0.21.1",
+ "filmcraft-color 0.21.1",
+ "filmcraft-dng 0.21.1",
  "filmcraft-edit",
  "filmcraft-export",
  "filmcraft-format",
- "filmcraft-frame",
- "filmcraft-geom",
- "filmcraft-interchange",
- "filmcraft-isobmff",
- "filmcraft-matroska",
- "filmcraft-media",
- "filmcraft-project",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-geom 0.21.1",
+ "filmcraft-interchange 0.21.1",
+ "filmcraft-isobmff 0.21.1",
+ "filmcraft-matroska 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
  "filmcraft-scopes",
  "filmcraft-testkit",
  "filmcraft-text",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "filmcraft-tts",
  "image",
  "log",
@@ -4785,17 +4848,17 @@ dependencies = [
  "craft-tiff",
  "craft-video",
  "filmcraft-audio-dsp",
- "filmcraft-codecs",
- "filmcraft-color",
- "filmcraft-frame",
- "filmcraft-geom",
- "filmcraft-isobmff",
- "filmcraft-media",
- "filmcraft-project",
+ "filmcraft-codecs 0.21.1",
+ "filmcraft-color 0.21.1",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-geom 0.21.1",
+ "filmcraft-isobmff 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
  "filmcraft-testkit",
  "filmcraft-text",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "flate2",
  "image",
  "log",
@@ -4815,9 +4878,9 @@ dependencies = [
  "chrono",
  "craft-docpath",
  "craft-fcproj-format",
- "filmcraft-media",
- "filmcraft-project",
- "filmcraft-time",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
+ "filmcraft-time 0.21.1",
  "log",
  "serde",
  "serde_json",
@@ -4829,8 +4892,19 @@ dependencies = [
 name = "filmcraft-frame"
 version = "0.21.1"
 dependencies = [
- "filmcraft-color",
- "filmcraft-time",
+ "filmcraft-color 0.21.1",
+ "filmcraft-time 0.21.1",
+ "rayon",
+ "serde",
+]
+
+[[package]]
+name = "filmcraft-frame"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "filmcraft-color 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-time 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
  "rayon",
  "serde",
 ]
@@ -4844,18 +4918,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-geom"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "filmcraft-golden"
 version = "0.21.1"
 dependencies = [
- "filmcraft-color",
- "filmcraft-frame",
- "filmcraft-geom",
+ "filmcraft-color 0.21.1",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-geom 0.21.1",
  "filmcraft-gpu",
- "filmcraft-media",
- "filmcraft-project",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
  "filmcraft-testkit",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "pollster 1.0.1",
  "wgpu",
 ]
@@ -4867,14 +4949,14 @@ dependencies = [
  "bytemuck",
  "craft-color-transform",
  "craft-gpu-yuv",
- "filmcraft-color",
+ "filmcraft-color 0.21.1",
  "filmcraft-export",
- "filmcraft-frame",
- "filmcraft-geom",
- "filmcraft-media",
- "filmcraft-project",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-geom 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "image",
  "log",
  "pollster 1.0.1",
@@ -4891,13 +4973,34 @@ dependencies = [
  "craft-audio",
  "craft-prproj",
  "craft-timeline",
- "filmcraft-cfb",
- "filmcraft-color",
- "filmcraft-geom",
- "filmcraft-media",
- "filmcraft-project",
- "filmcraft-time",
+ "filmcraft-cfb 0.21.1",
+ "filmcraft-color 0.21.1",
+ "filmcraft-geom 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
+ "filmcraft-time 0.21.1",
  "proptest",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "filmcraft-interchange"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-aaf",
+ "craft-audio",
+ "craft-prproj",
+ "craft-timeline",
+ "filmcraft-cfb 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-color 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-geom 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-media 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-project 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-time 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
  "roxmltree",
  "serde",
  "serde_json",
@@ -4915,12 +5018,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-isobmff"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-media",
+]
+
+[[package]]
 name = "filmcraft-matroska"
 version = "0.21.1"
 dependencies = [
  "craft-media",
  "filmcraft-testkit",
  "serde_json",
+]
+
+[[package]]
+name = "filmcraft-matroska"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-media",
 ]
 
 [[package]]
@@ -4942,11 +5061,11 @@ dependencies = [
  "craft-tiff",
  "craft-zip",
  "exr",
- "filmcraft-color",
- "filmcraft-dng",
- "filmcraft-frame",
+ "filmcraft-color 0.21.1",
+ "filmcraft-dng 0.21.1",
+ "filmcraft-frame 0.21.1",
  "filmcraft-testkit",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "image",
  "png 0.18.1",
  "rayon",
@@ -4956,23 +5075,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-media"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "craft-audio",
+ "craft-cms",
+ "craft-doc",
+ "craft-dpx",
+ "craft-exr",
+ "craft-hdr",
+ "craft-image-codecs",
+ "craft-media",
+ "craft-media-source",
+ "craft-psd",
+ "craft-sniff",
+ "craft-tga",
+ "craft-tiff",
+ "exr",
+ "filmcraft-color 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-dng 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-frame 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-time 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "image",
+ "rayon",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "filmcraft-platform"
 version = "0.21.1"
 dependencies = [
  "ash",
  "craft-video",
- "filmcraft-bitstream",
- "filmcraft-codecs",
- "filmcraft-color",
+ "filmcraft-bitstream 0.21.1",
+ "filmcraft-codecs 0.21.1",
+ "filmcraft-color 0.21.1",
  "filmcraft-export",
- "filmcraft-frame",
+ "filmcraft-frame 0.21.1",
  "filmcraft-gpu",
- "filmcraft-isobmff",
- "filmcraft-media",
- "filmcraft-project",
+ "filmcraft-isobmff 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
  "filmcraft-testkit",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "libc",
  "libloading",
  "log",
@@ -4994,11 +5142,26 @@ dependencies = [
 name = "filmcraft-project"
 version = "0.21.1"
 dependencies = [
- "filmcraft-color",
- "filmcraft-geom",
- "filmcraft-media",
- "filmcraft-time",
+ "filmcraft-color 0.21.1",
+ "filmcraft-geom 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-time 0.21.1",
  "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
+name = "filmcraft-project"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
+dependencies = [
+ "filmcraft-color 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-geom 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-media 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
+ "filmcraft-time 0.21.1 (git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0)",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5011,13 +5174,13 @@ version = "0.21.1"
 dependencies = [
  "filmcraft-audio-dsp",
  "filmcraft-captions",
- "filmcraft-color",
- "filmcraft-frame",
- "filmcraft-geom",
- "filmcraft-media",
- "filmcraft-project",
+ "filmcraft-color 0.21.1",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-geom 0.21.1",
+ "filmcraft-media 0.21.1",
+ "filmcraft-project 0.21.1",
  "filmcraft-text",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "image",
  "log",
  "rayon",
@@ -5030,7 +5193,7 @@ dependencies = [
 name = "filmcraft-scopes"
 version = "0.21.1"
 dependencies = [
- "filmcraft-color",
+ "filmcraft-color 0.21.1",
  "serde",
  "serde_json",
 ]
@@ -5050,7 +5213,7 @@ version = "0.21.1"
 dependencies = [
  "craft",
  "craft-fonts-build",
- "filmcraft-color",
+ "filmcraft-color 0.21.1",
  "harfrust 0.12.0",
  "skrifa 0.44.0",
  "tempfile",
@@ -5062,6 +5225,15 @@ dependencies = [
 [[package]]
 name = "filmcraft-time"
 version = "0.21.1"
+dependencies = [
+ "craft-time",
+ "craft-timeline",
+]
+
+[[package]]
+name = "filmcraft-time"
+version = "0.21.1"
+source = "git+https://github.com/storytold/filmcraft?rev=c4e987c11c3b06e9f2d337421b6697ce7bb081d0#c4e987c11c3b06e9f2d337421b6697ce7bb081d0"
 dependencies = [
  "craft-time",
  "craft-timeline",
@@ -5111,25 +5283,25 @@ dependencies = [
  "egui_kittest",
  "filmcraft-audio-dsp",
  "filmcraft-captions",
- "filmcraft-codecs",
- "filmcraft-color",
- "filmcraft-dng",
+ "filmcraft-codecs 0.21.1",
+ "filmcraft-color 0.21.1",
+ "filmcraft-dng 0.21.1",
  "filmcraft-edit",
  "filmcraft-engine",
  "filmcraft-export",
  "filmcraft-format",
- "filmcraft-frame",
- "filmcraft-geom",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-geom 0.21.1",
  "filmcraft-gpu",
- "filmcraft-interchange",
- "filmcraft-media",
+ "filmcraft-interchange 0.21.1",
+ "filmcraft-media 0.21.1",
  "filmcraft-platform",
- "filmcraft-project",
+ "filmcraft-project 0.21.1",
  "filmcraft-render",
  "filmcraft-scopes",
  "filmcraft-testkit",
  "filmcraft-text",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "filmcraft-tts",
  "image",
  "log",
@@ -5151,15 +5323,15 @@ dependencies = [
  "craft",
  "eframe",
  "egui",
- "filmcraft-codecs",
- "filmcraft-color",
+ "filmcraft-codecs 0.21.1",
+ "filmcraft-color 0.21.1",
  "filmcraft-engine",
  "filmcraft-format",
- "filmcraft-frame",
- "filmcraft-isobmff",
- "filmcraft-media",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-isobmff 0.21.1",
+ "filmcraft-media 0.21.1",
  "filmcraft-text",
- "filmcraft-time",
+ "filmcraft-time 0.21.1",
  "filmcraft-ui-egui",
  "js-sys",
  "log",

@@ -36,7 +36,7 @@ Linked movies with a caption sidecar also need unused paths. FilmCraft writes th
 
 ## Build and run on Windows
 
-Use the standard Windows prerequisites and run these commands from the FilmCraft repository root. Cargo fetches the pinned GPU protocol and EffectCraft renderer. The renderer reuses the media libraries from this checkout.
+Use the standard Windows prerequisites and run these commands from the FilmCraft repository root. Cargo fetches the pinned GPU protocol and EffectCraft renderer. EffectCraft retains the exact FilmCraft media revision it supports. Only FilmCraft's own frame type carries composition footage.
 
 ```powershell
 cargo build --locked -p filmcraft
@@ -121,7 +121,7 @@ Each independent worker opens the saved project on its own thread. The paired ca
 
 FilmCraft checks available RAM at parallel export setup. Each resident renderer reserves an estimated 1 GiB media allowance plus two full-size RGBA32F images. Two lanes sharing one renderer count once. A second independent renderer is allowed only if both estimates and all outstanding renderer claims fit half the free physical memory. This conservative policy leaves room for caches to grow even if some pages are already resident. The first renderer opens to report its dimensions before admission. This policy limits additional workers and does not cap total process memory.
 
-Each worker also needs a full GPU working allowance plus one shared output. A missing reading or insufficient room for a pair keeps one worker when it fits. A GPU downgrade immediately releases the unused RAM estimate. The remaining RAM and GPU reservations stay active until the last reader, GPU queue completion and renderer teardown have all finished. This includes a preview closing while export starts. The paired launcher partitions EffectCraft's upload cache between two contexts, subject to the existing minimum per context. This partition also applies to the preview and to a single-worker fallback within that process. The ordinary launcher retains its usual allowance.
+Each worker also needs a full GPU working allowance plus one shared output. A missing reading or insufficient room for a pair keeps one worker when it fits. A GPU downgrade immediately releases the unused RAM estimate. The remaining RAM and GPU reservations stay active until the last reader, GPU queue completion and renderer teardown have all finished. This includes a preview closing while export starts. With two renderers FilmCraft partitions EffectCraft's upload cache between two contexts, subject to the existing minimum per context. This partition also applies to the preview and to a single-worker fallback within that process. The default single renderer retains its usual allowance.
 
 With `FILMCRAFT_LINK_EXPORT_TIMING` set to an absolute file path such as `C:\Temp\export-worker.jsonl`, the second worker writes a sibling `export-worker.parallel.jsonl`. A second export uses `export-worker.2.jsonl` and `export-worker.parallel.2.jsonl`. Match their final records to lanes 0 and 1 of the handoff CSV. With one worker both lanes use the same trace. Worker queue time starts after the host obtains a slot. The renderer interval includes host submission. Summing overlapping intervals can exceed wall time.
 
@@ -139,4 +139,4 @@ Use the FilmCraft control channel and inspect `perf.stats`. For a live link, che
 
 Under `gpu.linkedPreview`, `previewSlots` counts admitted slots. `overlapSubmissions` counts new requests sent while another useful request occupied a slot. `pairedReady` counts presentations where both replies were already available at polling time. A reply indicates queue submission, not physical GPU completion. `cancelledRequests` counts requests marked obsolete before notification. A running render can finish after cancellation, but its result cannot reach the monitor. Preview counters for requests span reopens. Transfer totals belong to the current session.
 
-This source package is independent of nightly and installer distribution. Keep the application manifests on their existing upstream pins until the shared dependency is available upstream.
+The native entry point is in [main.rs](../../apps/filmcraft/src/main.rs). [composition.rs](../../apps/filmcraft/src/composition.rs) registers the GPU connection and the [footage provider](../../apps/filmcraft/src/composition/footage.rs). The standard and nightly packaging scripts build the same desktop target.
