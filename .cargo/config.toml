@@ -1,5 +1,5 @@
 include = [
-    { path = "../../craft-ai-integrations/integrations/wingman/.cargo/editor.toml", optional = true },
+    { path = "../../craft-ai-integrations/wingman/bridge/editor.toml", optional = true },
 ]
 
 [alias]
