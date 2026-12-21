@@ -66,6 +66,16 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     let prefix = monitor_view::prefix(which);
     let width = ui.available_width().max(1.0);
     let (mut time_view, mut fitted) = time_view(app, ui, which, ctx, width);
+    // A fitted ruler fits itself to its own time area, a little narrower than `width`. Handing it our fit every pass
+    // made the two zooms alternate (about 3% apart), so its zoom ease never settled and playback repainted the whole
+    // window at the display's rate. While it stays fitted over the same span it gets back the view it made last pass.
+    if fitted
+        && let Some((origin, end, view)) = monitor::runtime(app, which).fitted_ruler
+        && origin == ctx.origin
+        && end == ctx.end
+    {
+        time_view = view;
+    }
     let mut playhead = ctx.time;
     let follow = match app.session.prefs.timeline.auto_scroll.as_str() {
         "noScroll" => FollowMode::None,
@@ -116,6 +126,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
             });
         });
     save_view(app, which, ctx, width, time_view, fitted);
+    monitor::runtime_mut(app, which).fitted_ruler = fitted.then_some((ctx.origin, ctx.end, time_view));
     if let Some(output) = ruler_output {
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {
