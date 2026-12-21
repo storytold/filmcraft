@@ -1402,7 +1402,9 @@ impl FrameServer {
         let (ahead, ready) = if planning { self.plan_prefetch_depth(key, dir, step, distance(requested).min(remaining), candidates) } else { (candidates, 0) };
         // With no predictions a slow plan is the only picture that can arrive.
         // Retain already claimed work only while the monitor can still use it.
-        let lag = if planning && ahead == 0 && lead > 1 { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
+        // This holds at `lead == 1` too: the lead follows the render cost, so a
+        // slow source decode can still leave every due frame late.
+        let lag = if planning && ahead == 0 { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let keep =
             |k: &FrameKey| lag > 0 && *k == (FrameKey { frame: k.frame, ..key }) && (1..=lag).contains(&key.frame.saturating_sub(k.frame).saturating_mul(dir));
         let now = rate.tick_of(key.frame);
@@ -2744,22 +2746,37 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         };
         let s = filmcraft_engine::Session::default();
-        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
         let rate = FrameRate::FPS_24;
-        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
-        fs.set_plan_prefetch_budget(|| 0);
-        *fs.shared.render_cost.lock().unwrap() = 0.5;
-        let cancel = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(10), cancel.clone(), false, 0));
-        for frame in [11, 12] {
-            fs.schedule_playback(key(frame), rate, 1.0, &s.project, 1.0, false);
-            assert!(!cancel.load(Ordering::Relaxed));
-            let queue = fs.shared.queue.lock().unwrap();
-            assert_eq!(queue.len(), 1);
-            assert!(queue.iter().all(|j| j.key == key(frame) && !j.prefetch));
+        let target = Target::SequencePlan(ItemId(1), DeviceCaps::ALL);
+        let key = |frame| FrameKey { target, frame, size: 1000, revision: 1, draft: false };
+        // A slow render plans a lead past the due frame. A cheap render with a slow source
+        // decode (200 ms a picture at 24 fps) plans `lead == 1`, yet every due frame is late.
+        for (render_cost, source_ms) in [(0.5, None), (0.001, Some(200.0))] {
+            let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+            fs.set_plan_prefetch_budget(|| 0);
+            *fs.shared.render_cost.lock().unwrap() = render_cost;
+            if let Some(ms) = source_ms {
+                assert_eq!(playback_plan(render_cost, rate.as_f64(), fs.shared.workers).0, 1, "the render cost plans no lead");
+                let mut stats = fs.shared.stats.lock().unwrap();
+                for _ in 0..8 {
+                    stats.recent.push_back((ms, 1.0));
+                    stats.recent_origins.push_back(SampleOrigin { target, source: Some(ItemId(2)) });
+                }
+                drop(stats);
+                assert!(source_cannot_keep_up(fs.source_cost(target), rate.as_f64()));
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            fs.shared.in_flight.lock().unwrap().push((key(10), cancel.clone(), false, 0));
+            for frame in [11, 12] {
+                fs.schedule_playback(key(frame), rate, 1.0, &s.project, 1.0, false);
+                assert!(!cancel.load(Ordering::Relaxed), "render cost {render_cost}: playback cancelled the only picture on its way");
+                let queue = fs.shared.queue.lock().unwrap();
+                assert_eq!(queue.len(), 1);
+                assert!(queue.iter().all(|j| j.key == key(frame) && !j.prefetch));
+            }
+            fs.request(key(20), rate.tick_of(20), 1.0, &s.project, 0);
+            assert!(cancel.load(Ordering::Relaxed), "render cost {render_cost}: a seek keeps a stale picture");
         }
-        fs.request(key(20), rate.tick_of(20), 1.0, &s.project, 0);
-        assert!(cancel.load(Ordering::Relaxed));
     }
 
     #[test]
