@@ -175,6 +175,30 @@ fn composition_failure_cannot_publish_a_proxy() {
 }
 
 #[test]
+fn composition_failure_cannot_publish_a_consolidated_copy() {
+    install();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.ecproj");
+    std::fs::write(&path, b"first").unwrap();
+    let mut s = Session::default();
+    let result = s.execute(IMPORT, json!({"path":path,"compositions":[44]})).unwrap();
+    let item = ItemId(result["items"][0].as_u64().unwrap());
+    let p = Arc::make_mut(&mut s.project);
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("Test", SequenceSettings { width: 160, height: 90, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let picture = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(2)), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(picture);
+    let dest = dir.path().join("Consolidated");
+    let r = s.execute("file.projectManager", json!({"destination":dest,"mode":"consolidate","handles":0,"preset":"prores_proxy_half","wait":true})).unwrap();
+    let job = s.jobs.iter().find(|j| Some(j.id) == r["job"].as_u64()).unwrap_or_else(|| panic!("{r}"));
+    let reason = job.progress.error.lock().unwrap().clone().unwrap_or_default();
+    assert!(reason.contains("composition failed"), "{reason}");
+    assert!(!std::path::Path::new(r["files"][0]["to"].as_str().unwrap()).exists(), "a broken copy is not kept");
+    assert!(!std::path::Path::new(r["project"].as_str().unwrap()).exists(), "the project is not pointed at it");
+    assert!(s.media.composition_issues.take().is_none(), "consolidate failures cannot leak into the monitor");
+}
+
+#[test]
 fn made_offline_composition_exports_its_slate() {
     install();
     let dir = tempfile::tempdir().unwrap();
