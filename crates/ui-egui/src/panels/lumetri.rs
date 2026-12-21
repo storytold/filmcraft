@@ -224,7 +224,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 mask,
                 &[tl!("Off").into(), tl!("Color/Gray").into(), tl!("Color/Black").into(), tl!("White/Black").into()],
             );
-            let inverted = matches!(e.param("hsl_invert").map(|p| &p.value), Some(ParamValue::Bool(true)));
+            let inverted = e.param("hsl_invert").and_then(|p| p.value.as_bool()) == Some(true);
             check(ui, app, (clip, idx), "hsl_invert", tl!("Invert Mask"), inverted);
             subheading(ui, tl!("Refine"));
             for (id, label) in [("hsl_denoise", tl!("Denoise")), ("hsl_blur", tl!("Blur"))] {

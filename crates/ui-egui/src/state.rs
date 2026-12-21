@@ -536,6 +536,13 @@ pub enum EyedropperFills {
     HslKey(filmcraft_render::lumetri_hsl::HslKeyPick),
 }
 
+impl Eyedropper {
+    /// Whether a pick sets Color Grading's HSL Secondary key rather than a colour parameter.
+    pub fn is_key_pick(&self) -> bool {
+        matches!(self.fills, EyedropperFills::HslKey(_))
+    }
+}
+
 /// A keyframe selected in the Effect Controls keyframe lane: clip, effect index, parameter (of an
 /// effect mask when `mask` is set) and the keyframe's media time. The panel drops references that
 /// no longer match a keyframe (deleted, moved, another clip selected).

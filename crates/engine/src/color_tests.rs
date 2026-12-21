@@ -612,8 +612,11 @@ fn hsl_key_color_pickers_set_add_and_remove_the_picked_point() {
     let r = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": x, "y": y})).unwrap();
     let hue = r["hsl_hue"].as_f64().unwrap();
     assert!((10.0..35.0).contains(&hue), "an orange hue: {r}");
+    let steps = s.history.undo.len();
     let again = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": x, "y": y})).unwrap();
     assert_eq!(r, again, "picking the same spot again keeps the key");
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "remove", "color": [0.05, 0.1, 0.8]})).unwrap();
+    assert_eq!(s.history.undo.len(), steps, "a pick that keeps the key (or removes a colour it never had) is no edit");
     // the picked point is in the key (White/Black view)
     set(&mut s, "hsl_show_mask", json!(3));
     let key_at = |s: &Session| sample_at(s, clip, x, y)[1];
@@ -633,8 +636,8 @@ fn hsl_key_color_pickers_set_add_and_remove_the_picked_point() {
         s.execute("edit.undo", json!({})).unwrap();
     }
     assert_eq!(param(&s, "hsl_hue"), r["hsl_hue"].as_f64());
-    // the Show Mask change and the two Set picks
-    for _ in 0..3 {
+    // the Show Mask change and the Set pick
+    for _ in 0..2 {
         s.execute("edit.undo", json!({})).unwrap();
     }
     assert_eq!(param(&s, "hsl_hue"), Some(0.0), "back to the default key");
@@ -819,4 +822,47 @@ fn hsl_key_color_picker_on_an_adjustment_layer_reads_the_tracks_below() {
     let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.5, "y": 0.5})).unwrap();
     let hue = r["hsl_hue"].as_f64().unwrap();
     assert!((10.0..35.0).contains(&hue), "the orange matte below is keyed: {r}");
+}
+
+/// The pick on an adjustment layer reads the grade before anything mixes it with the picture below
+/// (Opacity, its blend mode, a switched-off layer or track, a small or moved frame, a dissolve):
+/// Color Grading keys the whole graded picture, so none of them may make it sample the ungraded colour.
+#[test]
+fn hsl_key_color_picker_on_an_adjustment_layer_reads_the_grade_before_its_mix() {
+    let mut s = demo();
+    let (clip, _) = matte_clip_with_lumetri(&mut s, "#406080");
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let item = s.execute("file.newAdjustmentLayer", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap();
+    let layer = s.execute("timeline.place", json!({"item": item, "track": "V3", "time": start.0})).unwrap()["clips"][0].as_u64().unwrap();
+    s.execute("effects.apply", json!({"clips": [layer], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "lumetri", "param": "exposure", "value": 2.0})).unwrap();
+    playhead_mid(&mut s, ClipId(layer));
+    let pick = |s: &mut Session| -> Vec<f64> {
+        let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.1, "y": 0.1})).unwrap();
+        r["color"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+    };
+    let graded = pick(&mut s);
+    let same = |what: &str, c: Vec<f64>| assert!(graded.iter().zip(&c).all(|(a, b)| (a - b).abs() < 1e-3), "{what}: graded {graded:?}, picked {c:?}");
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "opacity", "param": "opacity", "value": 10.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "opacity", "param": "blend", "value": 4})).unwrap();
+    same("faint, other blend mode", pick(&mut s));
+    // a small layer moved off the frame: the click is where its frame would not reach
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "motion", "param": "position", "value": [-100000.0, -100000.0]})).unwrap();
+    if let Some(filmcraft_project::ItemKind::AdjustmentLayer { width, height, .. }) =
+        std::sync::Arc::make_mut(&mut s.project).item_mut(filmcraft_project::ItemId(item)).map(|pi| &mut pi.kind)
+    {
+        (*width, *height) = (32, 18);
+    }
+    same("small and moved", pick(&mut s));
+    let seq = s.state.active_sequence.unwrap();
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    q.find_item_mut(ClipId(layer)).unwrap().1.enabled = false;
+    q.video_tracks[2].enabled = false;
+    same("switched off", pick(&mut s));
+    // (the demo's first clip fades in from black, so the layer fades out)
+    s.execute("sequence.applyVideoTransition", json!({"clip": layer, "edge": "out", "frames": 24})).unwrap();
+    let end = s.active_sequence().unwrap().find_item(ClipId(layer)).unwrap().1.end();
+    s.execute("playhead.set", json!({"time": (end - filmcraft_time::Tick(1)).0})).unwrap();
+    assert!(!s.active_sequence().unwrap().video_tracks[2].transitions.is_empty(), "the layer fades out");
+    same("fading out", pick(&mut s));
 }

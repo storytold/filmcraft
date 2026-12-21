@@ -16,7 +16,7 @@ use filmcraft_color::{ColorSpace, Lut, LutFormat, WorkingSpace};
 use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackKind};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, has_seq, item_p, str_p, time_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, finite_p, has_seq, item_p, str_p, time_p};
 use crate::{Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -215,9 +215,8 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "path": path, "size": size, "bytes": text.len(), "leftOut": left_out}))
 }
 
-/// The target clip and the index of its Color Grading effect, `None` when it has none yet. Changes
-/// nothing, so a command can validate its input before [`lumetri_clip`] applies Color Grading.
-pub(crate) fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, Option<usize>)> {
+/// The target clip and the index of its Color Grading effect, `None` when it has none yet.
+fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, Option<usize>)> {
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video));
     let has = |c: &ClipId| seq.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.effect == "lumetri"));
@@ -633,77 +632,62 @@ fn hsl_key(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = filmcraft_render::lumetri_hsl::HslKeyPick::parse(mode).ok_or_else(|| bad(CMD, "`mode` must be \"set\", \"add\" or \"remove\""))?;
     let given = color_p(p, "color", CMD)?;
     // 0.5 only when a coordinate is left out: a wrong type is refused, not read as the centre
-    let coord = |k: &str| match p.get(k) {
-        None | Some(Value::Null) => Ok(0.5),
-        Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(CMD, "`x` and `y` must be numbers")),
-    };
-    let (x, y) = (coord("x")?, coord("y")?);
-    // everything is validated before the project changes: a refused pick must not leave a
-    // Color Grading applied to the clip (nor an undo step for it)
-    let (clip, found) = lumetri_target(s, p, CMD)?;
-    let seq_id = s.state.active_sequence.ok_or_else(|| bad(CMD, "no active sequence"))?;
-    let q = s.active_sequence().ok_or_else(|| bad(CMD, "no active sequence"))?;
-    let working = q.settings.color.working;
-    let (_, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
-    // a point is read from the picture at the playhead: on another clip (or none) that is not the
-    // picture clicked, and the clip's first or last frame would be sampled silently
-    if given.is_none() && !(it.start <= s.playhead() && s.playhead() < it.end()) {
-        return Err(bad(CMD, "place the playhead over the clip to pick from its picture"));
-    }
-    let t = s.playhead().clamp(it.start, (it.end() - filmcraft_time::Tick(1)).max(it.start));
-    // the media time effects.setParam keys and the renderer reads the key at
-    let mt = it.effect_time_at(t);
-    // this Color Grading, or the default one `effects.apply` will put at the end of the stack
-    let (at, e) = match found {
-        Some(i) => (i, it.effects.get(i).cloned().ok_or_else(|| bad(CMD, "no Color Grading"))?),
-        None => (it.effects.len(), filmcraft_project::find_effect("lumetri").ok_or_else(|| bad(CMD, "no Color Grading"))?.instance()),
-    };
-    let c = match given {
-        Some(c) => c,
-        None => {
-            // the clip as the key sees it (`key_probe`); Opacity never reaches the colour (its
-            // masks only scale premultiplied alpha, which sample_linear divides out)
-            let mut probe = (*s.project).clone();
-            if found.is_none()
-                && let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(clip))
-            {
-                pi.effects.insert(at.min(pi.effects.len()), e.clone());
-            }
-            let adjustment = filmcraft_render::lumetri_hsl::key_probe_project(&mut probe, seq_id, clip, at);
-            let provider = s.media.provider(s.project.clone(), s.services.clone());
-            let opts = filmcraft_render::RenderOptions { scale: 0.5, working_output: true, ..Default::default() };
-            // an adjustment layer has no picture of its own: it grades the tracks below it
-            let img = if adjustment {
-                filmcraft_render::render_sequence(&probe, seq_id, t, opts, &provider)
-            } else {
-                filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad(CMD, "the clip has no picture"))?
-            };
-            sample_linear(&img, x, y).ok_or_else(|| bad(CMD, "nothing to sample there: pick a point on the clip's picture"))?
-        }
-    };
-    let values = filmcraft_render::lumetri_hsl::lumetri_hsl_key_pick(&e, mt, working, c, mode).ok_or_else(|| bad(CMD, "that colour cannot be keyed"))?;
-    // applying Color Grading (when the clip has none yet) and setting the key is one undo step;
-    // effects.setParam keys an animated slider at the playhead, as a drag on it would
+    let (x, y) = (finite_p(p, "x", CMD)?.unwrap_or(0.5), finite_p(p, "y", CMD)?.unwrap_or(0.5));
+    // applying Color Grading (when the clip has none yet) and setting the key is one undo step; a
+    // refused pick takes the applied Color Grading back with it
     s.edit_group("HSL Key Color", |s| {
-        let (clip, idx) = lumetri_clip(s, &json!({"clip": clip.0}), CMD)?;
-        let set =
-            |s: &mut Session, param: &str, value: Value| s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": param, "value": value}));
-        for (k, v) in values {
-            set(s, k, json!(v))?;
+        let (clip, idx) = lumetri_clip(s, p, CMD)?;
+        let seq_id = s.state.active_sequence.ok_or_else(|| bad(CMD, "no active sequence"))?;
+        let q = s.project.sequence(seq_id).ok_or_else(|| bad(CMD, "no active sequence"))?;
+        let working = q.settings.color.working;
+        let (_, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+        // a point is read from the picture at the playhead: on another clip (or none) that is not
+        // the picture clicked, and the clip's first or last frame would be sampled silently
+        if given.is_none() && !(it.start <= s.playhead() && s.playhead() < it.end()) {
+            return Err(bad(CMD, "place the playhead over the clip to pick from its picture"));
         }
-        set(s, "hsl_on", json!(true))?;
-        // a switched-off Color Grading would not show the key that was just picked
-        s.edit_sequence("HSL Key Color", |q, _, _| {
-            let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-            if let Some(e) = it.effects.get_mut(idx) {
-                e.enabled = true;
+        let t = s.playhead().clamp(it.start, (it.end() - filmcraft_time::Tick(1)).max(it.start));
+        // the media time effects.setParam keys and the renderer reads the key at
+        let mt = it.effect_time_at(t);
+        let e = it.effects.get(idx).cloned().ok_or_else(|| bad(CMD, "no Color Grading"))?;
+        let c = match given {
+            Some(c) => c,
+            None => {
+                // the picture as the key sees it (`key_probe_project`)
+                let mut probe = (*s.project).clone();
+                filmcraft_render::lumetri_hsl::key_probe_project(&mut probe, seq_id, clip, idx);
+                let provider = s.media.provider(s.project.clone(), s.services.clone());
+                let opts = filmcraft_render::RenderOptions { scale: 0.5, working_output: true, ..Default::default() };
+                let img = filmcraft_render::render_sequence(&probe, seq_id, t, opts, &provider);
+                sample_linear(&img, x, y).ok_or_else(|| bad(CMD, "nothing to sample there: pick a point on the clip's picture"))?
             }
-            Ok(())
-        })
-    })?;
-    let mut out = json!({"clip": clip.0, "color": c});
-    for (k, v) in values {
-        out[k] = json!(v);
-    }
-    Ok(out)
+        };
+        let values = filmcraft_render::lumetri_hsl::lumetri_hsl_key_pick(&e, mt, working, c, mode).ok_or_else(|| bad(CMD, "that colour cannot be keyed"))?;
+        // a Remove (or Add) that leaves the key as it is, on a key that already shows, is no edit
+        let on = e.param("hsl_on").and_then(|p| p.value.as_bool()) == Some(true);
+        let unchanged = e.enabled && on && values.iter().all(|(k, v)| (e.f64_at(k, mt) - f64::from(*v)).abs() < 1e-6);
+        if !unchanged {
+            // effects.setParam keys an animated slider at the playhead, as a drag on it would
+            let set = |s: &mut Session, param: &str, value: Value| {
+                s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": param, "value": value}))
+            };
+            for (k, v) in values {
+                set(s, k, json!(v))?;
+            }
+            set(s, "hsl_on", json!(true))?;
+            // a switched-off Color Grading would not show the key that was just picked
+            s.edit_sequence("HSL Key Color", |q, _, _| {
+                let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+                if let Some(e) = it.effects.get_mut(idx) {
+                    e.enabled = true;
+                }
+                Ok(())
+            })?;
+        }
+        let mut out = json!({"clip": clip.0, "color": c});
+        for (k, v) in values {
+            out[k] = json!(v);
+        }
+        Ok(out)
+    })
 }

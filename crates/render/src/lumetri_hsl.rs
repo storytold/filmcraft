@@ -204,9 +204,8 @@ pub fn lumetri_hsl_key_pick(
 /// Prepare a clip's effects so its picture is what Color Grading's HSL Secondary key at `at` sees:
 /// that effect on, without HSL Secondary, its sharpening or its own masks (which mix the graded
 /// picture back towards the original after the key), and the standard effects after it off. The
-/// intrinsic ones stay: Motion places the picture where the Program monitor shows it. The key
-/// eyedroppers' sample (`lumetri.hslKey`) and their ring preview both use it.
-pub fn key_probe(effects: &mut [EffectInstance], at: usize) {
+/// intrinsic ones stay: Motion places the picture where the Program monitor shows it.
+fn key_probe(effects: &mut [EffectInstance], at: usize) {
     if let Some(e) = effects.get_mut(at) {
         e.enabled = true;
         e.masks.clear();
@@ -221,22 +220,45 @@ pub fn key_probe(effects: &mut [EffectInstance], at: usize) {
     }
 }
 
-/// [`key_probe`] for the clip `clip` of sequence `seq` in a copy of the project, with the video
-/// tracks above the clip's track hidden: rendered as a sequence, that copy shows what the key reads,
-/// also for Color Grading on an adjustment layer (which grades the tracks below it). Returns whether
-/// the clip is an adjustment layer, whose own picture is empty.
-pub fn key_probe_project(project: &mut filmcraft_project::Project, seq: filmcraft_project::ItemId, clip: filmcraft_project::ClipId, at: usize) -> bool {
-    let Some(q) = project.sequence(seq) else { return false };
-    let Some((_, it)) = q.find_item(clip) else { return false };
-    let adjustment = project.item(it.item).is_some_and(|pi| matches!(pi.kind, filmcraft_project::ItemKind::AdjustmentLayer { .. }));
-    let Some(q) = project.sequence_mut(seq) else { return adjustment };
-    if let Some(track) = q.video_tracks.iter().position(|t| t.items.iter().any(|i| i.id == clip)) {
-        for t in q.video_tracks.iter_mut().skip(track + 1) {
-            t.enabled = false;
-        }
+/// [`key_probe`] for the clip `clip` of sequence `seq` in a copy of the project, set up so that the
+/// sequence, rendered, shows what the key reads. The clip is switched on, its track has no
+/// transitions, its Opacity (opacity, masks, blend mode) is off and no captions show. An ordinary
+/// clip is shown alone. Color Grading on an adjustment layer grades the whole picture below it
+/// before the layer's Opacity and Motion frame mix that back in, so the tracks above are hidden and
+/// the layer covers the frame. The key eyedroppers' sample (`lumetri.hslKey`) and their ring
+/// preview both use it.
+pub fn key_probe_project(project: &mut filmcraft_project::Project, seq: filmcraft_project::ItemId, clip: filmcraft_project::ClipId, at: usize) {
+    use filmcraft_project::ItemKind;
+    let Some(q) = project.sequence(seq) else { return };
+    let (w, h) = (q.settings.width, q.settings.height);
+    let Some((_, it)) = q.find_item(clip) else { return };
+    let layer = project.item(it.item).and_then(|pi| match pi.kind {
+        ItemKind::AdjustmentLayer { rate, duration, .. } => Some((pi.name.clone(), pi.label, rate, duration)),
+        _ => None,
+    });
+    // a layer of the sequence's size, so that Motion off leaves it covering the frame; a new item,
+    // since other clips may use the original
+    let full =
+        layer.map(|(name, label, rate, duration)| project.add_item(&name, label, ItemKind::AdjustmentLayer { width: w, height: h, rate, duration }, None));
+    let Some(q) = project.sequence_mut(seq) else { return };
+    let Some(track) = q.video_tracks.iter().position(|t| t.items.iter().any(|i| i.id == clip)) else { return };
+    for (i, t) in q.video_tracks.iter_mut().enumerate() {
+        t.enabled = if full.is_some() { i <= track } else { i == track };
     }
-    if let Some((_, it)) = q.find_item_mut(clip) {
-        key_probe(&mut it.effects, at);
+    if let Some(t) = q.video_tracks.get_mut(track) {
+        t.transitions.clear();
     }
-    adjustment
+    for t in &mut q.caption_tracks {
+        t.enabled = false;
+    }
+    let Some((_, it)) = q.find_item_mut(clip) else { return };
+    it.enabled = true;
+    key_probe(&mut it.effects, at);
+    let off: &[&str] = if full.is_some() { &["opacity", "motion"] } else { &["opacity"] };
+    for e in it.effects.iter_mut().filter(|e| off.contains(&e.effect.as_str())) {
+        e.enabled = false;
+    }
+    if let Some(full) = full {
+        it.item = full;
+    }
 }
