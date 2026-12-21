@@ -243,6 +243,60 @@ fn a_file_located_outside_the_search_folder_looks_only_beside_itself() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A file picked in the search folder is in it even when it is a link to a file elsewhere: the rest of the search folder
+/// is still looked through for the others.
+#[cfg(unix)]
+#[test]
+fn a_linked_file_picked_in_the_search_folder_keeps_the_whole_folder() {
+    let root = tmp_dir("relink-picked-link");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    let (search, outside) = (root.join("Search"), root.join("Outside"));
+    std::fs::create_dir_all(search.join("day1")).unwrap();
+    std::fs::create_dir_all(search.join("day2")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::rename(media.join("a.mov"), outside.join("real one.mov")).unwrap();
+    std::os::unix::fs::symlink(outside.join("real one.mov"), search.join("day1").join("one.mov")).unwrap();
+    std::fs::rename(media.join("b.mov"), search.join("day2").join("two.mov")).unwrap();
+    let mut s = open(&path);
+    let params = json!({
+        "item": items[0].0, "path": search.join("day1").join("one.mov").to_string_lossy(),
+        "folder": search.to_string_lossy(), "match": {"fileName": false},
+    });
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "the other file is elsewhere in the search folder: {r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A stored path that cannot be followed is compared by its text, in the spelling a found file has: a verbatim path and
+/// its ordinary form are one file, and `..` is folded.
+#[test]
+fn a_stored_path_is_compared_in_its_ordinary_spelling() {
+    use crate::relink::lexical;
+    assert_eq!(lexical(r"\\?\UNC\host\share\a.mov"), lexical(r"\\host\share\a.mov"));
+    #[cfg(unix)]
+    assert_eq!(lexical("/media/day1/../a.mov"), "/media/a.mov");
+}
+
+/// With every name allowed, a file of another size is opened only when its name says it is media: an unknown kind of
+/// file would be read whole to be identified.
+#[test]
+fn a_file_of_another_size_is_opened_only_when_named_as_media() {
+    let root = tmp_dir("relink-rest-media-only");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    std::fs::remove_file(media.join("a.mov")).unwrap();
+    std::fs::copy(media.join("b.mov"), media.join("other.mov")).unwrap();
+    std::fs::copy(media.join("b.mov"), media.join("other.dat")).unwrap();
+    let mut s = open(&path);
+    let matching = json!({"fileName": false, "extension": false, "clipId": false, "metadata": false, "duration": false});
+    let r = s.execute("media.search", json!({"folder": media.to_string_lossy(), "item": items[0].0, "match": matching})).unwrap();
+    let found: Vec<&str> = r["results"][0]["candidates"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap()).collect();
+    assert!(found.iter().any(|p| p.ends_with("other.mov")), "{r}");
+    assert!(!found.iter().any(|p| p.ends_with("other.dat")), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.

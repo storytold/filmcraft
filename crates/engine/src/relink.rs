@@ -573,10 +573,11 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, folder: Option<&str>,
     // With any name allowed, the rest may have been renamed: looked for in the folder searched, or beside the file
     // chosen, and linked only where there is no doubt which file is theirs.
     // The folder given counts only when the chosen file is in it: a file located by hand somewhere else opens no
-    // other folder tree than its own.
+    // other folder tree than its own. The folder the file sits in is compared, not where a file link points: a link
+    // found in the search folder is still in it.
     let inside = |f: &Path| {
         let root = crate::doc_path::spelled_out(&f.to_string_lossy());
-        Path::new(&crate::doc_path::spelled_out(new)).starts_with(root)
+        Path::new(new).parent().is_some_and(|dir| Path::new(&crate::doc_path::spelled_out(&dir.to_string_lossy())).starts_with(root))
     };
     let folder = folder.filter(|f| !f.trim().is_empty()).map(PathBuf::from).filter(|f| inside(f)).or_else(|| new_dir.clone());
     if !o.file_name
@@ -600,6 +601,8 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
         Ok(file) => real(&file),
         Err(_) => lexical(p),
     };
+    // a file is taken when either spelling of it is: a stored path refused above is known only by its text
+    let is_taken = |taken: &BTreeSet<String>, p: &str| taken.contains(&real(p)) || taken.contains(&lexical(p));
     let mut taken: BTreeSet<String> = s
         .project
         .items
@@ -610,22 +613,29 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
             _ => None,
         })
         .collect();
-    taken.insert(real(chosen));
-    taken.extend(planned.iter().map(|p| real(&p.cand.path)));
+    for p in std::iter::once(chosen).chain(planned.iter().map(|p| p.cand.path.as_str())) {
+        taken.insert(real(p));
+        taken.insert(lexical(p));
+    }
     let file_size = |p: &str| std::fs::metadata(p).map(|m| m.len()).ok();
     // per item: its recorded size, the file picked, whether its fingerprint matched, and every free file of its size
     // it could be
     let mut wants: Vec<(ItemId, u64, Option<(String, bool)>, BTreeSet<String>)> = Vec::new();
+    // missing items with no recorded size: never linked here, but any file could be theirs
+    let mut no_size: Vec<ItemId> = Vec::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
         if id == skip || m.status != "missing" || planned.iter().any(|p| p.item == id) {
             continue;
         }
         // never a guess: only a file of the original's size, which a rename or a move keeps
-        let Some(size) = s.project.item(id).and_then(|i| i.as_media()).and_then(|m| m.identity).map(|i| i.size) else { continue };
+        let Some(size) = s.project.item(id).and_then(|i| i.as_media()).and_then(|m| m.identity).map(|i| i.size) else {
+            no_size.push(id);
+            continue;
+        };
         let Ok(found) = any_name_candidates(s, id, &index, o, true) else { continue };
         let sized = |c: &&Candidate| file_size(&c.path) == Some(size);
-        let free: BTreeSet<String> = found.iter().filter(sized).map(|c| real(&c.path)).filter(|r| !taken.contains(r)).collect();
+        let free: BTreeSet<String> = found.iter().filter(sized).filter(|c| !is_taken(&taken, &c.path)).map(|c| real(&c.path)).collect();
         let fingerprint = found.iter().find(|c| c.identity_match == Some(true)).map(|c| (c.path.clone(), true));
         let only = (complete && free.len() == 1).then(|| found.iter().find(|c| free.contains(&real(&c.path)))).flatten().map(|c| (c.path.clone(), false));
         wants.push((id, size, fingerprint.or(only), free));
@@ -638,13 +648,15 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
     let mut out: Vec<Plan> = Vec::new();
     for (id, size, pick, _) in &wants {
         let Some((path, fingerprint)) = pick else { continue };
-        if !fingerprint && demand(path) > 1 {
+        if !fingerprint && (demand(path) > 1 || no_size.iter().any(|u| check_candidate(s, *u, path, o).is_ok_and(|c| c.ok))) {
             continue;
         }
-        // opened again, to have the source the item reads; a file replaced since it was looked at is not the one chosen
+        // opened again, to have the source the item reads; a file replaced since it was looked at is not the one chosen:
+        // the size is the one this open read, and a pick by fingerprint must match it again
         if let Ok(c) = check_candidate(s, *id, path, o)
             && c.ok
-            && file_size(&c.path) == Some(*size)
+            && (!fingerprint || c.identity_match == Some(true))
+            && c.identity().map(|i| i.size) == Some(*size)
         {
             out.push(Plan { item: *id, cand: c });
         }
@@ -656,8 +668,9 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
 }
 
 /// `path` made absolute and its `.` and `..` folded, by its text alone: the file system is not asked.
-fn lexical(path: &str) -> String {
-    let p = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+pub(crate) fn lexical(path: &str) -> String {
+    let path = crate::doc_path::ordinary_spelling(path.to_string());
+    let p = std::path::absolute(&path).unwrap_or_else(|_| PathBuf::from(&path));
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -836,8 +849,11 @@ fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<P
         .iter()
         .filter(|(name, _)| !o.extension || split_ext(name).1.eq_ignore_ascii_case(extension))
         .flat_map(|(_, paths)| paths)
-        .filter(|f| !o.extension || filmcraft_media::is_importable(f))
         .partition(|f| size.is_some_and(|size| std::fs::metadata(f).is_ok_and(|m| m.len() == size)));
+    // Any file of the original's size may be it, whatever it is called. A file of another size is opened only when its
+    // name says it is media: an unknown kind is read whole to be identified, and the folder may hold anything.
+    let same: Vec<&PathBuf> = same.into_iter().filter(|f| !o.extension || filmcraft_media::is_importable(f)).collect();
+    let rest: Vec<&PathBuf> = rest.into_iter().filter(|f| filmcraft_media::is_importable(f)).collect();
     let passing = |files: &[&PathBuf]| -> Vec<Candidate> {
         let checked = files.iter().filter_map(|f| check_candidate(s, item, &f.to_string_lossy(), o).ok());
         // results are listed, not played: the decoder is opened again for the file chosen
