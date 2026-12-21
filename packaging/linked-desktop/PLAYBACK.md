@@ -8,7 +8,7 @@ The monitor can release both producer slots before presenting their finished vie
 
 ## Desktop workflow
 
-Windows, Vulkan, RTX 5090, dev profile. Build the [linked desktop](README.md) with the sibling PR checkouts. Use the same synthetic mixed EC overlay over resident NV12 video at 1920 × 1080, 30 fps, two seconds. Set CRAFT_GPU_TRACE_MS=200, FILMCRAFT_MF_VULKAN=1 and FILMCRAFT_MF_DEFER_NV12=1. Start a new process and settings directory per row. Seek to 4, 45, 12, 45 and 0, play through the natural stop and read perf.stats. Inspect the Program meter at stop and gpu.linkedPreview.readyQueue. Capture process exit and graphics adapter.
+Windows, Vulkan, RTX 5090, dev profile. These rows came from a [linked desktop](README.md) build with overrides to sibling PR checkouts. The current workflow builds with `cargo build --locked -p filmcraft`, which uses the Git revisions pinned in Cargo.lock, not sibling checkouts. Use the same synthetic mixed EC overlay over resident NV12 video at 1920 × 1080, 30 fps, two seconds. Set CRAFT_GPU_TRACE_MS=200, FILMCRAFT_MF_VULKAN=1 and FILMCRAFT_MF_DEFER_NV12=1. Start a new process and settings directory per row. Seek to 4, 45, 12, 45 and 0, play through the natural stop and read perf.stats. Inspect the Program meter at stop and gpu.linkedPreview.readyQueue. Capture process exit and graphics adapter.
 
 - hold and buffer use 960 × 540 during playback. fullhold and fullbuffer use 1920 × 1080. The hold control sets FILMCRAFT_LINK_READY_QUEUE=0. Both modes use two slots with the same due-frame policy and memory admission.
 - single uses FILMCRAFT_LINK_PREVIEW_SLOTS=1 at half resolution. export uses Full with buffering and then exports twice.
