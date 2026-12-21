@@ -731,6 +731,10 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
         }
         RelinkRequest::Locate { key, .. } => {
             params["item"] = json!(key);
+            // a file picked by hand brings the others back from beside it, not from the folder typed for a search
+            if let Some(p) = params.as_object_mut() {
+                p.remove("folder");
+            }
             locate(app, params, slot);
             Update::default()
         }

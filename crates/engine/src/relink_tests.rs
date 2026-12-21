@@ -191,6 +191,58 @@ fn a_renamed_file_is_found_among_many_files_in_nested_folders() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// With the extension check off, a file renamed to another extension is still looked at, and found by what is in it.
+#[test]
+fn a_renamed_file_with_another_extension_is_found_when_the_extension_need_not_match() {
+    let root = tmp_dir("relink-renamed-ext");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    std::fs::rename(media.join("a.mov"), media.join("take.dat")).unwrap();
+    let mut s = open(&path);
+    let matching = json!({"fileName": false, "extension": false, "clipId": false, "metadata": false});
+    let r = s.execute("media.search", json!({"folder": root.to_string_lossy(), "item": items[0].0, "match": matching})).unwrap();
+    let found = r["results"][0]["candidates"].as_array().unwrap();
+    assert!(found.iter().any(|c| c["path"].as_str().unwrap().ends_with("take.dat") && c["ok"] == true), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A folder walk that stopped early says so: a file of the right size left out could be the one, so only a fingerprint
+/// is then sure.
+#[test]
+fn a_folder_walk_cut_short_is_not_complete() {
+    let root = tmp_dir("relink-index-complete");
+    for n in 0..3 {
+        std::fs::write(root.join(format!("f{n}.mov")), b"x").unwrap();
+    }
+    assert!(crate::relink::index_folder_complete(&root, 10).1);
+    let (index, complete) = crate::relink::index_folder_complete(&root, 2);
+    assert!(!complete);
+    assert_eq!(index.values().map(Vec::len).sum::<usize>(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A file located by hand outside the folder typed for a search brings the others back from beside it only: the
+/// folder field opens nothing it was not chosen for.
+#[test]
+fn a_file_located_outside_the_search_folder_looks_only_beside_itself() {
+    let root = tmp_dir("relink-located-elsewhere");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    let (picked, other) = (root.join("Picked"), root.join("Elsewhere"));
+    std::fs::create_dir_all(&picked).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::rename(media.join("a.mov"), picked.join("one.mov")).unwrap();
+    std::fs::rename(media.join("b.mov"), other.join("two.mov")).unwrap();
+    let mut s = open(&path);
+    let params = json!({
+        "item": items[0].0, "path": picked.join("one.mov").to_string_lossy(),
+        "folder": other.to_string_lossy(), "match": {"fileName": false},
+    });
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "the other file is in a folder the pick is not in: {r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
