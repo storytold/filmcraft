@@ -441,6 +441,9 @@ pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<Stri
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let rec = s.voiceover.rec.clone().ok_or_else(|| bad("audio.voiceover.stop", "no voice-over is recording"))?;
+    // read even when the take is discarded or a retry after a failed save keeps its end: a time in
+    // the wrong form is an error either way, and the take stays
+    let time = time_p(s, p, "")?;
     if bool_p(p, "discard").unwrap_or(false) {
         s.voiceover.input().stop();
         s.voiceover.rec = None;
@@ -456,8 +459,6 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Err(bad("audio.voiceover.stop", "the project was replaced; the take was not placed"));
     }
-    // a retry after a failed save keeps the take's end, but a time in the wrong form is still an error
-    let time = time_p(s, p, "")?;
     let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time.unwrap_or(s.playhead()));
     let sr = rec.format.sample_rate.max(1) as i64;
     let c0 = rec.capture_start.to_units_floor(sr);

@@ -1399,10 +1399,11 @@ pub fn commands() -> Vec<CommandSpec> {
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.release")?;
                 let lane = lane_p(s, p, id, "mixer.release")?;
+                // read even when the gesture is cancelled: a time in the wrong form is an error either way
+                let t = time_p(s, p, "")?.unwrap_or(s.playhead());
                 if bool_p(p, "cancel").unwrap_or(false) {
                     return Ok(cancel(s, id, &lane));
                 }
-                let t = time_p(s, p, "")?.unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },
             journal: true,
@@ -1484,10 +1485,11 @@ pub fn commands() -> Vec<CommandSpec> {
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.release")?;
                 let lane = clip_lane_p(p);
+                // read even when the gesture is cancelled: a time in the wrong form is an error either way
+                let t = time_p(s, p, "")?.unwrap_or(s.playhead());
                 if bool_p(p, "cancel").unwrap_or(false) {
                     return Ok(cancel(s, id, &lane));
                 }
-                let t = time_p(s, p, "")?.unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },
             journal: true,

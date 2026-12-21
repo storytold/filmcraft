@@ -397,8 +397,10 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
     q.check_bounds().map_err(|e| bad(cmd, e))?;
     let fd = q.settings.frame_rate.frame_duration();
     let whole = TimeRange::from_bounds(Tick::ZERO, q.export_end(Tick::ZERO).max(fd));
+    // read for every range: a time in the wrong form is an error also where the range is not custom
+    let (start, end) = (time_p(s, p, "start")?, time_p(s, p, "end")?);
     let mode = match v {
-        None | Some(Value::Null) if time_p(s, p, "start")?.is_some() || time_p(s, p, "end")?.is_some() => "custom".to_string(),
+        None | Some(Value::Null) if start.is_some() || end.is_some() => "custom".to_string(),
         None | Some(Value::Null) => {
             let range = filmcraft_export::export_range(project, seq, &ExportSettings::default()).map_err(|e| bad(cmd, e.to_string()))?;
             let warnings = if single_frame_in_out(q, range) { vec![SINGLE_FRAME_WARNING] } else { Vec::new() };
@@ -413,8 +415,8 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
         "inout" | "sequenceinout" => filmcraft_export::export_range(project, seq, &ExportSettings::default()).map_err(|e| bad(cmd, e.to_string()))?,
         "workarea" => q.work_area.ok_or_else(|| bad(cmd, "the sequence has no work area"))?,
         "custom" => {
-            let a = time_p(s, p, "start")?.ok_or_else(|| bad(cmd, "custom range: need start (startTime / startSeconds / startFrame / startTimecode)"))?;
-            let b = time_p(s, p, "end")?.ok_or_else(|| bad(cmd, "custom range: need end (endTime / endSeconds / endFrame / endTimecode)"))?;
+            let a = start.ok_or_else(|| bad(cmd, "custom range: need start (startTime / startSeconds / startFrame / startTimecode)"))?;
+            let b = end.ok_or_else(|| bad(cmd, "custom range: need end (endTime / endSeconds / endFrame / endTimecode)"))?;
             if b <= a {
                 return Err(bad(cmd, "custom range: end must be after start"));
             }
@@ -1025,6 +1027,9 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         Some(a) if !a.is_empty() => a.iter().map(Some).collect(),
         _ => vec![p.get("range")],
     };
+    // a range object brings its own times: the ones next to it are not used, but a wrong one is an error
+    time_p(s, p, "start")?;
+    time_p(s, p, "end")?;
     let project = s.project.clone();
     let many = seqs.len() * ranges.len() > 1;
     let mut ids = Vec::new();

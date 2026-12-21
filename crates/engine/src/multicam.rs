@@ -1045,10 +1045,11 @@ fn cut_to_camera(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn record_stop(s: &mut Session, p: &Value) -> Result<Value> {
+    let time = time_p(s, p, "")?;
     if !s.mcrec.active() {
         return Ok(json!({"recording": false, "cuts": 0}));
     }
-    let t = time_p(s, p, "")?.or(s.mcrec.held).unwrap_or(s.playhead());
+    let t = time.or(s.mcrec.held).unwrap_or(s.playhead());
     let n = s.mcrec.cuts.len();
     if bool_p(p, "hold").unwrap_or(false) {
         s.mcrec.held = Some(t);

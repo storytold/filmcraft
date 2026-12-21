@@ -132,6 +132,105 @@ fn a_wrong_time_is_refused_where_another_parameter_picks_the_time() {
     assert!(passed.is_empty(), "a time in the wrong form passed: {passed:?}");
 }
 
+/// `clip.setPosterFrame` with no `item` acts on the clip open in the Source monitor, with nothing
+/// selected or with that clip selected. A wrong time is refused there too, and leaves the poster
+/// and the undo history alone; no time (or `null`) is the Source playhead, and a valid one is used.
+#[test]
+fn a_wrong_time_is_refused_for_the_poster_of_the_open_source_clip() {
+    let mut s = demo();
+    let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).unwrap().id;
+    let rate = s.project.item(item).unwrap().frame_rate();
+    let poster = |s: &Session| crate::keyboard::poster_frame(s.project.item(item).unwrap());
+    let mut wrong = Vec::new();
+    for (selected, selection) in [("nothing selected", vec![]), ("the open clip selected", vec![item])] {
+        s.execute("source.open", json!({"item": item.0})).unwrap();
+        s.execute("source.setPlayhead", json!({"frame": 12})).unwrap();
+        s.state.project_selection = selection;
+        // a poster to keep, and a step to redo
+        s.execute("clip.setPosterFrame", json!({"item": item.0, "time": rate.tick_of(5).0})).unwrap();
+        s.execute("clip.setPosterFrame", json!({"item": item.0, "time": rate.tick_of(7).0})).unwrap();
+        s.undo();
+        let (project, undo, redo) = (s.project.clone(), s.history.undo.len(), s.history.redo.len());
+        assert!(redo > 0 && poster(&s) == Some(rate.tick_of(5)));
+        for p in [
+            json!({"time": {"seconds": 1}}),
+            json!({"time": "5"}),
+            json!({"time": 1.5}),
+            json!({"frame": "x"}),
+            json!({"seconds": "x"}),
+            json!({"timecode": "nope"}),
+        ] {
+            let r = s.execute("clip.setPosterFrame", p.clone());
+            if !matches!(&r, Err(EngineError::BadParams { cmd, .. }) if cmd == "clip.setPosterFrame") {
+                wrong.push(format!("{selected}, {p}: {r:?}"));
+            }
+            if poster(&s) != Some(rate.tick_of(5)) || *s.project != *project || (s.history.undo.len(), s.history.redo.len()) != (undo, redo) {
+                wrong.push(format!("{selected}, {p}: the poster or the undo history changed"));
+            }
+        }
+        for (p, frame) in [(json!({}), 12), (json!({"time": null}), 12), (json!({"time": rate.tick_of(20).0}), 20)] {
+            s.execute("clip.setPosterFrame", p.clone()).unwrap();
+            if poster(&s) != Some(rate.tick_of(frame)) {
+                wrong.push(format!("{selected}, {p}: poster {:?}, not frame {frame}", poster(&s)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A command that takes a time but has a way to run that doesn't use it (a cancelled gesture, a
+/// discarded take, a layer added to a graphic, a range that isn't custom) still refuses a wrong one
+/// and changes nothing. Every case is tried, and the ones that let it through are listed.
+#[test]
+fn a_wrong_time_is_refused_where_the_command_does_not_use_it() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let graphic = s.execute("graphics.newText", json!({"text": "Title", "time": 0})).unwrap()["clip"].clone();
+    s.execute("audio.voiceover.start", json!({"track": "A1", "preroll": 0, "time": 0})).unwrap();
+    let time = json!({"seconds": 10});
+    let own_range = json!([{"startSeconds": 0, "endSeconds": 1}]);
+    let rows = [
+        ("mixer.release", json!({"strip": "A1", "cancel": true, "time": time})),
+        ("clipMixer.release", json!({"track": "A1", "lane": "volume", "cancel": true, "time": time})),
+        ("multicam.recordStop", json!({"time": time})),
+        ("audio.voiceover.stop", json!({"discard": true, "time": time})),
+        ("graphics.newText", json!({"clip": graphic, "time": time})),
+        ("graphics.newVerticalText", json!({"clip": graphic, "time": time})),
+        ("graphics.newShape", json!({"clip": graphic, "time": time})),
+        ("graphics.newRectangle", json!({"clip": graphic, "time": time})),
+        ("export.resolve", json!({"range": "entire", "startSeconds": "x"})),
+        ("export.resolve", json!({"range": "inOut", "endSeconds": "x"})),
+        ("export.resolve", json!({"range": {"startSeconds": 0, "endSeconds": 1}, "startSeconds": "x"})),
+        ("export.queue.add", json!({"path": "a.wav", "format": "wav", "ranges": own_range, "startSeconds": "x"})),
+    ];
+    let mut passed = Vec::new();
+    for (cmd, p) in rows {
+        let project = s.project.clone();
+        let r = s.execute(cmd, p.clone());
+        // the error is about the time, not about something else the row got wrong
+        let refused = matches!(&r, Err(e @ EngineError::BadParams { cmd: c, .. }) if c == cmd && e.to_string().contains("` must be "));
+        if !refused || *s.project != *project {
+            passed.push(format!("{cmd} {p}: {r:?}"));
+        }
+    }
+    if !s.voiceover.recording() {
+        passed.push("audio.voiceover.stop discarded the take".into());
+    }
+    if !s.export_queue.items.is_empty() {
+        passed.push("export.queue.add queued an export".into());
+    }
+    assert!(passed.is_empty(), "a time in the wrong form passed: {passed:#?}");
+
+    // `seconds` is the length of a new graphic, not a time, and a right or null time changes nothing
+    for p in [json!({"clip": graphic, "seconds": 3, "time": 0}), json!({"clip": graphic, "time": null})] {
+        assert_eq!(s.execute("graphics.newText", p).unwrap()["clip"], graphic);
+    }
+    s.execute("audio.voiceover.stop", json!({"discard": true, "time": null})).unwrap();
+    assert!(!s.voiceover.recording());
+    s.execute("multicam.recordStop", json!({})).unwrap();
+    s.execute("export.resolve", json!({"range": "entire", "startSeconds": null})).unwrap();
+}
+
 /// Frame Hold Options' `sourceTimecode` reads its timecode against the clip, not the sequence: in a
 /// drop-frame sequence, a non-drop clip's 00:01:00:00 (a label drop-frame skips) is a valid hold.
 /// Its time keys keep their form in every mode, also one that does not read them (`in`).

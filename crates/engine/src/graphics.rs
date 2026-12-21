@@ -96,16 +96,21 @@ pub(crate) fn graphic_source(p: &mut filmcraft_project::Project, w: u32, h: u32,
     p.add_item("Graphic", Label::Rose, ItemKind::Graphic { width: w, height: h, rate }, None)
 }
 
-/// Place a new graphic clip holding `layer` at the playhead: on the first video track above the
-/// topmost clip at the playhead that is free for the duration (a track is added if needed).
-fn new_graphic_clip(s: &mut Session, cmd: &str, layer: filmcraft_project::EffectInstance, name: &str, p: &Value) -> Result<ClipId> {
-    let seconds = f64_p(p, "seconds").unwrap_or(5.0).max(0.01);
-    // Here `seconds` is duration, not the generic time parser's placement alias.
+/// The parameters that place a new graphic clip: here `seconds` is its duration, not the time
+/// parser's key for where it goes.
+fn placement_params(p: &Value) -> Value {
     let mut placement = p.clone();
     if let Some(params) = placement.as_object_mut() {
         params.remove("seconds");
     }
-    place_video_clip(s, cmd, name, &placement, "New Graphic", vec![layer], move |pr, (w, h, rate)| {
+    placement
+}
+
+/// Place a new graphic clip holding `layer` at the playhead: on the first video track above the
+/// topmost clip at the playhead that is free for the duration (a track is added if needed).
+fn new_graphic_clip(s: &mut Session, cmd: &str, layer: filmcraft_project::EffectInstance, name: &str, p: &Value) -> Result<ClipId> {
+    let seconds = f64_p(p, "seconds").unwrap_or(5.0).max(0.01);
+    place_video_clip(s, cmd, name, &placement_params(p), "New Graphic", vec![layer], move |pr, (w, h, rate)| {
         let src = graphic_source(pr, w, h, rate);
         (src, rate.snap_nearest(Tick::from_seconds_f64(seconds)).max(rate.frame_duration()))
     })
@@ -1059,7 +1064,11 @@ pub fn commands() -> Vec<CommandSpec> {
                 let into = if p.get("newClip").and_then(Value::as_bool) == Some(true) { None } else { u64_p(p, "clip").map(ClipId) };
                 let into = into.filter(|c| s.active_sequence().is_some_and(|q| is_graphic(s, q, *c)));
                 let (clip, layer_i) = match into {
-                    Some(c) => (c, add_layer(s, c, layer)?),
+                    Some(c) => {
+                        // a layer added to a graphic has no time of its own, but a wrong one is an error
+                        time_p(s, &placement_params(p), "")?;
+                        (c, add_layer(s, c, layer)?)
+                    }
                     None => {
                         let name = text.lines().next().filter(|l| !l.trim().is_empty()).unwrap_or("Graphic").to_string();
                         (new_graphic_clip(s, "graphics.newText", layer, &name, p)?, 0)
@@ -1100,7 +1109,11 @@ pub fn commands() -> Vec<CommandSpec> {
                 }
                 let into = u64_p(p, "clip").map(ClipId).filter(|c| s.active_sequence().is_some_and(|q| is_graphic(s, q, *c)));
                 let (clip, layer_i) = match into {
-                    Some(c) => (c, add_layer(s, c, layer)?),
+                    Some(c) => {
+                        // a layer added to a graphic has no time of its own, but a wrong one is an error
+                        time_p(s, &placement_params(p), "")?;
+                        (c, add_layer(s, c, layer)?)
+                    }
                     None => (new_graphic_clip(s, "graphics.newShape", layer, "Shape", p)?, 0),
                 };
                 Ok(json!({"clip": clip.0, "layer": layer_i}))
