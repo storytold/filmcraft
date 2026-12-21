@@ -69,7 +69,12 @@ impl FilmcraftApp {
                 return;
             }
         }
-        let imported = !media.is_empty() && !self.import_paths(ctx, media).is_empty();
+        let items = if media.is_empty() { Vec::new() } else { self.import_paths(ctx, media) };
+        // opened, not dropped: into a project with no sequence yet they go onto one, as at launch
+        if let Err(e) = self.session.open_on_sequence(&items) {
+            self.status(e.to_string());
+        }
+        let imported = !items.is_empty();
         if other.is_some() || self.ui.mode == Mode::Home && (!projects.is_empty() || imported) {
             self.ui.mode = Mode::Edit;
         }
