@@ -78,12 +78,20 @@ impl Destination {
             return Err(ExportError::Cancelled);
         }
         match self.original {
-            Some(original) => replace(&self.path, original, progress, |target| write_contents(target, temp.as_file_mut()))?,
+            Some(original) => {
+                let (target, recovery) = replace(&self.path, original, progress, |target| write_contents(target, temp.as_file_mut()))?;
+                // Keep the previous contents until the whole OP-Atom set has been published.
+                // Release the lock: on Windows it would block readers until then.
+                if let Some(group) = group {
+                    let _ = target.unlock();
+                    group.files.push(Published::Replaced { path: self.path, target, recovery });
+                }
+            }
             None => {
                 let entry = if group.is_some() { Some(Original::capture(temp.path(), temp.as_file().try_clone().map_err(io)?).map_err(io)?) } else { None };
                 temp.persist_noclobber(&self.path).map_err(|e| io(e.error))?;
                 if let (Some(group), Some(entry)) = (group, entry) {
-                    group.files.push(Published { path: self.path, entry });
+                    group.files.push(Published::Created(Created { path: self.path, entry }));
                 }
             }
         }
@@ -94,7 +102,8 @@ impl Destination {
 // Write through the checked file rather than replacing its directory entry.
 // This keeps ownership, ACLs and already open readers attached to the movie.
 // A writer that already holds the original cannot lose a displaced backup.
-fn replace(path: &Path, original: Original, progress: &crate::Progress, publish: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
+// Returns the locked destination and its recovery copy; dropping them commits.
+fn replace(path: &Path, original: Original, progress: &crate::Progress, publish: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(File, NamedTempFile)> {
     let output_error = |e: io::Error| ExportError::Io(format!("{}: {e}", path.display()));
     #[cfg(not(windows))]
     let mut target = original.file.try_clone().map_err(output_error)?;
@@ -135,7 +144,7 @@ fn replace(path: &Path, original: Original, progress: &crate::Progress, publish:
         recovery.disable_cleanup(true);
         return Err(output_error(io::Error::other(format!("output moved during publication. Previous movie saved at {}", recovery.path().display()))));
     }
-    Ok(())
+    Ok((target, recovery))
 }
 
 fn write_contents(target: &mut File, source: &mut File) -> io::Result<()> {
@@ -149,14 +158,39 @@ fn write_contents(target: &mut File, source: &mut File) -> io::Result<()> {
 
 // An OP-Atom set is published picture last. Only roll back a sound file
 // owned by this attempt. Move it aside and check again to avoid unlinking
-// a successor installed between inspection and cleanup.
-pub(super) struct Published {
-    path: PathBuf,
-    entry: Original,
+// a successor installed between inspection and cleanup. A replaced sound
+// file gets its previous contents back through the handle that still holds it.
+pub(super) enum Published {
+    Created(Created),
+    Replaced { path: PathBuf, target: File, recovery: NamedTempFile },
 }
 
 impl Published {
     pub(super) fn rollback(self) -> io::Result<()> {
+        match self {
+            Self::Created(created) => created.rollback(),
+            Self::Replaced { path, mut target, mut recovery } => {
+                let restored = if same_file(&path, &target) {
+                    write_contents(&mut target, recovery.as_file_mut())
+                } else {
+                    Err(io::Error::other("output moved during publication"))
+                };
+                restored.map_err(|error| {
+                    recovery.disable_cleanup(true);
+                    io::Error::other(format!("{}: {error}. Recover the previous file from {}", path.display(), recovery.path().display()))
+                })
+            }
+        }
+    }
+}
+
+pub(super) struct Created {
+    path: PathBuf,
+    entry: Original,
+}
+
+impl Created {
+    fn rollback(self) -> io::Result<()> {
         let path = &self.path;
         self.entry.validate(path)?;
         let parent = path.parent().ok_or_else(|| io::Error::other("missing output directory"))?;
@@ -215,4 +249,18 @@ fn failed_linked_write_restores_the_original_bytes_and_length() {
     assert!(matches!(result, Err(ExportError::Io(message)) if message.contains("injected partial write")));
     assert!(same_file(&path, &reader));
     assert_eq!(fs::read(&path).unwrap(), previous);
+}
+
+#[test]
+fn group_rollback_restores_a_replaced_sound_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("export_A1.mxf");
+    fs::write(&path, b"old audio").unwrap();
+    let Out::Staged(mut writer, destination) = Destination::stage(path.to_str().unwrap(), false).unwrap() else { panic!("an existing output is staged") };
+    writer.write_all(b"new audio of a set that fails later").unwrap();
+    let mut group = super::VideoGroup::default();
+    destination.publish(writer, &crate::Progress::default(), Some(&mut group)).unwrap();
+    assert_ne!(fs::read(&path).unwrap(), b"old audio");
+    assert!(matches!(group.rollback(ExportError::Cancelled), ExportError::Cancelled));
+    assert_eq!(fs::read(&path).unwrap(), b"old audio");
 }
