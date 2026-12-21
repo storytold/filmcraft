@@ -1,6 +1,6 @@
-//! The Media Foundation side of the Windows decoder: finding a Direct3D-aware H.264 / HEVC decoder
-//! MFT, handing it the shared device manager so it decodes with DXVA, and driving it
-//! (`ProcessInput` / `ProcessOutput`, drain, flush) at the level of single access units.
+//! The Media Foundation side of the Windows decoder: finding a Direct3D-aware H.264 / HEVC / VP8 /
+//! VP9 / AV1 decoder MFT, handing it the shared device manager so it decodes with DXVA, and driving
+//! it (`ProcessInput` / `ProcessOutput`, drain, flush) at the level of single access units.
 //!
 //! FFI module (docs/adr/0001-platform-ffi.md): every `unsafe` block has a `// SAFETY:` comment,
 //! the public items are safe and return `Result<_, String>`.
@@ -36,11 +36,11 @@ type EnumFn = unsafe extern "system" fn(GUID, u32, *const MFT_REGISTER_TYPE_INFO
 
 /// The few `mfplat.dll` entry points the backend uses, resolved at run time.
 pub struct MfApi {
-    create_media_type: CreateFn,
-    create_sample: CreateFn,
-    create_memory_buffer: CreateBufferFn,
-    create_manager: CreateManagerFn,
-    enum_transforms: EnumFn,
+    pub(crate) create_media_type: CreateFn,
+    pub(crate) create_sample: CreateFn,
+    pub(crate) create_memory_buffer: CreateBufferFn,
+    pub(crate) create_manager: CreateManagerFn,
+    pub(crate) enum_transforms: EnumFn,
 }
 
 /// The exported function `name` of `module` as a function pointer of type `F`.
@@ -94,7 +94,7 @@ fn load() -> Result<MfApi, String> {
 }
 
 /// An out-pointer COM creation function's result as an interface.
-fn made<T: Interface>(hr: HRESULT, raw: *mut c_void, what: &str) -> Result<T, String> {
+pub(crate) fn made<T: Interface>(hr: HRESULT, raw: *mut c_void, what: &str) -> Result<T, String> {
     if hr.is_err() || raw.is_null() {
         return Err(format!("{what} failed ({hr:?})"));
     }
@@ -104,7 +104,7 @@ fn made<T: Interface>(hr: HRESULT, raw: *mut c_void, what: &str) -> Result<T, St
 }
 
 impl MfApi {
-    pub(super) fn create_device_manager(&self, device: &ID3D11Device) -> Result<IMFDXGIDeviceManager, String> {
+    pub(crate) fn create_device_manager(&self, device: &ID3D11Device) -> Result<IMFDXGIDeviceManager, String> {
         let (mut token, mut raw) = (0u32, std::ptr::null_mut());
         // SAFETY: both out-pointers refer to live locals.
         let hr = unsafe { (self.create_manager)(&mut token, &mut raw) };
@@ -114,7 +114,7 @@ impl MfApi {
         Ok(manager)
     }
 
-    fn media_type(&self) -> Result<IMFMediaType, String> {
+    pub(crate) fn media_type(&self) -> Result<IMFMediaType, String> {
         let mut raw = std::ptr::null_mut();
         // SAFETY: the out-pointer refers to a live local.
         let hr = unsafe { (self.create_media_type)(&mut raw) };
@@ -218,7 +218,7 @@ fn strip_color_hints(input: &IMFMediaType) {
 
 /// What the decoder MFT is asked to decode.
 pub struct Spec {
-    /// The input subtype (`MFVideoFormat_H264`, `_HEVC`, `_VP90`, `_AV1`).
+    /// The input subtype (`MFVideoFormat_H264`, `_HEVC`, `_VP80`, `_VP90`, `_AV1`).
     pub subtype: GUID,
     /// The codec's name and what is missing when no MFT takes it.
     pub label: &'static str,
