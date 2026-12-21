@@ -541,7 +541,8 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
 /// A required link can fail on the last frame. Keep the document private until the movie
 /// has been delivered. Never replace either half of an existing movie/caption pair.
 /// A composition export keeps the previous movie when it fails, so it replaces the
-/// previous captions only once the movie has been published (`replace`).
+/// previous captions only once the movie has been published (`replace`). Only a linked
+/// export counts its `frames` itself; a composition export keeps the exporter's progress.
 struct PendingSidecar {
     path: String,
     doc: filmcraft_captions::Document,
@@ -624,11 +625,6 @@ fn prepare_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &Expor
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
     let path = sidecar_path(&settings.path, kind, format);
     let report = Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings}));
-    let frames = || {
-        let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
-        let (first, end) = filmcraft_export::frame_span(rate, range);
-        (end - first) as u64
-    };
     if settings.has_video() && !settings.source_only && !settings.exclusive_output && filmcraft_export::linked_composition_required() {
         let dir = Path::new(&path).parent().and_then(Path::to_str).filter(|dir| !dir.is_empty()).unwrap_or(".");
         if cfg!(target_arch = "wasm32") || settings.sink.is_some() || settings.output_file.is_some() || !s.services.exclusive_writes(dir) {
@@ -642,10 +638,13 @@ fn prepare_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &Expor
                 Err(e) => return Err(EngineError::Other(format!("{target}: {e}"))),
             }
         }
-        return Ok(PreparedSidecar { report, pending: Some(PendingSidecar { path, doc, format, opts, frames: frames(), replace: false }) });
+        let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
+        let (first, end) = filmcraft_export::frame_span(rate, range);
+        let frames = (end - first) as u64;
+        return Ok(PreparedSidecar { report, pending: Some(PendingSidecar { path, doc, format, opts, frames, replace: false }) });
     }
     if !settings.exclusive_output && !cfg!(target_arch = "wasm32") && uses_composition(project, seq) {
-        return Ok(PreparedSidecar { report, pending: Some(PendingSidecar { path, doc, format, opts, frames: frames(), replace: true }) });
+        return Ok(PreparedSidecar { report, pending: Some(PendingSidecar { path, doc, format, opts, frames: 0, replace: true }) });
     }
     // An exclusive export (a bin sent to the queue) reserves its sidecar's name: the host creates it
     // only if it is free, and may hold the bytes until the media succeeds.
@@ -768,18 +767,19 @@ fn start_export(
     // The movie is only the first part of this job. Pollers must not see success until
     // sidecar publication has also succeeded.
     let finish_pair = pending.is_some() && !settings.part_of_batch;
+    let linked_pair = finish_pair && pending.as_ref().is_some_and(|sidecar| !sidecar.replace);
     if let Some(sidecar) = &pending
         && finish_pair
     {
-        settings.part_of_batch = true;
-        if settings.has_video() {
+        if sidecar.replace {
+            // A composition export keeps its own progress, status and memory trimming; only
+            // `finished` waits for the captions.
+            settings.defer_finished = true;
+        } else {
+            settings.part_of_batch = true;
             let two_pass = settings.video_format() == Format::H264 && settings.bitrate_mode == BitrateMode::Vbr2Pass;
             prog.total.store(sidecar.frames * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = format!("Exporting {} frames ({})", sidecar.frames, format.label());
-        } else {
-            // A batched audio writer reports one step when its file is done.
-            prog.total.store(1, Ordering::Relaxed);
-            *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = format!("Exporting audio ({})", format.label());
         }
     }
     let run = move || {
@@ -805,7 +805,7 @@ fn start_export(
         let finish = finish_pair || r.is_err();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
-        } else if finish_pair {
+        } else if linked_pair {
             *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = "Movie and captions exported".into();
         }
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);

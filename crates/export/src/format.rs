@@ -442,6 +442,11 @@ pub struct ExportSettings {
     /// Set from the actual sequence by the engine, never from a saved preset.
     #[serde(skip)]
     pub stage_compositions: bool,
+    /// The caller still has work to do after the media is written (a caption sidecar to
+    /// publish): the export keeps its own progress and final status but leaves
+    /// `progress.finished` to the caller. Unlike `part_of_batch`, nothing else changes.
+    #[serde(skip)]
+    pub defer_finished: bool,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -552,6 +557,7 @@ impl Default for ExportSettings {
             exclusive_output: false,
             source_only: false,
             stage_compositions: false,
+            defer_finished: false,
         }
     }
 }

@@ -833,7 +833,9 @@ impl Exporter {
         let secs = self.t0.elapsed().as_secs_f64();
         let nframes = self.frames();
         if !self.settings.part_of_batch {
-            progress.finished.store(true, Ordering::Relaxed);
+            if !self.settings.defer_finished {
+                progress.finished.store(true, Ordering::Relaxed);
+            }
             // The status says which encoder wrote the file: a hardware encoder that declined leaves the
             // software encoder to write it, and the reason belongs in the line the user reads.
             let encoder = format!("{} {}", self.venc.hardware().unwrap_or("software"), self.settings.video_format().label());

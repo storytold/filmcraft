@@ -105,6 +105,34 @@ fn composition_failure_cannot_publish_silence_or_a_missing_picture() {
 }
 
 #[test]
+fn composition_export_replaces_captions_after_the_movie() {
+    install();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.ecproj");
+    std::fs::write(&path, b"first").unwrap();
+    let mut s = Session::default();
+    let result = s.execute(IMPORT, json!({"path":path,"compositions":[42]})).unwrap();
+    let item = ItemId(result["items"][0].as_u64().unwrap());
+    let p = Arc::make_mut(&mut s.project);
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("Test", SequenceSettings { width: 160, height: 90, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let picture = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(2)), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(picture);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.04, "text": "New captions"})).unwrap();
+    let (output, captions) = (dir.path().join("mix.gif"), dir.path().join("mix.srt"));
+    std::fs::write(&captions, b"previous captions").unwrap();
+    s.execute("file.exportMedia", json!({"path":output,"format":"gif","captionSidecar":"srt","wait":true})).unwrap();
+    let progress = &s.jobs.last().unwrap().progress;
+    assert!(progress.error.lock().unwrap().is_none());
+    assert!(progress.finished.load(std::sync::atomic::Ordering::Acquire));
+    let status = progress.status.lock().unwrap().clone();
+    assert!(status.starts_with("Done in"), "the exporter's own status stays: {status}");
+    assert!(String::from_utf8(std::fs::read(&captions).unwrap()).unwrap().contains("New captions"));
+}
+
+#[test]
 fn composition_failure_cannot_publish_a_program_still() {
     install();
     let dir = tempfile::tempdir().unwrap();

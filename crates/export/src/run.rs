@@ -302,7 +302,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     };
     let secs = t0.elapsed().as_secs_f64();
     if !settings.part_of_batch {
-        progress.finished.store(true, Ordering::Relaxed);
+        if !settings.defer_finished {
+            progress.finished.store(true, Ordering::Relaxed);
+        }
         progress.set_status(format!("Done in {secs:.1}s"));
     }
     // an image sequence writes numbered stills, never `settings.path` itself: report its first
