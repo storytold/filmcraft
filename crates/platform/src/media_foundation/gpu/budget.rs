@@ -69,10 +69,14 @@ pub(super) fn allow_import(gpu: &Gpu) -> bool {
     true
 }
 
-pub(super) fn reserve_planes(gpu: &Gpu, w: u32, h: u32) -> Option<Arc<ImportCharge<'static>>> {
+/// The logical size of a `w`×`h` NV12 picture: the luma plane and the half-size chroma plane.
+pub(super) fn plane_bytes(w: u32, h: u32) -> Option<u64> {
     let luma = u64::from(w) * u64::from(h);
-    let bytes = luma.checked_add(luma / 2)?;
-    ImportCharge::reserve(&IMPORT_LIVE, &MF_IMPORT_PEAK, bytes, limits(gpu).1)
+    luma.checked_add(luma / 2)
+}
+
+pub(super) fn reserve_planes(gpu: &Gpu, w: u32, h: u32) -> Option<Arc<ImportCharge<'static>>> {
+    ImportCharge::reserve(&IMPORT_LIVE, &MF_IMPORT_PEAK, plane_bytes(w, h)?, limits(gpu).1)
 }
 
 pub(super) fn import_declined() {

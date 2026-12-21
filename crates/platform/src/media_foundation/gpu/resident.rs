@@ -1,5 +1,6 @@
 //! An immutable, single-owner NV12 copy. The D3D11 decoder never writes a
 //! texture after wgpu imports it. No decoder sample is retained by the GOP cache.
+use super::budget::{ImportCharge, plane_bytes, reserve_planes};
 use super::{Gpu, SurfaceFormat, sample_texture};
 use crate::biplanar::Geometry;
 use filmcraft_frame::{Nv12Surface, PixelData, VideoFrame};
@@ -61,8 +62,16 @@ pub fn install_dx12(device: &wgpu::Device) -> Option<Arc<AtomicBool>> {
     Some(enabled)
 }
 
-#[derive(Debug)]
-struct Picture(Nv12Textures);
+/// The textures of one picture. A DX12 copy keeps its budget charge for as long as the picture
+/// lives, so the retained allocation counts against the import limit until it is released. A Vulkan
+/// import's charge lives in its HAL allocation instead.
+struct Picture(Nv12Textures, Option<Arc<ImportCharge<'static>>>);
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Picture").field(&self.0).finish()
+    }
+}
 
 pub(super) fn active_views(views: &Nv12Textures) -> bool {
     TARGET.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|target| target.enabled.load(Ordering::Acquire) && target.device == views.device)
@@ -185,13 +194,15 @@ impl Target {
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         };
-        let textures = match &self.backend {
+        let (textures, charge) = match &self.backend {
             Backend::Vulkan(queue) => {
                 let Some(views) = vulkan::import(&self.device, queue, gpu, &src, index, &area, false)? else { return Ok(None) };
-                views
+                (views, None)
             }
             Backend::Dx12(device) => {
-                let raw = Self::copy(device, gpu, &src, index, &area).map_err(|e| e.to_string())?;
+                // Reserve the retained texture before creating it. Without room the caller reads the picture back instead.
+                let Some(charge) = reserve_planes(gpu, w, h) else { return Ok(None) };
+                let Some(raw) = Self::copy(device, gpu, &src, index, &area, &charge).map_err(|e| e.to_string())? else { return Ok(None) };
                 // SAFETY: allocated for the same device, format and geometry. The copy
                 // completed in COMMON, corresponding to PRESENT for a DX12 import.
                 let texture = unsafe {
@@ -199,18 +210,27 @@ impl Target {
                     self.device.create_texture_from_hal::<wgpu::hal::api::Dx12>(hal, &desc, wgpu::TextureUses::PRESENT)
                 };
                 let plane = |aspect, format| texture.create_view(&wgpu::TextureViewDescriptor { aspect, format: Some(format), ..Default::default() });
-                Nv12Textures {
+                let views = Nv12Textures {
                     device: self.device.clone(),
                     y: plane(wgpu::TextureAspect::Plane0, wgpu::TextureFormat::R8Unorm),
                     uv: plane(wgpu::TextureAspect::Plane1, wgpu::TextureFormat::Rg8Unorm),
-                }
+                };
+                (views, Some(charge))
             }
         };
-        let picture = Picture(textures);
+        let picture = Picture(textures, charge);
         Ok(Some(VideoFrame { width: w, height: h, data: PixelData::Nv12(Arc::new(picture)), color: g.color, par: g.par, pts: filmcraft_time::Tick::ZERO }))
     }
 
-    fn copy(raw: &ID3D12Device, gpu: &Gpu, src: &ID3D11Texture2D, index: u32, area: &D3D11_BOX) -> windows::core::Result<ID3D12Resource> {
+    /// The private copy of the cropped picture, or `None` when its allocation does not fit the import limit.
+    fn copy(
+        raw: &ID3D12Device,
+        gpu: &Gpu,
+        src: &ID3D11Texture2D,
+        index: u32,
+        area: &D3D11_BOX,
+        charge: &ImportCharge<'static>,
+    ) -> windows::core::Result<Option<ID3D12Resource>> {
         let device: ID3D11Device5 = gpu.device.cast()?;
 
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
@@ -225,6 +245,12 @@ impl Target {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
             ..Default::default()
         };
+        // The driver's footprint of the texture, padding included, replaces the logical NV12 size already charged.
+        // SAFETY: a valid descriptor array for this live device.
+        let native = unsafe { raw.GetResourceAllocationInfo(0, &[desc]) }.SizeInBytes;
+        if !charge.pad(native, plane_bytes(area.right - area.left, area.bottom - area.top).unwrap_or(0)) {
+            return Ok(None);
+        }
         let mut resource: Option<ID3D12Resource> = None;
 
         // SAFETY: valid descriptors and live out-pointers, no input data or optimized clear.
@@ -242,7 +268,7 @@ impl Target {
             result?
         };
         submit_copy(gpu, src, index, area, Some(&dst), None)?.complete()?;
-        Ok(resource)
+        Ok(Some(resource))
     }
 }
 
