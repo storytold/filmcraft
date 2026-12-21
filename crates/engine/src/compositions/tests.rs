@@ -105,6 +105,29 @@ fn composition_failure_cannot_publish_silence_or_a_missing_picture() {
 }
 
 #[test]
+fn composition_failure_cannot_publish_a_program_still() {
+    install();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.ecproj");
+    std::fs::write(&path, b"first").unwrap();
+    let mut s = Session::default();
+    let result = s.execute(IMPORT, json!({"path":path,"compositions":[44]})).unwrap();
+    let item = ItemId(result["items"][0].as_u64().unwrap());
+    let p = Arc::make_mut(&mut s.project);
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("Test", SequenceSettings { width: 160, height: 90, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let picture = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(2)), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(picture);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    let still = dir.path().join("still.png");
+    let error = s.execute("file.exportFrame", json!({"target":"program","path":still})).unwrap_err().to_string();
+    assert!(error.contains("failed to render"), "{error}");
+    assert!(!still.exists(), "an incomplete still is not written");
+    assert!(s.media.composition_issues.take().is_none(), "still failures cannot leak into the monitor");
+}
+
+#[test]
 fn made_offline_composition_exports_its_slate() {
     install();
     let dir = tempfile::tempdir().unwrap();

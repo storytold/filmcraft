@@ -1105,6 +1105,7 @@ impl MediaPool {
             full_res: false,
             used: None,
             own: None,
+            compositions_only: false,
             composition_issues: self.composition_issues.clone(),
         }
     }
@@ -1142,6 +1143,8 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// Only compositions get their own copy ([`PoolProvider::own_compositions`]).
+    compositions_only: bool,
 }
 
 impl PoolProvider {
@@ -1151,6 +1154,13 @@ impl PoolProvider {
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
         self
+    }
+
+    /// This full-resolution provider, reading its own copy of each composition only: its render
+    /// failures then report to this provider's [`Self::composition_issues`], not to the monitors'.
+    /// Other media share the source the monitors read.
+    pub(crate) fn own_compositions(self) -> Self {
+        Self { compositions_only: true, ..self.own_sources() }
     }
 
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
@@ -1172,14 +1182,18 @@ impl PoolProvider {
     /// This provider's own copy of `media`'s file, opened the first time it is asked for; None
     /// when it shares the pool's source.
     fn own_copy(&self, media: ItemId) -> Option<OwnCopy> {
+        let composition = self.project.item(media).and_then(|i| i.as_media()).is_some_and(|m| m.interpret.composition.is_some());
+        let own = self.own.as_ref()?;
+        if self.compositions_only && !composition {
+            return None;
+        }
         // opened under the lock: the job's threads open each file once
-        let mut own = self.own.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut own = own.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(copy) = own.get(&media) {
             return copy.clone();
         }
         let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of, &self.composition_issues);
         // media made offline in this snapshot renders its slate on purpose, as any offline file does
-        let composition = self.project.item(media).and_then(|i| i.as_media()).is_some_and(|m| m.interpret.composition.is_some());
         if copy.is_none() && composition && self.made_offline_in(media).is_none() {
             let error = self.pool.offline_status(media).map(|s| s.error).filter(|e| !e.is_empty());
             self.composition_issues.report(error.as_deref().unwrap_or("EffectCraft composition unavailable"));

@@ -661,9 +661,12 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             candidate.ok_or_else(|| bad("file.exportFrame", "choose a path: all default still names already exist"))?
         }
     };
-    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    // Its own copy of each composition: one that fails to render reports here, not to the
+    // monitors, and the render, which leaves that clip out, is not written.
+    let mut pool = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_compositions();
+    pool.composition_issues = crate::compositions::RenderIssues::default();
     // a written picture: from exact decoders only, like an export's
-    let provider = filmcraft_render::ExactSources(&provider);
+    let provider = filmcraft_render::ExactSources(&pool);
     // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
     // render then leaves that clip out, so saving it would pass a blank or partial picture off as
     // the requested frame (#228). Report it instead and write nothing; a later call succeeds.
@@ -676,6 +679,9 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if filmcraft_media::pending::take() {
         return Err(EngineError::Other("the frame is still loading; export it again in a moment".into()));
+    }
+    if let Some(error) = pool.composition_issues.take() {
+        return Err(EngineError::Other(format!("EffectCraft composition failed: {error}")));
     }
     let img = img.ok_or_else(|| bad("file.exportFrame", "cannot decode the Source video frame"))?;
     let (w, h) = (
