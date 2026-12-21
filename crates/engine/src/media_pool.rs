@@ -166,7 +166,7 @@ pub(crate) type SeamCode = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 #[cfg(test)]
 thread_local! {
     /// A change of the file a job's copy is about to open, run between the job following the
-    /// item's path and opening what it names ([`MediaPool::open_copy`]).
+    /// item's path and opening what it names ([`MediaPool::open_copy_reporting`]).
     pub(crate) static BEFORE_COPY_OPENS: SeamCode = SeamCode::new(None);
     /// A change of an image sequence's first frame, run between [`MediaPool::open_recorded`]
     /// reading it and opening the sequence.
@@ -439,7 +439,7 @@ impl MediaPool {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).generation(item)
     }
 
-    /// What a job's copy of `item`'s file ([`Self::own_source`], [`Self::open_copy`]) binds its
+    /// What a job's copy of `item`'s file ([`Self::own_source`], [`Self::open_copy_reporting`]) binds its
     /// frames' record write to ([`SourceState::bound`]), read before it opens: the item's
     /// generation, so what the copy may record lasts only until the item next changes. If the item
     /// already changed since the job took its project (`as_of`), the copy may read a file the item
@@ -994,6 +994,13 @@ impl MediaPool {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).last
     }
 
+    /// [`Self::open_copy_reporting`] with a composition's failures reported to the pool's own
+    /// collector, for tests.
+    #[cfg(test)]
+    pub(crate) fn open_copy(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Result<(SharedSource, FileRecord), MediaError> {
+        self.open_copy_reporting(p, item, services, as_of, &self.composition_issues)
+    }
+
     /// A copy of `item`'s file for a job that makes a file from it (a proxy, a transcode), and
     /// what the copy reads: the stamp and identity of the very file it opened, read through the
     /// copy's own reader ([`Input::record`]). A file put at the path before or after the open is
@@ -1004,12 +1011,8 @@ impl MediaPool {
     /// read whole, as the pool reads it. Nothing the pool keeps changes: a job's copy changes what
     /// the monitors read only through the proxy it attaches. `as_of` is the [`Self::last_change`]
     /// that the job took with `p`.
-    pub(crate) fn open_copy(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Result<(SharedSource, FileRecord), MediaError> {
-        self.open_copy_reporting(p, item, services, as_of, &self.composition_issues)
-    }
-
-    /// [`Self::open_copy`], a composition's render failures reported to `issues`: the job's own,
-    /// so it can refuse what it made, and the monitors never see them.
+    /// A composition's render failures go to `issues`: the job's own, so it can refuse what it
+    /// made, and the monitors never see them.
     pub(crate) fn open_copy_reporting(
         &self,
         p: &Project,
@@ -1054,7 +1057,7 @@ impl MediaPool {
         if m.offline || m.info.kind == filmcraft_media::MediaKind::ImageSequence || self.offline_status(item).is_some() {
             return None;
         }
-        // read before the file opens, as [`Self::open_copy`] does
+        // read before the file opens, as [`Self::open_copy_reporting`] does
         let seen = self.generation_as_of(item, as_of);
         let file = self.follow_media(path).ok()?;
         let src = if let Some(id) = m.interpret.composition {
