@@ -101,6 +101,19 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     if codec == Codec::H264 && s.h264_intra_only {
         return Err("all-intra H.264".into());
     }
+    // the session has no rate-control or level controls, so an export that asks for them goes to NVENC or the software encoder
+    if s.multipass {
+        return Err("multipass rate control".into());
+    }
+    if s.spatial_aq {
+        return Err("spatial adaptive quantization".into());
+    }
+    if s.lookahead.is_some() {
+        return Err("rate-control lookahead".into());
+    }
+    if codec == Codec::H264 && s.h264_level.is_some() {
+        return Err("a fixed H.264 level".into());
+    }
     // the session writes no aspect ratio, for any codec
     if s.pixel_aspect.is_some_and(|(n, d)| n != d) {
         return Err("non-square pixels".into());
@@ -508,6 +521,10 @@ mod factory_tests {
             ("H.264 CQP", Format::H264, ExportSettings { bitrate_mode: BitrateMode::Cqp, qp: Some(19), ..auto() }),
             ("H.265 CQP", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Cqp, qp: Some(17), ..auto() }),
             ("all-intra H.264", Format::H264, ExportSettings { h264_intra_only: true, ..auto() }),
+            ("multipass", Format::Hevc, ExportSettings { multipass: true, ..auto() }),
+            ("spatial AQ", Format::H264, ExportSettings { spatial_aq: true, ..auto() }),
+            ("lookahead", Format::Hevc, ExportSettings { lookahead: Some(16), ..auto() }),
+            ("fixed H.264 level", Format::H264, ExportSettings { h264_level: Some(41), ..auto() }),
             ("two-pass VBR", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Vbr2Pass, ..auto() }),
             ("non-square pixels, H.265", Format::Hevc, ExportSettings { pixel_aspect: Some((4, 3)), ..auto() }),
             ("interlaced", Format::Hevc, ExportSettings { field_order: FieldOrder::UpperFirst, ..auto() }),
@@ -529,6 +546,7 @@ mod factory_tests {
         assert!(opens(Format::H264, 1920, 1080, &auto()));
         assert!(opens(Format::H264, 1920, 1080, &ExportSettings { bitrate_mode: BitrateMode::Cbr, pixel_aspect: Some((1, 1)), ..auto() }));
         assert!(opens(Format::Hevc, 1920, 1080, &ExportSettings::default()), "H.265 needs no opt-in");
+        assert!(opens(Format::Hevc, 1920, 1080, &ExportSettings { h264_level: Some(41), ..auto() }), "the H.264 level means nothing for H.265");
         assert!(opens(Format::Hevc, 3840, 2160, &ExportSettings { signal: ColorSignal::PQ, ..auto() }));
         let cfg = config(Format::Hevc, 3840, 2160, RATE, &ExportSettings { signal: ColorSignal::PQ, ..auto() }).unwrap().unwrap();
         assert_eq!((cfg.profile, cfg.signal), (Profile::HevcMain10, ColorSignal::PQ), "Main 10 with the export's colour");
