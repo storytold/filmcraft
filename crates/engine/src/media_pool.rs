@@ -1178,7 +1178,9 @@ impl PoolProvider {
             return copy.clone();
         }
         let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of, &self.composition_issues);
-        if copy.is_none() && self.project.item(media).and_then(|i| i.as_media()).is_some_and(|m| m.interpret.composition.is_some()) {
+        // media made offline in this snapshot renders its slate on purpose, as any offline file does
+        let composition = self.project.item(media).and_then(|i| i.as_media()).is_some_and(|m| m.interpret.composition.is_some());
+        if copy.is_none() && composition && self.made_offline_in(media).is_none() {
             let error = self.pool.offline_status(media).map(|s| s.error).filter(|e| !e.is_empty());
             self.composition_issues.report(error.as_deref().unwrap_or("EffectCraft composition unavailable"));
         }

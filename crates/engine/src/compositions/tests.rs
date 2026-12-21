@@ -105,6 +105,29 @@ fn composition_failure_cannot_publish_silence_or_a_missing_picture() {
 }
 
 #[test]
+fn made_offline_composition_exports_its_slate() {
+    install();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("titles.ecproj");
+    std::fs::write(&path, b"first").unwrap();
+    let mut s = Session::default();
+    let result = s.execute(IMPORT, json!({"path":path,"compositions":[41]})).unwrap();
+    let item = ItemId(result["items"][0].as_u64().unwrap());
+    let p = Arc::make_mut(&mut s.project);
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("Test", SequenceSettings { width: 160, height: 90, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let picture = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(2)), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(picture);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    s.execute("media.makeOffline", json!({"items":[item.0]})).unwrap();
+    let output = dir.path().join("titles.gif");
+    let result = s.execute("file.exportMedia", json!({"path":output,"format":"gif","wait":true})).unwrap();
+    assert_eq!(result["offlineMedia"][0]["status"], "offline", "{result}");
+    assert!(output.exists());
+}
+
+#[test]
 fn shared_project_keeps_composition_identity_through_replace_undo_reopen_and_refresh() {
     install();
     let dir = tmp_dir("composition");
