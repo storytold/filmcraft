@@ -618,3 +618,120 @@ fn place_with_match_sequence_refuses_before_changing_the_sequence() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project.to_json(), before);
 }
+
+/// A new 29.97 drop-frame or 24 fps sequence with V2 and A2 locked.
+fn match_session(drop_frame: bool) -> Session {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Match test","fps":if drop_frame { 29.97 } else { 24.0 }})).unwrap();
+    if drop_frame {
+        s.execute("sequence.settings", json!({"dropFrame":true})).unwrap();
+    }
+    for track in ["V2", "A2"] {
+        s.execute("timeline.setTrack", json!({"track":track,"locked":true})).unwrap();
+    }
+    s
+}
+
+fn offline(s: &mut Session, fps: f64, audio: bool) -> u64 {
+    let p = json!({"name":"C001","audio":audio,"fps":fps,"seconds":100});
+    s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap()
+}
+
+/// With `matchSequence`, whatever the placement refuses is refused before the sequence takes the
+/// clip's settings: a new track the item has nothing for, a locked or missing destination, the track
+/// limit, a sequence inside itself, a timecode that is none at the clip's rate. The project, its
+/// revision and the undo and redo history stay as they were, and no event tells of a change.
+#[test]
+fn place_with_match_sequence_refuses_whatever_the_placement_refuses() {
+    let mut wrong = Vec::new();
+    // (what is refused, a drop-frame sequence, the clip's rate, with sound, parameters)
+    for (why, drop_frame, fps, audio, params) in [
+        ("a new video track with the picture off", false, 25.0, true, json!({"track":"new","video":false})),
+        ("a new audio track for a clip with no sound", false, 25.0, false, json!({"track":"V1","audioTrack":"new"})),
+        ("a new video track over the limit", false, 25.0, true, json!({"track":"new"})),
+        ("a new video track and a locked audio track", false, 25.0, true, json!({"track":"new","audioTrack":"A2"})),
+        ("a new video track and a video track for the sound", false, 25.0, true, json!({"track":"new","audioTrack":"V1"})),
+        ("a new audio track and an audio track for the picture", false, 25.0, true, json!({"track":"A1","audioTrack":"new"})),
+        ("a locked track", false, 25.0, true, json!({"track":"V2"})),
+        ("no stream left to place", false, 25.0, false, json!({"track":"V1","video":false})),
+        ("a list with the sequence itself", false, 25.0, true, json!({"items":"itself","track":"V1"})),
+        ("a list whose second clip has nothing for the new track", false, 25.0, false, json!({"items":"twice","track":"new","audioTrack":"new"})),
+        ("a duration that is no timecode at the clip's rate", true, 59.94, true, json!({"track":"V1","duration":{"timecode":"00:01:00:02"}})),
+    ] {
+        let mut s = match_session(drop_frame);
+        let item = offline(&mut s, fps, audio);
+        if why.contains("limit") {
+            s.edit_sequence("Limit fixture", |q, ctx, _| {
+                while q.video_tracks.len() < crate::sequence_tools::MAX_TRACKS {
+                    q.video_tracks.push(filmcraft_project::Track::new(TrackId(ctx.alloc()), filmcraft_project::TrackKind::Video, "Limit".into()));
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        s.execute("file.newBin", json!({"name":"Undone"})).unwrap();
+        s.undo();
+        let mut p = params;
+        match p["items"].as_str() {
+            Some("itself") => p["items"] = json!([item, s.state.active_sequence.unwrap().0]),
+            Some(_) => p["items"] = json!([item, item]),
+            None => p["item"] = json!(item),
+        }
+        p["time"] = json!(0);
+        p["matchSequence"] = json!(true);
+        s.events.clear();
+        let (project, revision, history) = (s.project.clone(), s.revision, (s.history.undo.len(), s.history.redo.len()));
+        assert_eq!(history.1, 1, "{why}: a step to redo");
+        if let Ok(r) = s.execute("timeline.place", p) {
+            wrong.push(format!("{why}: placed {r}"));
+        }
+        if *s.project != *project {
+            wrong.push(format!("{why}: the project changed"));
+        }
+        if s.revision != revision || s.events.iter().any(|e| matches!(e, Event::ProjectChanged { .. })) {
+            wrong.push(format!("{why}: revision {revision} -> {}", s.revision));
+        }
+        if (s.history.undo.len(), s.history.redo.len()) != history {
+            wrong.push(format!("{why}: the undo or redo history changed"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The check does not refuse more than the placement: `"new"` adds a track for the first item of a
+/// list that needs one and the rest follow, and times are read at the rate the sequence takes. The
+/// settings, the tracks and the clips are one undo step.
+#[test]
+fn place_with_match_sequence_takes_what_the_placement_takes() {
+    // a drop-frame sequence, the clip's rate, parameters, how many clips land
+    for (drop_frame, fps, list, params, clips) in [
+        (false, 25.0, false, json!({"track":"new","audioTrack":"new"}), 2),
+        // the second item has no sound: it needs no new audio track, as the first one already added it
+        (false, 25.0, true, json!({"track":"V1","audioTrack":"new"}), 3),
+        // no drop-frame timecode, and right at the 25 fps the sequence takes
+        (true, 25.0, false, json!({"track":"V1","duration":{"timecode":"00:01:00:00"}}), 2),
+    ] {
+        let mut s = match_session(drop_frame);
+        let (item, silent) = (offline(&mut s, fps, true), offline(&mut s, fps, false));
+        let mut p = params;
+        if list {
+            p["items"] = json!([item, silent]);
+        } else {
+            p["item"] = json!(item);
+        }
+        p["time"] = json!(0);
+        p["matchSequence"] = json!(true);
+        let (before, undo) = (s.project.clone(), s.history.undo.len());
+        let r = s.execute("timeline.place", p.clone()).unwrap_or_else(|e| panic!("{p}: {e}"));
+        assert_eq!(r["clips"].as_array().unwrap().len(), clips, "{p}");
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.settings.frame_rate, s.project.item(ItemId(item)).unwrap().frame_rate(), "{p}");
+        assert_eq!(q.all_tracks().map(|t| t.items.len()).sum::<usize>(), clips, "{p}");
+        if drop_frame {
+            assert_eq!(q.video_tracks[0].items[0].duration, q.settings.frame_rate.tick_of(1500), "{p}");
+        }
+        assert_eq!(s.history.undo.len(), undo + 1, "{p}: one undo step");
+        s.undo();
+        assert_eq!(*s.project, *before, "{p}");
+    }
+}
