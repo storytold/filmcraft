@@ -604,3 +604,65 @@ fn an_overwrite_trim_never_cuts_one_clip_of_the_set_for_another() {
     let after = q.find_item(b).unwrap().1;
     assert_eq!((after.start, after.source_in), (before.start, before.source_in), "the second clip of the set keeps its head: only its own Out edge moves");
 }
+
+/// A link is trimmed as one: where the picture's growth to a frame would cut another clip of the set, its sound is left
+/// as it is too.
+#[test]
+fn an_overwrite_trim_keeps_a_link_together_when_one_side_may_not_grow() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Linked boundary"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let (a, sound, b) = {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+        let items = &mut q.video_tracks[0].items;
+        // the picture: less than a frame long, ending where the second picture of the set begins
+        items[0].start = filmcraft_time::Tick(frame * 10 - frame / 2);
+        items[0].duration = filmcraft_time::Tick(frame / 2);
+        items[0].link = Some(7);
+        let mut sound = items[0].clone();
+        let (a, b) = (items[0].id, items[1].id);
+        // its sound, as long and with room after it
+        sound.id = ClipId(9_000_001);
+        q.audio_tracks[0].items.push(sound.clone());
+        (a, sound, b)
+    };
+    let (_, q) = commands::overwrite_trim_preview(&s, &[a, sound.id, b], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+    let after = q.find_item(sound.id).unwrap().1;
+    assert_eq!((after.start, after.duration), (sound.start, sound.duration), "the sound stays with its picture");
+    assert_eq!(q.find_item(a).unwrap().1.duration, filmcraft_time::Tick(frame / 2), "and the picture is left as it was");
+}
+
+/// The delta given back is the one the trim made: a clip shorter than a frame asked to grow by nothing still grows to a
+/// frame where that fits.
+#[test]
+fn an_overwrite_trim_answers_with_the_growth_it_made() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Delta"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let (a, b) = {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+        let items = &mut q.video_tracks[0].items;
+        // half a frame long, with half a frame of room before the second clip of the set
+        items[0].start = filmcraft_time::Tick(frame * 9);
+        items[0].duration = filmcraft_time::Tick(frame / 2);
+        (items[0].id, items[1].id)
+    };
+    let (d, q) = commands::overwrite_trim_preview(&s, &[a, b], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+    let grown = q.find_item(a).unwrap().1.duration - filmcraft_time::Tick(frame / 2);
+    assert!(grown > filmcraft_time::Tick::ZERO, "premise: the clip grew");
+    assert_eq!(d, grown, "the answer is the growth made");
+}

@@ -1048,36 +1048,48 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
     };
     let frame = q.settings.frame_rate.frame_duration();
     let mut applied = d;
-    for (id, own_room, link, picture) in &rooms {
+    // Linked partners are tried together: a link whose one side may not grow keeps both sides as they are.
+    let mut done: Vec<ClipId> = Vec::new();
+    for (id, _, link, _) in &rooms {
+        if done.contains(id) {
+            continue;
+        }
+        let group: Vec<&(ClipId, Tick, Option<u64>, bool)> = rooms.iter().filter(|o| o.0 == *id || (link.is_some() && o.2 == *link)).collect();
+        done.extend(group.iter().map(|o| o.0));
         // linked partners move together, so they share the tightest room
-        let linked = |o: &&(ClipId, Tick, Option<u64>, bool)| link.is_some() && o.2 == *link;
-        let tightest = rooms.iter().filter(linked).map(|o| o.1).fold(*own_room, Tick::min);
+        let tightest = group.iter().map(|o| o.1).fold(Tick::MAX, Tick::min);
         let mut own = d;
         if growing && d.abs() > tightest {
             own = if d > Tick::ZERO { tightest } else { -tightest };
             // a picture stays on the frame grid, and its sound with it
-            if (*picture || rooms.iter().filter(linked).any(|o| o.3)) && frame > Tick::ZERO {
+            if group.iter().any(|o| o.3) && frame > Tick::ZERO {
                 own = Tick(own.0 / frame.0 * frame.0);
             }
         }
         // Tried on a copy first: the trim may grow a clip shorter than a frame to one frame, and that growth must not
-        // go over another clip of the set. Where it would, this clip is left as it is.
+        // go over another clip of the set. Where it would for any side of the link, the whole link is left as it is.
         let mut trial = q.clone();
-        match edit::trim(&mut trial, *id, edge, TrimMode::Overwrite, own, ctx) {
-            Err(edit::EditError::Locked) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(_) => {}
+        let mut got = None;
+        for (c, ..) in &group {
+            match edit::trim(&mut trial, *c, edge, TrimMode::Overwrite, own, ctx) {
+                Err(edit::EditError::Locked) => {}
+                Err(e) => return Err(e.into()),
+                Ok(moved) if *c == lead => got = Some(moved),
+                Ok(_) => {}
+            }
         }
         let span = |seq: &filmcraft_project::Sequence, c: ClipId| seq.find_item(c).map(|(_, i)| (i.start, i.duration, i.source_in));
-        if clips.iter().filter(|c| *c != id).any(|c| span(q, *c) != span(&trial, *c)) {
-            if *id == lead {
+        let cuts = clips.iter().filter(|c| !group.iter().any(|o| o.0 == **c)).any(|c| span(q, *c) != span(&trial, *c));
+        if cuts {
+            if group.iter().any(|o| o.0 == lead) {
                 applied = Tick::ZERO;
             }
             continue;
         }
         *q = trial;
-        if *id == lead {
-            applied = own;
+        // the delta the trim gave the lead, which may differ from the one asked (a clip shorter than a frame grows to one)
+        if let Some(moved) = got {
+            applied = moved;
         }
     }
     Ok(applied)

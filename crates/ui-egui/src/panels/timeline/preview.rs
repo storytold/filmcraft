@@ -81,7 +81,7 @@ const STICK: f64 = 20.0;
 
 /// What a drag of one edge of `clip` trims, and by how much: the whole selection when `clip` is one of several selected
 /// clips, else `clip`. With `linked` the partners go along; without (Option held) only the clips on the same kind of
-/// track as `clip`. The edge sticks at each clip it reaches before going over it.
+/// track as `clip`, and none of `clip`'s own partners. The edge sticks at each clip it reaches before going over it.
 pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (Vec<ClipId>, Tick) {
     let selection = &app.session.state.selection;
     let mut clips = if selection.contains(&clip) { selection.clone() } else { vec![clip] };
@@ -90,18 +90,23 @@ pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta:
         clips = filmcraft_engine::commands::with_links(&app.session, &clips);
     } else {
         let kind = |c: ClipId| seq.find_item(c).and_then(|(t, _)| seq.track(t)).map(|t| t.kind);
-        let own = kind(clip);
-        clips.retain(|c| kind(*c) == own);
+        let link = |c: ClipId| seq.find_item(c).and_then(|(_, it)| it.link);
+        let (own, own_link) = (kind(clip), link(clip));
+        // the other side of the grabbed clip's link stays, even on the same kind of track and selected
+        clips.retain(|c| kind(*c) == own && (*c == clip || own_link.is_none() || link(*c) != own_link));
     }
     let stick = Tick::from_seconds_f64(STICK / app.ui.timeline.time.points_per_second);
     let grow = if edge == ClipEdge::Out { delta } else { -delta };
-    // the distance to every clip outside the set that the edge would reach, on any of the set's tracks
-    let reached = clips.iter().filter_map(|c| seq.find_item(*c).and_then(|(t, it)| Some((seq.track(t)?, it)))).flat_map(|(track, it)| {
-        track.items.iter().filter(|o| !clips.contains(&o.id)).filter_map(move |o| match edge {
-            ClipEdge::Out => (o.start >= it.end()).then(|| o.start - it.end()),
-            ClipEdge::In => (o.end() <= it.start).then(|| it.start - o.end()),
-        })
-    });
+    // the distance to every clip outside the set that the edge would reach, on any of the set's tracks; a clip on a
+    // locked track is not trimmed, so its edge reaches nothing
+    let reached = clips.iter().filter_map(|c| seq.find_item(*c).and_then(|(t, it)| Some((seq.track(t)?, it)))).filter(|(track, _)| !track.locked).flat_map(
+        |(track, it)| {
+            track.items.iter().filter(|o| !clips.contains(&o.id)).filter_map(move |o| match edge {
+                ClipEdge::Out => (o.start >= it.end()).then(|| o.start - it.end()),
+                ClipEdge::In => (o.end() <= it.start).then(|| it.start - o.end()),
+            })
+        },
+    );
     // the nearest clip still holding the edge: one passed for good no longer holds it
     let held = reached.filter(|room| grow > *room && grow - *room < stick).min();
     let grow = held.unwrap_or(grow);
@@ -523,6 +528,56 @@ mod tests {
                 None => assert!(p.transition(id).is_some_and(|(s, e, _)| e <= s), "gone with the clip covered whole"),
             }
         }
+    }
+
+    /// With Option held only the side grabbed is trimmed: another clip of its own link stays, even selected and on the
+    /// same kind of track.
+    #[test]
+    fn an_option_drag_leaves_the_rest_of_the_grabbed_link_even_when_selected() {
+        let (mut app, seq) = demo();
+        let audio: Vec<TrackItem> = seq.audio_tracks.iter().flat_map(|t| t.items.iter().cloned()).collect();
+        let grabbed = audio.iter().find(|i| i.link.is_some()).unwrap().clone();
+        let other = audio.iter().find(|i| i.link != grabbed.link).unwrap().id;
+        let q = std::sync::Arc::make_mut(&mut app.session.project).sequence_mut(app.session.state.active_sequence.unwrap()).unwrap();
+        // a second sound of the same link, as a stereo pair has
+        q.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).find(|i| i.id == other).unwrap().link = grabbed.link;
+        app.session.state.selection = vec![grabbed.id, other];
+        let (clips, _) = edge_drag(&app, grabbed.id, ClipEdge::Out, Tick(TICKS_PER_SECOND / 10), false);
+        assert_eq!(clips, vec![grabbed.id]);
+    }
+
+    /// A clip of the set on a locked track is not trimmed, so the clip after it holds no edge.
+    #[test]
+    fn a_locked_partner_holds_no_edge_drag() {
+        let (mut app, seq) = demo();
+        let stick = Tick::from_seconds_f64(STICK / app.ui.timeline.time.points_per_second);
+        let next_after = |items: &[TrackItem], it: &TrackItem| items.iter().filter(|o| o.start >= it.end()).map(|o| o.start).min();
+        // a picture with its sound, the sound followed by another clip on its track
+        let (picture, sound, track) = seq
+            .video_tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|v| v.link.is_some())
+            .find_map(|v| {
+                let (t, a) = seq.audio_tracks.iter().enumerate().find_map(|(n, t)| t.items.iter().find(|a| a.link == v.link).map(|a| (n, a)))?;
+                next_after(&seq.audio_tracks[t].items, a).map(|_| (v.clone(), a.clone(), t))
+            })
+            .expect("the demo has a linked sound with a clip after it");
+        let seq_id = app.session.state.active_sequence.unwrap();
+        // the sound a second shorter: its next clip is reached a second after the picture's
+        let short = Tick(TICKS_PER_SECOND);
+        {
+            let q = std::sync::Arc::make_mut(&mut app.session.project).sequence_mut(seq_id).unwrap();
+            q.audio_tracks[track].items.iter_mut().find(|i| i.id == sound.id).unwrap().duration = sound.duration - short;
+        }
+        let room = next_after(&seq.audio_tracks[track].items, &sound).unwrap() - (sound.end() - short);
+        let pull = room + Tick(stick.0 / 2);
+        app.session.state.selection = vec![picture.id, sound.id];
+        let (_, held) = edge_drag(&app, picture.id, ClipEdge::Out, pull, true);
+        assert_eq!(held, room, "premise: the sound's next clip holds the drag");
+        std::sync::Arc::make_mut(&mut app.session.project).sequence_mut(seq_id).unwrap().audio_tracks[track].locked = true;
+        let (_, free) = edge_drag(&app, picture.id, ClipEdge::Out, pull, true);
+        assert_ne!(free, room, "a locked sound holds nothing");
     }
 
     #[test]

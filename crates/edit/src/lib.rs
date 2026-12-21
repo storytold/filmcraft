@@ -984,7 +984,12 @@ fn give_way(track: &mut Track, clip: ClipId, covered: TimeRange, edge: Edge, fra
     if covered.is_empty() {
         return;
     }
-    track.items.retain(|i| i.id == clip || !(i.start >= covered.start && i.end() <= covered.end()));
+    // what a clip covered in part keeps: less than a frame is no clip, and no later trim could work on it
+    let kept = |i: &TrackItem| match edge {
+        Edge::Out => i.end() - covered.end(),
+        Edge::In => covered.start - i.start,
+    };
+    track.items.retain(|i| i.id == clip || !(i.range().overlaps(&covered) && (i.start >= covered.start && i.end() <= covered.end() || kept(i) < frame)));
     let mut cut = Vec::new();
     for i in track.items.iter_mut().filter(|i| i.id != clip && i.range().overlaps(&covered)) {
         match edge {
