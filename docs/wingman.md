@@ -8,7 +8,7 @@ In a browser, exporting Session JSON does not remove embedded chats. Export the 
 
 Legacy projects containing embedded extensions still need an enabled open/save to migrate their chats. New sidecar-only saves keep the stock schema; no newer project reader is needed just for Wingman conversations.
 
-Initially added in [PR#226](https://github.com/storytold/craft-ai-integrations/pull/226), so long as `../craft-ai-integrations/wingman/bridge/editor.toml` exists, the build includes the wingman bridge, similar to how `craft-fonts` works when the adjacent folder is present for craft-related fonts' inclusion in the build, the ai-integrations layer must be cloned adjacently, the build will automatically include this layer thereafter.
+Initially added in [PR#226](https://github.com/storytold/craft-ai-integrations/pull/226), so long as `../craft-ai-integrations/crates/app/ai-panel/bridge/editor.toml` exists, the build includes the wingman bridge, similar to how `craft-fonts` works when the adjacent folder is present for craft-related fonts' inclusion in the build, the ai-integrations layer must be cloned adjacently, the build will automatically include this layer thereafter.
 
 From the directory containing this editor, run `git clone --branch feat/wingman https://github.com/CommanderTurtle/craft-ai-integrations.git craft-ai-integrations`. Then run `cargo build --release` inside the editor checkout. Without the integration, the same command builds the regular app.
 
@@ -16,6 +16,6 @@ Adding or removing the sibling checkout changes Cargo's dependency graph. Run th
 
 Enable **Settings → General → Show Wingman pane**, then select **Wingman** in the header. Use `@sequence` to include the active timeline’s frame rate, playhead, and marks.
 
-[FilmCraft tool guide](https://github.com/CommanderTurtle/craft-ai-integrations/blob/feat/wingman/wingman/editors/filmcraft/docs/wingman.md)
+[FilmCraft tool guide](https://github.com/CommanderTurtle/craft-ai-integrations/blob/feat/wingman/crates/app/ai-panel/editors/filmcraft/docs/wingman.md)
 
 Plain `cargo build --release` automatically includes Wingman when the adjacent checkout is present. The application’s default-enabled `wingman` feature forwards through its internal dependencies; `--features wingman` selects it explicitly and `--all-features` includes it. `--no-default-features` disables it for the selected application package. Without the adjacent checkout, Cargo reports that Wingman was skipped and builds the stock application. No Wingman implementation is fetched as a substitute; the declared official `craft-ai-agents` permissions dependency and ordinary native dependencies can still require Cargo’s normal Git/registry fetches.
