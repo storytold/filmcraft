@@ -1058,6 +1058,56 @@ fn a_successful_item_does_not_remove_a_refused_items_shared_checkpoint() {
     assert!(plan["resume"]["doneSeconds"].as_f64().unwrap_or(0.0) > 0.0, "the refused item's shared checkpoint remains: {plan}");
 }
 
+#[test]
+fn a_loaded_transcriber_does_not_shrink_the_initial_segment_plan_for_its_model() {
+    use std::sync::atomic::Ordering;
+    struct Counter(Arc<std::sync::atomic::AtomicUsize>);
+    impl craft_asr::transcribe::Transcriber for Counter {
+        fn id(&self) -> String {
+            "counting".into()
+        }
+        fn transcribe(
+            &self,
+            _: &[f32],
+            _: &craft_asr::transcribe::Options,
+            _: craft_asr::transcribe::ProgressFn<'_>,
+        ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(craft_asr::transcribe::Transcript::default())
+        }
+    }
+    fn available() -> Option<u64> {
+        Some(500_000_000)
+    }
+
+    let _resume = TestResumeRoot::new();
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 120.0})).unwrap()["item"].as_u64().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.transcriber = Some(Arc::new(Counter(calls.clone())));
+    s.memory_probe = Some(available);
+    s.prefs.memory.ram_reserved_gb = 0;
+
+    s.execute("transcript.generate", json!({"items": [item], "mode": "segmented"})).unwrap();
+
+    assert!(calls.load(Ordering::SeqCst) < 10, "a resident model must not force one-second chunks");
+}
+
+#[test]
+fn another_store_instance_keeps_its_newer_shared_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared");
+    let first = crate::transcript_long::Store::at(path.clone());
+    let total = 30 * 48_000;
+    first.save_part(total, "en", 0, 10 * 48_000, &Transcript::default()).unwrap();
+    let second = crate::transcript_long::Store::at(path);
+    second.save_part(total, "en", 10 * 48_000, 20 * 48_000, &Transcript::default()).unwrap();
+
+    first.remove();
+
+    assert_eq!(second.load(total).map(|resumed| resumed.next_start), Some(20 * 48_000));
+}
+
 /// The same long recording transcribed in the background (`"wait": false`, the app): the job reads
 /// it in pieces too, and its transcript is stored when the job finishes.
 #[test]

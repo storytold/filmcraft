@@ -963,6 +963,54 @@ fn transcription_without_speech_to_text_says_so() {
 }
 
 #[test]
+fn import_reports_memory_refusals_from_automatic_transcription() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TRANSCRIBED: AtomicUsize = AtomicUsize::new(0);
+    fn pressure_on_second_item() -> Option<u64> {
+        Some(if TRANSCRIBED.load(Ordering::SeqCst) == 0 { 20_000_000_000 } else { 0 })
+    }
+    struct MarkTranscribed;
+    impl craft_asr::transcribe::Transcriber for MarkTranscribed {
+        fn id(&self) -> String {
+            "fixed".into()
+        }
+        fn transcribe(
+            &self,
+            _: &[f32],
+            _: &craft_asr::transcribe::Options,
+            _: craft_asr::transcribe::ProgressFn<'_>,
+        ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+            TRANSCRIBED.fetch_add(1, Ordering::SeqCst);
+            Ok(craft_asr::transcribe::Transcript::default())
+        }
+    }
+
+    TRANSCRIBED.store(0, Ordering::SeqCst);
+    let dir = tmp_dir("import-auto-transcribe-memory-refusal");
+    let first = crate::media_test_util::write_wav(&dir.join("first.wav"), 2.0);
+    let second = crate::media_test_util::write_wav(&dir.join("second.wav"), 2.0);
+    let mut s = Session { transcriber: Some(std::sync::Arc::new(MarkTranscribed)), memory_probe: Some(pressure_on_second_item), ..Session::default() };
+    s.prefs.memory.ram_reserved_gb = 0;
+    set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
+    set(&mut s, "mediaAnalysis.autoTranscribeScope", json!("allImported"));
+
+    let result = s.execute("file.import", json!({"paths": [first, second]})).unwrap();
+
+    assert_eq!(result["items"].as_array().map(Vec::len), Some(2));
+    let completed = result["items"][0].as_u64().unwrap();
+    let refused = result["items"][1].as_u64().unwrap();
+    assert!(s.project.transcripts.contains_key(&ItemId(completed)), "the finished transcript remains applied: {result}");
+    assert!(!s.project.transcripts.contains_key(&ItemId(refused)), "the refused item remains available for retry: {result}");
+    assert!(
+        result["errors"].as_array().is_some_and(|errors| errors.iter().any(|error| {
+            error.as_str().is_some_and(|error| error.contains("transcription") && error.contains("Available memory") && error.contains(&refused.to_string()))
+        })),
+        "the import result must identify the refused automatic transcription: {result}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn hardware_decoding_setting_drives_the_decoder_switch() {
     let mut s = Session::default();
     assert_eq!(s.prefs.playback.hardware_decoding, "auto", "Auto by default");

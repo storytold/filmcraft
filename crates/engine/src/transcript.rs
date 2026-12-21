@@ -720,6 +720,7 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = options(s, p);
     let part_seconds = requested_part_seconds(p, "transcript.plan")?;
     let available = available_memory(s);
+    let store_instance = crate::transcript_long::new_instance_id();
     let items = span_targets(s, p, span);
     let selected_item_count = items.len();
     let mut reports = Vec::new();
@@ -742,7 +743,13 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 &opts,
                 range,
                 channel,
-                RangePlanOptions { available, part_seconds, resume_storage_allowed: s.prefs.media_analysis.cache_results == "mediaCache" },
+                RangePlanOptions {
+                    available,
+                    part_seconds,
+                    resume_storage_allowed: s.prefs.media_analysis.cache_results == "mediaCache",
+                    model_loaded: s.transcriber.is_some(),
+                    store_instance: store_instance.clone(),
+                },
             )
             .1;
             let report = json!({
@@ -956,6 +963,8 @@ struct RangePlanOptions {
     available: Option<u64>,
     part_seconds: u64,
     resume_storage_allowed: bool,
+    model_loaded: bool,
+    store_instance: String,
 }
 
 /// The saved parts of `range` (a long recording's unfinished run) and how to transcribe it.
@@ -973,9 +982,12 @@ fn plan_range(
     let samples = u64::try_from(end.saturating_sub(start)).unwrap_or(0);
     // Resume transcripts use the same storage choice as reusable analysis results: when the user
     // chose "In the project", do not write transcript text to the application data directory.
-    let store = options.resume_storage_allowed.then(|| crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel))).flatten();
+    let store = options
+        .resume_storage_allowed
+        .then(|| crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel), &options.store_instance))
+        .flatten();
     let resumed = store.as_ref().and_then(|store| store.done_samples(samples));
-    let plan = crate::transcript_long::plan(samples, model, options.available, resumed, options.part_seconds);
+    let plan = crate::transcript_long::plan_with_model_loaded(samples, model, options.available, resumed, options.part_seconds, options.model_loaded);
     (store, plan)
 }
 
@@ -997,6 +1009,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
     let model = model_id(s, p)?;
+    let model_loaded = s.transcriber.is_some();
+    let store_instance = crate::transcript_long::new_instance_id();
     // Settings ▸ Media Analysis & Transcription: language (or auto-detect) and speaker labelling
     let opts = options(s, p);
     // Only a whole-item mix that replaces the transcript is the file's transcript; a channel, a
@@ -1062,6 +1076,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                         available,
                         part_seconds: requested_part_seconds,
                         resume_storage_allowed: s.prefs.media_analysis.cache_results == "mediaCache",
+                        model_loaded,
+                        store_instance: store_instance.clone(),
                     },
                 );
                 RangeWork { range, mode: requested_mode.unwrap_or(plan.recommended), part_seconds: plan.part_seconds, store }

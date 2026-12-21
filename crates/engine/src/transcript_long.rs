@@ -102,11 +102,23 @@ pub fn need_bytes(samples: u64, model: &str) -> u64 {
 /// 4. `fits`: it fits current available memory and is under an hour → one pass;
 /// 5. `long`: otherwise (an hour or more, or the memory is unknown) → in parts.
 pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: Option<u64>, requested_part_seconds: u64) -> Plan {
+    plan_with_model_loaded(samples, model, available, resumed_samples, requested_part_seconds, false)
+}
+
+/// Plan when the recogniser is already resident, so the estimate does not charge its model twice.
+pub(crate) fn plan_with_model_loaded(
+    samples: u64,
+    model: &str,
+    available: Option<u64>,
+    resumed_samples: Option<u64>,
+    requested_part_seconds: u64,
+    model_loaded: bool,
+) -> Plan {
     let duration_seconds = samples as f64 / RATE as f64;
-    let need = need_bytes(samples, model);
+    let need = estimated_need(samples, model, model_loaded);
     let resume = resumed_samples.filter(|&d| d > 0 && d <= samples).map(|d| (d as f64 / RATE as f64, duration_seconds));
     let seconds = samples / RATE;
-    let part_seconds = part_seconds(samples, model, available, requested_part_seconds);
+    let part_seconds = part_seconds_with_model_loaded(samples, model, available, requested_part_seconds, model_loaded);
     let parts = samples.div_ceil(part_seconds.saturating_mul(RATE).max(1));
     let (recommended, reason) = if resume.is_some() {
         (Mode::Segmented, "resume")
@@ -132,9 +144,18 @@ pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: 
     }
 }
 
+fn estimated_need(samples: u64, model: &str, model_loaded: bool) -> u64 {
+    let need = need_bytes(samples, model);
+    if model_loaded { need.saturating_sub(model_bytes(model)) } else { need }
+}
+
 /// Largest automatic part whose estimate fits currently available memory. A requested duration
 /// is a maximum; when memory is unknown, automatic mode falls back to ten minutes.
 pub fn part_seconds(samples: u64, model: &str, available: Option<u64>, requested: u64) -> u64 {
+    part_seconds_with_model_loaded(samples, model, available, requested, false)
+}
+
+fn part_seconds_with_model_loaded(samples: u64, model: &str, available: Option<u64>, requested: u64, model_loaded: bool) -> u64 {
     let duration = (samples / RATE).max(1);
     let rounded_duration = samples.div_ceil(RATE).max(1);
     let max_seconds = if requested == 0 { rounded_duration } else { rounded_duration.min(requested.max(1)) };
@@ -143,13 +164,13 @@ pub fn part_seconds(samples: u64, model: &str, available: Option<u64>, requested
     let mut high = max_seconds;
     while low < high {
         let mid = low + (high - low).div_ceil(2);
-        if need_bytes(mid.saturating_mul(RATE), model) <= available {
+        if estimated_need(mid.saturating_mul(RATE), model, model_loaded) <= available {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    if rounded_duration <= max_seconds && need_bytes(samples, model) <= available {
+    if rounded_duration <= max_seconds && estimated_need(samples, model, model_loaded) <= available {
         // `partSeconds` is whole seconds. Round up the final sub-second so the reader does not
         // make a second, nearly empty part at the end of a clip.
         return rounded_duration;
@@ -231,6 +252,8 @@ struct Manifest {
     total_samples: u64,
     language: String,
     parts: Vec<PartRecord>,
+    /// Identifies the execution that most recently published this checkpoint instance.
+    instance_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -248,6 +271,15 @@ struct PartRecord {
 #[derive(Clone)]
 pub(crate) struct Store {
     dir: PathBuf,
+    instance_id: String,
+    observed_instance_id: Option<String>,
+}
+
+pub(crate) fn new_instance_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_nanos());
+    format!("{}-{time}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// What a store holds: the parts merged so far, where the next part starts, the language the run
@@ -289,13 +321,21 @@ pub(crate) fn key(parts: &[&str]) -> String {
 }
 
 impl Store {
-    pub fn open(key: &str) -> Option<Store> {
-        Some(Store { dir: root()?.join(key) })
+    pub fn open(key: &str, instance_id: &str) -> Option<Store> {
+        Some(Store::with_instance(root()?.join(key), instance_id.to_owned()))
     }
 
     #[cfg(test)]
     pub fn at(dir: PathBuf) -> Store {
-        Store { dir }
+        Store::with_instance(dir, new_instance_id())
+    }
+
+    fn with_instance(dir: PathBuf, instance_id: String) -> Store {
+        let observed_instance_id = std::fs::read(dir.join("manifest.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+            .and_then(|manifest| manifest.instance_id);
+        Store { dir, instance_id, observed_instance_id }
     }
 
     fn manifest(&self) -> Option<Manifest> {
@@ -334,6 +374,7 @@ impl Store {
         if !language.is_empty() {
             m.language = language.to_string();
         }
+        m.instance_id = Some(self.instance_id.clone());
         m.parts.retain(|p| p.end <= start);
         let file = format!("part-{:04}.json", m.parts.len() + 1);
         let json = serde_json::to_vec(part).map_err(|e| e.to_string())?;
@@ -346,7 +387,10 @@ impl Store {
     }
 
     pub fn remove(&self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let current_instance_id = self.manifest().and_then(|manifest| manifest.instance_id);
+        if current_instance_id == self.observed_instance_id || current_instance_id.as_deref() == Some(&self.instance_id) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 
     pub fn shares_directory(&self, other: &Store) -> bool {
