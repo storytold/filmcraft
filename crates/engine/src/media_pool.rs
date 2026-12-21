@@ -1005,6 +1005,19 @@ impl MediaPool {
     /// the monitors read only through the proxy it attaches. `as_of` is the [`Self::last_change`]
     /// that the job took with `p`.
     pub(crate) fn open_copy(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Result<(SharedSource, FileRecord), MediaError> {
+        self.open_copy_reporting(p, item, services, as_of, &self.composition_issues)
+    }
+
+    /// [`Self::open_copy`], a composition's render failures reported to `issues`: the job's own,
+    /// so it can refuse what it made, and the monitors never see them.
+    pub(crate) fn open_copy_reporting(
+        &self,
+        p: &Project,
+        item: ItemId,
+        services: &dyn Services,
+        as_of: u64,
+        issues: &crate::compositions::RenderIssues,
+    ) -> Result<(SharedSource, FileRecord), MediaError> {
         let not_file = || MediaError::Unsupported(format!("item {} is not file media", item.0));
         let (item, m, _) = p.resolve_media(item).ok_or_else(not_file)?;
         let MediaRef::File { path } = &m.media else { return Err(not_file()) };
@@ -1019,7 +1032,10 @@ impl MediaPool {
         #[cfg(test)]
         run_seam(&BEFORE_COPY_OPENS);
         let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
-        let (src, record) = self.open_recorded(m, &file, &name, services, Identify::Required)?;
+        let (src, record) = match m.interpret.composition {
+            Some(id) => crate::compositions::open_recorded(&file, id, services, issues.clone())?,
+            None => self.open_recorded(m, &file, &name, services, Identify::Required)?,
+        };
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Ok((source, record))

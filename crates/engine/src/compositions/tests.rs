@@ -128,6 +128,25 @@ fn composition_failure_cannot_publish_a_program_still() {
 }
 
 #[test]
+fn composition_failure_cannot_publish_a_proxy() {
+    install();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mix.ecproj");
+    std::fs::write(&path, b"first").unwrap();
+    let mut s = Session::default();
+    let result = s.execute(IMPORT, json!({"path":path,"compositions":[44]})).unwrap();
+    let item = ItemId(result["items"][0].as_u64().unwrap());
+    let r =
+        s.execute("media.createProxies", json!({"items":[item.0],"preset":"prores_proxy_half","destination":dir.path().join("proxies"),"wait":true})).unwrap();
+    let job = s.jobs.iter().find(|j| Some(j.id) == r["job"].as_u64()).unwrap_or_else(|| panic!("{r}"));
+    let reason = job.progress.error.lock().unwrap().clone().unwrap_or_default();
+    assert!(reason.contains("composition failed"), "{reason}");
+    assert!(s.project.item(item).unwrap().as_media().unwrap().proxy.is_none(), "a broken proxy is not attached");
+    assert!(!std::path::Path::new(r["outputs"][0]["path"].as_str().unwrap()).exists(), "a broken proxy is not kept");
+    assert!(s.media.composition_issues.take().is_none(), "proxy failures cannot leak into the monitor");
+}
+
+#[test]
 fn made_offline_composition_exports_its_slate() {
     install();
     let dir = tempfile::tempdir().unwrap();

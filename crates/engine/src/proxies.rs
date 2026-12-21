@@ -594,7 +594,10 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             // be ordered before the read of the count on a weakly ordered processor and pass for
             // a copy made since a request it came before
             let reads_opened = reads_asked.load(std::sync::atomic::Ordering::Acquire);
-            let (src, origin) = match pool.open_copy(&project, item, &*services, as_of) {
+            // a composition that fails to render reports here: the transcode leaves its pictures
+            // out or its sound silent, and such an output is not kept
+            let issues = crate::compositions::RenderIssues::default();
+            let (src, origin) = match pool.open_copy_reporting(&project, item, &*services, as_of, &issues) {
                 Ok(opened) => opened,
                 Err(e) => {
                     err = Some(format!("{name}: {e}"));
@@ -610,7 +613,12 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             }
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
-            match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
+            let made = transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog);
+            let made = match issues.take() {
+                Some(e) => Err(format!("EffectCraft composition failed: {e}")),
+                None => made,
+            };
+            match made {
                 Ok(r) => {
                     bytes += r.bytes;
                     warnings.extend(r.warnings);
