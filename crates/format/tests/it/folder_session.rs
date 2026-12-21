@@ -16,7 +16,7 @@ fn open(folder: &Path) -> (FolderSnapshot, Loaded) {
     FolderSnapshot::open(&folder.join(ROOT)).unwrap()
 }
 
-fn opened(folder: &Path) -> Project {
+pub(super) fn opened(folder: &Path) -> Project {
     open(folder).1.project
 }
 
@@ -348,7 +348,7 @@ fn the_cut_a_move_keeps_has_its_media_fallbacks() {
         let mut after = before.clone();
         after.notes = format!("Save {n}");
         let departure = Departure { sequence: cut, source: BinId(0), destination: BinId(1), saved_source: &revision, cut: DepartureCut::Working(&left) };
-        let transfers = TransferSave { copies: Vec::new(), departures: vec![departure] };
+        let transfers = TransferSave { departures: vec![departure], ..Default::default() };
         let snapshot = session.save_transfers(&before, &view, &after, &view, &transfers).unwrap().move_backups.remove(0).snapshot;
         let out = tmp.path().join(format!("rescued-{n}.fcproj"));
         rescue(&folder, &snapshot, cut.0, &out).unwrap();
@@ -375,7 +375,7 @@ fn a_cut_whose_media_was_found_elsewhere_is_kept_with_the_new_fallback() {
         after.notes = format!("Save {n}");
         let live = session.revision().to_owned();
         let departure = Departure { sequence: cut, source: BinId(0), destination: BinId(1), saved_source: &revision, cut: DepartureCut::Working(&left) };
-        let transfers = TransferSave { copies: Vec::new(), departures: vec![departure] };
+        let transfers = TransferSave { departures: vec![departure], ..Default::default() };
         let snapshot = session.save_transfers(&project, &view, &after, &view, &transfers).unwrap().move_backups.remove(0).snapshot;
         assert_eq!(snapshot != live, plays);
         let out = tmp.path().join(format!("rescued-{n}.fcproj"));
@@ -418,19 +418,19 @@ fn an_edit_that_replaces_a_legacy_field_keeps_the_media_path_as_stored() {
 }
 
 /// Cut is in the bin Cuts and Select in Selects; Master, beside the bins, plays Cut.
-struct Feature {
+pub(super) struct Feature {
     _tmp: TempDir,
-    folder: PathBuf,
-    session: FolderSnapshot,
-    saved: Project,
-    cuts: BinId,
-    selects: BinId,
-    cut: ItemId,
-    master: ItemId,
+    pub(super) folder: PathBuf,
+    pub(super) session: FolderSnapshot,
+    pub(super) saved: Project,
+    pub(super) cuts: BinId,
+    pub(super) selects: BinId,
+    pub(super) cut: ItemId,
+    pub(super) master: ItemId,
 }
 
 impl Feature {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut p = Project::new("Feature");
         let cuts = p.add_bin("Cuts", None);
         let selects = p.add_bin("Selects", None);
@@ -454,7 +454,7 @@ impl Feature {
         Ok(result)
     }
 
-    fn save(&mut self, after: &Project, transfers: &TransferSave<'_>) -> SaveResult {
+    pub(super) fn save(&mut self, after: &Project, transfers: &TransferSave<'_>) -> SaveResult {
         self.try_save(after, transfers).unwrap()
     }
 
@@ -490,11 +490,11 @@ fn frame(p: &Project, sequence: ItemId) -> i64 {
 }
 
 fn copies(copies: &[BinCopy]) -> TransferSave<'_> {
-    TransferSave { copies: copies.to_vec(), departures: Vec::new() }
+    TransferSave { copies: copies.to_vec(), ..Default::default() }
 }
 
 /// `sequence` deleted from the project, its bin entry with it.
-fn without(p: &Project, sequence: ItemId) -> Project {
+pub(super) fn without(p: &Project, sequence: ItemId) -> Project {
     let mut p = p.clone();
     p.root.remove_item(sequence);
     p.items.remove(&sequence);
@@ -653,11 +653,11 @@ fn a_departure_that_could_not_be_rescued_is_refused() {
         Departure { saved_source: "older", ..departure() },
         Departure { cut: DepartureCut::Archived(&nowhere), ..departure() },
     ] {
-        let transfers = TransferSave { copies: Vec::new(), departures: vec![bad] };
+        let transfers = TransferSave { departures: vec![bad], ..Default::default() };
         assert!(f.try_save(&removed, &transfers).is_err());
         assert_eq!(manifest(&f.folder), live);
     }
-    f.save(&removed, &TransferSave { copies: Vec::new(), departures: vec![departure()] });
+    f.save(&removed, &TransferSave { departures: vec![departure()], ..Default::default() });
 }
 
 #[test]
@@ -689,7 +689,7 @@ fn saving_a_moves_source_alone_keeps_the_cut_that_left() {
     let mut removed = f.saved.clone();
     removed.root.remove_item(f.cut);
     let departure = |cut| Departure { sequence: f.cut, source: f.cuts, destination: f.selects, saved_source: &original, cut };
-    let departed = |cut| TransferSave { copies: Vec::new(), departures: vec![departure(cut)] };
+    let departed = |cut| TransferSave { departures: vec![departure(cut)], ..Default::default() };
     let (cut, folder) = (f.cut, f.folder.clone());
     let transfers = departed(DepartureCut::Working(&left));
     let view = ProjectView::default();
@@ -762,7 +762,7 @@ fn a_cut_that_left_as_it_was_saved_is_the_revision_that_has_it() {
         let root = removed.root.id;
         let departures =
             vec![Departure { sequence: f.master, source: root, destination: f.selects, saved_source: &revision, cut: DepartureCut::Working(&before) }];
-        let result = f.save(&removed, &TransferSave { copies: Vec::new(), departures });
+        let result = f.save(&removed, &TransferSave { departures, ..Default::default() });
         assert_eq!(result.move_backups[0].snapshot, revision);
 
         // Edited since, it's written out, whether or not all it plays is there.
@@ -772,7 +772,7 @@ fn a_cut_that_left_as_it_was_saved_is_the_revision_that_has_it() {
         named.notes = "Again".into();
         let departures =
             vec![Departure { sequence: f.master, source: root, destination: f.selects, saved_source: &revision, cut: DepartureCut::Working(&left) }];
-        let snapshot = f.save(&named, &TransferSave { copies: Vec::new(), departures }).move_backups.remove(0).snapshot;
+        let snapshot = f.save(&named, &TransferSave { departures, ..Default::default() }).move_backups.remove(0).snapshot;
         assert_ne!(snapshot, revision);
         let out = f.folder.with_file_name("rescued.fcproj");
         rescue(&f.folder, &snapshot, f.master.0, &out).unwrap();
@@ -822,4 +822,100 @@ fn a_manifest_whose_copies_do_not_add_up_is_refused() {
     refuse(&|m| m["revision"]["newer"] = json!([]));
     write_doc(&f.folder.join(ROOT), &good);
     open(&f.folder);
+}
+
+#[test]
+fn direct_read_matches_normal_repairs_and_retains_unfiled_items_after_edit() {
+    let mut doc = current();
+    doc["project"]["next_id"] = json!(1);
+    doc["view"] = json!({"open_sequences": "bad"});
+    let (_tmp, folder) = packed(&doc);
+    let (mut session, loaded) = open(&folder);
+    let copy = folder.join("standard.fcproj");
+    unpack(&folder, &copy).unwrap();
+    let expected = filmcraft_format::decode(&fs::read(copy).unwrap()).unwrap();
+    assert!(loaded.view.is_none());
+    assert_eq!(loaded.generator, expected.generator);
+    assert_eq!(loaded.project, expected.project);
+    assert!(loaded.project.next_id > 88);
+    let mut edited = loaded.project.clone();
+    edited.sequence_mut(ItemId(21)).unwrap().start_timecode = 24;
+    let view = ProjectView::default();
+    session.save(&loaded.project, &view, &edited, &view).unwrap();
+    assert_eq!(opened(&folder), edited);
+    assert!(edited.item(ItemId(74)).is_some());
+}
+
+#[test]
+fn unavailable_item_allows_rescue_but_never_gives_a_partial_writer() {
+    use filmcraft_format::project_folder::FolderRead;
+    for missing in [true, false] {
+        let (tmp, folder) = packed(&current());
+        let root = folder.join(ROOT);
+        let original = fs::read(&root).unwrap();
+        let (mut session, loaded) = open(&folder);
+        let path = folder.join(hash(&manifest(&folder), "items", 74));
+        if missing {
+            fs::remove_file(path).unwrap();
+        } else {
+            fs::write(path, b"damaged").unwrap();
+        }
+        let FolderRead::Incomplete { available, unavailable, revision, root: tree } = FolderSnapshot::read(&root).unwrap() else {
+            panic!("partial project became writable")
+        };
+        assert_eq!(revision, session.revision());
+        assert_eq!(tree, loaded.project.root);
+        assert_eq!(available.keys().map(|id| id.0).collect::<Vec<_>>(), [5, 21, 73]);
+        assert_eq!(unavailable.keys().map(|id| id.0).collect::<Vec<_>>(), [74]);
+        let error = FolderSnapshot::open(&root).err().unwrap().to_string();
+        assert!(error.contains("item 74"), "{error}");
+        let out = tmp.path().join("rescued.fcproj");
+        rescue(&folder, &revision, 73, &out).unwrap();
+        let recovered = filmcraft_format::decode(&fs::read(&out).unwrap()).unwrap();
+        assert!(recovered.project.item(ItemId(73)).is_some());
+        assert!(save(&folder, &revision, &out).is_err());
+        let mut edited = loaded.project.clone();
+        edited.items.remove(&ItemId(74));
+        let view = ProjectView::default();
+        assert!(session.save(&loaded.project, &view, &edited, &view).is_err());
+        assert_eq!(fs::read(&root).unwrap(), original);
+    }
+}
+
+#[test]
+fn damaged_items_with_matching_hashes_are_isolated_but_directory_errors_are_fatal() {
+    use filmcraft_format::project_folder::FolderRead;
+    let (_tmp, folder) = packed(&current());
+    let root = folder.join(ROOT);
+    let mut m = manifest(&folder);
+    let mut bad_media = read_json(&folder.join(hash(&m, "items", 5)));
+    bad_media["kind"]["Media"]["info"]["video"]["width"] = json!(1_000_000);
+    let wrong_id = hash(&m, "items", 21);
+    let put = |bytes: &[u8]| {
+        let name = format!("{:x}", Sha256::digest(bytes));
+        fs::write(folder.join(&name), bytes).unwrap();
+        name
+    };
+    for row in m["items"].as_array_mut().unwrap() {
+        match row[0].as_u64().unwrap() {
+            5 => row[1] = json!(put(&serde_json::to_vec(&bad_media).unwrap())),
+            74 => row[1] = json!(put(b"{")),
+            73 => row[1] = json!(wrong_id),
+            _ => {}
+        }
+    }
+    write_doc(&root, &m);
+    let FolderRead::Incomplete { available, unavailable, .. } = FolderSnapshot::read(&root).unwrap() else { panic!("accepted invalid records") };
+    assert_eq!(available.keys().map(|id| id.0).collect::<Vec<_>>(), [21]);
+    assert_eq!(unavailable.len(), 3);
+    assert!(unavailable[&ItemId(5)].contains("media"), "{unavailable:?}");
+    assert!(unavailable[&ItemId(73)].contains("identity"));
+    let dup = m["items"][0].clone();
+    m["items"].as_array_mut().unwrap().push(dup);
+    write_doc(&root, &m);
+    assert!(FolderSnapshot::read(&root).is_err());
+    m["items"].as_array_mut().unwrap().pop();
+    m["items"].as_array_mut().unwrap().pop();
+    write_doc(&root, &m);
+    assert!(FolderSnapshot::read(&root).is_err());
 }

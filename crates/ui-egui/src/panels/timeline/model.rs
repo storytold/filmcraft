@@ -2,7 +2,8 @@
 //! `TimelineModel` over the active sequence, the live gesture preview and the saved view values.
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, OnceLock, Weak};
 
 use craft::timeline as ct;
 use craft::timeline::ui::{TransitionEnds, TransitionInfo, TransitionKind};
@@ -11,7 +12,7 @@ use filmcraft_engine::rolls::RollLimits;
 use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
-use super::lines::{LineData, clip_line, track_line};
+use super::lines::{LineData, item_line, track_line};
 use super::preview::shift_track;
 use crate::FilmcraftApp;
 use crate::panels::labels;
@@ -50,14 +51,90 @@ pub(super) struct Storage {
     markers: Vec<ct::Marker>,
     rows: Vec<Row>,
     keyframes_label: String,
-    clip_lines: HashMap<u64, LineData>,
-    track_lines: HashMap<u64, LineData>,
-    edit_times: Vec<Tick>,
-    /// The text a clip shows where it is not its name: the name hidden by Show Video/Audio Names, a retimed clip's speed.
-    names: HashMap<u64, String>,
+    index: Arc<ClipIndex>,
+    live_lines: HashMap<u64, OnceCell<Option<LineData>>>,
     targeted: Vec<TrackId>,
     video_dest: Option<TrackId>,
     audio_dest: Option<TrackId>,
+}
+
+struct AudioSlot {
+    track: usize,
+    item: usize,
+    line: OnceLock<Option<LineData>>,
+}
+
+/// Exactly one active sequence. The weak owner detects a new immutable project
+/// snapshot, including undo and reopening a document with reused clip ids.
+pub(super) struct ClipIndex {
+    project: Weak<filmcraft_project::Project>,
+    sequence: Option<filmcraft_project::ItemId>,
+    language: u64,
+    show_names: (bool, bool),
+    lanes: BTreeMap<u64, String>,
+    names: HashMap<u64, String>,
+    track_lines: HashMap<u64, LineData>,
+    audio: HashMap<u64, AudioSlot>,
+    ends: HashMap<TrackId, Vec<Tick>>,
+}
+
+// Loaded tracks can be out of order. Index only sorted tracks, retaining long overlaps
+// even when a shorter clip that starts after it has already ended.
+fn prefix_ends(items: &[TrackItem]) -> Option<Vec<Tick>> {
+    if !items.is_sorted_by_key(|item| item.start) {
+        return None;
+    }
+    let mut latest = Tick(i64::MIN);
+    Some(
+        items
+            .iter()
+            .map(|it| {
+                latest = latest.max(it.end());
+                latest
+            })
+            .collect(),
+    )
+}
+
+// A gesture can move an off-screen clip into view. With no valid index
+// the caller checks each clip's displayed range, preserving file order.
+fn candidates<'a>(items: &'a [TrackItem], ends: Option<&[Tick]>, visible: TimeRange) -> &'a [TrackItem] {
+    let Some(ends) = ends else { return items };
+    let end = items.partition_point(|it| it.start < visible.end());
+    let start = ends.partition_point(|t| *t <= visible.start).min(end);
+    &items[start..end]
+}
+
+impl ClipIndex {
+    fn load(app: &FilmcraftApp, seq: &Sequence) -> Arc<Self> {
+        let project = Arc::downgrade(&app.session.project);
+        let sequence = app.session.state.active_sequence;
+        let view = &app.ui.timeline;
+        let show_names = (view.show_video_names, view.show_audio_names);
+        let language = crate::i18n::generation();
+        let mut slot = app.tl.clip_index.borrow_mut();
+        if let Some(index) = slot.as_ref()
+            && index.project.ptr_eq(&project)
+            && index.sequence == sequence
+            && index.language == language
+            && index.show_names == show_names
+            && index.lanes == view.track_lanes
+        {
+            return index.clone();
+        }
+        let lanes = view.track_lanes.clone();
+        let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line(app, TrackId(*k)).map(|l| (*k, l))).collect();
+        let mut audio = HashMap::new();
+        for (track, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| !track_lines.contains_key(&t.id.0)) {
+            for (item, it) in tr.items.iter().enumerate() {
+                audio.insert(it.id.0, AudioSlot { track, item, line: OnceLock::new() });
+            }
+        }
+        let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
+        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, ends });
+        *slot = Some(index.clone());
+        index
+    }
 }
 
 fn byte(v: f32) -> u8 {
@@ -105,34 +182,16 @@ impl Storage {
             let name = format!("A{}", i + 1);
             rows.push(Row { id: ct::TrackId(tr.id.0), kind: CKind::Audio, detail: named(tr, &name), name, voiceover: voiceover::track_action(app, tr.id) });
         }
-        let lanes = &app.ui.timeline.track_lanes;
-        let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line(app, TrackId(*k)).map(|l| (*k, l))).collect();
-        let mut clip_lines = HashMap::new();
-        for tr in seq.audio_tracks.iter().filter(|t| !track_lines.contains_key(&t.id.0)) {
-            for it in &tr.items {
-                if let Some(line) = clip_line(app, it.id) {
-                    clip_lines.insert(it.id.0, line);
-                }
-            }
-        }
+        let index = ClipIndex::load(app, seq);
+        let live_lines = app.tl.preview.changed_clips().map(|id| (id.0, OnceCell::new())).collect();
         let tg = app.session.targeting();
-        let mut edit_times = Vec::new();
-        for tr in seq.all_tracks().filter(|t| tg.targeted.is_empty() || tg.targeted.contains(&t.id)) {
-            for it in &tr.items {
-                edit_times.extend([it.start, it.end()]);
-            }
-        }
-        edit_times.sort();
-        edit_times.dedup();
         Storage {
             selection,
             markers,
             rows,
             keyframes_label: tl!("Show Keyframes").to_string(),
-            clip_lines,
-            track_lines,
-            edit_times,
-            names: clip_names(app, seq),
+            index,
+            live_lines,
             targeted: tg.targeted.clone(),
             video_dest: tg.video_dest,
             audio_dest: tg.audio_dest,
@@ -146,9 +205,13 @@ impl Storage {
 fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
     let view = &app.ui.timeline;
     let mut out = HashMap::new();
-    for tr in seq.video_tracks.iter().chain(&seq.audio_tracks) {
-        let names = if seq.video_tracks.iter().any(|v| v.id == tr.id) { view.show_video_names } else { view.show_audio_names };
+    let video = seq.video_tracks.iter().map(|tr| (tr, view.show_video_names));
+    let audio = seq.audio_tracks.iter().map(|tr| (tr, view.show_audio_names));
+    for (tr, names) in video.chain(audio) {
         for it in &tr.items {
+            if names && !it.multicam.is_some_and(|m| m.enabled) && (it.speed - 1.0).abs() <= 1e-6 && !it.reverse {
+                continue;
+            }
             let mut label = if names { it.name.clone() } else { String::new() };
             if let Some(m) = it.multicam.filter(|m| m.enabled) {
                 let camera = app.session.project.sequence(it.item).and_then(|nested| nested.cameras().cameras.get(m.angle as usize).map(|c| c.name.clone()));
@@ -229,7 +292,7 @@ impl<'a> SequenceModel<'a> {
             id: ct::ClipId(it.id.0),
             track,
             range,
-            name: self.storage.names.get(&it.id.0).map_or(shown.name.as_str(), String::as_str),
+            name: self.storage.index.names.get(&it.id.0).map_or(shown.name.as_str(), String::as_str),
             label: Some(marker_color(shown.label)),
             enabled: shown.enabled,
             source: self.media_span(shown, start),
@@ -354,8 +417,13 @@ impl ct::TimelineModel for SequenceModel<'_> {
         if let Some(tr) = self.seq.track(pid) {
             let preview = &self.app.tl.preview;
             let copying = preview.copying();
-            for it in &tr.items {
-                if !copying && self.shown(it).3.is_some_and(|m| m != pid) {
+            let running = preview.is_running() || copying;
+            let ends = if running { None } else { self.storage.index.ends.get(&pid).map(Vec::as_slice) };
+            for it in candidates(&tr.items, ends, visible) {
+                if !running && it.end() <= visible.start {
+                    continue;
+                }
+                if running && !copying && self.shown(it).3.is_some_and(|m| m != pid) {
                     continue;
                 }
                 out.extend(self.clip_info(it, track, visible, false));
@@ -411,7 +479,16 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn edit_points(&self) -> Vec<Tick> {
-        self.storage.edit_times.clone()
+        // Only snapping and navigation need the cuts. Plain repaints never sort them.
+        let mut edit_times = Vec::new();
+        for tr in self.seq.all_tracks().filter(|t| self.storage.targeted.is_empty() || self.storage.targeted.contains(&t.id)) {
+            for it in &tr.items {
+                edit_times.extend([it.start, it.end()]);
+            }
+        }
+        edit_times.sort_unstable();
+        edit_times.dedup();
+        edit_times
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
@@ -469,11 +546,20 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
-        self.storage.clip_lines.get(&clip.0).map(LineData::info)
+        let slot = self.storage.index.audio.get(&clip.0)?;
+        let make = || {
+            let item = self.seq.audio_tracks.get(slot.track)?.items.get(slot.item)?;
+            item_line(self.app, item)
+        };
+        let line = match self.storage.live_lines.get(&clip.0) {
+            Some(live) => live.get_or_init(make),
+            None => slot.line.get_or_init(make),
+        };
+        line.as_ref().map(LineData::info)
     }
 
     fn track_line(&self, track: ct::TrackId) -> Option<ct::ValueLineInfo<'_>> {
-        self.storage.track_lines.get(&track.0).map(LineData::info)
+        self.storage.index.track_lines.get(&track.0).map(LineData::info)
     }
 
     fn transitions(&self, track: ct::TrackId, visible: TimeRange) -> Vec<TransitionInfo> {
@@ -582,6 +668,74 @@ mod tests {
             audio_stream: 0,
             graphic: None,
         }
+    }
+
+    #[test]
+    fn stationary_query_keeps_visible_clips_on_unsorted_tracks() {
+        let items = [(60, 10), (80, 10), (0, 40)].map(|(start, duration)| {
+            let mut item = clip(1.0, false);
+            item.start = Tick(start);
+            item.duration = Tick(duration);
+            item
+        });
+        let visible = TimeRange::new(Tick(20), Tick(10));
+        let ends = prefix_ends(&items);
+        let shown = candidates(&items, ends.as_deref(), visible)
+            .iter()
+            .filter(|it| TimeRange::new(it.start, it.duration).overlaps(&visible))
+            .map(|it| it.start)
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [Tick(0)]);
+    }
+
+    #[test]
+    fn visible_range_keeps_long_overlaps_and_skips_an_expired_prefix() {
+        let mut items = Vec::new();
+        for (start, duration) in [(0, 100), (5, 5), (10, 3), (110, 10)] {
+            let mut item = clip(1.0, false);
+            item.start = Tick(start);
+            item.duration = Tick(duration);
+            items.push(item);
+        }
+        let ends = prefix_ends(&items).expect("sorted track");
+        assert_eq!(ends.partition_point(|t| *t <= Tick(50)), 0);
+        assert_eq!(ends.partition_point(|t| *t <= Tick(100)), 3);
+    }
+
+    #[test]
+    fn a_dense_timeline_samples_only_requested_lines_and_reuses_them_until_an_edit() {
+        use ct::TimelineModel as _;
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newSequence", json!({"name": "Dense", "video": 1, "audio": 1})).unwrap();
+        let id = s.state.active_sequence.unwrap();
+        let track = &mut Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().audio_tracks[0];
+        let track_id = ct::TrackId(track.id.0);
+        for n in 0..2000 {
+            let mut it = clip(1.0, false);
+            it.id = ClipId(10_000 + n);
+            it.start = Tick(n as i64 * 4000);
+            it.effects = filmcraft_project::effect::intrinsic_audio();
+            track.items.push(it);
+        }
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
+        let seq = app.session.active_sequence().unwrap();
+        let storage = Storage::new(&app, seq);
+        let sampled = || storage.index.audio.values().filter(|slot| slot.line.get().is_some()).count();
+        let visible = TimeRange::new(Tick(1999 * 4000), Tick(4000));
+        let model = SequenceModel::new(&app, seq, &storage);
+        let last = ct::ClipId(11_999);
+        assert_eq!(model.clips(track_id, visible).iter().map(|c| c.id).collect::<Vec<_>>(), [last]);
+        assert_eq!(sampled(), 0);
+        assert!(model.clip_line(last).is_some());
+        let repeated = Storage::new(&app, seq);
+        assert!(Arc::ptr_eq(&storage.index, &repeated.index));
+        assert_eq!(sampled(), 1);
+        Arc::make_mut(&mut app.session.project).sequence_mut(id).unwrap().audio_tracks[0].items.last_mut().unwrap().effects.clear();
+        let seq = app.session.active_sequence().unwrap();
+        let edited = Storage::new(&app, seq);
+        assert!(!Arc::ptr_eq(&storage.index, &edited.index));
+        assert!(SequenceModel::new(&app, seq, &edited).clip_line(last).is_none());
     }
 
     /// #5686: the Timeline says how far the cut under each transition in view may roll, on every pass. A pass reads the

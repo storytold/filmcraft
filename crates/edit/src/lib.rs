@@ -26,7 +26,7 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionAlign, TransitionId};
+use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::{Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -210,25 +210,35 @@ fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
 }
 
 /// Keep transitions on their edit points after an edit moved cuts (ripple trim, roll, slide, ripple
-/// speed change): each transition shifts by as much as its anchor clip edge moved. A transition
-/// between two clips stays within them, whether its cut moved or one of the clips got shorter
-/// ([`keep_within_clips`]).
+/// speed change). Fades on resized clips are placed on the new edge. Other transitions shift
+/// with their anchor, and a transition between two clips also stays within them ([`keep_within_clips`]).
 fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     let frame = after.settings.frame_rate.frame_duration();
     for track in after.all_tracks_mut() {
         let Some(old) = before.track(track.id) else { continue };
-        let shifts: Vec<(Tick, Option<(Tick, Tick, Tick)>)> = track
+        let shifts: Vec<_> = track
             .transitions
             .iter()
             .map(|tr| {
+                if let Some(clip) = fade_clip(tr)
+                    && let (Some(prior), Some(edge)) = (old.item(clip), fade_edge(track, clip))
+                    && prior.duration != edge.range.duration
+                {
+                    return (Tick::ZERO, None, Some(edge));
+                }
                 let d = match (transition_anchor(old, tr), transition_anchor(track, tr)) {
                     (Some(a), Some(b)) => b - a,
                     _ => Tick::ZERO,
                 };
-                (d, clips_span(track, tr))
+                (d, clips_span(track, tr), None)
             })
             .collect();
-        for (tr, (d, within)) in track.transitions.iter_mut().zip(shifts) {
+        for (tr, (d, within, fade_edge)) in track.transitions.iter_mut().zip(shifts) {
+            if let Some(edge) = fade_edge {
+                // Speed/Duration may already have fitted this fade. Use the final edge once.
+                place_edge_fade(tr, &edge);
+                continue;
+            }
             tr.start += d;
             if let Some(span) = within {
                 keep_within_clips(tr, span, frame);
@@ -263,22 +273,40 @@ fn keep_within_clips(tr: &mut Transition, (lo, cut, hi): (Tick, Tick, Tick), fra
     };
 }
 
+fn fade_clip(tr: &Transition) -> Option<ClipId> {
+    match (tr.from, tr.to) {
+        (None, Some(clip)) | (Some(clip), None) => Some(clip),
+        _ => None,
+    }
+}
+
+struct FadeEdge {
+    range: TimeRange,
+    keep_duration: bool,
+}
+
+fn fade_edge(track: &Track, clip: ClipId) -> Option<FadeEdge> {
+    let item = track.item(clip)?;
+    // Track::multicam_fade_span bounds the rendered audio even when a break
+    // leaves only the anchor piece. Keep the requested duration so it can regrow.
+    Some(FadeEdge { range: item.range(), keep_duration: track.kind == TrackKind::Audio && item.multicam.is_some() })
+}
+
+fn place_edge_fade(tr: &mut Transition, edge: &FadeEdge) {
+    if !edge.keep_duration {
+        tr.duration = tr.duration.min(edge.range.duration);
+    }
+    tr.start = if tr.from.is_none() { edge.range.start } else { edge.range.end() - tr.duration };
+}
+
 /// Keep a clip's one-sided transitions (a fade in from nothing, a fade out to nothing) on its edges
-/// after a regular trim moved them, no longer than the clip (#374). Transitions between two clips
-/// are left alone: a regular trim cannot move their cut.
+/// after a regular trim moved them (#374). Ordinary fades fit within the clip. Transitions between
+/// two clips are left alone: a regular trim cannot move their cut.
 fn fades_follow_edges(track: &mut Track, clip: ClipId) {
-    let Some((start, end, len)) = track.item(clip).map(|i| (i.start, i.end(), i.duration)) else { return };
+    let Some(edge) = fade_edge(track, clip) else { return };
     for tr in &mut track.transitions {
-        match (tr.from, tr.to) {
-            (None, Some(to)) if to == clip => {
-                tr.duration = tr.duration.min(len);
-                tr.start = start;
-            }
-            (Some(from), None) if from == clip => {
-                tr.duration = tr.duration.min(len);
-                tr.start = end - tr.duration;
-            }
-            _ => {}
+        if fade_clip(tr) == Some(clip) {
+            place_edge_fade(tr, &edge);
         }
     }
 }
@@ -826,6 +854,51 @@ fn captions_follow_ripple(seq: &mut Sequence, edge: Edge, cut: Tick, shift: Tick
     }
 }
 
+/// Sync-locked captions after a ripple speed change of the clips that spanned `start..old_end` and
+/// are now `delta` longer (`spans`, one per member of a linked group): a speed change plays all of
+/// a clip's material, faster or slower, so the captions over it are retimed with it (none is cut),
+/// and the captions after the clips move by `shift` with the later clips. A caption across a
+/// clip's end keeps its end with the later clips.
+fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift: Tick) {
+    if spans.iter().all(|s| s.2 == Tick::ZERO) && shift == Tick::ZERO {
+        return;
+    }
+    let last = spans.iter().map(|s| s.1).max().unwrap_or_default();
+    // one clip's retiming: the times before it stay, the times after it move with its end until
+    // the last clip of the group ends, and with the later clips after that. `end`: `t` ends a
+    // caption, so a caption that ends with a clip ends with its new end.
+    let own = |&(s, e, d): &(Tick, Tick, Tick), t: Tick, end: bool| {
+        if t < s || (end && t == s) {
+            t
+        } else if t < e || (end && t == e) {
+            let old_len = (e - s).0 as i128;
+            s + Tick(((t - s).0 as i128 * (old_len + d.0 as i128) / old_len) as i64)
+        } else if t < last || (end && t == last) {
+            t + d
+        } else {
+            t + shift
+        }
+    };
+    // each retiming is monotonic (`shift` is the largest change), and so are their largest and
+    // smallest: the captions keep their order, do not overlap, and do not depend on the order of
+    // the group. A group that got longer takes the time that moves furthest out, one that got
+    // shorter the one that moves furthest in.
+    let map = |t: Tick, end: bool| {
+        let all = spans.iter().map(|sp| own(sp, t, end));
+        if shift > Tick::ZERO { all.max() } else { all.min() }.unwrap_or(t)
+    };
+    for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        for c in &mut ct.captions {
+            let (ns, ne) = (map(c.start, false), map(c.end(), true));
+            c.start = ns;
+            c.duration = ne - ns;
+        }
+        // a caption retimed to less than one tick at an extreme speed has nothing left to show
+        ct.captions.retain(|c| c.duration > Tick::ZERO);
+        ct.sort();
+    }
+}
+
 /// Trim one edge of an item (Selection-tool edge drag = Regular; Ripple tool = Ripple).
 /// Linked partners should be trimmed by the caller with the same delta.
 pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
@@ -1187,9 +1260,9 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             Err(e) => return Err(e),
         }
     }
-    if open.is_empty() {
+    let Some(&last) = open.last() else {
         return Err(EditError::Locked);
-    }
+    };
     let clips = open.as_slice();
     let mut d = delta;
     for c in clips {
@@ -1200,6 +1273,10 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             d = x;
         }
     }
+    if d == Tick::ZERO {
+        // Recomputing from rounded source ticks can change the rate without moving either edge.
+        return seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
+    }
     let mut speed = 1.0;
     for c in clips {
         let (_, it) = seq.find_item(*c).ok_or(EditError::NoItem(*c))?;
@@ -1209,12 +1286,13 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             Edge::In => it.duration - d,
         };
         speed = src_len.0 as f64 / new_dur.0 as f64;
-        let (_, it) = seq.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
+        let (tid, it) = seq.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
         if edge == Edge::In {
             it.start += d;
         }
         it.duration = new_dur;
         it.speed = speed;
+        fades_follow_edges(track_mut(seq, tid)?, *c);
     }
     Ok(speed)
 }
@@ -1289,6 +1367,13 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
             }
             tr.sort();
         }
+    }
+    if ripple {
+        let mut spans = Vec::with_capacity(origins.len());
+        for (clip, &(_, old_end, delta)) in clips.iter().zip(&origins) {
+            spans.push((work.find_item(*clip).ok_or(EditError::NoItem(*clip))?.1.start, old_end, delta));
+        }
+        captions_follow_speed(&mut work, &spans, shift);
     }
     if ripple {
         transitions_follow_cuts(seq, &mut work);
