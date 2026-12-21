@@ -1108,6 +1108,21 @@ fn another_store_instance_keeps_its_newer_shared_checkpoint() {
     assert_eq!(second.load(total).map(|resumed| resumed.next_start), Some(20 * 48_000));
 }
 
+#[test]
+fn a_store_does_not_remove_a_checkpoint_advanced_by_its_observed_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared");
+    let writer = crate::transcript_long::Store::at(path.clone());
+    let total = 30 * 48_000;
+    writer.save_part(total, "en", 0, 10 * 48_000, &Transcript::default()).unwrap();
+    let cleanup = crate::transcript_long::Store::at(path);
+
+    writer.save_part(total, "en", 10 * 48_000, 20 * 48_000, &Transcript::default()).unwrap();
+    cleanup.remove();
+
+    assert_eq!(writer.load(total).map(|resumed| resumed.next_start), Some(20 * 48_000));
+}
+
 /// The same long recording transcribed in the background (`"wait": false`, the app): the job reads
 /// it in pieces too, and its transcript is stored when the job finishes.
 #[test]

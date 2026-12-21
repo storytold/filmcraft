@@ -264,6 +264,19 @@ struct PartRecord {
     file: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CheckpointGeneration {
+    instance_id: Option<String>,
+    part_count: usize,
+    next_start: u64,
+}
+
+impl From<&Manifest> for CheckpointGeneration {
+    fn from(manifest: &Manifest) -> Self {
+        Self { instance_id: manifest.instance_id.clone(), part_count: manifest.parts.len(), next_start: manifest.parts.last().map_or(0, |part| part.end) }
+    }
+}
+
 /// The saved parts of one unfinished run: `<data dir>/transcribe-resume/<key>/` with a
 /// `manifest.json` and one `part-NNNN.json` transcript per finished part (word times already
 /// shifted to the recording). Every failure here only loses the ability to continue, never the
@@ -272,7 +285,7 @@ struct PartRecord {
 pub(crate) struct Store {
     dir: PathBuf,
     instance_id: String,
-    observed_instance_id: Option<String>,
+    observed_generation: Option<CheckpointGeneration>,
 }
 
 pub(crate) fn new_instance_id() -> String {
@@ -331,11 +344,12 @@ impl Store {
     }
 
     fn with_instance(dir: PathBuf, instance_id: String) -> Store {
-        let observed_instance_id = std::fs::read(dir.join("manifest.json"))
+        let observed_generation = std::fs::read(dir.join("manifest.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
-            .and_then(|manifest| manifest.instance_id);
-        Store { dir, instance_id, observed_instance_id }
+            .as_ref()
+            .map(CheckpointGeneration::from);
+        Store { dir, instance_id, observed_generation }
     }
 
     fn manifest(&self) -> Option<Manifest> {
@@ -387,8 +401,10 @@ impl Store {
     }
 
     pub fn remove(&self) {
-        let current_instance_id = self.manifest().and_then(|manifest| manifest.instance_id);
-        if current_instance_id == self.observed_instance_id || current_instance_id.as_deref() == Some(&self.instance_id) {
+        let current = self.manifest();
+        let current_generation = current.as_ref().map(CheckpointGeneration::from);
+        let current_instance_id = current.and_then(|manifest| manifest.instance_id);
+        if current_generation == self.observed_generation || current_instance_id.as_deref() == Some(&self.instance_id) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
