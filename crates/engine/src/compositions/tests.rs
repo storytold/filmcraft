@@ -86,16 +86,20 @@ fn composition_failure_cannot_publish_silence_or_a_missing_picture() {
     p.sequence_mut(seq).unwrap().video_tracks[0].items.push(picture);
     s.state.active_sequence = Some(seq);
     s.state.open_sequences = vec![seq];
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.04, "text": "New captions"})).unwrap();
+    let captions = dir.path().join("mix.srt");
     for (format, failure) in [("wav", "failed to mix"), ("gif", "failed to render")] {
         let output = dir.path().join(format!("mix.{format}"));
         std::fs::write(&output, b"previous").unwrap();
-        let result = s.execute("file.exportMedia", json!({"path":output,"format":format,"wait":true}));
+        std::fs::write(&captions, b"previous captions").unwrap();
+        let result = s.execute("file.exportMedia", json!({"path":output,"format":format,"captionSidecar":"srt","wait":true}));
         let reason = match result {
             Err(e) => e.to_string(),
             Ok(_) => s.jobs.last().unwrap().progress.error.lock().unwrap().clone().unwrap_or_default(),
         };
         assert!(reason.contains(failure), "{format}: {reason}");
         assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+        assert_eq!(std::fs::read(&captions).unwrap(), b"previous captions", "{format}: captions wait for the movie");
         assert!(s.media.composition_issues.take().is_none(), "export failures cannot leak into the monitor");
     }
 }
