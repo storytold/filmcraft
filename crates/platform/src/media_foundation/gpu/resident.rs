@@ -65,11 +65,14 @@ pub fn install_dx12(device: &wgpu::Device) -> Option<Arc<AtomicBool>> {
 /// The textures of one picture. A DX12 copy keeps its budget charge for as long as the picture
 /// lives, so the retained allocation counts against the import limit until it is released. A Vulkan
 /// import's charge lives in its HAL allocation instead.
-struct Picture(Nv12Textures, Option<Arc<ImportCharge<'static>>>);
+struct Picture {
+    textures: Nv12Textures,
+    _charge: Option<Arc<ImportCharge<'static>>>,
+}
 
 impl std::fmt::Debug for Picture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Picture").field(&self.0).finish()
+        f.debug_struct("Picture").field("textures", &self.textures).finish_non_exhaustive()
     }
 }
 
@@ -79,11 +82,11 @@ pub(super) fn active_views(views: &Nv12Textures) -> bool {
 
 impl Nv12Surface for Picture {
     fn has_gpu_views(&self) -> bool {
-        active_views(&self.0)
+        active_views(&self.textures)
     }
 
     fn textures(&self) -> &dyn std::any::Any {
-        &self.0
+        &self.textures
     }
     fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
         // The GOP cache provides its private CPU re-decode for CPU consumers.
@@ -218,7 +221,7 @@ impl Target {
                 (views, Some(charge))
             }
         };
-        let picture = Picture(textures, charge);
+        let picture = Picture { textures, _charge: charge };
         Ok(Some(VideoFrame { width: w, height: h, data: PixelData::Nv12(Arc::new(picture)), color: g.color, par: g.par, pts: filmcraft_time::Tick::ZERO }))
     }
 
