@@ -1060,13 +1060,24 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
                 own = Tick(own.0 / frame.0 * frame.0);
             }
         }
-        if *id == lead {
-            applied = own;
-        }
-        match edit::trim(q, *id, edge, TrimMode::Overwrite, own, ctx) {
+        // Tried on a copy first: the trim may grow a clip shorter than a frame to one frame, and that growth must not
+        // go over another clip of the set. Where it would, this clip is left as it is.
+        let mut trial = q.clone();
+        match edit::trim(&mut trial, *id, edge, TrimMode::Overwrite, own, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),
             Ok(_) => {}
+        }
+        let span = |seq: &filmcraft_project::Sequence, c: ClipId| seq.find_item(c).map(|(_, i)| (i.start, i.duration, i.source_in));
+        if clips.iter().filter(|c| *c != id).any(|c| span(q, *c) != span(&trial, *c)) {
+            if *id == lead {
+                applied = Tick::ZERO;
+            }
+            continue;
+        }
+        *q = trial;
+        if *id == lead {
+            applied = own;
         }
     }
     Ok(applied)

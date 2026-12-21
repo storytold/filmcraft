@@ -576,3 +576,31 @@ fn an_overwrite_trim_of_a_selection_answers_with_the_lead_clips_delta() {
     assert_eq!(end_a.0, two, "the dragged clip stops where the other selected clip begins");
     assert_eq!(r["delta"], json!(second), "and the reply is the delta it got, not the 40 frames asked for");
 }
+
+/// An overwrite trim never changes one clip of the set to make room for another: a clip shorter than a frame that ends
+/// where the next selected clip begins is not grown over it to reach a whole frame.
+#[test]
+fn an_overwrite_trim_never_cuts_one_clip_of_the_set_for_another() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Set boundary"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let (a, b) = {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+        let items = &mut q.video_tracks[0].items;
+        // the first clip: less than a frame long, ending where the second begins
+        items[0].start = filmcraft_time::Tick(frame * 10 - frame / 2);
+        items[0].duration = filmcraft_time::Tick(frame / 2);
+        (items[0].id, items[1].id)
+    };
+    let before = s.active_sequence().unwrap().find_item(b).unwrap().1.clone();
+    let (_, q) = commands::overwrite_trim_preview(&s, &[a, b], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+    let after = q.find_item(b).unwrap().1;
+    assert_eq!((after.start, after.source_in), (before.start, before.source_in), "the second clip of the set keeps its head: only its own Out edge moves");
+}

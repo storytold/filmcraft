@@ -569,6 +569,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let mut out = Vec::new();
         for tr in self.seq.all_tracks().filter(|t| t.id == pid || running) {
             for trn in &tr.transitions {
+                // an edge drag that goes over a clip takes its transition away while the drag holds
+                if !copying && preview.transition(trn.id).is_some_and(|(s, e, _)| e <= s) {
+                    continue;
+                }
                 // a plain move draws a carried transition where the drop leaves it; a copy keeps it at home and
                 // adds the ghost of its copy where the copy lands
                 let carried = preview.transition(trn.id).map(|(s, e, d)| (TimeRange::from_bounds(s, e), d));

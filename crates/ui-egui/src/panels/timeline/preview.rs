@@ -379,6 +379,21 @@ impl ClipGesture {
                 }
             }
         }
+        // the transitions as the release leaves them: moved or shortened with their clips, or gone with a clip covered whole
+        for tr in seq.all_tracks() {
+            for was in &tr.transitions {
+                let now = over.all_tracks().find_map(|t| t.transitions.iter().find(|n| n.id == was.id).map(|n| (n.start, n.end(), t.id)));
+                match now {
+                    Some(span) if span != (was.start, was.end(), tr.id) => {
+                        self.transitions.insert(was.id, span);
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.transitions.insert(was.id, (was.start, was.start, tr.id));
+                    }
+                }
+            }
+        }
         self.deltas.push((clip, delta));
     }
 
@@ -481,6 +496,32 @@ mod tests {
                 assert_eq!(shown.source_in, music.source_in + delta, "5 s into the music, not the music squeezed");
             }
             assert_eq!(p.delta(music.id), Some(delta));
+        }
+    }
+
+    /// An edge drag that goes over clips shows their transitions as the release leaves them: moved or shortened with the
+    /// clip, or gone with a clip covered whole, not where they were stored.
+    #[test]
+    fn an_edge_drag_over_a_clip_shows_its_transitions_as_the_release_leaves_them() {
+        let (app, seq) = demo();
+        let spans = |q: &Sequence| -> Vec<(TransitionId, Tick, Tick, TrackId)> {
+            q.all_tracks().flat_map(|t| t.transitions.iter().map(move |n| (n.id, n.start, n.end(), t.id))).collect()
+        };
+        // a clip whose Out edge, pulled well past the next clip, changes a transition on release
+        let found = seq.all_tracks().flat_map(|t| t.items.windows(2)).filter(|w| w[0].end() == w[1].start).find_map(|w| {
+            let delta = w[1].duration + Tick(TICKS_PER_SECOND);
+            let (_, over) = filmcraft_engine::commands::overwrite_trim_preview(&app.session, &[w[0].id], w[0].id, filmcraft_edit::Edge::Out, delta).ok()?;
+            (spans(&over) != spans(&seq)).then(|| (w[0].id, delta, over))
+        });
+        let Some((clip, delta, over)) = found else { panic!("the demo has a cut with a transition") };
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(clip), edge: ClipEdge::Out, kind: TrimKind::Trim, delta, linked: false });
+        let now = spans(&over);
+        for (id, start, end, track) in spans(&seq) {
+            match now.iter().find(|n| n.0 == id) {
+                Some(n) if (n.1, n.2, n.3) != (start, end, track) => assert_eq!(p.transition(id), Some((n.1, n.2, n.3)), "moved with its clip"),
+                Some(_) => assert_eq!(p.transition(id), None),
+                None => assert!(p.transition(id).is_some_and(|(s, e, _)| e <= s), "gone with the clip covered whole"),
+            }
         }
     }
 
