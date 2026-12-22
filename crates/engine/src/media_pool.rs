@@ -973,7 +973,9 @@ impl MediaPool {
     /// Read what `item`'s file is where its record `m` holds no identity (its bytes were still
     /// loading when it was read) and its media opens as `src`, for the session to take
     /// ([`Self::take_late_reads`]). Each request for the item tries again while the bytes are still
-    /// loading; a read that comes, or fails for any other reason, settles it until the item changes.
+    /// loading, and leaves the deferral to its caller, so a monitor asks again once they are there
+    /// instead of keeping a picture that would never reach here again. A read that comes, or fails
+    /// for any other reason, settles it until the item changes.
     fn identify(&self, item: ItemId, m: &MediaClip, src: &SharedSource, services: &dyn Services) {
         let MediaRef::File { path } = &m.media else { return };
         if m.offline || m.last_read.as_ref().is_none_or(|r| r.identity.is_some()) || src.is_offline_slate() {
@@ -985,15 +987,8 @@ impl MediaPool {
         if settled(&self.late.lock().unwrap_or_else(PoisonError::into_inner)) {
             return;
         }
-        // The source is there whether or not this read is, so its deferral is not the caller's
-        // to retry; one from before it still is.
-        let earlier = filmcraft_media::pending::take();
         let read = self.follow_media(path).and_then(|file| read_record(&file, services, Identify::Required));
-        let loading = filmcraft_media::pending::take();
-        if earlier {
-            filmcraft_media::pending::mark();
-        }
-        if read.is_err() && loading {
+        if read.is_err() && filmcraft_media::pending::is_set() {
             return;
         }
         let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);

@@ -1007,7 +1007,7 @@ fn media_linked_while_loading_is_recorded_when_next_opened_and_its_proxy_attache
         let _ = filmcraft_media::pending::take();
 
         assert!(!s.source(item).unwrap().is_offline_slate(), "the file opens while its identity loads");
-        assert!(!filmcraft_media::pending::take(), "the picture isn't held back for the identity");
+        assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller, who asks again");
         s.poll_persistence();
         assert_eq!(recorded(&s, item).identity, None, "still loading");
 
@@ -1131,22 +1131,31 @@ fn a_late_read_from_before_its_file_changed_is_not_recorded() {
 }
 
 /// Another session on the same media pool, as Script Help's is, leaves a read made when an item was
-/// opened to the session that has the item.
+/// opened to the session that has the item. One that has a copy of the item takes it for the copy;
+/// the item is then read again when it is next opened.
 #[test]
 fn a_late_read_waits_for_the_session_that_has_its_item() {
-    let root = tempfile::tempdir().unwrap();
-    let media = root.path().join("Media");
-    let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
-    let services = std::sync::Arc::new(IdentityLoading::default());
-    let (mut s, _) = import_edl(&media, services.clone());
-    let (item, _) = first_clip(&s);
-    services.set(Head::Loaded);
-    s.source(item).unwrap();
-    let mut help = Session::new(services.clone());
-    help.media = s.media.clone();
-    help.execute("file.newSequence", json!({})).unwrap();
-    s.poll_persistence();
-    assert_eq!(recorded(&s, item), read_now(&*services, &file));
+    for copied in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("Media");
+        let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+        let services = std::sync::Arc::new(IdentityLoading::default());
+        let (mut s, _) = import_edl(&media, services.clone());
+        let (item, _) = first_clip(&s);
+        services.set(Head::Loaded);
+        s.source(item).unwrap();
+        let mut help = Session::new(services.clone());
+        help.media = s.media.clone();
+        if copied {
+            help.project = s.project.clone();
+        }
+        help.execute("file.newSequence", json!({})).unwrap();
+        if copied {
+            s.source(item).unwrap();
+        }
+        s.poll_persistence();
+        assert_eq!(recorded(&s, item), read_now(&*services, &file), "copied: {copied}");
+    }
 }
 
 /// An interchange import's read of a media file is the latest at its path too: the list imported

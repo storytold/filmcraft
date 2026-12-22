@@ -800,7 +800,7 @@ watcher saw, its identity unknown, so its proxy is stale, and the pool lets go o
 opened from the file before: the item shows the file as it is, the offline slate, rather than the
 old file through a source still holding it open. The watcher tries such a file again only once its
 stamp changes again: one that becomes readable without a new size or modification time is read
-again by a relink, when an item on it is next opened, or, for an item with a proxy, an import that finds it or the project opened
+again by a relink, by the first opening of an item on it since that change, or, for an item with a proxy, an import that finds it or the project opened
 again. A missing original that comes back unreadable is recorded the same way: by the watcher if it
 has a read or a stamp of the file from before it went missing, else by an import that finds it, a
 relink or the project opened again; until then its proxy stands in for it. What was read of a file

@@ -27,11 +27,11 @@
 //! the change. A path with no read yet is only remembered at its first look. A file that can't be
 //! opened (still being written, or not media FilmCraft reads) keeps its new stamp, and is tried
 //! again only once its stamp changes again, not on every look: a file that becomes readable
-//! without a new size or modification time is read again only by a relink, by the pool opening an
-//! item on it (below), or, for an item with a proxy, by the project opened again. Meanwhile each
-//! item on it records the stamp it was seen with and no identity, so a proxy made from the file
-//! before is stale, and the pool lets go of the source opened from the file before, so the item
-//! shows the slate rather than the old file.
+//! without a new size or modification time is read again only by a relink, by the first opening of
+//! an item on it since (below), or, for an item with a proxy, by the project opened again.
+//! Meanwhile each item on it records the stamp it was seen with and no identity, so a proxy made
+//! from the file before is stale, and the pool lets go of the source opened from the file before,
+//! so the item shows the slate rather than the old file.
 //!
 //! Every read of a file is also kept by the path its items name ([`Seen::read`]), as the latest
 //! read there. Every item naming the path takes a read of the watcher's at once, a read anew of a
