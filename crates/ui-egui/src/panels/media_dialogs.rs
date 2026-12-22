@@ -611,8 +611,8 @@ pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipp
     if rows.is_empty() {
         return false;
     }
-    // It starts on the selected clip when that one is listed: the clicked one, from the Project panel's item menu (#2352).
-    let start = app.session.state.project_selection.first().and_then(|id| rows.iter().position(|r| r.link.key == id.0));
+    // It starts on the first selected clip that is listed: the clicked one, from the Project panel's item menu (#2352).
+    let start = app.session.state.project_selection.iter().find_map(|id| rows.iter().position(|r| r.link.key == id.0));
     let mut dialog = LinkMedia::new(rows, skipped, app);
     if let Some(row) = start {
         dialog.dialog.select_row(row);

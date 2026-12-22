@@ -348,6 +348,13 @@ fn link_media_dialog_relinks_moved_media() {
     d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
     d.frames(3);
     assert_eq!(fields(&mut d)["row"], 1);
+    // the first selected item is not missing media, so not listed: the dialog starts on the first one that is
+    d.click("linkMedia.cancel");
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    d.exec("project.select", json!({"items": [sequence, second]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    d.frames(3);
+    assert_eq!(fields(&mut d)["row"], 1, "the selected clip that is listed, not the first row");
     let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
     d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "row", "value": 0}));
     d.frames(2);
