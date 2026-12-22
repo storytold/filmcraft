@@ -10,6 +10,7 @@
 //! | `target` | target duration (ticks, as a float) |
 //! | `segments`, `variations` | the Remix sliders (0 … 100) |
 //! | `original` | the clip duration before the remix (ticks), restored by Revert Remix |
+//! | `speed`, `reverse` | the clip's speed and direction before the remix, restored with it |
 //! | `plan` | text `xfade;src,len;src,len;…` in ticks: crossfade length, then each piece's media start and length |
 //!
 //! The plan is computed by the engine (`clip.remix`) with [`filmcraft_audio_dsp::remix`]; playback
@@ -40,6 +41,9 @@ pub struct Remix {
     pub variations: f64,
     /// Clip duration before the remix.
     pub original: Tick,
+    /// Clip speed before the remix, and whether the clip played backwards.
+    pub speed: f64,
+    pub reverse: bool,
     /// Crossfade at each joint.
     pub xfade: Tick,
     pub pieces: Vec<TickPiece>,
@@ -72,6 +76,8 @@ impl Remix {
             segments: f("segments").unwrap_or(50.0),
             variations: f("variations").unwrap_or(50.0),
             original: Tick(f("original").unwrap_or(item.duration.0 as f64) as i64),
+            speed: f("speed").filter(|s| s.is_finite() && *s != 0.0).unwrap_or(1.0),
+            reverse: e.param("reverse").and_then(|p| p.value.as_bool()).unwrap_or(false),
             xfade,
             pieces,
         })
@@ -85,6 +91,8 @@ impl Remix {
         params.insert("segments".to_string(), Param::new(ParamValue::Float(self.segments)));
         params.insert("variations".to_string(), Param::new(ParamValue::Float(self.variations)));
         params.insert("original".to_string(), Param::new(ParamValue::Float(self.original.0 as f64)));
+        params.insert("speed".to_string(), Param::new(ParamValue::Float(self.speed)));
+        params.insert("reverse".to_string(), Param::new(ParamValue::Bool(self.reverse)));
         params.insert("plan".to_string(), Param::new(ParamValue::Text(if self.pieces.is_empty() { String::new() } else { plan.to_text() })));
         EffectInstance {
             effect: EFFECT.to_string(),
@@ -185,6 +193,8 @@ mod tests {
             segments: 50.0,
             variations: 50.0,
             original: s(1.0),
+            speed: 1.25,
+            reverse: true,
             xfade: s(0.002),
             pieces: vec![TickPiece { src: s(0.0), len: s(0.25) }, TickPiece { src: s(0.65), len: s(0.35) }],
         }

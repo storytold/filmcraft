@@ -146,6 +146,23 @@ fn mixed_audio_is_the_source_pieces() {
     assert!(checked > 10_000);
 }
 
+/// A remix plays at 100 % forwards; taking it back gives the clip as it was, however often it was remixed.
+#[test]
+fn revert_restores_the_speed_and_direction_of_the_clip() {
+    let (m, _) = music();
+    for (speed, reverse) in [(125.0, false), (100.0, true)] {
+        let (mut s, c) = session(&m, None);
+        s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": speed, "reverse": reverse, "ripple": false})).unwrap();
+        let before = item(&s, c);
+        s.execute("clip.remix.enable", json!({})).unwrap();
+        s.execute("clip.remix.properties", json!({"segments": 80.0})).unwrap();
+        let remixed = item(&s, c);
+        assert_eq!((remixed.speed, remixed.reverse), (1.0, false));
+        s.execute("clip.remix.revert", json!({})).unwrap();
+        assert_eq!(item(&s, c), before, "{speed} %, reversed: {reverse}");
+    }
+}
+
 #[test]
 fn overlaps_are_refused_and_noise_cannot_be_remixed() {
     let (m, _) = music();
