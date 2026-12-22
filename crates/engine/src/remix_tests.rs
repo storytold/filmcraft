@@ -55,6 +55,27 @@ fn assert_cuts_on_beats(r: &Value, a: &dsp::Analysis) {
     }
 }
 
+/// The commands leave a clip on a locked track as it is, like the others that change a clip.
+#[test]
+fn a_clip_on_a_locked_track_is_not_remixed_or_reverted() {
+    let (m, _) = music();
+    let (mut s, c) = session(&m, None);
+    let lock = |s: &mut Session, locked: bool| s.execute("timeline.setTrack", json!({"track": "A1", "locked": locked})).unwrap();
+    let refuses = |s: &mut Session, commands: [(&str, Value); 2]| {
+        let before = item(s, c);
+        lock(s, true);
+        for (command, params) in commands {
+            let refused = s.execute(command, params).unwrap_err();
+            assert!(matches!(refused, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)), "{command}: {refused}");
+            assert_eq!(item(s, c), before, "{command}");
+        }
+        lock(s, false);
+    };
+    refuses(&mut s, [("clip.remix.enable", json!({"clip": c.0})), ("clip.remix", json!({"clip": c.0, "seconds": 12.0}))]);
+    s.execute("clip.remix", json!({"clip": c.0, "seconds": 12.0})).unwrap();
+    refuses(&mut s, [("clip.remix.properties", json!({"clip": c.0, "segments": 80.0})), ("clip.remix.revert", json!({"clip": c.0}))]);
+}
+
 #[test]
 fn menu_commands_and_disabled_reasons() {
     let (m, _) = music();

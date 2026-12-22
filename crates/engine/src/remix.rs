@@ -138,12 +138,15 @@ fn make_plan(s: &Session, c: ClipId, target: Tick, segments: f64, variations: f6
     Ok((Tick::from_units(plan.len(), sr), rm, a))
 }
 
-/// Apply `rm` to clip `c` with duration `dur` (one undo step); refuses overlaps.
+/// Apply `rm` to clip `c` with duration `dur` (one undo step); refuses overlaps and locked tracks.
 fn apply(s: &mut Session, label: &str, c: ClipId, dur: Tick, rm: Option<Remix>) -> Result<()> {
     s.edit_sequence(label, move |q, _, _| {
         let (tid, it) = q.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
         let start = it.start;
         let tr = q.track(tid).ok_or_else(|| EngineError::Other("no such track".into()))?;
+        if tr.locked {
+            return Err(filmcraft_edit::EditError::Locked.into());
+        }
         if let Some(next) = tr.items.iter().filter(|i| i.id != c && i.start >= start).map(|i| i.start).min()
             && start + dur > next
         {
