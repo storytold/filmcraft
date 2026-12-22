@@ -29,7 +29,8 @@ pub struct Preview {
 }
 
 /// What an edge drag showed: the clip and the edge grabbed, whether its linked partners went along, how far the pointer
-/// pulled the edge and how far the edge was let go, and the clips trimmed and kept.
+/// pulled the edge and how far the edge was let go, the clips trimmed and kept, and those it went over, at which revision of
+/// the project.
 #[derive(Clone)]
 struct EdgeSet {
     clip: ClipId,
@@ -38,6 +39,8 @@ struct EdgeSet {
     pulled: Tick,
     delta: Tick,
     clips: EdgeClips,
+    over: Vec<ClipId>,
+    revision: u64,
 }
 
 /// What an edge drag does with the selection.
@@ -216,12 +219,19 @@ impl Preview {
     }
 
     /// What the release of an edge drag of `clip` trims, and by how much: the clips the drag showed, as far as it showed them,
-    /// even if the selection or the zoom changed while the pointer rested. A drag that showed nothing takes the selection as it is.
+    /// even if the selection or the zoom changed while the pointer rested. After an edit in that time it goes over no clip but
+    /// those it showed giving way. A drag that showed nothing takes the selection as it is.
     pub(crate) fn edge_release(&self, app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (EdgeClips, Tick) {
         let shown = self.edge.as_ref().filter(|shown| shown.clip == clip && shown.linked == linked);
         let (Some(shown), Some(seq)) = (shown, app.session.active_sequence()) else { return edge_drag(app, clip, edge, delta, linked) };
         let there = |set: &[ClipId]| set.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect();
-        let clips = EdgeClips { trimmed: there(&shown.clips.trimmed), kept: there(&shown.clips.kept) };
+        let mut clips = EdgeClips { trimmed: there(&shown.clips.trimmed), kept: there(&shown.clips.kept) };
+        if app.session.revision != shown.revision {
+            let known: HashSet<ClipId> = clips.trimmed.iter().chain(&clips.kept).chain(&shown.over).copied().collect();
+            let trimmed: HashSet<ClipId> = clips.trimmed.iter().copied().collect();
+            let tracks = seq.all_tracks().filter(|t| t.items.iter().any(|i| trimmed.contains(&i.id)));
+            clips.kept.extend(tracks.flat_map(|t| &t.items).map(|i| i.id).filter(|c| !known.contains(c)));
+        }
         let delta = if (shown.edge, shown.pulled) == (edge, delta) { shown.delta } else { stuck(app, seq, &clips, clip, edge, delta) };
         (clips, delta)
     }
@@ -235,15 +245,19 @@ impl Preview {
             match edit {
                 TimelineEdit::Clip(event) => match event {
                     EditEvent::Update { value, .. } => {
-                        next.edge = match *value {
+                        let mut drag = match *value {
                             ClipEdit::Trim { clip, edge, kind: TrimKind::Trim, delta: pulled, linked } => {
                                 let clip = app_clip(clip);
                                 let (clips, delta) = edge_drag(app, clip, edge, pulled, linked);
-                                Some(EdgeSet { clip, edge, linked, pulled, delta, clips })
+                                Some(EdgeSet { clip, edge, linked, pulled, delta, clips, over: Vec::new(), revision: app.session.revision })
                             }
                             _ => None,
                         };
-                        next.clip = ClipGesture::of(app, value, next.edge.as_ref());
+                        next.clip = ClipGesture::of(app, value, drag.as_ref());
+                        if let Some(drag) = &mut drag {
+                            drag.over = next.clip.spans.keys().copied().filter(|c| !drag.clips.trimmed.contains(c)).collect();
+                        }
+                        next.edge = drag;
                     }
                     EditEvent::Commit { .. } => next.clip = ClipGesture::default(),
                     EditEvent::Cancel { .. } | EditEvent::Set { .. } => (next.clip, next.edge) = (ClipGesture::default(), None),
@@ -772,6 +786,45 @@ mod tests {
         let q = app.session.active_sequence().unwrap();
         assert_eq!(q.find_item(grabbed.id).unwrap().1.end(), beside.start);
         assert_eq!(q.find_item(beside.id).unwrap().1, &beside);
+    }
+
+    /// A clip that a script moves into the way of the edge while the pointer rests was never shown giving way: the release
+    /// stops before it. One the drag showed giving way still does, also after an edit elsewhere.
+    #[test]
+    fn an_edge_drag_never_goes_over_a_clip_it_did_not_show() {
+        for shown in [false, true] {
+            let (mut app, grabbed, beside) = two_pictures_at_a_cut();
+            app.session.state.selection = vec![grabbed.id];
+            let track = app.session.active_sequence().unwrap().video_tracks[0].id;
+            let at = |seconds: f64| grabbed.end() + Tick::from_seconds_f64(seconds);
+            let move_to = |app: &mut FilmcraftApp, time: Tick| {
+                let params = serde_json::json!({"moves": [{"clip": beside.id.0, "track": track.0, "time": time.0}], "linked": false});
+                app.session.execute("timeline.move", params).unwrap();
+            };
+            move_to(&mut app, at(if shown { 0.5 } else { 1.5 }));
+            let edit = ClipEdit::Trim { clip: fw_clip(grabbed.id), edge: ClipEdge::Out, kind: TrimKind::Trim, delta: Tick(TICKS_PER_SECOND), linked: true };
+            let ctx = egui::Context::default();
+            let id = GestureId::new(1);
+            super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(EditEvent::update(id, edit.clone()))]);
+            assert_eq!(app.tl.preview.span(grabbed.id).map(|(start, len, _)| start + len), Some(at(1.0)), "premise: nothing holds the edge");
+            assert_eq!(app.tl.preview.span(beside.id).is_some(), shown, "premise: the drag shows the clip beside giving way, or whole");
+            if shown {
+                app.session.execute("markers.add", serde_json::json!({"time": 0})).unwrap();
+            } else {
+                move_to(&mut app, at(0.5));
+            }
+            super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(EditEvent::commit(id, craft::behavior::Mixed::Same(edit.clone()), edit))]);
+            let q = app.session.active_sequence().unwrap();
+            let end = q.find_item(grabbed.id).unwrap().1.end();
+            let now = q.find_item(beside.id).unwrap().1;
+            if shown {
+                assert_eq!((end, now.start), (at(1.0), at(1.0)), "the clip beside gives way as shown");
+            } else {
+                assert_eq!((now.start, now.duration), (at(0.5), beside.duration), "the clip beside stays whole");
+                let gap = now.start - end;
+                assert!(gap >= Tick::ZERO && gap < q.settings.frame_rate.frame_duration(), "the edge stops at the last frame before it: {gap:?}");
+            }
+        }
     }
 
     /// With less media left past the cut than the pull that takes an edge over the next clip, the edge goes over it once
