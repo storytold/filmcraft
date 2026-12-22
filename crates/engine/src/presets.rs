@@ -771,15 +771,15 @@ fn scale_geometry(e: &mut EffectInstance, from: (u32, u32), to: (u32, u32), of_p
     }
 }
 
-/// Fit an effect that was made on a clip of `from` to a clip of `to`, in a sequence of size `frame`: Motion's Anchor
-/// Point, the points of a standard effect and the masks keep their spot in the picture. Motion's Position is a place in
-/// the sequence, and a graphic's layers are laid out in its own frame.
-pub(crate) fn fit_to_picture(e: &mut EffectInstance, project: &Project, frame: (u32, u32), from: ItemId, to: ItemId) {
+/// Fit an effect that was made on a clip of `from` to a clip of `to`, each given with the frame size of its sequence:
+/// Motion's Anchor Point, the points of a standard effect and the masks keep their spot in the picture. Motion's Position
+/// is a place in the sequence, and a graphic's layers are laid out in its own frame.
+pub(crate) fn fit_to_picture(e: &mut EffectInstance, project: &Project, from: (ItemId, (u32, u32)), to: (ItemId, (u32, u32))) {
     if filmcraft_project::graphic::is_layer(e) {
         return;
     }
     // an adjustment layer's effects work on the sequence's picture; only its Motion places the layer itself
-    let size = |item: ItemId| match project.item(item)?.kind {
+    let size = |(item, frame): (ItemId, (u32, u32))| match project.item(item)?.kind {
         ItemKind::AdjustmentLayer { .. } if e.effect != "motion" => Some(frame),
         _ => project.source_size(item),
     };
