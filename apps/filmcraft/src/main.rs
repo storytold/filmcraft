@@ -55,6 +55,24 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+/// Whether the app runs from an app bundle (`exe` in `<name>.app/Contents/MacOS/`). The bundle then
+/// supplies the Dock icon: its `CFBundleIconFile`, or the custom icon the user pasted in Finder's
+/// Get Info. Setting an icon at runtime would replace the user's icon for as long as the app runs
+/// (#4790), so the window gets an empty icon, which eframe takes as "leave the icon alone". Without
+/// an executable path, the app sets its own icon.
+fn leaves_icon_to_bundle(exe: Option<&std::path::Path>) -> bool {
+    exe.is_some_and(in_app_bundle)
+}
+
+/// Whether `exe` is the executable of a macOS app bundle: `<name>.app/Contents/MacOS/<exe>`.
+fn in_app_bundle(exe: &std::path::Path) -> bool {
+    let named = |dir: Option<&std::path::Path>, name: &str| dir.and_then(std::path::Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case(name));
+    let macos = exe.parent();
+    let contents = macos.and_then(std::path::Path::parent);
+    let bundle = contents.and_then(std::path::Path::parent);
+    named(macos, "MacOS") && named(contents, "Contents") && bundle.and_then(std::path::Path::extension).is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
+
 /// Print `text` (stdout, or stderr for an error). A Windows release build has no console
 /// (`windows_subsystem = "windows"`), so there it is also shown in a message box: otherwise `--help`
 /// would print nothing and a bad option would quit without a word.
@@ -489,8 +507,13 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
     let defaults = craft::behavior::placement::Defaults::new([1600.0, 980.0], [900.0, 560.0]);
     let mut spec = craft::ui::shell::app::AppSpec::new(filmcraft_ui_egui::os_window::app_id(), filmcraft_ui_egui::os_window::name(), defaults)
         .frame(frame_decision())
-        .icon(png)
         .prefer_x11_for_drops();
+    if leaves_icon_to_bundle(std::env::current_exe().ok().as_deref()) {
+        // Unset, eframe would give the window its own default icon.
+        spec.icon = Some(Arc::new(egui::IconData::default()));
+    } else {
+        spec = spec.icon(png);
+    }
     if agent {
         spec = spec.automated();
     }
@@ -888,6 +911,22 @@ mod tests {
         let argv = crate::launch_profile::launch_arguments(packaged, &[OsString::from("--")]);
         let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
         assert!(matches!(crate::args::parse(super::runnable_argv(false, argv, &launch)), Ok(crate::args::Cli::Run(l)) if l.files.is_empty()));
+    }
+
+    /// Run from an app bundle, FilmCraft sets no runtime icon, so the Dock keeps the bundle's icon,
+    /// including a custom one set in Finder (#4790); run unbundled, it sets its own.
+    #[test]
+    fn a_bundled_app_leaves_the_dock_icon_to_the_bundle() {
+        use std::path::Path;
+        assert!(super::leaves_icon_to_bundle(Some(Path::new("/Applications/FilmCraft.app/Contents/MacOS/FilmCraft"))));
+        assert!(super::leaves_icon_to_bundle(Some(Path::new("/Users/x/Apps/My Film.APP/Contents/MacOS/FilmCraft"))));
+        // unbundled (a development build, Linux, Windows, or no executable path): the app's own icon
+        for exe in [Some(Path::new("/Users/x/filmcraft/target/release/filmcraft")), Some(Path::new("/usr/bin/filmcraft")), Some(Path::new("FilmCraft")), None] {
+            assert!(!super::leaves_icon_to_bundle(exe), "{exe:?}");
+        }
+        // only the bundle layout counts
+        assert!(!super::leaves_icon_to_bundle(Some(Path::new("/x/FilmCraft.app/MacOS/FilmCraft"))));
+        assert!(!super::leaves_icon_to_bundle(Some(Path::new("/x/FilmCraft/Contents/MacOS/FilmCraft"))));
     }
 
     /// The repository's Linux wrappers forward the user's arguments behind their own `--`:
