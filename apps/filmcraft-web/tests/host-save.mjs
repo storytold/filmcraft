@@ -14,6 +14,8 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
       canvas.dataset.host = "page";
       window.__saves = [];
       canvas.addEventListener("filmcraft:save", (e) => window.__saves.push({ name: e.detail.name, saveAs: e.detail.saveAs, export: e.detail.export, text: new TextDecoder().decode(e.detail.bytes) }));
+      window.__downloads = [];
+      addEventListener("click", (e) => e.target.download && window.__downloads.push(e.target.download), true);
     }, true);`,
   });
   try {
@@ -22,7 +24,8 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
     await evaluate('filmcraft.execute("file.newBin", {name: "Incoming bin"})');
     await evaluate('filmcraft.execute("file.saveAs", {path: "/projects/Incoming source.fcproj"})');
     await evaluate('(async () => { window.__incoming = (await filmcraft.readFile("/projects/Incoming source.fcproj")).slice(); })()');
-    // What the page hears of each way to save, one after the other. In a browser Save As asks for no name.
+    // What the page hears of each way to save, and what the browser downloads (nothing unless listed), one after the
+    // other. In a browser Save As asks for no name.
     const menu = (id) => `filmcraft.request("ui.menu.invoke", {id: ${JSON.stringify(id)}})`;
     const saveOnClosing = `await filmcraft.execute("file.newBin", {name: "Late bin"}); await ${menu("file.closeProject")};
       await filmcraft.request("ui.dialog.confirm", {dialog: "top", choice: "save"})`;
@@ -31,13 +34,13 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
     const copies = `await filmcraft.execute("file.saveCopy", {path: "/projects/Reel copy.fcproj"});
       await filmcraft.execute("file.exportEdl", {path: "/exports/Reel.edl"}); await filmcraft.execute("file.save")`;
     const storesExports = 'document.getElementById("filmcraft_canvas").dispatchEvent(new CustomEvent("filmcraft:host", {detail: {export: true}}))';
-    for (const [key, run, expected] of [
+    for (const [key, run, saves, downloads = []] of [
       ["firstSave", `await filmcraft.execute("file.newProject", {name: "Reel"}); await filmcraft.execute("file.newSequence", {name: "Reel"}); await ${menu("file.save")}`, [reel(true)]],
       ["save", `await ${menu("file.save")}`, [reel(false)]],
       ["saveAsAgain", `await ${menu("file.saveAs")}`, [reel(true)]],
       ["saveAfterSaveAs", `await ${menu("file.save")}`, [reel(false)]],
       ["saveAndSaveAsInOneFrame", `await Promise.all([${menu("file.save")}, ${menu("file.saveAs")}])`, [reel(false), reel(true)]],
-      ["copiesDownload", copies, [reel(false)]],
+      ["copiesDownload", copies, [reel(false)], ["Reel copy.fcproj", "Reel.edl"]],
       ["copiesAreExports", `${storesExports}; ${copies}`, [["Reel copy.fcproj", false, true], ["Reel.edl", false, true], reel(false)]],
       ["saveOnClosing", saveOnClosing, [reel(false)]],
       // the page has another project
@@ -45,14 +48,14 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
       ["newProjectAtPath", `await filmcraft.execute("file.newProject", {path: "/projects/Fresh.fcproj"})`, [["Fresh.fcproj", true, false]]],
     ]) {
       const heard = await evaluate(`(async () => {
-        window.__saves.length = 0;
+        window.__saves.length = window.__downloads.length = 0;
         ${run};
         const deadline = performance.now() + 30000;
-        while (window.__saves.length < ${expected.length} && performance.now() < deadline) await new Promise(requestAnimationFrame);
-        return window.__saves.map((s) => [s.name, s.saveAs, s.export]);
+        while ((window.__saves.length < ${saves.length} || window.__downloads.length < ${downloads.length}) && performance.now() < deadline) await new Promise(requestAnimationFrame);
+        return {saves: window.__saves.map((s) => [s.name, s.saveAs, s.export]), downloads: window.__downloads};
       })()`);
-      report.cases.push({ key, heard });
-      report.gates[key] = JSON.stringify(heard) === JSON.stringify(expected);
+      report.cases.push({ key, ...heard });
+      report.gates[key] = JSON.stringify(heard) === JSON.stringify({ saves, downloads });
     }
     for (const [key, project, incoming] of [["sameName", "Cut", "Cut"], ["otherName", "Edit", "Trailer"]]) {
       await evaluate(`filmcraft.execute("file.newProject", {name: ${JSON.stringify(project)}})`);
