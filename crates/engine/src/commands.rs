@@ -4687,7 +4687,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let playhead = s.playhead();
     let mtime = p.get("mediaTime").and_then(Value::as_i64).map(Tick);
     let to = p.get("to").and_then(Value::as_i64).map(Tick);
-    let interp = interpolation_p(p, if op == "add" { "interp" } else { "interpolation" }, "keyframe")?;
+    let interp = match op {
+        "add" => interpolation_p(p, "interp", "keyframe")?,
+        "interp" => interpolation_p(p, "interpolation", "keyframe")?,
+        _ => None,
+    };
     let label = match op {
         "add" => "Add Keyframe",
         "delete" => "Delete Keyframe",

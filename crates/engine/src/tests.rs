@@ -478,6 +478,8 @@ fn an_unknown_interpolation_name_is_refused() {
     assert_eq!(*s.project, *before);
     s.execute("effects.setInterpolation", json!({"clip":c,"param":"scale","mediaTime":at,"interpolation":"LINEAR"})).unwrap();
     assert_eq!(motion_scale_keys(&s, c)[0].interp, filmcraft_project::Interpolation::Linear);
+    // A command that takes no interpolation doesn't look at one.
+    s.execute("effects.deleteKeyframe", json!({"clip":c,"param":"scale","mediaTime":at,"interpolation":"easeInOut"})).unwrap();
 }
 
 /// `effects.addKeyframe` is the keyframe diamond of Effect Controls and Properties: it adds a
