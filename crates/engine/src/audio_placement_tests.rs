@@ -242,11 +242,22 @@ fn a_replaced_clip_plays_an_audio_stream_that_the_new_file_has() {
     let new_file = level(&s);
     assert!(new_file > 0.0);
     s.execute("file.newSequence", json!({"name": "Old file", "fromItem": two})).unwrap();
-    let second = s.active_sequence().unwrap().audio_tracks[1].items[0].id.0;
-    for linked in [false, true] {
+    let clips = |s: &Session| s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| t.items.clone()).collect::<Vec<_>>();
+    let [first, second] = [0, 1].map(|n| clips(&s)[n].id);
+    // the clip of the first stream stays, is replaced too, and is replaced while it is not heard
+    for (linked, off, on_track) in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
         s.state.linked_selection = linked;
-        s.execute("clip.replaceFromBin", json!({"clips": [second], "item": one})).unwrap();
-        assert!((level(&s) - new_file).abs() < 1e-4, "linked selection {linked}: {} instead of {new_file}", level(&s));
+        s.edit_sequence("Off", |q, _, _| {
+            q.find_item_mut(first).unwrap().1.enabled = !off;
+            q.audio_tracks[0].muted = on_track;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("clip.replaceFromBin", json!({"clips": [second.0], "item": one})).unwrap();
+        let case = format!("linked selection {linked}, the first clip off: {off}, its track muted: {on_track}");
+        assert_eq!(clips(&s).iter().map(|c| c.item.0 == one).collect::<Vec<_>>(), [linked, true], "{case}");
+        assert!((level(&s) - new_file).abs() < 1e-4, "{case}: {} instead of {new_file}", level(&s));
+        s.execute("edit.undo", json!({})).unwrap();
         s.execute("edit.undo", json!({})).unwrap();
     }
 }
