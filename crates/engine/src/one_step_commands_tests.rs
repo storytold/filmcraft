@@ -6,8 +6,8 @@ use std::sync::Arc;
 use filmcraft_project::ClipId;
 use serde_json::{Value, json};
 
-use crate::Session;
 use crate::media_test_util::tmp_dir;
+use crate::{EngineError, Session};
 
 const LIMIT: usize = 4;
 
@@ -67,10 +67,10 @@ fn one_step(label: &str, cmd: &str, setup: impl Fn(&mut Session) -> Value) {
 }
 
 /// `cmd`, run on what `setup` makes, fails part-way: the project and all of the history are as
-/// before it, with the history full and with a step to redo.
-fn fails_whole(cmd: &str, setup: impl Fn(&mut Session) -> Value) {
+/// before it, with the history full and with a step to redo. Gives back what it said.
+fn fails_whole(cmd: &str, setup: impl Fn(&mut Session) -> Value) -> [EngineError; 2] {
     let steps = |h: &[crate::HistoryStep]| -> Vec<_> { h.iter().map(|h| (h.0.clone(), Arc::as_ptr(&h.1))).collect() };
-    for redo in [false, true] {
+    [false, true].map(|redo| {
         let mut s = demo();
         let p = setup(&mut s);
         fill(&mut s, 0);
@@ -80,12 +80,13 @@ fn fails_whole(cmd: &str, setup: impl Fn(&mut Session) -> Value) {
         let before = Arc::clone(&s.project);
         let history = (steps(&s.history.undo), steps(&s.history.redo));
         assert_eq!((history.0.len(), history.1.len()), if redo { (LIMIT - 1, 1) } else { (LIMIT, 0) });
-        s.execute(cmd, p).expect_err(cmd);
+        let refused = s.execute(cmd, p).expect_err(cmd);
         assert!(*s.project == *before, "{cmd}, redo {redo}: nothing is left of it");
         assert_eq!((steps(&s.history.undo), steps(&s.history.redo)), history, "{cmd}, redo {redo}");
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.root.name != before.root.name, "{cmd}, redo {redo}: the edit before it can be undone");
-    }
+        refused
+    })
 }
 
 fn item(s: &Session, name: &str) -> u64 {
@@ -260,11 +261,12 @@ fn graphics_templates() {
         json!({"captions": ids})
     };
     one_step("Upgrade Caption to Graphic", "graphics.upgradeCaption", captions);
-    fails_whole("graphics.upgradeCaption", |s| {
+    let refused = fails_whole("graphics.upgradeCaption", |s| {
         let p = captions(s);
         run(s, "captions.setTrack", json!({"track": "C1", "locked": true}));
         p
     });
+    assert!(refused.iter().all(|e| matches!(e, EngineError::Edit(filmcraft_edit::EditError::Locked))), "{refused:?}");
 }
 
 /// Exporting a graphic as a template gives its layers ids; that is not a step to undo, and takes
