@@ -88,7 +88,7 @@ fn open_output_file(settings: &ExportSettings, path: &str, read_back: bool) -> s
     }
     match options.open(path) {
         // MOV reads back only to verify chapters. The writer can still finish and report a warning.
-        Err(err) if read_back && !required && err.kind() == std::io::ErrorKind::PermissionDenied => options.read(false).open(path),
+        Err(_) if read_back && !required => options.read(false).open(path),
         result => result,
     }
 }
