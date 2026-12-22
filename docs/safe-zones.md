@@ -125,5 +125,10 @@ same token, 64 hex characters in `FILMCRAFT_CONTROL_TOKEN`, so start both from o
 ```sh
 export FILMCRAFT_CONTROL_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 filmcraft --control 9886 &
+```
+
+Once the window is open, in the same shell:
+
+```sh
 filmcraft-cli --bridge 127.0.0.1:9886 exec prefs.set key=guides.safeZone.program value=true
 ```
