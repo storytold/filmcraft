@@ -150,6 +150,17 @@ pub fn path_to_json(p: &MaskPath) -> Value {
     })
 }
 
+/// The first video clip of the timeline selection, if one is selected.
+fn selected_video_clip(s: &Session) -> Result<ClipId> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    s.state
+        .selection
+        .iter()
+        .copied()
+        .find(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind == TrackKind::Video))
+        .ok_or_else(|| bad("masks", "select a video clip (or pass `clip`)"))
+}
+
 /// Resolve the target clip (and its source size in pixels).
 fn target_clip(s: &Session, p: &Value) -> Result<ClipId> {
     if let Some(c) = clip_p(p, "clip") {
@@ -158,13 +169,7 @@ fn target_clip(s: &Session, p: &Value) -> Result<ClipId> {
     if let Some(sel) = s.state.selected_mask {
         return Ok(sel.clip);
     }
-    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    s.state
-        .selection
-        .iter()
-        .copied()
-        .find(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind == TrackKind::Video))
-        .ok_or_else(|| bad("masks", "select a video clip (or pass `clip`)"))
+    selected_video_clip(s)
 }
 
 fn effect_index(effects: &[EffectInstance], v: Option<&Value>, sel: Option<MaskSel>, clip: ClipId) -> Option<usize> {
@@ -391,7 +396,9 @@ fn paste_target_clip(s: &Session, p: &Value) -> Result<ClipId> {
     {
         return Ok(eff.clip);
     }
-    target_clip(s, p)
+    // The timeline selection only: a retained mask whose clip is no longer selected
+    // was already skipped above, so it must not come back through `target_clip`.
+    selected_video_clip(s)
 }
 
 /// Paste the copied mask onto an effect as an independent clone (one undo step), and select it:

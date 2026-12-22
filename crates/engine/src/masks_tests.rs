@@ -763,12 +763,16 @@ fn paste_uses_the_selected_effect_clip_when_the_timeline_selection_is_elsewhere(
     s.execute("effects.select", json!({"clip": clip_b.0, "effect": "invert"})).unwrap();
     assert!(s.state.selected_mask.is_none());
     assert!(s.state.selected_effect.as_ref().is_some_and(|e| e.clip == clip_b));
-    // The timeline goes back to A, then nowhere: B's selected effect is still the destination.
+    // The timeline goes back to A: B's selected effect is still the destination, not the
+    // timeline selection.
     s.state.selection = vec![clip_a];
+    let r = s.execute("masks.paste", json!({})).unwrap();
+    assert_eq!(r["clip"], clip_b.0, "Paste lands on the selected effect's clip, not the timeline selection");
+    // With the timeline selection empty, the selected effect is the only destination.
     s.state.selection.clear();
     let r = s.execute("masks.paste", json!({})).unwrap();
     assert_eq!(r["clip"], clip_b.0, "Paste lands on the selected effect's clip");
-    assert_eq!(effect_masks(&s, clip_b, "invert").len(), 1);
+    assert_eq!(effect_masks(&s, clip_b, "invert").len(), 2);
     assert_eq!(effect_masks(&s, clip_a, "invert").len(), 1, "A is unchanged");
 }
 
