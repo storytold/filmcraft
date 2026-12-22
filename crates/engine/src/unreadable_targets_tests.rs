@@ -179,3 +179,39 @@ fn clear_poster_frame_names_an_unreadable_item_before_the_selection() {
         other => panic!("expected `item` to be refused, got {other:?}"),
     }
 }
+
+/// A side, mode or kind of trim that FilmCraft does not know used to trim the end of the clip, as a
+/// regular trim, without a word.
+#[test]
+fn an_unknown_edge_or_kind_of_trim_is_refused() {
+    let (mut s, ids) = session(|_, _| {});
+    let clip = ids.clip.0;
+    let caption = s.execute("captions.add", json!({"text": "keep"})).unwrap()["caption"].clone();
+    let before = project(&s);
+    let points = s.state.edit_points.clone();
+    for wrong in [json!("start"), json!("In"), json!(""), json!(1)] {
+        for (command, key, params) in [
+            ("timeline.trim", "edge", json!({"clip": clip, "deltaFrames": -5})),
+            ("timeline.trim", "mode", json!({"clip": clip, "edge": "out", "deltaFrames": -5})),
+            ("timeline.rateStretch", "edge", json!({"clip": clip, "deltaFrames": -5})),
+            ("captions.trim", "edge", json!({"caption": caption, "deltaFrames": -5})),
+            ("trim.selectEditPoint", "edge", json!({"clip": clip})),
+            ("trim.selectEditPoint", "kind", json!({"clip": clip, "edge": "out"})),
+            ("trim.selectNearest", "kind", json!({})),
+            ("sequence.applyVideoTransition", "edge", json!({"clip": clip})),
+        ] {
+            let mut params = params;
+            params[key] = wrong.clone();
+            let error = s.execute(command, params.clone()).err().unwrap_or_else(|| panic!("{command} {params} ran")).to_string();
+            assert!(error.contains(&format!("`{key}` must be")), "{command} names the key: {error}");
+        }
+    }
+    assert_eq!(project(&s), before);
+    assert_eq!(s.state.edit_points, points);
+
+    // left out, they still mean the end of the clip, trimmed as a regular trim
+    let range = |s: &Session| s.active_sequence().unwrap().find_item(ids.clip).map(|(_, i)| (i.start, i.end())).unwrap();
+    let was = range(&s);
+    s.execute("timeline.trim", json!({"clip": clip, "deltaFrames": -5})).unwrap();
+    assert_eq!(range(&s), (was.0, was.1 - s.sequence_rate().tick_of(5)));
+}

@@ -24,6 +24,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use filmcraft_edit::Edge;
 use filmcraft_project::{ClipId, Project, Sequence, TrackId, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
@@ -100,8 +101,10 @@ pub fn roll_pair(seq: &Sequence, ep: &EditPoint) -> Option<(ClipId, ClipId)> {
     }
 }
 
-fn kind_p(p: &Value) -> Option<TrimKind> {
-    serde_json::from_value(p.get("kind")?.clone()).ok()
+/// The kind of trim that `kind` names, `None` when it is left out.
+fn kind_p(p: &Value, cmd: &str) -> Result<Option<TrimKind>> {
+    let Some(v) = p.get("kind").filter(|v| !v.is_null()) else { return Ok(None) };
+    serde_json::from_value(v.clone()).map(Some).map_err(|_| crate::commands::bad(cmd, format!("`kind` must be trim, ripple or roll, got {v}")))
 }
 
 /// The edges that the timeline command will edit together. Rolls follow only matching linked
@@ -130,8 +133,8 @@ fn same_edge(seq: &Sequence, a: &EditPoint, b: &EditPoint) -> bool {
 /// `trim.selectEditPoint {clip, edge: "in"|"out", kind, add?}`
 pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = p.get("clip").and_then(Value::as_u64).map(ClipId).ok_or_else(|| EngineError::Other("need `clip`".into()))?;
-    let out = p.get("edge").and_then(Value::as_str) != Some("in");
-    let kind = kind_p(p).unwrap_or(TrimKind::Trim);
+    let out = crate::commands::edge_p(p, "trim.selectEditPoint")? != Some(Edge::In);
+    let kind = kind_p(p, "trim.selectEditPoint")?.unwrap_or(TrimKind::Trim);
     s.active_sequence().and_then(|q| q.find_item(clip)).ok_or_else(|| EngineError::Other(format!("no clip {}", clip.0)))?;
     let ep = EditPoint { clip, out, kind };
     let points = linked_points(s, ep);
@@ -155,13 +158,17 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
 /// `trim.selectNearest {kind: "rippleIn"|"rippleOut"|"roll"|"trimIn"|"trimOut"}`: the edit point
 /// nearest the playhead on each targeted track (all tracks when none are targeted).
 pub fn select_nearest(s: &mut Session, p: &Value) -> Result<Value> {
-    let which = p.get("kind").and_then(Value::as_str).unwrap_or("roll");
-    let (kind, want_out) = match which {
-        "rippleIn" => (TrimKind::Ripple, Some(false)),
-        "rippleOut" => (TrimKind::Ripple, Some(true)),
-        "trimIn" => (TrimKind::Trim, Some(false)),
-        "trimOut" => (TrimKind::Trim, Some(true)),
-        _ => (TrimKind::Roll, None),
+    let which = p.get("kind").filter(|v| !v.is_null());
+    let (kind, want_out) = match which.map(|v| v.as_str().unwrap_or_default()) {
+        Some("rippleIn") => (TrimKind::Ripple, Some(false)),
+        Some("rippleOut") => (TrimKind::Ripple, Some(true)),
+        Some("trimIn") => (TrimKind::Trim, Some(false)),
+        Some("trimOut") => (TrimKind::Trim, Some(true)),
+        None | Some("roll") => (TrimKind::Roll, None),
+        _ => {
+            let got = which.unwrap_or(&Value::Null);
+            return Err(crate::commands::bad("trim.selectNearest", format!("`kind` must be rippleIn, rippleOut, roll, trimIn or trimOut, got {got}")));
+        }
     };
     let ph = s.playhead();
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;

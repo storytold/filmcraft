@@ -330,6 +330,19 @@ pub(crate) fn marker_author_p(p: &Value, cmd: &str) -> Result<Option<String>> {
 pub(crate) fn str_p<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)
 }
+
+/// The clip edge that `edge` names, `None` when it is left out. Any other value is an error of
+/// `cmd`: a misspelled one must not edit the other side.
+pub(crate) fn edge_p(p: &Value, cmd: &str) -> Result<Option<Edge>> {
+    match p.get("edge").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => match v.as_str() {
+            Some("in") => Ok(Some(Edge::In)),
+            Some("out") => Ok(Some(Edge::Out)),
+            _ => Err(bad(cmd, format!("`edge` must be in or out, got {v}"))),
+        },
+    }
+}
 pub(crate) fn f64_p(p: &Value, k: &str) -> Option<f64> {
     p.get(k).and_then(Value::as_f64)
 }
@@ -3586,8 +3599,15 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
-                let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-                let mode = if str_p(p, "mode") == Some("ripple") { TrimMode::Ripple } else { TrimMode::Regular };
+                let edge = edge_p(p, "timeline.trim")?.unwrap_or(Edge::Out);
+                let mode = match p.get("mode").filter(|v| !v.is_null()) {
+                    None => TrimMode::Regular,
+                    Some(v) => match v.as_str() {
+                        Some("regular") => TrimMode::Regular,
+                        Some("ripple") => TrimMode::Ripple,
+                        _ => return Err(bad("timeline.trim", format!("`mode` must be regular or ripple, got {v}"))),
+                    },
+                };
                 let d = p
                     .get("delta")
                     .and_then(Value::as_i64)
@@ -3773,7 +3793,7 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("timeline.rateStretch", "Rate Stretch", [], None, r#"{"clip":id,"edge":"in|out","delta":ticks,"linked":bool?}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.rateStretch", "need `clip`"))?;
-            let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
+            let edge = edge_p(p, "timeline.rateStretch")?.unwrap_or(Edge::Out);
             let d = p
                 .get("delta")
                 .and_then(Value::as_i64)
@@ -5666,7 +5686,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     };
     let t = s.playhead();
     let clip = clip_p(p, "clip");
-    let edge = str_p(p, "edge").map(str::to_string);
+    let edge = edge_p(p, "transition")?;
     let targeted = s.targeting().targeted;
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     // Find (track, from, to, cut) at the playhead (nearest edit on targeted tracks) or at a clip edge.
@@ -5681,10 +5701,9 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
             }
             let prev = i.checked_sub(1).map(|j| &items[j]).filter(|pv| pv.end() == it.start);
             let next = items.get(i + 1).filter(|nx| nx.start == it.end());
-            let use_in = match edge.as_deref() {
-                Some("in") => true,
-                Some("out") => false,
-                _ => (t - it.start).abs() <= (t - it.end()).abs(),
+            let use_in = match edge {
+                Some(edge) => edge == Edge::In,
+                None => (t - it.start).abs() <= (t - it.end()).abs(),
             };
             if clip.is_none() && !(it.start == t || it.end() == t || (it.start - t).abs() < rate.tick_of(3) || (it.end() - t).abs() < rate.tick_of(3)) {
                 continue;

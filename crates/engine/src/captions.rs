@@ -836,7 +836,7 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
         spec("captions.trim", "Trim Caption", &[], None, r#"{"caption":id,"edge":"in|out","delta":ticks|"deltaFrames":i64}"#, has_captions, |s, p| {
             let id = one_caption(s, p, "captions.trim")?;
-            let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
+            let edge = crate::commands::edge_p(p, "captions.trim")?.unwrap_or(Edge::Out);
             let d = delta_p(s, p).ok_or_else(|| bad("captions.trim", "need `delta` or `deltaFrames`"))?;
             let applied = s.edit_sequence("Trim Caption", |q, ctx, _| Ok(edit::captions::trim_caption(q, id, edge, d, ctx)?))?;
             Ok(json!({"applied": applied.0}))
