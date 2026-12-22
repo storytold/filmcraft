@@ -247,6 +247,21 @@ pub(crate) fn start_set_by_hand(it: &ProjectItem, file_start: Option<i64>) -> bo
     start != file_start && it.metadata.get(FILE_TC).is_some_and(|own| own.parse().ok() != start)
 }
 
+/// The own start of `item`'s file, read from the file (None inside: the file has none). None where
+/// the file doesn't open, or counts its timecode at another rate or drop-frame than `info`, the
+/// item's: it isn't then the file `info` describes until it is read anew, and its start would read
+/// as another in that count. Err while the host (the browser) is still fetching the bytes, there in
+/// a moment; no mark of that deferred read is left for the next read, and an earlier read's stays.
+fn file_own_start(s: &Session, item: ItemId, info: &MediaInfo) -> Result<Option<Option<i64>>> {
+    let _earlier = crate::transcript::KeepEarlierDeferral(filmcraft_media::pending::take());
+    let opened = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change());
+    if filmcraft_media::pending::take() {
+        return Err(EngineError::Other("the clip's file is still loading; try again in a moment".into()));
+    }
+    let count = |i: &MediaInfo| (i.frame_rate(), i.drop_frame_timecode);
+    Ok(opened.ok().and_then(|(src, _)| (count(src.info()) == count(info)).then_some(src.info().start_timecode)))
+}
+
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
         .or_else(|| s.state.project_selection.iter().copied().find(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some()))
@@ -268,18 +283,9 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     if frame.is_some_and(|f| f < 0) {
         return Err(bad("clip.modifyTimecode", "timecode must not be negative"));
     }
-    // The file says its own start; what was kept of it is for one that can't be opened. One the host
-    // is still fetching (the browser) can be in a moment, and what was kept may be another file's.
-    let file_start = if reset {
-        let _earlier = crate::transcript::KeepEarlierDeferral(filmcraft_media::pending::take());
-        let opened = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change());
-        if filmcraft_media::pending::take() {
-            return Err(EngineError::Other("the clip's file is still loading; reset its timecode again in a moment".into()));
-        }
-        opened.ok().map(|(src, _)| src.info().start_timecode)
-    } else {
-        None
-    };
+    // The file says its own start; what was kept of it is for one that can't be read here. A reset
+    // waits for one the host is still fetching: what was kept may be another file's.
+    let file_start = if reset { file_own_start(s, item, &m.info)? } else { None };
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);

@@ -3234,6 +3234,32 @@ fn a_modify_timecode_reset_waits_for_a_file_still_being_fetched() {
     }
 }
 
+/// A file put at a clip's path that is not read anew yet: a reset takes its start where it counts its
+/// timecode as the clip does. One counted at another rate or drop-frame would read as another start
+/// in the clip's count, so the reset brings back what was kept beside the clip's, until the read.
+#[test]
+fn a_modify_timecode_reset_takes_a_start_counted_as_the_clips() {
+    use filmcraft_time::FrameRate;
+    let (kept, other) = (100, 400);
+    for (what, rate, drop_frame, counted_alike) in [
+        ("the same count", FrameRate::FPS_29_97, false, true),
+        ("drop-frame", FrameRate::FPS_29_97, true, false),
+        ("another rate", FrameRate::FPS_25, false, false),
+    ] {
+        let root = temp_root("reset-other-count");
+        let (a, b) = (root.join("a.mxf"), root.join("b.mxf"));
+        make_mxf(&a, FrameRate::FPS_29_97, kept, false, 1);
+        make_mxf(&b, rate, other, drop_frame, 1);
+        let (mut s, items, _) = session_with(&[&a]);
+        let item = items[0];
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 500})).unwrap();
+        std::fs::rename(&b, &a).unwrap();
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+        let start = s.project.item(item).unwrap().as_media().unwrap().info.start_timecode;
+        assert_eq!(start, Some(if counted_alike { other } else { kept }), "{what}");
+    }
+}
+
 /// A proxy job's own copy lands as the read anew the open asked for, then the original is
 /// replaced by another file at the copy's very stamp: whether the job's own read of the file is
 /// before or after the copy can't be known from what either tells. The read is taken too: a
