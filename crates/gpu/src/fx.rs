@@ -21,6 +21,9 @@ use filmcraft_render::plan::LayerFx;
 pub(crate) const FX_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Box radii up to this many pixels are summed per output pixel; larger ones as a running sum.
 pub const BOX_PER_PIXEL_MAX: u32 = 32;
+/// A box radius is at most this many times its axis of the working image (what the CPU's radii
+/// stay under).
+pub const BOX_REACH: u32 = 4;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1;
 const OP_PROC_AMP: u32 = 2;
@@ -148,8 +151,13 @@ fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i3
 }
 
 /// Box passes along x (vertical = false) or y for the radii (radius 0 is a no-op on the CPU).
-fn boxes(radii: &[u32], vertical: bool, repeat: bool, out: &mut Vec<Step>) {
-    for &r in radii.iter().filter(|r| **r > 0) {
+///
+/// `extent` is the working image's size along the axis. The CPU's own radii are bounded by it
+/// (`gaussian_boxes`), but an op built directly can carry any radius, and every pixel's pass
+/// would walk it: a radius is kept to [`BOX_REACH`] times the extent.
+fn boxes(radii: &[u32], extent: u32, vertical: bool, repeat: bool, out: &mut Vec<Step>) {
+    let cap = extent.max(8).saturating_mul(BOX_REACH);
+    for r in radii.iter().map(|r| (*r).min(cap)).filter(|r| *r > 0) {
         let mut s = step(OP_BOX, [r, repeat as u32, vertical as u32, 0], &[]);
         s.run = r > BOX_PER_PIXEL_MAX;
         out.push(s);
@@ -185,8 +193,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::Invert { channel, blend } => out.push(step(OP_INVERT, [*channel, 0, 0, 0], &[*blend])),
         FxOp::Posterize { n } => out.push(step(OP_POSTERIZE, [0; 4], &[*n])),
         FxOp::Gaussian { rx, ry, repeat } => {
-            boxes(rx, false, *repeat, &mut out);
-            boxes(ry, true, *repeat, &mut out);
+            boxes(rx, w, false, *repeat, &mut out);
+            boxes(ry, h, true, *repeat, &mut out);
         }
         FxOp::DirectionalBlur { dx, dy, steps } => {
             if *steps >= 2 {
@@ -220,8 +228,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             }
         }
         FxOp::Unsharp { rx, ry, amount, threshold } => {
-            boxes(rx, false, true, &mut out);
-            boxes(ry, true, true, &mut out);
+            boxes(rx, w, false, true, &mut out);
+            boxes(ry, h, true, true, &mut out);
             for s in &mut out {
                 s.unsharp_blur = true;
             }
