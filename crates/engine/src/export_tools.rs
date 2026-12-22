@@ -1663,7 +1663,11 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             warnings.extend(range_warnings.into_iter().map(String::from));
             // several ranges of one sequence get numbered names; several sequences their own names
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
-            st.path = output_path(s, p, seq, &st, suffix);
+            st.path = match suffix {
+                // the version ending a name has already stays behind the number of the item
+                Some(n) if n > 0 && version_ask(s, p, cmd, &st)?.is_some() => export_version::with_item(&output_path(s, p, seq, &st, None), n + 1),
+                _ => output_path(s, p, seq, &st, suffix),
+            };
             n += 1;
             items.push(PendingExport { sequence: seq, settings: st, source_item: None, version: None });
         }

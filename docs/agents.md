@@ -274,7 +274,10 @@ progress and stop it:
   version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. For `true` such a name counts as
   that version even when its file is not there (`G08_r2.mov` becomes `G08_r3.mov`), and then only files
   with the same letter count: beside `G08_r7.mov`, `G08_v2.mov` becomes `G08_v3.mov`. For a plain name both
-  letters count. Files with another extension are never counted. The result names the
+  letters count. Files with another extension are never counted. Of several items one `export.queue.add` numbers
+  (several `ranges`, or several `sequences` with one file `path`), each after the first gets its place in front of the
+  version ending: in an empty folder the second of `clip.wav` is `clip_2_r1.wav`, and with `versionNumber: 7` the second of `clip_r2.wav`
+  is `clip_2_r7.wav`. Without a version number an ending in the name is part of it (`clip_r2_2.wav`). The result names the
   final `path` and its `versionNumber`; `export.resolve` answers both without writing or taking
   the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version
   number to export file names" (`media.exportVersionNumber`) switches the automatic number on

@@ -2512,6 +2512,18 @@ fn queued_exports_of_one_name_take_different_versions() {
     );
     assert!(e.as_ref().is_err_and(|e| e.to_string().contains("clip_2_r5.wav")), "{e:?}");
     assert_eq!(queue(&mut s).len(), 5);
+    // a name with a version ending keeps that one, behind the item's number; without a version number it is part of the name
+    for (name, version, expected) in [
+        ("cut_r2.wav", json!(true), ["cut_r3.wav", "cut_2_r3.wav"]),
+        ("cut_r2.wav", json!(7), ["cut_r7.wav", "cut_2_r7.wav"]),
+        ("cut-V2.wav", json!(9), ["cut-V9.wav", "cut_2-V9.wav"]),
+        ("cut_r2.wav", json!(false), ["cut_r2.wav", "cut_r2_2.wav"]),
+    ] {
+        let ranges = json!([{"startSeconds": 0, "endSeconds": 0.25}, {"startSeconds": 1, "endSeconds": 1.25}]);
+        let held = queue(&mut s).len();
+        s.execute("export.queue.add", json!({"path": dir.path(name), "format": "wav", "ranges": ranges, "versionNumber": version})).unwrap();
+        assert_eq!(paths(&mut s)[held..], expected.map(|file| dir.path(file)), "{name} with {version}");
+    }
 }
 
 /// `export.resolve` names the file the export would write and writes nothing; the export that

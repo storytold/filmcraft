@@ -68,14 +68,27 @@ pub(crate) fn next_number<'a>(names: impl IntoIterator<Item = &'a str>, stem: &s
 /// `path` with the version ending `number` before its extension. A name that has a version ending
 /// keeps its separator and letter and gets the number; a plain name gets `_r` and the number.
 pub(crate) fn with_number(path: &str, number: u32) -> String {
+    with_stem(path, |stem| match split(stem) {
+        (base, Some(ending)) => format!("{base}{}{}{number}", ending.separator, ending.letter),
+        (base, None) => format!("{base}_r{number}"),
+    })
+}
+
+/// `path` with `_item` at the end of its name, before the version ending when it has one: that one stays the ending.
+pub(crate) fn with_item(path: &str, item: usize) -> String {
+    with_stem(path, |stem| {
+        let (base, _) = split(stem);
+        format!("{base}_{item}{}", &stem[base.len()..])
+    })
+}
+
+/// `path` with the stem of its file name changed by `change`.
+fn with_stem(path: &str, change: impl FnOnce(&str) -> String) -> String {
     // the host's separators: on Unix a backslash is a character of the name
     let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
     let (folder, name) = path.split_at(path.rfind(separators).map_or(0, |at| at + 1));
     let (stem, extension) = stem_and_extension(name);
-    let stem = match split(stem) {
-        (base, Some(ending)) => format!("{base}{}{}{number}", ending.separator, ending.letter),
-        (base, None) => format!("{base}_r{number}"),
-    };
+    let stem = change(stem);
     match extension {
         Some(extension) => format!("{folder}{stem}.{extension}"),
         None => format!("{folder}{stem}"),
