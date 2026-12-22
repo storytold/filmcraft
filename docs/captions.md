@@ -113,7 +113,8 @@ also splits captions.
 The Program monitor shows the visible caption tracks. On export, `file.exportMedia`
 `{"burnCaptions": true}` (Export mode: **Burn Captions Into Video**) draws them into every frame.
 Captions are set in the track's font and font style (Inter SemiBold by default, OFL, bundled) by the text engine (`crates/text`: shaping,
-kerning, bidi); italics/bold markup is not yet drawn differently. The captions of a nested sequence
+kerning, bidi). Lines wrap at spaces; a word wider than 90% of the frame (Korean, Japanese or
+Chinese text without spaces) is split between characters. Italics/bold markup is not yet drawn differently. The captions of a nested sequence
 are part of the nest's picture: they are drawn wherever the nest is shown, in the Program monitor
 and in every export, whether or not the outer sequence shows or burns in its own.
 
