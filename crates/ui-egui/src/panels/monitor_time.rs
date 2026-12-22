@@ -18,7 +18,7 @@ use serde_json::json;
 use crate::FilmcraftApp;
 use crate::panels::{
     monitor::{self, Which},
-    monitor_view, source_drag,
+    monitor_view, monitor_wheel, source_drag,
 };
 
 /// Ticks in one sample at 48 kHz.
@@ -65,6 +65,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .collect();
     let prefix = monitor_view::prefix(which);
     let width = ui.available_width().max(1.0);
+    monitor_wheel::zoom(app, ui.ctx(), which, ctx, width);
     let (mut time_view, mut fitted) = time_view(app, ui, which, ctx, width);
     let mut playhead = ctx.time;
     let follow = match app.session.prefs.timeline.auto_scroll.as_str() {
@@ -88,7 +89,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     });
     let mut marker_output = None;
     let mut ruler_output = None;
-    TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
+    let view = TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
         .strip()
         .bar()
         .fitted(Bind::bound(&mut fitted))
@@ -117,6 +118,9 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         });
     save_view(app, which, ctx, width, time_view, fitted);
     if let Some(output) = ruler_output {
+        let (ruler, strip) = (output.response.rect, view.output.response.rect);
+        monitor_wheel::claim(app, ui, which, monitor_wheel::Zone::Ruler, ruler);
+        monitor_wheel::claim(app, ui, which, monitor_wheel::Zone::ZoomBar, strip.with_min_y(ruler.bottom()));
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {
             seek(app, which, ctx.rate.snap(playhead));
@@ -172,7 +176,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
 }
 
 /// Stops `which`'s transport and moves its playhead to `time`.
-fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
+pub(super) fn seek(app: &mut FilmcraftApp, which: Which, time: Tick) {
     if which == Which::Source {
         app.stop_source();
     } else {
