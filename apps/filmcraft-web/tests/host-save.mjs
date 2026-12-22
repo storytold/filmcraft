@@ -50,6 +50,16 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
       report.cases.push({ key, heard });
       report.gates[key] = JSON.stringify(heard) === JSON.stringify(expected);
     }
+    // Both files go to one path within a frame, and each arrives with the content it was saved with.
+    const contents = await evaluate(`(async () => {
+      window.__saves.length = 0;
+      await Promise.all([${menu("file.save")}, filmcraft.execute("file.newBin", {name: "Later bin"}), ${menu("file.saveAs")}]);
+      const deadline = performance.now() + 30000;
+      while (window.__saves.length < 2 && performance.now() < deadline) await new Promise(requestAnimationFrame);
+      return window.__saves.map((s) => s.text.includes("Later bin"));
+    })()`);
+    report.cases.push({ key: "contentsInOneFrame", withLaterBin: contents });
+    report.gates.contentsInOneFrame = JSON.stringify(contents) === JSON.stringify([false, true]);
     for (const [key, project, incoming] of [["sameName", "Cut", "Cut"], ["otherName", "Edit", "Trailer"]]) {
       await evaluate(`filmcraft.execute("file.newProject", {name: ${JSON.stringify(project)}})`);
       await evaluate('filmcraft.execute("file.newBin", {name: "Saved bin"})');

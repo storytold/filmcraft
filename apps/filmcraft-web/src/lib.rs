@@ -122,7 +122,7 @@ impl eframe::App for WebApp {
         let actions = ACTIONS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         for f in actions {
             // An action may open another project, under the same file name even: what was saved
-            // before it goes out first, while the saved bytes are still there.
+            // before it goes out first, while the host's document is still the one it was saved for.
             self.saves.flush(ctx);
             f(self, ctx);
         }
