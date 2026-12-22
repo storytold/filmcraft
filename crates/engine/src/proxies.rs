@@ -252,7 +252,7 @@ fn transcode_with_file(
     };
     let project = Arc::new(p);
     let provider = move |id: ItemId| (id == item).then(|| src.clone());
-    let mut report = filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())?;
+    let mut report = filmcraft_export::export_in_background(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())?;
     if let Some(why) = tc_dropped {
         report.warnings.push(format!("{name}: no timecode or reel written, {why}"));
     }
@@ -591,7 +591,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             // be ordered before the read of the count on a weakly ordered processor and pass for
             // a copy made since a request it came before
             let reads_opened = reads_asked.load(std::sync::atomic::Ordering::Acquire);
-            let (src, origin) = match pool.open_copy(&project, item, &*services, as_of) {
+            let (src, origin) = match filmcraft_export::on_own_threads(0, || pool.open_copy(&project, item, &*services, as_of)) {
                 Ok(opened) => opened,
                 Err(e) => {
                     err = Some(format!("{name}: {e}"));
@@ -642,7 +642,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
     // guarded inside its turn, so a job that panics is marked finished before the next one starts
-    let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), move || filmcraft_export::on_own_threads(0, run));
+    let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     // its turn first, on the job's thread, so a queued job holds no pool of threads while it waits
     // (a job cancelled while it waits raises the same flag the loop above checks); the ticket lets
     // the next job go when this one is done
