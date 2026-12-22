@@ -522,11 +522,10 @@ pub(crate) fn copy_selected_keyframes(app: &mut FilmcraftApp) {
 fn active_mask_clip(app: &FilmcraftApp) -> Option<u64> {
     let sel = app.session.state.selected_mask?;
     let seq = app.session.active_sequence()?;
-    let (_, it) = seq.find_item(ClipId(sel.clip))?;
+    let (_, it) = seq.find_item(sel.clip)?;
     it.effects.get(sel.effect)?.masks.get(sel.mask)?;
     let st = &app.session.state;
-    let clip = ClipId(sel.clip);
-    (st.selection.contains(&clip) || (st.selection.is_empty() && st.caption_selection.is_empty())).then_some(sel.clip)
+    (st.selection.contains(&sel.clip) || (st.selection.is_empty() && st.caption_selection.is_empty())).then_some(sel.clip.0)
 }
 
 /// Whether Effect Controls is currently displaying the clip the keyframe clipboard came from:
