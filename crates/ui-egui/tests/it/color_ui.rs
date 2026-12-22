@@ -640,6 +640,25 @@ fn sequence_color_form_closes_when_the_active_sequence_changes() {
     assert_eq!(st["workingSpace"], before, "{st}");
 }
 
+/// The form writes to the footage it opened for, or not at all: a sequence has none, and another project has other footage
+/// under the same id.
+#[test]
+fn the_interpret_footage_form_keeps_to_its_footage() {
+    let mut d = Driver::demo();
+    d.frames(3);
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    select_first_clip(&mut d);
+    let refused = d.call("ui.menu.invoke", json!({"id": "clip.interpretFootage", "params": {"items": [sequence]}}));
+    d.frames(3);
+    assert!(refused["ok"] == json!(false) && !d.has("colorDialog.ok"), "{refused}");
+    d.ok("ui.menu.invoke", json!({"id": "clip.interpretFootage"}));
+    d.frames(3);
+    assert!(d.has("colorDialog.ok"));
+    d.exec("file.openDemoProject", json!({"force": true}));
+    d.frames(3);
+    assert!(!d.has("colorDialog.ok"), "the form closed with its project");
+}
+
 #[test]
 fn effect_controls_lut_browse_skips_a_slot_another_effect_took() {
     let dir = tempfile::tempdir().unwrap();
