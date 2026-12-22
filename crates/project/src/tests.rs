@@ -621,3 +621,30 @@ fn the_longest_ducking_list_reads_back_whole() {
     crate::mixer::set_ducking_listen(&mut duck, &ids);
     assert_eq!(crate::mixer::ducking_listen(&duck), ids);
 }
+
+/// A Ducking's list names tracks by id, so an id left there by a deleted track is not handed out again. The list is
+/// free text: a number past the usable ids is no track's id and does not count.
+#[test]
+fn max_id_counts_the_tracks_a_ducking_listens_to() {
+    let mut p = Project::new("p");
+    let seq = p.new_sequence("S", SequenceSettings::default(), 1, 1, None);
+    let bus = TrackId(p.alloc_id());
+    p.sequence_mut(seq).unwrap().submix_tracks.push(Track::new(bus, TrackKind::Audio, "Bus".into()));
+    let plain = p.max_id();
+    let gone = plain + 40;
+    let duck = |id: u64| {
+        let mut e = crate::find_effect("ducking").unwrap().instance();
+        crate::mixer::set_ducking_listen(&mut e, &[TrackId(id)]);
+        e
+    };
+    type Strip = fn(&mut Sequence) -> &mut Vec<EffectInstance>;
+    let strips: [(&str, Strip); 3] =
+        [("track", |q| &mut q.audio_tracks[0].effects), ("submix", |q| &mut q.submix_tracks[0].effects), ("Mix", |q| &mut q.master_effects)];
+    for (name, effects) in strips {
+        for (id, want) in [(gone, gone), (Project::MAX_NEXT_ID - 1, Project::MAX_NEXT_ID - 1), (Project::MAX_NEXT_ID, plain), (u64::MAX, plain)] {
+            let mut p = p.clone();
+            effects(p.sequence_mut(seq).unwrap()).push(duck(id));
+            assert_eq!(p.max_id(), want, "{name}: {id}");
+        }
+    }
+}
