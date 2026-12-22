@@ -239,6 +239,8 @@ pub fn flatten_items(outer: &TrackItem, source_track: &Track, ctx: &mut EditCtx,
             continue;
         }
         it.start = outer.start + (it.start - s0);
+        it.enabled &= outer.enabled;
+        it.gain_db += outer.gain_db;
         it.id = ClipId(ctx.alloc());
         it.link = it.link.map(|l| *links.entry(l).or_insert_with(|| ctx.alloc()));
         it.group = None;
