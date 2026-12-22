@@ -755,7 +755,7 @@ pub fn commands() -> Vec<CommandSpec> {
             has_seq,
             // one step, with the caption track that is created when the sequence has none
             |s, p| {
-                s.edit_group("Add Caption", |s| {
+                s.one_undo_step_or_none("Add Caption", |s| {
                     if s.active_sequence().is_some_and(|q| q.caption_tracks.is_empty()) {
                         s.execute("captions.newTrack", json!({}))?;
                     }
