@@ -675,6 +675,10 @@ pub struct Session {
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
+    /// How many times `file.saveAs` wrote the project. A Save As back to the project's own file
+    /// leaves the session as a Save does, so a frontend that hands the written files on tells the
+    /// two apart by this.
+    pub save_as_count: u64,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -878,6 +882,7 @@ impl Session {
             demo_epoch: None,
             saved_revision: 1,
             path: None,
+            save_as_count: 0,
             #[cfg(not(target_arch = "wasm32"))]
             project_folders: false,
             #[cfg(not(target_arch = "wasm32"))]

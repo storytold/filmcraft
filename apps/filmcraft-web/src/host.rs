@@ -30,12 +30,12 @@
 //! browser's download in host mode. `saveAs` says whether the file becomes the document's file
 //! — the project the next Save writes ([`is_save_as`], pure and unit-tested):
 //!
-//! - A write the session adopts as its project path (Save As; also the first Save of an
-//!   untitled project, which the UI runs as Save As under a picked name) that the host does
-//!   not already have as the document: `true`. From then on, Saves of that document carry its
-//!   name with `false`.
-//! - A Save of the document under its own name — including one the host opened, and a Save As
-//!   back to the file the host already has as the document: `false`.
+//! - Save As (also the first Save of an untitled project, which the UI runs as Save As):
+//!   `true`, under the name the host already has as the document too, since a browser asks for
+//!   no name and the host is the one that can store a new file. So is a Save of a project the
+//!   host does not have as the document. From then on, Saves of that document carry its name
+//!   with `false`.
+//! - A Save of the document under its own name, including one the host opened: `false`.
 //! - Everything else — Save a Copy, exports, captions, interchange, extracted audio, the
 //!   schema backup: `false`. They are copies; the document's file stays the same.
 //!
@@ -49,7 +49,7 @@
 //! unsaved. FilmCraft has no user names that work could be signed with, so there is no
 //! `?author=`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft::web_host::web::{FileData, Host, Message};
@@ -110,6 +110,8 @@ pub struct Saves {
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
+    /// [`Session::save_as_count`] at the last hand-over: a Save As ran since when it differs.
+    save_as_count: Rc<Cell<u64>>,
 }
 
 impl Bridge {
@@ -186,6 +188,7 @@ impl Saves {
             return;
         }
         let current = session.path.clone();
+        let mut saved_as = self.save_as_count.replace(session.save_as_count) != session.save_as_count;
         for path in written {
             let Some(bytes) = crate::fs::mem_bytes(&path) else {
                 log::warn!("host save {path}: the written bytes are gone");
@@ -193,21 +196,27 @@ impl Saves {
             };
             let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
             // Each save is classified against the host's document as it is now, after the
-            // previous hand-overs (a failed one changed nothing), and the borrow is dropped before
-            // sending: in page mode a host listener reacts to a save synchronously, and may open
-            // a file right back.
+            // previous hand-overs, and the borrow is dropped before sending: in page mode a host
+            // listener reacts to a save synchronously, and may open a file right back.
             let before = self.host_document.borrow().clone();
-            let save_as = is_save_as(&path, before.as_deref(), current.as_deref());
+            let save_as = is_save_as(&path, saved_as, before.as_deref(), current.as_deref());
             let intent = if save_as { craft::host::WriteIntent::SaveAs } else { craft::host::WriteIntent::Save };
-            match host.files().write(std::path::Path::new(&path), &bytes, intent) {
+            let handed = host.files().write(std::path::Path::new(&path), &bytes, intent);
+            if save_as {
+                saved_as = false;
                 // The host has this file as the document now, unless it opened another one while
-                // handling the save; a failed hand-over changes nothing, so a retry is still a Save As.
-                Ok(true) if save_as => {
-                    let mut document = self.host_document.borrow_mut();
-                    if *document == before {
+                // handling the save. After a failed hand-over it does not, not even under a name
+                // it had before, so a retry is still a Save As.
+                let mut document = self.host_document.borrow_mut();
+                if *document == before {
+                    if matches!(handed, Ok(true)) {
                         *document = Some(path);
+                    } else if document.as_ref() == Some(&path) {
+                        *document = None;
                     }
                 }
+            }
+            match handed {
                 Ok(true) => {}
                 Ok(false) => log::error!("couldn't hand {name} to the host: write was declined"),
                 Err(e) => log::error!("couldn't hand {name} to the host: {e}"),
