@@ -653,6 +653,13 @@ fn a_trim_to_the_media_end_keeps_a_frame_the_media_exactly_reaches() {
     fx.seq.check().unwrap();
 }
 
+/// The source In that leaves a clip of `duration` at `speed` less than one timeline frame of media
+/// (the media is `f(1000)` long) past its source Out.
+fn media_tail_start(duration: Tick, speed: f64) -> Tick {
+    let tail = Tick((f(1).0 as f64 * speed).floor() as i64);
+    f(1000) - tail - src_of(duration, speed)
+}
+
 #[test]
 fn a_trim_to_the_media_end_does_not_round_the_source_out_past_it() {
     // at speed 25/43 one timeline frame costs 6_153_488_372.09 source ticks, so the 6_153_488_372
@@ -660,17 +667,20 @@ fn a_trim_to_the_media_end_does_not_round_the_source_out_past_it() {
     // but the source Out is rounded from the whole duration and lands a tick past the media (#4812).
     let mut fx = Fx::new();
     let v1 = fx.v(0);
+    let speed = 25.0 / 43.0;
     let a = fx.put(v1, 0, 5, 0);
     {
         let it = fx.seq.find_item_mut(a).unwrap().1;
-        it.speed = 25.0 / 43.0;
-        it.source_in = Tick(10_547_079_069_768);
+        it.speed = speed;
+        it.source_in = media_tail_start(it.duration, speed);
     }
+    let out_before = fx.seq.find_item(a).unwrap().1.source_out();
+    assert!(((f(1000) - out_before).0 as f64) < f(1).0 as f64 * speed, "less than one timeline frame of media is left");
     let mut n = fx.next;
     let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(100), &mut Fx::ctx(&mut n)).unwrap();
     assert_eq!(d, Tick::ZERO, "the media does not reach another whole frame");
     let it = fx.seq.find_item(a).unwrap().1;
-    assert_eq!(it.source_out(), Tick(10_577_846_511_628), "the Out point is unchanged");
+    assert_eq!(it.source_out(), out_before, "the Out point is unchanged");
     assert!(it.source_out() <= f(1000), "the source Out stays inside the media");
     fx.seq.check().unwrap();
 
@@ -678,9 +688,9 @@ fn a_trim_to_the_media_end_does_not_round_the_source_out_past_it() {
     let c = fx.put(v1, 200, 5, 0);
     {
         let it = fx.seq.find_item_mut(c).unwrap().1;
-        it.speed = 25.0 / 43.0;
+        it.speed = speed;
         it.reverse = true;
-        it.source_in = Tick(10_547_079_069_768);
+        it.source_in = media_tail_start(it.duration, speed);
     }
     let d = trim(&mut fx.seq, c, Edge::In, TrimMode::Ripple, -f(100), &mut Fx::ctx(&mut n)).unwrap();
     assert_eq!(d, Tick::ZERO, "the media does not reach another whole frame");
@@ -763,22 +773,26 @@ fn a_standalone_audio_trim_keeps_sample_accurate_handles() {
     {
         let it = fx.seq.find_item_mut(spd_out).unwrap().1;
         it.speed = 25.0 / 43.0;
-        it.source_in = Tick(10_547_079_069_768);
+        it.source_in = media_tail_start(it.duration, 25.0 / 43.0);
     }
     let d = trim(&mut fx.seq, spd_out, Edge::Out, TrimMode::Regular, f(100), &mut ctx_with(&mut n, &dur)).unwrap();
-    assert_eq!(d, Tick(10_583_999_999));
-    assert!(fx.seq.find_item(spd_out).unwrap().1.source_out() <= f(1000));
+    let out = fx.seq.find_item(spd_out).unwrap().1.source_out();
+    assert!(d > Tick::ZERO && d < f(1), "standalone audio takes the sub-frame tail");
+    assert!(out <= f(1000), "the source Out stays inside the media");
+    assert!(f(1000) - out <= Tick(1), "the Out point reaches the media end to the tick");
 
     let spd_rev_in = fx.put(a1, 140, 5, 0);
     {
         let it = fx.seq.find_item_mut(spd_rev_in).unwrap().1;
         it.speed = 25.0 / 43.0;
         it.reverse = true;
-        it.source_in = Tick(10_547_079_069_768);
+        it.source_in = media_tail_start(it.duration, 25.0 / 43.0);
     }
     let d = trim(&mut fx.seq, spd_rev_in, Edge::In, TrimMode::Regular, -f(100), &mut ctx_with(&mut n, &dur)).unwrap();
-    assert_eq!(d, -Tick(10_583_999_999));
-    assert!(fx.seq.find_item(spd_rev_in).unwrap().1.source_out() <= f(1000));
+    let out = fx.seq.find_item(spd_rev_in).unwrap().1.source_out();
+    assert!(d < Tick::ZERO && d > -f(1), "standalone audio takes the sub-frame tail");
+    assert!(out <= f(1000), "the source Out stays inside the media");
+    assert!(f(1000) - out <= Tick(1), "the clip reaches the media end to the tick");
 
     // Linked picture+audio keeps picture on the video frame grid when audio limits mid-frame
     let v1 = fx.v(0);
