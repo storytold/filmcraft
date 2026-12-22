@@ -353,8 +353,9 @@ pub struct FilmcraftApp {
     /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
     /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
-    /// The last frame in which key focus the dock area reports is not a move: a maximize or restore moved the panels.
-    pub(crate) dock_layout_moved_until: u64,
+    /// After a maximize or restore moved the panels: the last frame in which key focus the dock area reports for the control
+    /// that had it then is not a move, and that control.
+    pub(crate) dock_layout_moved: Option<(u64, Option<egui::Id>)>,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.

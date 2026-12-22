@@ -214,4 +214,36 @@ mod tests {
         toggle(&mut harness);
         assert!(shown(&harness).is_none() && fed_to(&harness).is_none(), "restored, the column is icons again and not fed");
     }
+
+    /// Meters below a frame widened out of a collapsed column are fed through any change of the layout that leaves them on
+    /// screen, and from the moment they are closed they are not, before the dock area is drawn again.
+    #[test]
+    fn closing_the_meters_below_a_widened_frame_stops_the_feed_at_once() {
+        use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
+        let mut harness = playing();
+        let tabs = |panel| Node::tabs(vec![panel], 0);
+        let row = Node::split(craft::behavior::flow::Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Program), tabs(PanelKind::Timeline));
+        let mut layout = Layout::new(Some(row), Vec::new());
+        for action in [
+            Action::move_group(PanelKind::Timeline, Target::new_dock(DockEdge::End)),
+            Action::open_at(PanelKind::AudioMeters, PanelKind::Timeline, DockPlacement::group(true, None)),
+            Action::open_at(PanelKind::Info, PanelKind::Program, DockPlacement::tab(None)),
+            Action::set_iconic(PanelKind::Timeline, true),
+        ] {
+            layout.apply(action).unwrap();
+        }
+        harness.state_mut().ui.dock = layout;
+        let ctx = harness.ctx.clone();
+        crate::menus::invoke(harness.state_mut(), &ctx, "window.maximizeFrameWidth", json!({"panel": "Timeline"})).unwrap();
+        frames(&mut harness, 12);
+        assert!(fed_to(&harness).is_some(), "the meters below the widened Timeline are fed");
+
+        let app = harness.state_mut();
+        app.apply_dock(Action::activate(PanelKind::Program)).unwrap();
+        feed_loudness(app);
+        assert!(app.loudness.is_some(), "a tab picked elsewhere keeps the reading");
+        app.apply_dock(Action::close(PanelKind::AudioMeters)).unwrap();
+        feed_loudness(app);
+        assert!(app.loudness.is_none(), "closed, they are not fed");
+    }
 }

@@ -7,7 +7,7 @@
 use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag_by, save_shot, with_shots};
 use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
 use craft::behavior::flow::Axis;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{By, Queryable as _};
 use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::{Value, json};
 
@@ -159,6 +159,21 @@ fn the_maximize_keys_three_times_maximize_the_timeline_again() {
     }
 }
 
+/// Key focus that moves in the frame after a maximize, before the layout has settled, still moves the focused panel once
+/// it has: the next key acts on the panel that has the keys.
+#[test]
+fn key_focus_moved_right_after_a_maximize_takes_the_panel_with_it() {
+    let mut d = Driver::demo();
+    let first = d.first_clip();
+    d.click(&format!("timeline.clip.{first}"));
+    d.frames(3);
+    let ctx = d.harness.ctx.clone();
+    filmcraft_ui_egui::menus::invoke(d.app(), &ctx, COMMAND, json!({})).unwrap();
+    d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle"))).focus();
+    d.frames(4);
+    assert_eq!(d.state(), json!(["Program", "Timeline", true]), "the Program monitor has the keys over a widened Timeline");
+}
+
 /// The panel menu's Maximize Frame and Restore Frame leave the focus on the Timeline too.
 #[test]
 fn the_panel_menu_maximizes_and_restores_with_the_timeline_in_focus() {
@@ -204,6 +219,30 @@ fn opening_a_clip_in_source_ends_only_a_width_maximize_that_hides_it() {
         d.frames(3);
         assert_eq!(d.state(), after, "{panel} was widened");
         assert!(d.has("panel.Source"), "Source shows over a widened {panel}");
+    }
+}
+
+/// A Source monitor closed while floating opens floating again: nothing lands beside the widened Timeline, so it stays
+/// widened. A panel docked beside it does end the mode, or it would open hidden; one docked above it does not.
+#[test]
+fn only_a_panel_that_lands_beside_a_widened_frame_ends_the_mode() {
+    let mut d = Driver::demo();
+    let clip = d.first_clip();
+    d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "Source"}}));
+    d.ok("ui.panel.close", json!({"panel": "Source"}));
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.toggle(COMMAND);
+    assert_eq!(d.state(), json!(["Timeline", "Timeline", true]));
+    d.exec("source.open", json!({"clip": clip}));
+    d.frames(3);
+    assert!(d.app().ui.dock.floating.iter().any(|window| window.contains(&PanelKind::Source)), "Source floats again");
+    assert_eq!(d.state(), json!(["Source", "Timeline", true]), "over the Timeline, still widened");
+
+    for (anchor, widened) in [("Program", true), ("Project", false)] {
+        d.ok("ui.menu.invoke", json!({"id": "window.dockPanel", "params": {"panel": "Source", "anchor": anchor}}));
+        d.frames(3);
+        assert_eq!(d.ok("ui.docking", json!({}))["maximizedWidth"], widened, "Source docked with {anchor}");
+        assert!(d.has("panel.Source"), "Source shows, docked with {anchor}");
     }
 }
 

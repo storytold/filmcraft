@@ -713,7 +713,7 @@ fn apply_pending_monitor_fullscreen_for(app: &FilmcraftApp, ctx: &egui::Context,
 /// (a widened Timeline is drawn in the slot of the group beside it), so a restore read as a move to that group and the
 /// next Shift+` widened it instead of the Timeline.
 fn layout_moved(app: &mut FilmcraftApp, ctx: &egui::Context, reply: Value) -> Value {
-    app.dock_layout_moved_until = ctx.cumulative_frame_nr() + 1;
+    app.note_layout_moved(ctx);
     reply
 }
 
