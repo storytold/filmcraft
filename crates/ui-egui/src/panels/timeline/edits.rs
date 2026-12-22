@@ -421,15 +421,28 @@ pub(crate) struct ShownOnly {
     key: &'static str,
     track: u64,
     before: Vec<Shown>,
-    /// The undo steps there were before the click: undo back past it leaves this one out, undo back to a later
-    /// state finds this one again.
-    at: usize,
+    /// The project as the click left it. This one counts while that is the project or undo can bring it back: undo
+    /// past the click, an edit that replaces what was undone or a step the history let go leaves it out.
+    after: std::sync::Weak<filmcraft_project::Project>,
+}
+
+impl ShownOnly {
+    /// How late in the history the project this click left stands: the undo steps before it, or none when it is
+    /// neither the project nor one undo can bring back.
+    fn at(&self, session: &filmcraft_engine::Session) -> Option<usize> {
+        let after = self.after.as_ptr();
+        if std::ptr::eq(after, std::sync::Arc::as_ptr(&session.project)) {
+            return Some(session.history.undo.len());
+        }
+        session.history.undo.iter().rposition(|step| std::ptr::eq(after, std::sync::Arc::as_ptr(&step.1)))
+    }
 }
 
 /// What an Alt click on the switch `key` of `track` makes of the tracks in `now` (`on` is the value of a track that is
 /// seen or heard): only `track` on, and when it is already the only one, every track back to what it was before, or
-/// all on when that is not known.
-fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u64, on: bool) -> Vec<Shown> {
+/// all on when that is not known. With it, the state to keep for a second Alt click when this one leaves `track` the
+/// only one on.
+fn show_only(app: &FilmcraftApp, key: &'static str, now: &[Shown], track: u64, on: bool) -> (Vec<Shown>, Option<Vec<Shown>>) {
     // the solo of another track or of a submix silences this one, whatever the mutes say
     let only = |shown: u64| now.iter().all(|t| t.value.is_none_or(|value| (value == on) == (t.track == shown)) && (!t.solo || t.track == shown));
     let sequence = app.session.state.active_sequence;
@@ -443,21 +456,33 @@ fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u6
     };
     // What the latest Alt click that the undo history still holds kept, when the tracks stand as it left them. Each one
     // stays kept: undo can bring the state it left back.
-    let at = app.session.history.undo.len();
-    let before =
-        app.shown_only.iter().filter(|kept| kept.at < at && same_tracks(kept) && only(kept.track)).max_by_key(|kept| kept.at).map(|kept| kept.before.clone());
+    let before = app
+        .shown_only
+        .iter()
+        .filter(|kept| same_tracks(kept) && only(kept.track))
+        .filter_map(|kept| Some((kept.at(&app.session)?, kept)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, kept)| kept.before.clone());
     if only(track) {
-        return match before {
+        let then = match before {
             Some(before) if before != now => before,
             _ => now.iter().map(|t| Shown { value: t.value.map(|_| on), solo: false, ..*t }).collect(),
         };
+        return (then, None);
     }
     // from one track to the next, the state before the first click is the one to go back to
     let before = before.unwrap_or_else(|| now.to_vec());
-    // an Alt click from where an earlier one was undone replaces it, and those of another project go
-    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && kept.at < at);
-    app.shown_only.push(ShownOnly { project, sequence, key, track, before, at });
-    now.iter().map(|t| Shown { value: t.value.map(|_| (t.track == track) == on), solo: t.solo && t.track == track, ..*t }).collect()
+    (now.iter().map(|t| Shown { value: t.value.map(|_| (t.track == track) == on), solo: t.solo && t.track == track, ..*t }).collect(), Some(before))
+}
+
+/// Keeps `before` for the Alt click on the switch `key` of `track` that has just made the project, and lets go of
+/// what was kept for clicks the history no longer holds or of another project.
+fn keep_shown_only(app: &mut FilmcraftApp, key: &'static str, track: u64, before: Vec<Shown>) {
+    let project = app.session.project_instance.clone();
+    let session = &app.session;
+    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && kept.at(session).is_some());
+    let (sequence, after) = (app.session.state.active_sequence, std::sync::Arc::downgrade(&app.session.project));
+    app.shown_only.push(ShownOnly { project, sequence, key, track, before, after });
 }
 
 /// Which tracks a click on a track switch changes.
@@ -513,6 +538,8 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
         }
         _ => None,
     };
+    // what an Alt click on an eye or mute keeps for a second one
+    let mut keep = None;
     let changes: Vec<(&str, Value)> = match (reach, switch) {
         (Reach::Range, _) => match range {
             Some((between, given)) => same_kind[between].iter().map(|t| set(t.id.0, given)).collect(),
@@ -530,7 +557,8 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
             let tracks = same_kind.iter().map(|t| Shown { track: t.id.0, value: Some(if mute { t.muted } else { t.enabled }), solo: mute && t.solo });
             let submixes = seq.submix_tracks.iter().filter(|_| mute).map(|t| Shown { track: t.id.0, value: None, solo: t.solo });
             let now: Vec<Shown> = tracks.chain(submixes).collect();
-            let then = show_only(app, key, &now, track.0, !mute);
+            let (then, before) = show_only(app, key, &now, track.0, !mute);
+            keep = before;
             let changed = now.iter().zip(&then).flat_map(|(was, is)| {
                 let value = is.value.filter(|_| was.value != is.value).map(|value| set(is.track, value));
                 // the mixer's command, as a submix is no track of the Timeline
@@ -547,8 +575,13 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
         }
         Ok(())
     });
-    if let Err(error) = grouped {
-        app.ui.status = error.to_string();
+    match grouped {
+        Ok(()) => {
+            if let Some(before) = keep {
+                keep_shown_only(app, key, track.0, before);
+            }
+        }
+        Err(error) => app.ui.status = error.to_string(),
     }
 }
 
@@ -934,6 +967,37 @@ mod switch_tests {
         app.session.execute("edit.undo", json!({})).unwrap();
         switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!(switches(&app), before);
+    }
+
+    /// With the history full, a click drops the oldest step and the number of steps stays the same.
+    #[test]
+    fn a_second_alt_click_puts_the_mutes_back_with_the_undo_history_full() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        let before = switches(&app);
+        app.session.history.limit = app.session.history.undo.len();
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "the track muted before is muted again");
+    }
+
+    /// Undo, then a plain click that leads back to the state the undone Alt click had made: that click is gone from
+    /// the history, so what it kept is not used.
+    #[test]
+    fn an_undone_alt_click_is_forgotten_when_a_plain_click_makes_the_same_state() {
+        let mut app = demo();
+        let (a1, a2, a3) = (audio(&app, 0), audio(&app, 1), audio(&app, 2));
+        set(&mut app, a1, "muted", true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        let isolated = switches(&app);
+        app.session.execute("edit.undo", json!({})).unwrap();
+        switch_track(&mut app, a3, TrackSwitch::Muted, true, Reach::One);
+        assert_eq!(switches(&app), isolated, "premise: the tracks stand as the undone Alt click left them");
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert!(switches(&app).1.iter().all(|muted| !muted), "what was before is not known: all on");
     }
 
     /// Another project can have the same sequence and track ids.
