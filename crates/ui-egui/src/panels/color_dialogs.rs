@@ -55,20 +55,8 @@ impl FormOwner for ColorForm {
 
 /// Opens colour interpretation for the requested or selected items.
 pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
-    let items: Vec<u64> = match params.get("items").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_u64).collect(),
-        None => {
-            let s = &app.session;
-            let mut v: Vec<u64> = s.state.project_selection.iter().map(|i| i.0).collect();
-            if v.is_empty()
-                && let Some(q) = s.active_sequence()
-            {
-                v = s.state.selection.iter().filter_map(|c| q.find_item(*c).map(|(_, it)| it.item.0)).collect();
-                v.dedup();
-            }
-            v
-        }
-    };
+    // the footage `clip.interpretFootage` takes, so that the form shows and changes the same
+    let items: Vec<u64> = filmcraft_engine::color::footage_targets(&app.session, params).iter().map(|i| i.0).collect();
     let info = items.first().and_then(|i| app.session.execute("media.colorInfo", json!({"item": i})).ok());
     let current = info.as_ref().and_then(|v| v["override"].as_str()).unwrap_or("auto").to_owned();
     let detected = info.as_ref().and_then(|v| v["detectedLabel"].as_str()).unwrap_or("—");

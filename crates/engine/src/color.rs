@@ -333,8 +333,7 @@ fn has_footage(s: &Session) -> std::result::Result<(), String> {
 /// Media items addressed by `items`, else the Project panel selection, else the media of the
 /// selected timeline clips. A subclip stands for the media its chain of subclips ends in, whose
 /// footage it shows, as in Premiere.
-pub(crate) fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
-    let media = |i: &ItemId| s.project.item(*i).is_some_and(|it| matches!(it.kind, ItemKind::Media(_)));
+pub fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let footage = |i: ItemId| s.project.resolve_media(i).map(|(root, _, _)| root);
     let unique = |items: Vec<ItemId>| {
         let mut v: Vec<ItemId> = Vec::with_capacity(items.len());
@@ -348,20 +347,11 @@ pub(crate) fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
     if let Some(a) = p.get("items").and_then(Value::as_array) {
         return unique(a.iter().filter_map(Value::as_u64).map(ItemId).filter_map(footage).collect());
     }
-    let mut v: Vec<ItemId> = unique(s.state.project_selection.iter().copied().filter_map(footage).collect());
-    if v.is_empty()
-        && let Some(q) = s.active_sequence()
-    {
-        for c in &s.state.selection {
-            if let Some((_, it)) = q.find_item(*c)
-                && media(&it.item)
-                && !v.contains(&it.item)
-            {
-                v.push(it.item);
-            }
-        }
+    let v: Vec<ItemId> = unique(s.state.project_selection.iter().copied().filter_map(footage).collect());
+    match s.active_sequence() {
+        Some(q) if v.is_empty() => unique(s.state.selection.iter().filter_map(|c| q.find_item(*c)).filter_map(|(_, it)| footage(it.item)).collect()),
+        _ => v,
     }
-    v
 }
 
 /// `clip.interpretFootage`: the colour space (`colorSpace`) and / or the pixel aspect ratio
