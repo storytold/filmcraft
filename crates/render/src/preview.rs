@@ -225,7 +225,8 @@ pub struct AudioSegment {
 
 /// Audio segments of sequence `seq_id`: cut at every audio clip and audio transition edge. The
 /// hash covers the mix-wide state (master volume/effects, every track's mute/solo/volume/pan/
-/// effects) and, per track, the clip or transition heard, relative to the segment start. Effect
+/// effects) and, per track, the clip or transition heard, relative to the segment start. With a
+/// Ducking it also covers the clips listened to and the segment's own start. Effect
 /// tails (delay, reverb) carried across a cut from the previous segment are not part of the hash.
 pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
@@ -256,7 +257,8 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     // submixes (routing, inserts, automation) affect every segment
     global.json(&seq.submix_tracks);
     // Live ducking works out its dip from the clips of the tracks it listens to, at every moment, so any edit on one
-    // of those clips can change every segment of the strip that listens (a blunt rule: it is always safe).
+    // of those clips can change every segment of the strip that listens. This is a blunt rule: it hashes all of them
+    // into every segment. Where a segment lies from them counts too, see `ducking at` below.
     let listened: Vec<filmcraft_project::TrackId> = seq
         .audio_tracks
         .iter()
@@ -284,6 +286,11 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
         let t = Tick::from_units(a, sr);
         let mut h = Fnv128(global.0);
         h.json(&(b - a));
+        if !listened.is_empty() {
+            // the clips below are hashed relative to the segment, the listened ones above at their own times: the
+            // same music nearer to the voice or further from it has another dip
+            h.json(&("ducking at", a));
+        }
         let mut heard = false;
         for (ti, tr) in seq.audio_tracks.iter().enumerate() {
             if tr.muted || (any_solo && !tr.solo) {
