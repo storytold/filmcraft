@@ -258,6 +258,10 @@ pub struct EssentialSound {
     pub creative: Creative,
     #[serde(default)]
     pub ducking: Ducking,
+    /// How far (dB) the last Generate Ducking Keyframes went below the Volume level's own value, which it leaves at the
+    /// level the clip had: music under one long dialogue has no keyframe that high.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducked_by: Option<f64>,
     #[serde(default)]
     pub pan: Pan,
     #[serde(default)]
@@ -283,6 +287,7 @@ impl EssentialSound {
             clarity: Clarity::default(),
             creative: Creative::default(),
             ducking,
+            ducked_by: None,
             pan: Pan::default(),
             volume: ClipVolume::default(),
             mute: false,
@@ -746,10 +751,11 @@ pub fn builtin_presets() -> Vec<Preset> {
 }
 
 /// Apply a preset's settings to a clip's state, keeping what a preset does not own (the
-/// measured loudness and its match gain, Clip Volume, Mute).
+/// measured loudness and its match gain, how far it is ducked, Clip Volume, Mute).
 pub fn with_preset(current: Option<&EssentialSound>, preset: &Preset) -> EssentialSound {
     let mut s = preset.settings.clone();
     s.preset = preset.name.clone();
+    s.ducked_by = current.and_then(|c| c.ducked_by);
     if let Some(c) = current.filter(|c| c.kind == preset.kind) {
         s.loudness.measured_lufs = c.loudness.measured_lufs;
         s.loudness.target_lufs = c.loudness.target_lufs;

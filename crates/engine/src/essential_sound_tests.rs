@@ -402,6 +402,43 @@ fn ducking_again_with_nothing_to_duck_under_removes_the_earlier_duck() {
     assert_eq!(r["clips"][0]["replacedKeyframes"], json!(ducked), "{r}");
 }
 
+/// Ducking again, after a change to its settings or to the dialogue, starts from the level the music had before. Under
+/// one long dialogue every keyframe is a ducked one, so none of them tells that level.
+#[test]
+fn ducking_again_under_a_long_dialogue_starts_from_the_undimmed_level() {
+    for (level, fade) in [(-4.0, false), (0.0, true)] {
+        let (mut s, c) = session_with(&[(speech(10.0, 0.4, |_| true), 0.0), (tone(10.0, 220.0, 0.2), 0.0)]);
+        s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "dialogue"})).unwrap();
+        s.execute("essentialSound.setType", json!({"clips": [c[1].0], "type": "music"})).unwrap();
+        s.execute("essentialSound.set", json!({"clips": [c[1].0], "values": {"volume.on": true, "volume.levelDb": level}})).unwrap();
+        if fade {
+            fade_out(&mut s, c[1]);
+        }
+        let mut duck = |reduce: f64| {
+            s.execute("essentialSound.set", json!({"clips": [c[1].0], "key": "ducking.reduceDb", "value": reduce})).unwrap();
+            s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
+            level_keys(&s, c[1])
+        };
+        let first = duck(-12.0);
+        assert!(!first.is_empty() && first.iter().all(|k| k["levelDb"] == json!(level - 12.0)), "ducked all along: {first:?}");
+        assert_eq!(duck(-12.0), first, "ducking twice is ducking once");
+        assert!(duck(-6.0).iter().all(|k| k["levelDb"] == json!(level - 6.0)), "a smaller reduction leaves the music louder");
+        s.execute("essentialSound.applyPreset", json!({"clips": [c[1].0], "preset": "(Default)"})).unwrap();
+        // another type starts with Clip Volume off and ducks by 10 dB
+        s.execute("essentialSound.setType", json!({"clips": [c[1].0], "type": "ambience"})).unwrap();
+        assert!(level_keys(&s, c[1]).iter().all(|k| k["levelDb"] == json!(-6.0)));
+        s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
+        assert!(level_keys(&s, c[1]).iter().all(|k| k["levelDb"] == json!(-10.0)));
+        // a level drawn by hand in place of the ducked one is the one to start from
+        for (k, level) in level_keys(&s, c[1]).iter().zip([-20.0, -30.0]) {
+            let p = json!({"clip": c[1].0, "effect": "volume", "param": "level", "mediaTime": k["mediaTime"], "value": level});
+            s.execute("effects.setKeyframe", p).unwrap();
+        }
+        s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
+        assert!(level_keys(&s, c[1]).iter().all(|k| k["levelDb"] == json!(-30.0)));
+    }
+}
+
 /// Ducking several clips in one call lists, for each clip, the keyframes that clip had.
 #[test]
 fn ducking_several_clips_lists_each_clips_own_replaced_keyframes() {

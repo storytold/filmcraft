@@ -161,7 +161,8 @@ fn set_type(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = targets(s, p);
     let n = update(s, "essentialSound.setType", &format!("Set Audio Type to {}", t.label()), None, &clips, |_, e| {
         if e.as_ref().is_none_or(|x| x.kind != t) {
-            *e = Some(EssentialSound::new(t));
+            let ducked_by = e.as_ref().and_then(|x| x.ducked_by);
+            *e = Some(EssentialSound { ducked_by, ..EssentialSound::new(t) });
         }
         Ok(())
     })?;
@@ -234,6 +235,7 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     }
     st.preset = name.clone();
     st.loudness = es::Loudness { enabled: st.loudness.enabled, ..Default::default() };
+    st.ducked_by = None;
     st.volume = Default::default();
     st.mute = false;
     let kind = st.kind;
@@ -427,7 +429,13 @@ fn generate_ducking(s: &mut Session, p: &Value) -> Result<Value> {
         let abs: Vec<(f64, f64)> = regions.iter().map(|(x, y)| (start_s + x, start_s + y)).collect();
         let lvl = it.effect("volume").and_then(|e| e.param("level"));
         let base = match lvl {
-            Some(p) if p.is_animated() => p.keyframes.iter().filter_map(|k| k.value.as_f64()).fold(f64::NEG_INFINITY, f64::max),
+            Some(p) if p.is_animated() => {
+                let levels = || p.keyframes.iter().filter_map(|k| k.value.as_f64());
+                // Ducking again starts from the level before it. The own value has that, as long as the ducked keyframes
+                // are there and have not been replaced by others.
+                let own = p.value.as_f64().filter(|own| st.ducked_by.is_some_and(|by| levels().any(|l| (own - by - l).abs() < 1e-6)));
+                levels().chain(own).fold(f64::NEG_INFINITY, f64::max)
+            }
             Some(p) => p.value.as_f64().unwrap_or(0.0),
             None => 0.0,
         };
@@ -456,6 +464,7 @@ fn generate_ducking(s: &mut Session, p: &Value) -> Result<Value> {
             let Some((_, it)) = seq.find_item_mut(*c) else { continue };
             if let Some(e) = it.essential.as_mut() {
                 e.ducking.enabled = true;
+                e.ducked_by = ticks.iter().map(|(_, v)| base - v).reduce(f64::max);
             }
             let at: Vec<(Tick, f64)> = ticks.iter().map(|(t, v)| (mt_of(it, *t), *v)).collect();
             let Some(par) = it.effect_mut("volume").and_then(|e| e.param_mut("level")) else { continue };
