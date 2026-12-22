@@ -5991,16 +5991,13 @@ pub(crate) fn keep_older_original(services: &dyn crate::Services, path: &str, lo
     }
     for n in 1..=MAX_SCHEMA_BACKUPS {
         let backup = schema_backup_path(path, schema, n);
+        // this very file, kept by a save that failed after it; a link to the project is no copy
+        if services.read_file_bounded(&backup, filmcraft_format::MAX_PROJECT_BYTES).is_ok_and(|kept| kept == original) && !services.same_file(&backup, path) {
+            return Ok(Some(backup));
+        }
         match services.write_file_copy(&backup, &original, path) {
             Ok(()) => return Ok(Some(backup)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // this very file, kept by a save that failed after it; a link to the project is no copy
-                if !services.same_file(&backup, path)
-                    && services.read_file_bounded(&backup, filmcraft_format::MAX_PROJECT_BYTES).is_ok_and(|kept| kept == original)
-                {
-                    return Ok(Some(backup));
-                }
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(EngineError::Other(format!("{backup}: {e}"))),
         }
     }
