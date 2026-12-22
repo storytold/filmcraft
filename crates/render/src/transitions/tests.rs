@@ -1481,6 +1481,24 @@ fn timed_push_is_one_smear_not_copies() {
 }
 
 #[test]
+fn a_short_push_moving_further_than_its_samples_is_one_smear() {
+    // 1920 px from the west at 50: the middle of a six or four frame Push moves 440 and 635 px while the shutter is
+    // open, more than the samples a frame takes, so they land over two pixels apart.
+    let (a, b) = column_frames(1920, 8, 480);
+    for frames in [6.0, 4.0] {
+        let (_, n) = push_shutter(&push_at(50.0), 0.5, Some(frames), 1920.0, 8.0);
+        assert_eq!(n, MAX_BLUR_SAMPLES, "{frames} frames");
+        let m = apply_framed(&push_at(50.0), &a, &b, 0.5, 1.0, Some(frames));
+        let (first, last, run) = lit_run(&m, 4, 1e-4);
+        assert!(last - first > 400, "{frames} frames: the smear is {} px long", last - first + 1);
+        let inner = &run[2..run.len() - 2];
+        let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+        let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(darkest > mean * 0.5, "{frames} frames: gaps inside the smear: darkest {darkest}, mean {mean}");
+    }
+}
+
+#[test]
 fn untimed_push_is_unchanged() {
     let (a, b) = (frame_a(), frame_b());
     let e = push_at(50.0);
