@@ -230,7 +230,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     })
 }
 
-fn graphic_eq_dsp(e: &EffectInstance) -> Option<&'static str> {
+pub(crate) fn graphic_eq_dsp(e: &EffectInstance) -> Option<&'static str> {
     if !filmcraft_project::effect::reference_eq(e) {
         return None;
     }
@@ -447,7 +447,7 @@ fn structure_hash(item: &TrackItem) -> u64 {
     h.finish()
 }
 
-const BLOCK: usize = 256;
+pub(crate) const BLOCK: usize = 256;
 
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
 /// chain, setting keyframed parameters per block.

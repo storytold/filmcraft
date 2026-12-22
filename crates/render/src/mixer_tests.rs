@@ -1058,3 +1058,43 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
 }
+
+/// #6500 review: a reference Graphic EQ delays the signal, so it and the inserts behind it take a
+/// held change at its content time, not a block and half a filter early.
+#[test]
+fn inserts_behind_a_reference_graphic_eq_change_at_their_content_time() {
+    const KEY: i64 = 24_000;
+    // the EQ's own master gain, then an Amplify behind a flat EQ
+    for (effect, db) in [("graphic_eq", -12.0), ("amplify", -96.0)] {
+        let mut r = Rig::new(&[dc]);
+        r.track(0).effects.push(filmcraft_project::find_effect("graphic_eq").unwrap().instance());
+        if effect != "graphic_eq" {
+            r.track(0).effects.push(filmcraft_project::find_effect(effect).unwrap().instance());
+        }
+        let gain = r.track(0).effects.last_mut().unwrap().param_mut("gain").unwrap();
+        gain.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        gain.put_keyframe(Tick::from_units(KEY, SR), ParamValue::Float(db));
+        gain.keyframes[0].interp = filmcraft_project::Interpolation::Hold;
+        let [l, _] = r.mix(KEY - 2000, 4000);
+        assert!(close(l[1999], 0.5, 1e-3), "{effect} changed early: {}", l[1999]);
+        assert!(close(l[3500], 0.5 * 10f32.powf(db as f32 / 20.0), 1e-3), "{effect} did not change: {}", l[3500]);
+    }
+}
+
+/// #6500 review: a fresh graph puts the reference Graphic EQ's convolution partitions where
+/// playback has them, so a band change lands on the same samples after a seek.
+#[test]
+fn a_seek_through_a_reference_graphic_eq_matches_playback() {
+    let mut r = Rig::new(&[noise]);
+    let mut eq = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+    let band = eq.param_mut("b6").unwrap();
+    band.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+    band.put_keyframe(Tick::from_units(24_000, SR), ParamValue::Float(12.0));
+    band.keyframes[0].interp = filmcraft_project::Interpolation::Hold;
+    r.track(0).effects.push(eq);
+    let playback = r.mix_cut(0, 26_000, &[1024], None);
+    let seek = r.mix(23_001, 2_999);
+    for (seek, playback) in seek.iter().zip(&playback) {
+        assert!(seek.iter().zip(&playback[23_001..]).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+}

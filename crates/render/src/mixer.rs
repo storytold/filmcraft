@@ -513,6 +513,10 @@ impl<'a> Plan<'a> {
         let s = self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| (i.map.preroll)(&i.effect, t)).fold(0.0, f64::max);
         (s.min(MAX_PREROLL_S) * sr as f64).ceil() as usize
     }
+
+    fn has_reference_eq(&self) -> bool {
+        self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).any(|i| crate::audio_fx::graphic_eq_dsp(&i.effect).is_some())
+    }
 }
 
 // ------------------------------------------------------------------------------------- state
@@ -675,9 +679,25 @@ fn convert_width(buf: &Bus, layout: Layout, to: usize) -> Bus {
     }
 }
 
+/// Run `chain` over `buf` (input-time samples from `x0`, `lat` behind their content).
+///
+/// A reference Graphic EQ delays the signal, so in a chain with one each insert reads its controls
+/// on its own output clock, as on a clip. Other chains keep the chain's input clock.
+fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
+    if !ins.iter().any(|i| crate::audio_fx::graphic_eq_dsp(&i.effect).is_some()) {
+        run_on_clock(chain, ins, buf, x0, lat, sr);
+        return;
+    }
+    let mut start = x0 - lat as i64;
+    for (d, e) in chain.iter_mut().zip(ins) {
+        start -= d.latency() as i64;
+        run_on_clock(std::slice::from_mut(d), std::slice::from_ref(e), buf, start, 0, sr);
+    }
+}
+
 /// Run `chain` over `buf` (input-time samples from `x0`) with parameters at content time
 /// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid.
-fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
+fn run_on_clock(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
     if chain.is_empty() {
         return;
     }
@@ -955,7 +975,14 @@ pub(crate) fn mix_graph_at(
                 r.insert(key);
                 return refused();
             };
-            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+            let mut pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+            if plan.has_reference_eq() {
+                // Its linear-phase filter needs half its length of history (never more than the
+                // graph's latency), and its convolution partitions must lie where playback's do:
+                // start the fresh graph on the absolute block grid, as a clip rack does.
+                pre = pre.max(st.latency.saturating_mul(2));
+                pre += (start + st.latency as i64 - pre as i64).rem_euclid(crate::audio_fx::BLOCK as i64) as usize;
+            }
             (st, pre)
         }
     };
