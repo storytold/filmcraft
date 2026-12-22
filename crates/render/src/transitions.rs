@@ -96,7 +96,8 @@ pub(crate) fn samples_for(pixels: f32) -> usize {
 /// less is left alone.
 pub fn smear(img: &Image, gap: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
     let mut out = img.clone();
-    out.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+    // a 0 x 0 picture (one that could not be made) has no rows, and rows of no width cannot be asked for
+    out.px.par_chunks_mut(img.w.max(1) * 4).enumerate().for_each(|(y, row)| {
         for (x, px) in row.chunks_mut(4).enumerate() {
             let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
             let (gx, gy) = gap(cx, cy);

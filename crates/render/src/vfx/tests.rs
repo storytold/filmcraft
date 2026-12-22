@@ -2501,6 +2501,21 @@ fn transform_shutter_averages_a_pattern_finer_than_its_sample_spacing() {
 }
 
 #[test]
+fn transform_shutter_leaves_a_picture_that_could_not_be_made_empty() {
+    // A failed allocation hands the effects a 0 x 0 image. A fast move still caps the samples, so the spread runs on it.
+    let (mut e, _, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    // 1,000 px a frame
+    e.params.get_mut("position").unwrap().keyframes[1].value = ParamValue::Vec2(filmcraft_geom::Vec2::new(24_128.0, 16.0));
+    let empty = Image::new(0, 0);
+    assert_eq!(distort::transform_samples(&empty, &e, &cx), crate::transitions::MAX_BLUR_SAMPLES);
+    let out = run("transform", &e, &empty, &cx);
+    assert!(out.px.is_empty());
+    assert!(crate::transitions::smear(&empty, |_, _| (4.0, 0.0)).px.is_empty());
+}
+
+#[test]
 fn transform_shutter_shows_a_jump_as_two_places_not_a_smear() {
     // The column holds at x = 64, then jumps 100 px in the middle of the shutter: half the time at each place.
     let (mut e, img, cx) = sliding_transform();
