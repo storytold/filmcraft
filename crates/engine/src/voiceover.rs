@@ -476,7 +476,7 @@ pub(crate) fn note_explicit_record_mute(s: &mut Session, track: TrackId, request
 /// indistinguishable from the untouched temporary mute.
 pub(crate) fn adopt_durable_mute_after_edit(s: &mut Session, explicit: Option<(filmcraft_project::ItemId, TrackId, bool)>) {
     let Some((seq_id, track, _prev)) = record_mute_prior(s) else { return };
-    if let Some((eseq, etrack, requested)) = explicit.filter(|(sq, tr, _)| *sq == seq_id && *tr == track) {
+    if let Some((_, _, requested)) = explicit.filter(|(sq, tr, _)| *sq == seq_id && *tr == track) {
         if let Some(rec) = s.voiceover.rec.as_mut() {
             rec.muted_before = Some(requested);
         }
