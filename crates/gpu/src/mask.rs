@@ -19,6 +19,17 @@ fn storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// Most pixel-times-edge steps one mask pass is given (about 2 s of a mid-range GPU's work: a 4K
+/// frame under masks of 4 000 points). Every pixel walks every active edge, so a larger job would
+/// hold the device, and the frames queued behind it, for as long as it takes; it is refused
+/// instead, and the CPU path, which runs on its own threads, makes the coverage.
+pub const MAX_MASK_WORK: u64 = 1 << 35;
+
+/// Whether `w`×`h` pixels under masks of `edges` points in all are within [`MAX_MASK_WORK`].
+fn within_work_budget(w: usize, h: usize, edges: usize) -> bool {
+    (w as u64).saturating_mul(h as u64).saturating_mul(edges.max(1) as u64) <= MAX_MASK_WORK
+}
+
 fn f32_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
@@ -58,7 +69,8 @@ impl GpuMask {
         GpuMask { device: device.clone(), queue: queue.clone(), pipeline, bgl }
     }
 
-    /// Combined coverage of `masks` over `w`×`h` pixels (`None` without active masks).
+    /// Combined coverage of `masks` over `w`×`h` pixels (`None` without active masks, or when the
+    /// work is past [`MAX_MASK_WORK`]: the caller falls back to the CPU).
     pub fn coverage(&self, masks: &[FlatMask], w: usize, h: usize) -> Option<Vec<f32>> {
         self.run(masks, w, h, None).map(|(cov, _)| cov)
     }
@@ -72,6 +84,9 @@ impl GpuMask {
         use wgpu::util::DeviceExt;
         let active: Vec<&FlatMask> = masks.iter().filter(|m| m.mode.index() != 0).collect();
         if active.is_empty() || w == 0 || h == 0 {
+            return None;
+        }
+        if !within_work_budget(w, h, active.iter().map(|m| m.pts.len()).sum()) {
             return None;
         }
         let n = w * h;
@@ -171,5 +186,18 @@ impl GpuMask {
         let cov = fetch(&rc)?;
         let px = if mix.is_some() { fetch(&rp)? } else { Vec::new() };
         Some((cov, px))
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn mask_work_is_bounded_by_pixels_times_edges() {
+        assert!(within_work_budget(3840, 2160, 400), "an ordinary mask on a 4K frame");
+        assert!(!within_work_budget(3840, 2160, 100_000), "a hundred thousand points on a 4K frame");
+        assert!(!within_work_budget(usize::MAX, usize::MAX, usize::MAX), "no overflow");
+        assert!(within_work_budget(1, 1, usize::MAX >> 40));
     }
 }
