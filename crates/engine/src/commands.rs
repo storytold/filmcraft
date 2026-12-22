@@ -1050,9 +1050,9 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
 }
 
 /// Trims `edge` of `clips` as one edit, each going over the clips outside the set that it reaches; returns the delta of
-/// `lead`. All stop where the first of them runs out of media. A clip never grows over another of the set: it and its
-/// linked partners stop where that one begins, and the others go on. The clips of `keep` are not trimmed, and stop an
-/// edge in the same way.
+/// `lead`. A clip never grows over another of the set: it and its linked partners stop where that one begins, and the
+/// others go on. The clips of `keep` are not trimmed, and stop an edge in the same way. All stop where the first of them
+/// runs out of media, or reaches the start of the sequence, before it is stopped so.
 fn over_trim(
     q: &mut filmcraft_project::Sequence,
     clips: &[ClipId],
@@ -1090,11 +1090,6 @@ fn over_trim(
         return Err(edit::EditError::Locked.into());
     }
     let clamp = |c: &TrimmedClip, delta: Tick| edit::clamp_trim_at(c.track, c.at, edge, TrimMode::Overwrite, delta, ctx).unwrap_or_default();
-    let d = unlocked.values().fold(delta, |d, c| common_delta(d, clamp(c, d)));
-    // no clip moves alone, also not one shorter than a frame that would grow to one
-    if d == Tick::ZERO {
-        return Ok(d);
-    }
     // how far a clip has grown that moved by `d`
     let grown = |d: Tick| if edge == Edge::Out { d } else { -d };
     let frame = q.settings.frame_rate.frame_duration();
@@ -1108,24 +1103,40 @@ fn over_trim(
             None => groups.push(vec![c]),
         }
     }
+    // how far a trim by `d` takes a group, which shares the tightest room of its clips
+    let held = |group: &[&TrimmedClip], d: Tick| {
+        let tightest = group.iter().map(|c| c.room).fold(Tick::MAX, Tick::min);
+        if grown(d) <= tightest {
+            return d;
+        }
+        let own = if d > Tick::ZERO { tightest } else { -tightest };
+        // a picture stays on the frame grid, and its sound with it
+        if group.iter().any(|c| c.track.kind != TrackKind::Audio) && frame > Tick::ZERO { Tick(own.0 / frame.0 * frame.0) } else { own }
+    };
+    // the media of a clip counts only as far as its group goes: one held before that does not stop the others
+    let mut d = delta;
+    for group in &groups {
+        let own = held(group, d);
+        let least = group.iter().fold(own, |own, c| common_delta(own, clamp(c, own)));
+        if least != own {
+            d = least;
+        }
+    }
+    // no clip moves alone, also not one shorter than a frame that would grow to one
+    if d == Tick::ZERO {
+        return Ok(d);
+    }
     let mut applied = d;
     let mut moves: HashMap<TrackId, Vec<(usize, Tick)>> = HashMap::new();
     for group in &groups {
-        // they share the tightest room
-        let tightest = group.iter().map(|c| c.room).fold(Tick::MAX, Tick::min);
-        let mut own = d;
-        if grown(d) > tightest {
-            own = if d > Tick::ZERO { tightest } else { -tightest };
-            // a picture stays on the frame grid, and its sound with it
-            if group.iter().any(|c| c.track.kind != TrackKind::Audio) && frame > Tick::ZERO {
-                own = Tick(own.0 / frame.0 * frame.0);
-            }
-        }
+        let own = held(group, d);
         // A clip shorter than a frame grows to one frame. That growth must not go over another clip of the set, of this
-        // link or not, nor over one of `keep`, nor move one side of the link further than the other. Where it would, the
-        // whole link is left as it is.
+        // link or not, nor over one of `keep`, nor move one side of the link further than the other. Nor does a clip that
+        // plays past the end of its media, and is held, get shorter while the others grow. Where one would, the whole link
+        // is left as it is.
         let moved: Vec<Tick> = group.iter().map(|c| clamp(c, own)).collect();
-        let whole = moved.iter().all(|m| moved.first() == Some(m)) && group.iter().zip(&moved).all(|(c, m)| grown(*m) <= c.room);
+        let whole =
+            moved.iter().all(|m| moved.first() == Some(m)) && group.iter().zip(&moved).all(|(c, m)| grown(*m) <= c.room && m.0.signum() != -d.0.signum());
         for (c, moved) in group.iter().zip(moved) {
             let moved = if whole { moved } else { Tick::ZERO };
             // the delta the lead gets, which may differ from the one asked (a clip shorter than a frame grows to one)

@@ -923,3 +923,53 @@ fn an_overwrite_trim_leaves_a_kept_partner_as_it_is() {
         s.execute("edit.undo", json!({})).unwrap();
     }
 }
+
+/// A clip that another of the set holds in place does not stop the others at the end of its own media, which it does not
+/// reach. One with room left does: all stop with it.
+#[test]
+fn an_overwrite_trim_counts_only_the_media_a_clip_can_reach() {
+    use filmcraft_edit::Edge;
+    use filmcraft_time::Tick;
+    // quarters of a frame: between the two clips, the media the held one has left (less than none: it plays past the
+    // end of its media), and how far each of them goes when the other is pulled by five frames
+    let cases = [(0, 0, 0, 20), (0, 8, 0, 20), (0, -8, 0, 20), (8, 8, 8, 20), (10, 9, 8, 20), (12, 8, 8, 8)];
+    for (edge, name) in [(Edge::Out, "out"), (Edge::In, "in")] {
+        for linked in [false, true] {
+            for (gap, left, held_by, lead_by) in cases {
+                let (mut s, a, b, sound, frame) = two_pictures_and_a_sound((40, 20), (60, 20));
+                let quarters = |n: i64| Tick(n * frame / 4);
+                let (held, lead, sign) = if edge == Edge::Out { (a, b, 1) } else { (b, a, -1) };
+                let q = sequence_mut(&mut s);
+                q.video_tracks[0].items[1].start += quarters(gap);
+                let item = q.video_tracks[0].items.iter_mut().find(|i| i.id == held).unwrap();
+                // ten seconds of media at 25 frames a second
+                item.source_in = if edge == Edge::Out { Tick(frame * 250) - item.duration - quarters(left) } else { quarters(left) };
+                let mut set = vec![lead, held];
+                if linked {
+                    item.link = Some(7);
+                    // its sound has no clip of the set beside it
+                    let mut partner = item.clone();
+                    partner.id = sound;
+                    q.audio_tracks[0].items = vec![partner];
+                    set.push(sound);
+                } else {
+                    q.audio_tracks[0].items.clear();
+                }
+                let before = s.active_sequence().unwrap().clone();
+                let case = format!("{name}, linked {linked}, {gap} between, {left} left");
+                let by = quarters(20 * sign);
+                let (d, shown) = commands::overwrite_trim_preview(&s, &set, &[], lead, edge, by).unwrap();
+                let ids: Vec<u64> = set.iter().map(|c| c.0).collect();
+                let r = s.execute("timeline.trim", json!({"clip": lead.0, "edge": name, "delta": by.0, "overwrite": true, "clips": ids})).unwrap();
+                assert_eq!((d, &r["delta"]), (quarters(lead_by * sign), &json!(d.0)), "{case}");
+                for q in [&shown, s.active_sequence().unwrap()] {
+                    for (n, id) in set.iter().enumerate() {
+                        let mut want = before.find_item(*id).unwrap().1.clone();
+                        filmcraft_edit::move_edge(&mut want, edge, quarters(sign * if n == 0 { lead_by } else { held_by }), true);
+                        assert_eq!(q.find_item(*id).unwrap().1, &want, "{case}, clip {n}");
+                    }
+                }
+            }
+        }
+    }
+}

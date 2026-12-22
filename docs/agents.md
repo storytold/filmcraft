@@ -387,7 +387,9 @@ Notes:
   as dragging an edge in the Timeline does: the clip gives up what the edge covers, and is removed
   when it is covered whole or would keep less than a frame. `"clips": [ids]` trims a set by the same
   amount; no clip of the set grows over another, and linked partners in it move together or stay as
-  they are, except that a clip on a locked track stays while its partners move. The set is taken as
+  they are, except that a clip on a locked track stays while its partners move. A clip that runs out
+  of media stops the whole set, unless it or a linked partner is stopped first by another clip of
+  the set or of `keep`: then the others go on. The set is taken as
   given, with `clip`: linked partners are not added to it, and `linked` is not read. `"keep": [ids]`
   names clips that are not trimmed, not even as linked partners or in `clips`, and never gone over:
   the edge stops where one begins. The Timeline sends the selected clips that the drag does not trim.

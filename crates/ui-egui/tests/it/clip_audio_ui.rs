@@ -413,8 +413,8 @@ fn an_option_drag_of_an_audio_edge_trims_over_the_next_clip_and_adds_no_keyframe
 }
 
 /// Dragging an edge of one of several selected clips changes that edge of all of them by the same amount. A selected clip
-/// never grows over another selected one; it stops there and the others go on. A clip that runs out of media stops
-/// them all.
+/// never grows over another selected one; it stops there and the others go on. A clip that runs out of media before
+/// that stops them all.
 #[test]
 fn an_edge_drag_changes_every_selected_clip() {
     let (mut d, clips) = Driver::three_clips();
