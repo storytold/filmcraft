@@ -996,6 +996,55 @@ fn a_regular_trim_shortens_a_transition_longer_than_its_clips() {
     fx.seq.check().unwrap();
 }
 
+/// Cutting into the second clip of a transition ends the transition where that clip now ends, as a trim to there
+/// does: it does not reach over what is put or left there, nor over what the cut clip is moved or copied onto. Where
+/// the rest of the clip goes along, the transition stays as it is.
+#[test]
+fn a_transition_ends_with_its_clip_when_the_rest_is_replaced() {
+    for edit in ["overwrite", "insert", "lift", "razor and delete", "razor and move", "razor and copy", "razor and move all"] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 10);
+        let mut b = fx.put(v1, 10, 20, 10);
+        fx.put(v1, 40, 40, 0);
+        fx.seq.track_mut(v1).unwrap().transitions = vec![Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: f(6),
+            duration: f(8),
+            from: Some(a),
+            to: Some(b),
+            align: filmcraft_project::TransitionAlign::CenterAtCut,
+            reverse: false,
+        }];
+        let new = fx.item(12, 18, 0);
+        let mut n = fx.next;
+        let ctx = &mut Fx::ctx(&mut n);
+        if edit.starts_with("razor") {
+            let right = razor(&mut fx.seq, &[v1], f(12), ctx);
+            let onto = [(a, v1, f(50)), (b, v1, f(60)), (right[0], v1, f(62))];
+            match edit {
+                "razor and delete" => assert_eq!(delete_items(&mut fx.seq, &right), 1),
+                "razor and move" => move_items(&mut fx.seq, &onto[..2], false, ctx).unwrap(),
+                "razor and move all" => move_items(&mut fx.seq, &onto, false, ctx).unwrap(),
+                _ => b = copy_items(&mut fx.seq, &onto[..2], false, ctx).unwrap()[1],
+            }
+        } else {
+            match edit {
+                "overwrite" => assert_eq!(overwrite(&mut fx.seq, vec![(v1, new)], ctx).unwrap().len(), 1),
+                "insert" => assert_eq!(insert(&mut fx.seq, vec![(v1, new)], ctx).unwrap().len(), 1),
+                _ => assert_eq!(lift(&mut fx.seq, &[v1], TimeRange::new(f(12), f(18)), ctx).len(), 1),
+            }
+        }
+        let t = fx.seq.track(v1).unwrap();
+        let ends: Vec<Tick> = t.transitions.iter().filter(|x| x.to == Some(b)).map(|x| x.end()).collect();
+        let b = t.item(b).unwrap();
+        let rest = if edit == "razor and move all" { f(2) } else { Tick::ZERO };
+        assert_eq!((b.duration, ends), (f(2), vec![b.end() + rest]), "{edit}");
+        fx.seq.check().unwrap();
+    }
+}
+
 /// A crossfade needs both clips and their cut; a fade needs only its clip.
 #[test]
 fn orphan_transitions_are_ones_whose_clips_are_gone_or_apart() {

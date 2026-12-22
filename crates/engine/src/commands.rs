@@ -5096,8 +5096,7 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
                 continue;
             }
             let Some(t) = q.track_mut(track) else { continue };
-            t.transitions.push(Transition { id: TransitionId(ctx.alloc()), start: x.start + at, from, to, ..x.clone() });
-            t.sort();
+            edit::attach_transition(t, Transition { id: TransitionId(ctx.alloc()), start: x.start + at, from, to, ..x.clone() }, ctx.min_duration);
         }
         if insert && st.ripple_sequence_markers {
             crate::sequence_tools::ripple_markers(&mut q.markers, at, end - at);
@@ -5213,7 +5212,8 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 (trn.from, trn.to) = (trn.from.map(copy), trn.to.map(copy));
                 trn.start -= start;
-                nq.tracks_mut(*k).get_mut(nested_track(*k, *ti)).ok_or(EngineError::NoSequence)?.transitions.push(trn);
+                let track = nq.tracks_mut(*k).get_mut(nested_track(*k, *ti)).ok_or(EngineError::NoSequence)?;
+                edit::attach_transition(track, trn, q.settings.frame_rate.frame_duration());
             }
             for t in nq.all_tracks_mut() {
                 t.sort();
