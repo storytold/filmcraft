@@ -1,5 +1,5 @@
 //! Scheduling priority of background work (ADR 0002): the threads of an export, Render Previews or
-//! proxy job ([`filmcraft_export::on_own_threads`]) run at the default quality-of-service class
+//! proxy job ([`filmcraft_export::export_in_background`]) run at the default quality-of-service class
 //! with the lowest relative priority, below the monitors' frame workers (the default class at 0)
 //! and the user-interactive main thread, so editing stays responsive while an export runs. Not the
 //! utility class: macOS runs utility threads on the efficiency cores first, and an export of a
