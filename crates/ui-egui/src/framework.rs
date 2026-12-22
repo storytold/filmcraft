@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::target::Backend;
 use craft::host::target::ShellInfo;
-use craft::host::{AppInfo, Host};
+use craft::host::{AppIconSource, AppInfo, Host};
 use craft::keymap::Overrides;
 use craft::ui::InstallSpec;
 use craft::ui::fonts::{I18nScripts, UiFonts};
@@ -47,9 +47,9 @@ fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
     // Register before the runtime splits wheel input among scroll panes.
     ctx.plugin_or_default::<crate::panels::timeline::HeaderWheel>();
     if Host::try_of_ctx(ctx).is_none() {
-        // The 128 px app icon: the update dialogs show it beside the name, as production did.
+        // The app icon also appears beside its name in update dialogs.
         Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") })
-            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png"))
+            .app_icon(AppIconSource::new(include_bytes!("../../../assets/app-icon/filmcraft.svg")))
             .files(files)
             .install(ctx);
     }

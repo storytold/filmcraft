@@ -14,9 +14,8 @@ use craft::behavior::ColumnWidth;
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::host::{PickRequest, Picked};
-use craft::theme::{Mode, ModeChoice, Rgba, Srgba, ThemeId};
-use craft::theme_store::SelectionChange;
-use craft::theme_store::ui::AppearancePage;
+use craft::theme::{AppId, Mode, ModeChoice, Rgba, Srgba, ThemeId};
+use craft::theme_store::{AppearanceAction, AppearanceDraft, Scope, SelectionChange, Target};
 use craft::ui::buttons::Button;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::choice::Checkbox;
@@ -26,6 +25,7 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
 use craft::ui::menu::MenuItem;
 use craft::ui::patterns::form_dialogs::PathRow;
+use craft::ui::patterns::preferences::appearance::AppearanceGroup;
 use craft::ui::patterns::preferences::{
     GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind,
     RowSpec, UnitChoice,
@@ -150,19 +150,19 @@ fn mode_choice(mode: Mode) -> ModeChoice {
 pub fn set_theme(app: &mut FilmcraftApp, ctx: &egui::Context, saved: &str) {
     let (id, mode) = appearance::theme_for(saved);
     let slot = if mode == Mode::Light { SelectionChange::theme_light(id) } else { SelectionChange::theme_dark(id) };
-    app.theme.change(SelectionChange::mode(mode_choice(mode)).then(slot));
+    app.theme.change(Scope::Suite, SelectionChange::mode(mode_choice(mode)).then(slot));
     ctx.request_repaint();
 }
 
 /// The header's appearance button and View ▸ Appearance ▸ Next Appearance Mode: System, Light, Dark,
 /// then System again. The light and dark theme choices are kept.
 pub fn cycle_appearance(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let next = match app.theme.shown().mode {
+    let next = match app.theme.shown(&Scope::Suite).mode {
         Some(ModeChoice::Light) => ModeChoice::Dark,
         Some(ModeChoice::Dark) => ModeChoice::System,
         _ => ModeChoice::Light,
     };
-    app.theme.change(SelectionChange::mode(next));
+    app.theme.change(Scope::Suite, SelectionChange::mode(next));
     ctx.request_repaint();
 }
 
@@ -174,7 +174,7 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
         app.ui.status = error;
     }
     let favorites = app.session.prefs.appearance.favorite_themes.clone();
-    let shown = app.theme.shown();
+    let shown = app.theme.shown(&Scope::Suite);
     for options in [settings::LIGHT_THEMES, settings::DARK_THEMES] {
         let group: Vec<_> = options.iter().filter(|(id, _)| favorites.iter().any(|saved| saved == id)).collect();
         if !group.is_empty() {
@@ -595,26 +595,51 @@ impl<'a> SettingsModel<'a> {
 
     /// The Appearance page over the suite's selection; the favourites are the saved `favoriteThemes`.
     fn appearance(&mut self, ui: &mut Ui) -> bool {
-        let view = self.app.theme.view();
+        let Ok(app) = AppId::parse(appearance::APP_ID) else { return false };
+        let mut view = self.app.theme.app_view(&app);
+        view.shown = view.suite.clone();
+        view.own = Default::default();
         let saved: Vec<String> = serde_json::from_value(get(&self.draft.values, "appearance.favoriteThemes").clone()).unwrap_or_default();
         let favorites: Vec<ThemeId> = saved.iter().map(|name| appearance::theme_for(name).0).collect();
-        let output = AppearancePage::new(&view, Bind::bound(&mut self.draft.selection)).favorites(&favorites).size(false).text_size(false).show(ui);
-        let mut changed = output.changed;
-        if let Some(id) = output.favorite_toggled {
-            let mut saved = saved;
-            if let Some(at) = favorites.iter().position(|f| *f == id) {
-                saved.remove(at);
-            } else {
-                let name = settings::LIGHT_THEMES
-                    .iter()
-                    .chain(settings::DARK_THEMES)
-                    .map(|(name, _)| *name)
-                    .find(|name| appearance::theme_for(name).0 == id)
-                    .unwrap_or(id.as_str());
-                saved.push(name.to_string());
+        let starred = favorites.iter().cloned().collect();
+        if view.snapshot.accepted.favorites != starred {
+            std::sync::Arc::make_mut(&mut view.snapshot).accepted.favorites = starred;
+        }
+        let mut draft = AppearanceDraft { target: Target::AllApps, same_as_all_apps: false, change: self.draft.selection.clone() };
+        let output = AppearanceGroup::new(&view, Bind::bound(&mut draft)).text_size(false).show(ui);
+        let mut changed = false;
+        if draft.target == Target::AllApps && !draft.same_as_all_apps {
+            // Size was not editable here before the shared appearance group migration.
+            if draft.change.size != self.draft.selection.size {
+                Text::new(tl!("FilmCraft's appearance settings do not change the shared interface size.")).show(ui);
+                draft.change.size = self.draft.selection.size;
             }
-            put(&mut self.draft.values, "appearance.favoriteThemes", json!(saved));
-            changed = true;
+            changed = self.draft.selection != draft.change;
+            self.draft.selection = draft.change;
+        } else {
+            Text::new(tl!("FilmCraft's appearance settings apply to all Craft apps.")).show(ui);
+        }
+        match output.action {
+            Some(AppearanceAction::Favorite(id, on)) => {
+                let mut saved = saved;
+                if on {
+                    let name = settings::LIGHT_THEMES
+                        .iter()
+                        .chain(settings::DARK_THEMES)
+                        .map(|(name, _)| *name)
+                        .find(|name| appearance::theme_for(name).0 == id)
+                        .unwrap_or(id.as_str());
+                    saved.push(name.to_string());
+                } else {
+                    saved.retain(|name| appearance::theme_for(name).0 != id);
+                }
+                put(&mut self.draft.values, "appearance.favoriteThemes", json!(saved));
+                changed = true;
+            }
+            Some(AppearanceAction::Import | AppearanceAction::Remove(_)) => {
+                Text::new(tl!("FilmCraft cannot import or remove theme files.")).show(ui);
+            }
+            _ => {}
         }
         changed
     }
@@ -906,7 +931,7 @@ impl PreferencesDraft for SettingsModel<'_> {
         }
         let selection = std::mem::take(&mut self.draft.selection);
         if !selection.is_empty() {
-            self.app.theme.change(selection);
+            self.app.theme.change(Scope::Suite, selection);
         }
         self.app.apply_prefs(&self.ctx);
         Ok(())
@@ -1275,16 +1300,16 @@ mod tests {
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         set_theme(&mut app, &ctx, "dark");
         let (dark, _) = appearance::theme_for("dark");
-        assert_eq!(app.theme.shown().mode, Some(ModeChoice::Dark));
+        assert_eq!(app.theme.shown(&Scope::Suite).mode, Some(ModeChoice::Dark));
         for mode in [ModeChoice::System, ModeChoice::Light, ModeChoice::Dark, ModeChoice::System] {
             cycle_appearance(&mut app, &ctx);
-            assert_eq!(app.theme.shown().mode, Some(mode));
-            assert_eq!(app.theme.shown().theme_dark, Some(dark.clone()), "the dark theme choice survives the cycle");
+            assert_eq!(app.theme.shown(&Scope::Suite).mode, Some(mode));
+            assert_eq!(app.theme.shown(&Scope::Suite).theme_dark, Some(dark.clone()), "the dark theme choice survives the cycle");
         }
         // View ▸ Appearance picks a theme and fixes the mode to its family
         set_theme(&mut app, &ctx, "light");
-        assert_eq!(app.theme.shown().mode, Some(ModeChoice::Light));
-        assert_eq!(app.theme.shown().theme_dark, Some(dark));
+        assert_eq!(app.theme.shown(&Scope::Suite).mode, Some(ModeChoice::Light));
+        assert_eq!(app.theme.shown(&Scope::Suite).theme_dark, Some(dark));
     }
 
     /// An app whose preferences are not persisted keeps its theme pick to itself: another such app opened
@@ -1304,10 +1329,10 @@ mod tests {
             }
         };
         settle(&mut picker, |app| !app.theme.is_pending());
-        assert_eq!(picker.theme.shown().mode, Some(ModeChoice::Light));
+        assert_eq!(picker.theme.shown(&Scope::Suite).mode, Some(ModeChoice::Light));
         let mut other = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         settle(&mut other, |app| app.theme.selection_read());
-        assert_ne!(other.theme.shown().mode, Some(ModeChoice::Light), "the other app took up the first one's pick");
+        assert_ne!(other.theme.shown(&Scope::Suite).mode, Some(ModeChoice::Light), "the other app took up the first one's pick");
     }
 
     #[test]
