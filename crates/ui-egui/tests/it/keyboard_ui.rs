@@ -843,12 +843,15 @@ fn f_runs_the_apps_command_and_leaves_the_window_as_it_is() {
     let mut d = Driver::new();
     d.focus("Timeline");
     let press = |d: &mut Driver, key: &str| {
-        d.ok("ui.key", json!({"key": key}));
-        for _ in 0..4 {
+        let (request, reply) = ControlRequest::new("ui.key", json!({"key": key}));
+        d.tx.send(request).unwrap();
+        // the shell acts in the frame that gets the key, before the one that answers it
+        for _ in 0..8 {
             d.frames(1);
             let resized = d.harness.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Fullscreen(_)));
             assert!(!resized, "{key} changes the window");
         }
+        assert_eq!(reply.try_recv().expect("the key is answered")["ok"], json!(true));
     };
     d.harness.state_mut().session.state.source_item = None;
     press(&mut d, "F");
