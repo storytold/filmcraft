@@ -699,7 +699,8 @@ pub struct Session {
     /// besides the current project's own where `file.listAutoSaves` lists another project's versions.
     pub(crate) snapshot_dirs: Vec<std::path::PathBuf>,
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
-    /// save over it keeps a backup of the original).
+    /// save over it keeps a backup of the original). [`filmcraft_format::OLDEST_SCHEMA`] after a
+    /// crash recovery, which doesn't read that file.
     pub loaded_schema: u32,
     /// Render preview files + render-bar segments (shared with the frontend's frame workers).
     pub previews: Arc<previews::PreviewStore>,
@@ -1008,7 +1009,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), self.loaded_schema);
         } else {
             p.send_clean();
         }
@@ -1029,10 +1030,11 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision }
-                    if self.path.as_deref() == Some(path.as_str()) && revision > self.saved_revision && revision <= self.revision =>
-                {
-                    self.saved_revision = revision;
+                autosave::WorkerEvent::SavedProject { path, revision } if self.path.as_deref() == Some(path.as_str()) => {
+                    self.loaded_schema = filmcraft_format::SCHEMA_VERSION;
+                    if revision > self.saved_revision && revision <= self.revision {
+                        self.saved_revision = revision;
+                    }
                 }
                 autosave::WorkerEvent::Error(m) => {
                     self.log.push(panels::Level::Error, "autosave", m.clone());

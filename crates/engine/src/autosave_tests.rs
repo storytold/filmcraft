@@ -209,6 +209,48 @@ fn crash_recovery_end_to_end() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// #6899: the first save over an older project keeps the original when Auto Save makes that save,
+/// and when it comes after a crash recovery.
+#[test]
+fn auto_save_and_recovery_keep_the_original_of_an_older_project() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(fixture).unwrap();
+    let open_and_edit = |d: &std::path::Path| {
+        let path = d.join("old.fcproj");
+        std::fs::write(&path, &original).unwrap();
+        let mut s = Session::default();
+        start(&mut s, d);
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.execute("file.newBin", json!({"name": "Edited"})).unwrap();
+        s
+    };
+
+    let d = temp_dir("autosave-older");
+    let backup = d.join("old (schema v1 backup).fcproj");
+    let mut a = open_and_edit(&d);
+    a.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    a.persistence.as_ref().unwrap().auto_save_now().unwrap();
+    assert_ne!(std::fs::read(d.join("old.fcproj")).unwrap(), original, "the premise: Auto Save wrote the project");
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    a.poll_persistence();
+    assert!(a.execute("file.save", json!({})).unwrap()["backup"].is_null(), "the file is no older project now");
+    a.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+
+    let d = temp_dir("recover-older");
+    let mut b = open_and_edit(&d);
+    let revision = b.revision;
+    wait_for("journal", || journaled(&mut b) == revision);
+    b.persistence.take().unwrap().simulate_crash();
+    let mut c = Session::default();
+    start(&mut c, &d);
+    c.execute("file.recover", json!({})).unwrap();
+    let r = c.execute("file.save", json!({})).unwrap();
+    assert_eq!(std::fs::read(r["backup"].as_str().unwrap_or_else(|| panic!("no backup: {r}"))).unwrap(), original);
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn quitting_with_unsaved_changes_keeps_them_for_next_launch() {
     let d = temp_dir("quitdirty");

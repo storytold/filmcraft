@@ -817,6 +817,8 @@ struct Snapshot {
     media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
+    /// [`crate::Session::loaded_schema`].
+    loaded_schema: u32,
 }
 
 enum Msg {
@@ -967,8 +969,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>, loaded_schema: u32) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path, loaded_schema }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1364,7 +1366,14 @@ impl Worker {
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    // the first save over an older project keeps the original, as File ▸ Save does
+                    let kept = if s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
+                        crate::commands::keep_older_original(&crate::FsServices, p, s.loaded_schema).map(|_| ()).map_err(|e| e.to_string())
+                    } else {
+                        Ok(())
+                    };
+                    let bytes = filmcraft_format::encode(&stored, false);
+                    match kept.and_then(|()| filmcraft_format::atomic_write(Path::new(p), &bytes).map_err(|e| e.to_string())) {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }
