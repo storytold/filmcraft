@@ -88,8 +88,10 @@ fn a_sequence_that_comes_back_is_shown_when_none_is() {
     for (goes, params, comes_back) in [("edit.undo", json!({}), "edit.redo"), ("project.delete", json!({"items": [a.0]}), "edit.undo")] {
         s.execute(goes, params).unwrap();
         assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![], None), "{goes}");
+        s.drain_events();
         s.execute(comes_back, json!({})).unwrap();
         assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![a], Some(a)), "{comes_back}");
+        assert!(s.drain_events().contains(&Event::OpenSequence(a)), "{comes_back} opens the Timeline if it was closed");
     }
 }
 

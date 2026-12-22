@@ -1611,6 +1611,7 @@ impl Session {
         {
             self.state.active_sequence = Some(id);
             self.state.open_sequences.push(id);
+            self.events.push(Event::OpenSequence(id));
         }
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)
