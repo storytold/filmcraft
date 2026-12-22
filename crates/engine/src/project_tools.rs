@@ -722,7 +722,8 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let bytes = s.services.read_file_bounded(&path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut proj = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(e.to_string()))?.project;
-    crate::doc_path::absolutize(&mut proj, Some(&path), crate::doc_path::FindMedia::of(s));
+    let document = crate::doc_path::document_of(&path);
+    crate::doc_path::absolutize(&mut proj, Some(&document), crate::doc_path::FindMedia::of(s));
     if s.is_dirty() && !bool_p(p, "force").unwrap_or(false) {
         return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
@@ -741,7 +742,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.media.clear();
     s.media.clear_stored();
-    s.media.add_stored(&s.project, Some(path.as_str()));
+    s.media.add_stored(&s.project, Some(&document));
     s.revision += 1;
     s.saved_revision = s.revision;
     s.events.push(crate::Event::ProjectChanged { revision: s.revision });

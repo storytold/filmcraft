@@ -84,6 +84,13 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<String, NotFollo
     path.into_os_string().into_string().map_err(|_| NotFollowed::Refused(Refused::Invalid))
 }
 
+/// The document whose folder the relative media paths of the project at `path` start from: `path`
+/// as given or, for a symbolic link, the file it leads to. That file holds the paths and a save
+/// through the link writes it (#4005), so they are beside it, not beside the link.
+pub(crate) fn document_of(path: &str) -> String {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { spelled_out(path) } else { path.to_string() }
+}
+
 /// `file`, a path the media pool opens, in the spelling a record of a read keeps
 /// ([`filmcraft_project::FileRecord::file`]): the path to the file it reaches now, symbolic links
 /// resolved (`std::fs::canonicalize`), so `link/..` names the file the open reaches, not the one a
@@ -127,7 +134,8 @@ fn foreign_root(path: &Path) -> bool {
 
 /// `p` with every media and proxy `File` path in its stored form for a document written to
 /// `document` (see `store_with_absolute`): paths beside the document are stored relative to its folder, so a
-/// project and its media move together between drives, shares and machines. `document` = None (a
+/// project and its media move together between drives, shares and machines. Written through a
+/// symbolic link, the document is the file it leads to ([`document_of`]). `document` = None (a
 /// document without a file) keeps the paths as they are.
 pub(crate) fn project_for_document<'p>(
     p: &'p Project,
@@ -139,7 +147,7 @@ pub(crate) fn project_for_document<'p>(
     if cfg!(target_arch = "wasm32") {
         return std::borrow::Cow::Borrowed(p);
     }
-    let Some(document) = document.filter(|d| !d.is_empty()).map(PathBuf::from) else {
+    let Some(document) = document.filter(|d| !d.is_empty()).map(|d| PathBuf::from(document_of(d))) else {
         return std::borrow::Cow::Borrowed(p);
     };
     let document = std::path::absolute(&document).unwrap_or(document);
