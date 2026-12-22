@@ -531,6 +531,47 @@ fn a_drop_while_a_dialog_is_open_is_swallowed_until_the_dialog_closes() {
     assert_eq!(d.items(), before + 2, "the drop imports once the dialog is closed");
 }
 
+/// Import page ▸ Browse files… keeps the page while the file dialog is open and when it brings nothing in: a
+/// cancelled dialog, one that can't open and a file that can't be read, the last two with a message. Files that import
+/// show in the editor, all of them when several are picked.
+#[test]
+fn browse_files_leaves_the_import_page_only_for_imported_files() {
+    use filmcraft_ui_egui::state::Mode;
+    let dir = fresh_dir("import-page");
+    let movies: Vec<PathBuf> = ["a", "b", "c"]
+        .iter()
+        .map(|name| {
+            let made = dir.path().join(format!("{name}.mov"));
+            super::media_ui::make_movie(&made, filmcraft_media::DemoScene::OceanSunset, 160, 96, 4);
+            let path = made.with_extension("mp4");
+            std::fs::rename(&made, &path).unwrap();
+            path
+        })
+        .collect();
+    let mut d = Driver::new();
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    let before = d.items();
+    d.click("header.mode.import");
+    let answers =
+        [(Picked::Cancelled, false), (Picked::Unavailable("no file dialog here".into()), true), (Picked::Paths(vec![dir.path().join("missing.mp4")]), true)];
+    for (answer, says_why) in answers {
+        d.app().ui.status.clear();
+        d.click("import.file.import");
+        d.frames(2);
+        assert!(d.app().pending_pick());
+        assert_eq!(d.app().ui.mode, Mode::Import, "the page stays behind the open dialog");
+        d.answer(answer.clone());
+        assert_eq!(d.app().ui.mode, Mode::Import, "{answer:?} keeps the page");
+        assert_eq!(!d.app().ui.status.is_empty(), says_why, "{answer:?}: {}", d.app().ui.status);
+        assert_eq!(d.items(), before);
+    }
+    d.click("import.file.import");
+    d.frames(2);
+    d.answer(Picked::Paths(movies));
+    assert_eq!(d.app().ui.mode, Mode::Edit, "the editor shows the imported files");
+    assert_eq!(d.items(), before + 3, "every picked file is imported");
+}
+
 /// A close request (Cmd+Q, the close button, the OS) while a pick is open is not refused: as on
 /// macOS the app quits, through the unsaved-changes prompt of the normal flow, whose buttons take
 /// real clicks although the pick is still open (#2018).
