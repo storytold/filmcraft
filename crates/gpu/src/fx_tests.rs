@@ -1013,9 +1013,11 @@ fn hashed_yuv420(w: u32, h: u32) -> VideoFrame {
     }
 }
 
-/// The largest absolute difference between two pixel buffers of the same length.
+/// The largest absolute difference between two pixel buffers of the same length. The GPU values
+/// must be finite: `f32::max` drops NaN, so an all-NaN readback would otherwise report 0.
 fn max_abs(cpu: &[f32], gpu: &[f32]) -> f32 {
     assert_eq!(cpu.len(), gpu.len());
+    assert!(gpu.iter().all(|v| v.is_finite()), "non-finite GPU value");
     cpu.iter().zip(gpu).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max)
 }
 
@@ -1073,4 +1075,23 @@ fn effect_source_yuv_decimation_preserves_cpu_box_oracle() {
             assert!(worst <= YUV, "{w}x{h} n{n}: max |cpu - gpu| {worst}");
         }
     }
+}
+
+#[test]
+fn max_abs_reports_the_largest_difference() {
+    assert_eq!(max_abs(&[], &[]), 0.0);
+    assert_eq!(max_abs(&[0.5], &[0.25]), 0.25);
+    assert_eq!(max_abs(&[0.0, 1.0, 2.0], &[0.0, 0.5, 2.0]), 0.5);
+}
+
+#[test]
+#[should_panic(expected = "non-finite GPU value")]
+fn max_abs_rejects_a_nan_readback() {
+    max_abs(&[0.0, 1.0], &[f32::NAN, f32::NAN]);
+}
+
+#[test]
+#[should_panic(expected = "non-finite GPU value")]
+fn max_abs_rejects_one_infinite_value() {
+    max_abs(&[0.0, 1.0], &[0.0, f32::INFINITY]);
 }
