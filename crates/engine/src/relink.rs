@@ -847,7 +847,7 @@ pub fn index_folder_complete(root: &Path, limit: usize) -> (BTreeMap<String, Vec
 }
 
 /// How many files a search that allows any name opens at most, per item.
-const ANY_NAME_LIMIT: usize = 2000;
+pub(crate) const ANY_NAME_LIMIT: usize = 2000;
 
 /// The files of `index` that pass every check as the new file of `item` when the name need not match. A renamed or moved
 /// file keeps its size, so the media files of the recorded size are opened first and, where one passes, they are the
@@ -885,7 +885,8 @@ fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<P
     Ok(passing(&rest))
 }
 
-/// `media.search {folder, item?, exactName?}`: candidate files for one missing item (or all).
+/// `media.search {folder, item?, exactName?}`: candidate files for one missing item (or all). In a search for all, an item
+/// that could not be searched for has an `error` beside its empty `candidates`.
 pub fn search(s: &Session, p: &Value) -> Result<Value> {
     let folder = str_p(p, "folder").ok_or_else(|| bad("media.search", "need `folder`"))?;
     let exact = bool_p(p, "exactName").unwrap_or(true);
@@ -913,7 +914,15 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 }
             }
         } else {
-            cands = any_name_candidates(s, id, &index, &o, false)?;
+            match any_name_candidates(s, id, &index, &o, false) {
+                Ok(found) => cands = found,
+                // one item with too many files to open does not keep back what was found for the others
+                Err(e) if u64_p(p, "item").is_none() => {
+                    out.push(json!({"item": id.0, "candidates": [], "error": e.to_string()}));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
         }
         cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.cmp(&b.path)));
         out.push(json!({"item": id.0, "candidates": cands}));

@@ -446,6 +446,31 @@ fn a_clip_waiting_for_script_review_keeps_its_claim_to_a_renamed_file() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A search for every missing item gives what it found for the others when one has too many files to open, and says so
+/// for that one.
+#[test]
+fn a_search_for_all_items_keeps_the_results_of_the_others_when_one_has_too_many_files() {
+    let root = tmp_dir("relink-search-budget");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    std::fs::rename(media.join("a.mov"), media.join("one.mov")).unwrap();
+    std::fs::remove_file(media.join("b.mov")).unwrap();
+    for n in 0..=crate::relink::ANY_NAME_LIMIT {
+        std::fs::write(media.join(format!("other {n}.mov")), b"x").unwrap();
+    }
+    let mut s = open(&path);
+    let mut params = json!({"folder": media.to_string_lossy(), "match": {"fileName": false, "clipId": false}});
+    let r = s.execute("media.search", params.clone()).unwrap();
+    let of = |id: ItemId| r["results"].as_array().unwrap().iter().find(|x| x["item"] == id.0).unwrap();
+    assert_eq!(of(items[0])["candidates"].as_array().unwrap().len(), 1, "{r}");
+    assert!(of(items[0]).get("error").is_none(), "{r}");
+    assert_eq!(of(items[1])["candidates"], json!([]));
+    assert!(of(items[1])["error"].is_string(), "{r}");
+    params["item"] = json!(items[1].0);
+    assert!(s.execute("media.search", params).is_err(), "a search for that item alone fails");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
