@@ -1201,7 +1201,7 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ------------------------------------------------------------------------------------- audio gain
 
-/// The peak [`clip_peaks`] gives a clip whose range holds no sound.
+/// The peak [`clip_peaks`] gives a clip in whose range it finds no sound.
 const SILENT_DB: f64 = -180.0;
 
 /// Peak (dBFS, before clip gain) of each selected audio clip's source range, [`SILENT_DB`] at the least.
@@ -1277,7 +1277,7 @@ pub fn audio_gain(s: &mut Session, p: &Value) -> Result<Value> {
             // a silent clip has no peak to bring to the target
             let audible: Vec<_> = peaks.iter().filter(|(_, pk)| *pk > SILENT_DB).collect();
             if audible.is_empty() {
-                return Err(EngineError::Other("the selected clips are silent: nothing to normalize".into()));
+                return Err(EngineError::Other("no sound found in the selected clips: nothing to normalize".into()));
             }
             let seq = active_seq(s)?;
             let gain = |c: filmcraft_project::ClipId| seq.find_item(c).map(|(_, i)| i.gain_db).unwrap_or(0.0);
