@@ -2205,3 +2205,33 @@ fn a_replacement_that_finds_no_room_shares_the_clip() {
         }
     }
 }
+
+/// A crossfade put over a one-sided fade takes its place too, and gets its room: the fade at the other end of the
+/// clip stays as long as it was.
+#[test]
+fn a_crossfade_over_a_fade_leaves_the_one_at_the_other_end_as_it_is() {
+    // the clip with the two fades, the neighbour placed afterwards, and the edge the crossfade goes on
+    for (clip, neighbour, edge, expected) in [((0, 40), (40, 60), "out", [(0, 20), (20, 60)]), ((60, 40), (0, 60), "in", [(40, 80), (80, 100)])] {
+        let (mut s, _) = sound_clips(&[1]);
+        let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+        s.execute("edit.selectAll", json!({})).unwrap();
+        s.execute("edit.clear", json!({})).unwrap();
+        let rate = s.active_sequence().unwrap().settings.frame_rate;
+        let place = |s: &mut Session, (at, frames): (i64, i64)| {
+            s.execute(
+                "timeline.place",
+                json!({"item": item, "track": "A1", "time": rate.tick_of(at).0, "sourceIn": 0, "duration": rate.tick_of(frames).0, "video": false}),
+            )
+            .unwrap();
+        };
+        place(&mut s, clip);
+        let id = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+        for e in ["in", "out"] {
+            s.execute("sequence.applyAudioTransition", json!({"clip": id, "edge": e, "frames": 30})).unwrap();
+        }
+        place(&mut s, neighbour);
+        assert_eq!(sound_fades(&s).len(), 2, "premise: placing the neighbour keeps both fades");
+        s.execute("sequence.applyAudioTransition", json!({"clip": id, "edge": edge, "frames": 60})).unwrap();
+        assert_eq!(sound_fades(&s), expected, "crossfade on the {edge} edge");
+    }
+}

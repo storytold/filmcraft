@@ -179,20 +179,21 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
 pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
     let plain = |c: Option<ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
-    // The one `add_transition` takes away for `tr`. The room it leaves is used only when it is at least a frame of the
-    // clip: with less, a centred transition would be left empty.
-    let replaced = track.transitions.iter().find(|x| x.id != tr.id && x.from == tr.from && x.to == tr.to && x.range().overlaps(&tr.range()));
+    // Those `add_transition` takes away for `tr`, by the clip end they are on. The room one of them leaves is used
+    // only when it is at least a frame of that clip: with less, a centred transition would be left empty.
+    let replaced = || track.transitions.iter().filter(|x| x.id != tr.id && x.range().overlaps(&tr.range()));
+    let (old_head, old_tail) = (replaced().find(|x| x.from == tr.from), replaced().find(|x| x.to == tr.to));
     let (before, after) = neighbours(track, tr);
     let mut end = tr.end();
     if let (Some(x), Some(clip)) = (before, plain(tr.from)) {
-        if replaced.is_some_and(|old| x.end() <= old.start) && x.end() > out.start && x.end() <= clip.end() - frame {
+        if old_head.is_some_and(|old| x.end() <= old.start) && x.end() > out.start && x.end() <= clip.end() - frame {
             out.start = x.end();
         } else if let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame) {
             out.start = clip.start + keep;
         }
     }
     if let (Some(x), Some(clip)) = (after, plain(tr.to)) {
-        if replaced.is_some_and(|old| x.start >= old.end()) && x.start < end && x.start >= clip.start + frame {
+        if old_tail.is_some_and(|old| x.start >= old.end()) && x.start < end && x.start >= clip.start + frame {
             end = x.start;
         } else if let Some(keep) = share(clip.duration, tr.end() - clip.start, clip.end() - x.start, frame) {
             end = clip.start + keep;
