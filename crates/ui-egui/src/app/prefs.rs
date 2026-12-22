@@ -221,6 +221,8 @@ impl FilmcraftApp {
 #[cfg(test)]
 mod tests {
     use craft::theme::MotionChoice;
+    use craft::theme_store::Scope;
+
     use serde_json::json;
 
     use crate::FilmcraftApp;
