@@ -210,8 +210,8 @@ fn desktop_file_content(app_id: &str, name: &str, exe: &str) -> String {
     out.push_str("Name[ru]=FilmCraft\n");
     out.push_str("GenericName=Video Editor\n");
     out.push_str("GenericName[ru]=Видеоредактор\n");
-    out.push_str("Comment=Edit video, color and sound\n");
     out.push_str("Comment[ru]=Монтаж видео, работа с цветом и звуком\n");
+    out.push_str("Comment=Edit video, color and sound\n");
     out.push_str(&format!("Exec=\"{}\" %F\n", escape_exec_argument(exe)));
     out.push_str(&format!("Icon={app_id}\n"));
     out.push_str("Terminal=false\n");
