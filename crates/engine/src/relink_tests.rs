@@ -881,9 +881,35 @@ fn edl_media_relinked_at(fps: i64, rate: FrameRate) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The file system, with reads of a file's first MiB, where its identity starts, still loading (the
-/// browser fetching them); every other read is served.
-struct IdentityLoading;
+/// How reads of a file's first MiB, where its identity starts, go.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Head {
+    /// The browser is still fetching them.
+    #[default]
+    Loading,
+    /// They fail for good.
+    Failing,
+    Loaded,
+}
+
+/// The file system, with reads of a file's first MiB, where its identity starts, going as `head`
+/// says, and counted; every other read is served.
+#[derive(Default)]
+struct IdentityLoading {
+    head: std::sync::Arc<std::sync::Mutex<Head>>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Without modification times, as the browser is.
+    untimed: bool,
+}
+
+impl IdentityLoading {
+    fn set(&self, head: Head) {
+        *self.head.lock().unwrap() = head;
+    }
+    fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 impl crate::Services for IdentityLoading {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
@@ -892,32 +918,46 @@ impl crate::Services for IdentityLoading {
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         crate::FsServices.write_file(path, data)
     }
+    fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+        Ok(crate::FsServices.file_stamp(path)?.filter(|_| !self.untimed))
+    }
     fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
         let opened = crate::FsServices.reader(path)?;
-        Some(opened.map(|r| std::sync::Arc::new(HeadLoading(r)) as filmcraft_media::SharedReader))
+        let (head, reads, untimed) = (self.head.clone(), self.reads.clone(), self.untimed);
+        Some(opened.map(|file| std::sync::Arc::new(HeadLoading { file, head, reads, untimed }) as filmcraft_media::SharedReader))
     }
 }
 
-struct HeadLoading(filmcraft_media::SharedReader);
+struct HeadLoading {
+    file: filmcraft_media::SharedReader,
+    head: std::sync::Arc<std::sync::Mutex<Head>>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    untimed: bool,
+}
 
 impl filmcraft_media::ByteReader for HeadLoading {
     fn len(&self) -> u64 {
-        self.0.len()
+        self.file.len()
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
         if offset == 0 && buf.len() == crate::relink::FINGERPRINT_SPAN {
-            return Err(filmcraft_media::pending::would_block());
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match *self.head.lock().unwrap() {
+                Head::Loading => return Err(filmcraft_media::pending::would_block()),
+                Head::Failing => return Err(std::io::Error::other("unreadable")),
+                Head::Loaded => {}
+            }
         }
-        self.0.read_at(offset, buf)
+        self.file.read_at(offset, buf)
     }
     fn modified(&self) -> Option<std::time::SystemTime> {
-        self.0.modified()
+        self.file.modified().filter(|_| !self.untimed)
     }
 }
 
 /// An EDL's media file whose identity is still loading when the EDL is imported (the browser) is
 /// linked as one whose identity reads: online, with its own info, and the EDL's timecode on the
-/// file's own time. Its identity is unknown until the file is next read.
+/// file's own time. Its identity is unknown until the item is next opened.
 #[test]
 fn edl_media_whose_identity_is_still_loading_is_linked() {
     let root = tempfile::tempdir().unwrap();
@@ -926,7 +966,7 @@ fn edl_media_whose_identity_is_still_loading_is_linked() {
     let size = std::fs::metadata(&file).unwrap().len();
     assert!(size > 2 * crate::relink::FINGERPRINT_SPAN as u64, "the identity reads a whole first MiB: {size} bytes");
     let _ = filmcraft_media::pending::take();
-    let (s, r) = import_edl(&media, std::sync::Arc::new(IdentityLoading));
+    let (s, r) = import_edl(&media, std::sync::Arc::new(IdentityLoading::default()));
     assert!(filmcraft_media::pending::take(), "the identity's read was still loading");
     let document = &r["documents"][0];
     assert_eq!((&document["linkedMedia"], &document["offlineMedia"]), (&json!(1), &json!([])), "{r}");
@@ -937,6 +977,176 @@ fn edl_media_whose_identity_is_still_loading_is_linked() {
     assert_eq!(m.info.video.as_ref().map(|v| v.width), Some(4 * W), "the file's own info");
     assert_eq!(m.identity, None, "its identity unknown");
     assert_eq!(m.last_read.as_ref().map(|read| read.identity), Some(None), "in its record too");
+}
+
+/// `item`'s record of its file.
+fn recorded(s: &Session, item: ItemId) -> filmcraft_project::FileRecord {
+    s.project.item(item).unwrap().as_media().unwrap().last_read.clone().unwrap()
+}
+
+/// What the file at `path` is now, as `services` read it.
+fn read_now(services: &dyn crate::Services, path: &std::path::Path) -> filmcraft_project::FileRecord {
+    crate::media_pool::read_record(&path.to_string_lossy(), services, crate::media_pool::Identify::Required).unwrap()
+}
+
+/// Media linked while its bytes were loading takes its whole record once they have loaded and the
+/// item is opened, in the browser and on a host with modification times, with no relink, no undo
+/// step and nothing to save. A proxy job on it then attaches, also when its start is the first to
+/// open the item since they loaded.
+#[test]
+fn media_linked_while_loading_is_recorded_when_next_opened_and_its_proxy_attaches() {
+    for (untimed, opened_first) in [(true, true), (true, false), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("Media");
+        let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+        let services = std::sync::Arc::new(IdentityLoading { untimed, ..Default::default() });
+        let (mut s, _) = import_edl(&media, services.clone());
+        let (item, _) = first_clip(&s);
+        s.execute("file.saveAs", json!({"path": root.path().join("p.fcproj").to_string_lossy()})).unwrap();
+        let undo_steps = s.history.undo.len();
+        let _ = filmcraft_media::pending::take();
+
+        assert!(!s.source(item).unwrap().is_offline_slate(), "the file opens while its identity loads");
+        assert!(!filmcraft_media::pending::take(), "the picture isn't held back for the identity");
+        s.poll_persistence();
+        assert_eq!(recorded(&s, item).identity, None, "still loading");
+
+        services.set(Head::Loaded);
+        if opened_first {
+            s.source(item).unwrap();
+            s.poll_persistence();
+            assert_eq!(recorded(&s, item), read_now(&*services, &file), "untimed: {untimed}");
+            assert!(!s.is_dirty(), "a read is not an edit");
+            assert_eq!(s.history.undo.len(), undo_steps);
+        }
+        s.drain_events();
+        s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+        let errors: Vec<_> = s.drain_events().into_iter().filter(|e| matches!(e, crate::Event::Toast { error: true, .. })).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let m = s.project.item(item).unwrap().as_media().unwrap();
+        assert!(m.proxy.is_some() && !m.proxy_is_stale(), "attached and current (untimed: {untimed}, opened first: {opened_first})");
+    }
+}
+
+/// A project opened in the browser while the bytes of a proxy's original are loading: the proxy is
+/// proven once they have loaded and the item is opened, unless the original is another file now.
+#[test]
+fn a_proxy_of_a_project_opened_while_its_original_loads_is_judged_when_the_item_is_next_opened() {
+    for replaced in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("Media");
+        let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+        let (mut s, _) = import_edl(&media, std::sync::Arc::new(crate::FsServices));
+        let (item, _) = first_clip(&s);
+        let proxy = media.join("proxy.mov");
+        make_movie_at(&proxy, DemoScene::Plasma, W / 4, H / 4, FrameRate::FPS_24, 48, 3600 * 24);
+        s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+        let saved = root.path().join("p.fcproj").to_string_lossy().into_owned();
+        s.execute("file.saveAs", json!({"path": saved})).unwrap();
+        if replaced {
+            make_movie_at(&file, DemoScene::CityNight, 4 * W, 4 * H, FrameRate::FPS_24, 48, 3600 * 24);
+        }
+
+        let services = std::sync::Arc::new(IdentityLoading { untimed: true, ..Default::default() });
+        let mut t = Session::new(services.clone());
+        t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+        t.execute("file.open", json!({"path": saved})).unwrap();
+        for _ in 0..6000 {
+            t.poll_persistence();
+            if t.pending_reads.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(t.pending_reads.is_empty(), "the open's read is over");
+        let stale = |t: &Session| t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale();
+        assert!(stale(&t), "nothing proves the proxy while its original loads");
+
+        services.set(Head::Loaded);
+        t.source(item).unwrap();
+        t.poll_persistence();
+        assert_eq!(recorded(&t, item), read_now(&*services, &file), "replaced: {replaced}");
+        assert_eq!(stale(&t), replaced);
+        assert!(!t.is_dirty(), "opening the item is not an edit");
+    }
+}
+
+/// The identity of an item's file is read no more than it takes: an item whose record has one is
+/// opened without reading it, one whose identity can't be read is tried once, and one still loading
+/// until it has loaded.
+#[test]
+fn opening_an_item_reads_its_identity_only_while_it_is_unknown_and_loading() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    edl_media(&media, 4, 24, FrameRate::FPS_24);
+    let opened_thrice = |head: Head| {
+        let services = std::sync::Arc::new(IdentityLoading::default());
+        services.set(head);
+        let (mut s, _) = import_edl(&media, services.clone());
+        let (item, _) = first_clip(&s);
+        let imported = services.reads();
+        for _ in 0..3 {
+            s.source(item).unwrap();
+            s.poll_persistence();
+        }
+        let reads = services.reads() - imported;
+        services.set(Head::Loaded);
+        s.source(item).unwrap();
+        s.poll_persistence();
+        (reads, recorded(&s, item).identity.is_some())
+    };
+    assert_eq!(opened_thrice(Head::Loaded), (0, true), "known at the import");
+    assert_eq!(opened_thrice(Head::Failing), (1, false), "not tried again until the item changes");
+    assert_eq!(opened_thrice(Head::Loading), (3, true), "tried at each opening");
+}
+
+/// A read made when an item was opened is dropped when the file changed for FilmCraft before it was
+/// taken: the item's source let go of (its file found again), or the path imported again, which
+/// read another file. The identity stays unknown, so no proxy made from the first file is current.
+#[test]
+fn a_late_read_from_before_its_file_changed_is_not_recorded() {
+    for imported_again in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("Media");
+        let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+        let services = std::sync::Arc::new(IdentityLoading { untimed: true, ..Default::default() });
+        let (mut s, _) = import_edl(&media, services.clone());
+        let (item, _) = first_clip(&s);
+        services.set(Head::Loaded);
+        s.source(item).unwrap();
+        make_movie_at(&file, DemoScene::CityNight, 4 * W, 4 * H, FrameRate::FPS_24, 48, 3600 * 24);
+        if imported_again {
+            crate::commands::import_streamed(&mut s, &file.to_string_lossy(), None).unwrap();
+        } else {
+            s.media.remove(item);
+        }
+        s.poll_persistence();
+        assert_eq!(recorded(&s, item).identity, None, "imported again: {imported_again}");
+        if !imported_again {
+            s.source(item).unwrap();
+            s.poll_persistence();
+            assert_eq!(recorded(&s, item), read_now(&*services, &file), "opened again, it is read as it is now");
+        }
+    }
+}
+
+/// Another session on the same media pool, as Script Help's is, leaves a read made when an item was
+/// opened to the session that has the item.
+#[test]
+fn a_late_read_waits_for_the_session_that_has_its_item() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+    let services = std::sync::Arc::new(IdentityLoading::default());
+    let (mut s, _) = import_edl(&media, services.clone());
+    let (item, _) = first_clip(&s);
+    services.set(Head::Loaded);
+    s.source(item).unwrap();
+    let mut help = Session::new(services.clone());
+    help.media = s.media.clone();
+    help.execute("file.newSequence", json!({})).unwrap();
+    s.poll_persistence();
+    assert_eq!(recorded(&s, item), read_now(&*services, &file));
 }
 
 /// An interchange import's read of a media file is the latest at its path too: the list imported
