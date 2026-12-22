@@ -995,23 +995,25 @@ fn edit_cameras_and_save_load() {
 }
 
 /// What is set on the multi-camera clip itself goes over to the camera's clips: its Audio Gain, on top of theirs, and
-/// that it is disabled.
+/// that it is disabled. A clip silenced with −96 dB stays silent.
 #[test]
 fn flattening_keeps_the_clips_gain_and_a_disabled_clip_disabled() {
-    let (mut s, _, src, _) = mc_session("camera1");
-    s.edit("Camera gain", |p, _| {
-        p.sequence_mut(src).unwrap().audio_tracks[0].items[0].gain_db = 2.0;
-        Ok(())
-    })
-    .unwrap();
-    let all: Vec<u64> = s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
-    s.execute("timeline.select", json!({"clips": all})).unwrap();
-    s.execute("clip.audioGain", json!({"mode": "set", "db": -6.0})).unwrap();
-    s.execute("clip.enable", json!({})).unwrap();
-    s.execute("clip.multicamFlatten", json!({})).unwrap();
-    let q = s.active_sequence().unwrap();
-    assert!(q.all_tracks().flat_map(|t| t.items.iter()).all(|i| i.multicam.is_none() && !i.enabled));
-    assert_eq!(q.audio_tracks[0].items[0].gain_db, -4.0);
+    for (gain, flattened) in [(-6.0, -4.0), (-96.0, -96.0)] {
+        let (mut s, _, src, _) = mc_session("camera1");
+        s.edit("Camera gain", |p, _| {
+            p.sequence_mut(src).unwrap().audio_tracks[0].items[0].gain_db = 2.0;
+            Ok(())
+        })
+        .unwrap();
+        let all: Vec<u64> = s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+        s.execute("timeline.select", json!({"clips": all})).unwrap();
+        s.execute("clip.audioGain", json!({"mode": "set", "db": gain})).unwrap();
+        s.execute("clip.enable", json!({})).unwrap();
+        s.execute("clip.multicamFlatten", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        assert!(q.all_tracks().flat_map(|t| t.items.iter()).all(|i| i.multicam.is_none() && !i.enabled));
+        assert_eq!(q.audio_tracks[0].items[0].gain_db, flattened);
+    }
 }
 
 #[test]
