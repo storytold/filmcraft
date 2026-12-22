@@ -374,10 +374,10 @@ mod tests {
         // without Restrict Trims the playhead reaches the frames around the subclip, and the markers there are not shown either
         let sub = s.execute("clip.makeSubclip", json!({"item": 5, "startFrame": 24, "endFrame": 72, "restrictTrims": false})).unwrap()["item"].clone();
         s.execute("source.open", json!({"item": sub})).unwrap();
-        for (frame, left) in [(10, 4), (30, 3)] {
+        for (frame, left) in [(10, all.clone()), (30, [&all[..1], &all[2..]].concat())] {
             s.execute("source.setPlayhead", json!({"time": rate.tick_of(frame).0})).unwrap();
             s.execute("markers.clearCurrent", json!({"target": "source"})).unwrap();
-            assert_eq!(markers(&s, ItemId(5)).len(), left, "Clear Selected Marker at frame {frame}");
+            assert_eq!(markers(&s, ItemId(5)), left, "Clear Selected Marker at frame {frame}");
         }
     }
     /// #313: the Source monitor remembers the clips opened in it, most recent first; Close shows
