@@ -1,28 +1,46 @@
 //! Value gestures as undo steps: one gesture is one undo step, however many updates it sends.
 
 use craft::behavior::EditEvent;
+use filmcraft_engine::UndoMark;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
+
+/// A begun gesture: the state before it, and the command and parameters [`run`] last ran for it.
+pub(crate) struct EditMark {
+    undo: UndoMark,
+    ran: Option<(String, Value)>,
+}
 
 /// Runs one edit event of a value gesture through `command`. Begin records `session.undo_mark()`
 /// and runs the command with `begin: true, merge: merge_key`; Update runs it with
 /// `merge: merge_key`; Commit forgets the mark; Cancel (Escape) reverts to the mark with no undo
 /// step. A `Set` is a step of its own: the command runs once, unmerged. So is a Commit whose
 /// gesture this never began (a caller that passes on only the committed value, as a text field
-/// submitted with Enter): its value is the edit, where a begun gesture's commit only ends it.
+/// submitted with Enter): its value is the edit. A begun gesture's commit ends it, and runs the command in the same
+/// undo step when its value is new: the events of a pass hold no Update beside the Commit that follows it.
 ///
 /// `params` carries no `merge` or `begin` key; the gesture owns both.
 pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str, params: Value, merge_key: &str) -> Result<Value, String> {
     let commit_only = matches!(event, EditEvent::Commit { id, .. } if !app.edit_marks.contains_key(id));
+    let ran = match event {
+        EditEvent::Commit { id, .. } => app.edit_marks.get_mut(id).and_then(|mark| mark.ran.take()),
+        _ => None,
+    };
     track(app, event);
     let (merge, begin) = match event {
         EditEvent::Begin { .. } => (true, true),
         EditEvent::Update { .. } => (true, false),
         EditEvent::Set { .. } => (false, false),
         EditEvent::Commit { .. } if commit_only => (false, false),
+        EditEvent::Commit { .. } if ran.is_some_and(|(last, with)| last == command && with != params) => (true, false),
         _ => return Ok(Value::Null),
     };
+    if let EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } = event
+        && let Some(mark) = app.edit_marks.get_mut(id)
+    {
+        mark.ran = Some((command.to_owned(), params.clone()));
+    }
     let Value::Object(mut params) = params else {
         return Err(format!("{command}: the parameters must be an object"));
     };
@@ -42,7 +60,7 @@ pub(crate) fn track<V>(app: &mut FilmcraftApp, event: &EditEvent<V>) {
     match event {
         EditEvent::Begin { id, .. } => {
             let mark = app.session.undo_mark();
-            app.edit_marks.insert(*id, mark);
+            app.edit_marks.insert(*id, EditMark { undo: mark, ran: None });
         }
         EditEvent::Commit { id, .. } => {
             app.edit_marks.remove(id);
@@ -51,7 +69,7 @@ pub(crate) fn track<V>(app: &mut FilmcraftApp, event: &EditEvent<V>) {
             if let Some(mark) = app.edit_marks.remove(id)
                 && !reason.document_moved()
             {
-                app.session.revert_to(mark);
+                app.session.revert_to(mark.undo);
             }
         }
         _ => {}
@@ -108,6 +126,20 @@ mod tests {
         set(&mut app, clip, &begin(8), 30.0, "opacity");
         set(&mut app, clip, &commit(8, 30.0), 30.0, "opacity");
         assert_eq!(app.session.history.undo.len(), base + 2, "a begun gesture's commit adds no second step");
+    }
+
+    /// A text field that takes its last character in the pass that ends it reports only the commit: its value is
+    /// applied, in the gesture's own undo step.
+    #[test]
+    fn a_commit_with_a_new_value_applies_it_in_the_gestures_step() {
+        let (mut app, clip) = demo();
+        let base = app.session.history.undo.len();
+        set(&mut app, clip, &begin(1), 90.0, "opacity");
+        set(&mut app, clip, &update(1, 70.0), 70.0, "opacity");
+        set(&mut app, clip, &commit(1, 42.0), 42.0, "opacity");
+        assert_eq!(opacity(&app, clip), 42.0);
+        assert_eq!(app.session.history.undo.len(), base + 1);
+        assert!(app.edit_marks.is_empty());
     }
 
     /// An undo step per gesture, not per update: the engine merges by key, and only the gesture's

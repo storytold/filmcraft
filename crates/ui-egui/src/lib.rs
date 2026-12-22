@@ -220,7 +220,7 @@ pub struct FilmcraftApp {
     /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
     pub(crate) cut_chords: [bool; 2],
     /// The undo mark of each running value gesture, forgotten when it ends.
-    pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
+    pub(crate) edit_marks: HashMap<craft::behavior::GestureId, value_edit::EditMark>,
     /// Selection follows ordinary keyframe moves through the session's undo history.
     pub(crate) key_moves: panels::effect_controls::keys::KeyMoves,
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
