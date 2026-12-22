@@ -118,6 +118,7 @@ fn a_view_saved_with_an_internal_column_opens_without_it() {
         let panel = &mut saved.project_panel;
         panel.view.columns.push(Column { name: name.clone(), width: 110.0 });
         panel.view.sort.column = name.clone();
+        panel.view.icon_sort.column = name.clone();
         panel.presets[0] = Some(ViewPreset { name: "Mine".into(), settings: panel.view.clone() });
         s.prefs = crate::autosave::Preferences::from_value(saved.to_value());
         assert_eq!(s.prefs.project_panel.view, shown, "{name}: the view");

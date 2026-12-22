@@ -220,6 +220,9 @@ impl ProjectPanelPrefs {
             if internal(&view.sort.column) {
                 view.sort = ViewSettings::default().sort;
             }
+            if internal(&view.icon_sort.column) {
+                view.icon_sort = ViewSettings::default().icon_sort;
+            }
         }
     }
 }
