@@ -97,6 +97,10 @@ fn internal_metadata_is_not_shown_or_written_by_hand() {
         assert!(r.is_err(), "`{field}` was written: {r:?}");
         let r = s.execute("project.columns.set", json!({"columns": ["Name", field]}));
         assert!(r.is_err(), "`{field}` became a column: {r:?}");
+        let r = s.execute("project.sort", json!({"column": field}));
+        assert!(r.is_err(), "sorted by `{field}`: {r:?}");
+        s.execute("project.view.set", json!({"iconSort": field})).unwrap();
+        assert_eq!(s.prefs.project_panel.view.icon_sort.column, "", "the icons sorted by `{field}`");
     }
     // a refused field refuses the whole call
     assert!(s.execute("metadata.set", json!({"item": id.0, "fields": {"Scene": "7", key: "0"}})).is_err());

@@ -1009,8 +1009,12 @@ fn view_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(view_json(s))
 }
 
-/// The column's canonical spelling, or None for an unknown column ("" / "User Order" = None).
+/// The column's canonical spelling, or None for an unknown column ("" / "User Order" = None) and for one of
+/// [`INTERNAL_KEYS`].
 fn canonical_column(p: &Project, shown: &[Column], c: &str) -> Option<String> {
+    if is_internal_key(filmcraft_project::find::metadata_key(c).unwrap_or(c)) {
+        return None;
+    }
     if shown.iter().any(|x| x.name == c) {
         return Some(c.to_string());
     }
