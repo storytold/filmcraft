@@ -10,10 +10,12 @@
 //! Automation ids: `export.fileName`, `export.location`, `export.preset`, `export.preset.more`,
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
 //! `export.video.*`, `export.audio.*`, `export.effects.*`, `export.metadata.*`, `export.range`,
+//! `export.captions.warning` and `export.captions.burn` when the selected range would omit captions,
 //! `export.preview.seek` (integer `frame`), `export.preview.toggle|first|last|stepBack|stepForward`,
 //! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`,
 //! `export.versionNumber` (the check box), `export.versionNumber.number`, `export.versionNumber.reason`,
-//! `export.versionNumber.warning`; Quick Export: `quickExport.versionNumber`.
+//! `export.versionNumber.warning`, `export.versionNumber.refused`; Quick Export: `quickExport.versionNumber`.
+use filmcraft_engine::EngineError;
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
@@ -52,6 +54,9 @@ pub struct ExportUi {
     /// File name without extension, and the folder.
     pub file_name: String,
     pub location: String,
+    /// Whether the displayed folder still follows the default.
+    #[serde(skip)]
+    pub(crate) location_uses_default: bool,
     /// `entire` | `inOut` | `workArea` | `custom`.
     pub range: String,
     pub custom_start: f64,
@@ -63,6 +68,12 @@ pub struct ExportUi {
     /// Quick Export popup.
     pub quick_open: bool,
     pub quick_path: String,
+    #[serde(skip)]
+    pub(crate) quick_folder_uses_default: bool,
+    /// The default folder last worked out and what it came from (the preference and the project
+    /// path), so the per-frame sync does not touch the filesystem again until either changes.
+    #[serde(skip)]
+    pub(crate) default_dir: Option<((String, Option<String>), std::path::PathBuf)>,
     pub quick_preset: String,
     /// The sequence and its In/Out marks the Range was last chosen for: when either changes, the
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
@@ -73,8 +84,15 @@ pub struct ExportUi {
     pub version_number: Option<bool>,
     /// A typed version number, used for the next export only; `None` is the next free number.
     pub version_typed: Option<u32>,
+    /// `version_typed` when the running edit of the number began: Escape puts it back.
+    #[serde(skip)]
+    version_before_edit: Option<u32>,
     /// Quick Export's Version Number, for the next Quick Export only; `None` follows the setting.
     pub quick_version_number: Option<bool>,
+    /// The line under Version Number that was announced last (a file is replaced, the number is refused): said once, not
+    /// on every frame. Empty while there is none.
+    #[serde(skip)]
+    version_announced: String,
     /// The Export page's render queue selection.
     #[serde(skip)]
     pub queue_selection: craft::behavior::Selection<craft::timeline::ui::RenderItemId>,
@@ -107,11 +125,14 @@ impl craft::behavior::Codec for NonBlank {
 
 impl ExportUi {
     /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the preset
-    /// picker): a `ui.set` patch replaces the state through JSON, which leaves these out.
+    /// picker, the announced version line, the number from before an edit): a `ui.set` patch replaces the state
+    /// through JSON, which leaves these out.
     pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
         self.picker = old.picker;
+        self.version_announced = old.version_announced;
+        self.version_before_edit = old.version_before_edit;
     }
 }
 
@@ -123,6 +144,7 @@ impl Default for ExportUi {
             settings: preset,
             file_name: String::new(),
             location: String::new(),
+            location_uses_default: false,
             range: "entire".into(),
             custom_start: 0.0,
             custom_end: 10.0,
@@ -130,11 +152,15 @@ impl Default for ExportUi {
             for_sequence: None,
             quick_open: false,
             quick_path: String::new(),
+            quick_folder_uses_default: false,
+            default_dir: None,
             quick_preset: String::new(),
             range_for: None,
             version_number: None,
             version_typed: None,
+            version_before_edit: None,
             quick_version_number: None,
+            version_announced: String::new(),
             queue_selection: Default::default(),
             manager_dialog: None,
             picker: Default::default(),
@@ -216,7 +242,7 @@ pub(super) struct VersionPreview {
     /// The whole path.
     pub path: String,
     pub number: Option<u32>,
-    /// The name of the file a typed number would replace.
+    /// The names of the files a typed number would replace (the media, its caption file), as one text.
     pub replaces: Option<String>,
 }
 
@@ -231,32 +257,62 @@ fn range_can_be_exported(app: &FilmcraftApp) -> bool {
     }
 }
 
-/// What Version Number makes of the page's file name, or `None` with it off. The engine is asked
+/// What Version Number makes of the page's file name, or `None` with it off. `Err` is the engine's reason when no name
+/// can have a version number here (too long, no free number, a folder that cannot be read); another error of the
+/// export's settings is not told as one, and gives `None`. The engine is asked
 /// (`export.resolve` with the parameters an export sends), for one name at most about once a
 /// second, so the output folder is not listed on every frame; the parameters are built only for
 /// that ask. While the page's range cannot be exported the engine is not asked: its answer would
 /// be an error, written to the session's log each time.
-pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<VersionPreview> {
+pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<Result<VersionPreview, String>> {
     if !has_version_number(app) || !range_can_be_exported(app) {
         return None;
     }
-    let key = format!("export.version|{}|{:?}", output_path(&app.ui.export), app.ui.export.version_typed);
+    // with the name, the settings that decide which other files are written: the caption file, OP-Atom channel files
+    let ex = &app.ui.export;
+    let settings = &ex.settings;
+    let beside = (&settings.caption_sidecar, settings.caption_sidecar_every_frame, settings.format, settings.has_audio(), settings.audio.channels);
+    let key = format!("export.version|{}|{:?}|{beside:?}", output_path(ex), ex.version_typed);
     let now = app.now();
-    if let Some(shown) = app.steady_texts.fresh::<Option<VersionPreview>>(&key, now) {
+    if let Some(shown) = app.steady_texts.fresh::<Option<Result<VersionPreview, String>>>(&key, now) {
         return shown;
     }
-    let params = export_params(app);
+    let mut params = export_params(app);
     let session = &mut app.session;
-    app.steady_texts.sample::<Option<VersionPreview>>(&key, now, || {
-        let resolved = session.execute("export.resolve", params).ok()?;
+    app.steady_texts.sample::<Option<Result<VersionPreview, String>>>(&key, now, || {
+        let resolved = match session.execute("export.resolve", params.clone()) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                // the version number is refused when the same export without one is not
+                params["versionNumber"] = json!(false);
+                session.execute("export.resolve", params).ok()?;
+                return Some(Err(match error {
+                    EngineError::BadParams { msg, .. } => msg,
+                    error => error.to_string(),
+                }));
+            }
+        };
         let path = resolved["path"].as_str()?.to_owned();
         let number = resolved["versionNumber"].as_u64().and_then(|number| u32::try_from(number).ok());
-        let replaced = resolved["warnings"]
-            .as_array()
-            .is_some_and(|all| all.iter().filter_map(Value::as_str).any(|warning| warning.starts_with("replaces the existing file")));
-        let replaces = replaced.then(|| std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned())).flatten();
-        Some(VersionPreview { path, number, replaces })
+        let warnings = resolved["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let replaced: Vec<&str> = warnings.filter_map(|warning| warning.strip_prefix(filmcraft_engine::export_tools::REPLACES_WARNING)).collect();
+        let replaces = (!replaced.is_empty()).then(|| replaced.join(", "));
+        Some(Ok(VersionPreview { path, number, replaces }))
     })
+}
+
+/// [`filmcraft_engine::export_tools::default_export_dir`], worked out again only when the
+/// preference or the project path changes (it can stat `~/Movies`, and this runs every frame).
+pub(crate) fn default_dir(app: &mut FilmcraftApp) -> std::path::PathBuf {
+    let key = (app.session.prefs.general.default_output_folder.clone(), app.session.path.clone());
+    if let Some((cached, dir)) = &app.ui.export.default_dir
+        && *cached == key
+    {
+        return dir.clone();
+    }
+    let dir = filmcraft_engine::export_tools::default_export_dir(&app.session);
+    app.ui.export.default_dir = Some((key, dir.clone()));
+    dir
 }
 
 fn sync_sequence(app: &mut FilmcraftApp) {
@@ -266,8 +322,9 @@ fn sync_sequence(app: &mut FilmcraftApp) {
             filmcraft_engine::export_tools::file_safe(&app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into()));
         app.ui.export.for_sequence = Some(seq.0);
     }
-    if app.ui.export.location.is_empty() {
-        app.ui.export.location = filmcraft_engine::export_tools::default_export_dir(&app.session).to_string_lossy().to_string();
+    if app.ui.export.location_uses_default || app.ui.export.location.trim().is_empty() {
+        app.ui.export.location = default_dir(app).to_string_lossy().into_owned();
+        app.ui.export.location_uses_default = true;
     }
     // As Premiere does: a sequence with In/Out marks exports that range unless another is chosen.
     // Only when the sequence or its marks change, so a Range picked by hand (or `ui.set`) stays.

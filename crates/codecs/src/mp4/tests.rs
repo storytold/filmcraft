@@ -2,6 +2,30 @@ use super::*;
 use filmcraft_isobmff::{Brand, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_media::FrameRequest;
 
+#[test]
+fn raw_mov_depth_controls_alpha_and_channel_order() {
+    let argb = [0, 11, 22, 33, 128, 44, 55, 66];
+    let rgb = [11, 22, 33, 44, 55, 66];
+    for (depth, data, expected) in [(32, argb.as_slice(), [11, 22, 33, 0, 44, 55, 66, 128]), (24, rgb.as_slice(), [11, 22, 33, 255, 44, 55, 66, 255])] {
+        // Use the writer's plain visual sample entry, then retype it as raw video as in aic_mov.
+        let mut entry = SampleEntry::prores(FourCc(*b"apch"), 2, 1);
+        entry.video.as_mut().expect("video").depth = depth;
+        let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+        let track = mux.add_track(TrackConfig::new(entry, 25)).expect("track");
+        mux.write_sample(track, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+        let mut bytes = mux.finish().expect("finish").into_inner();
+        let at = bytes.windows(4).position(|w| w == b"stsd").expect("stsd") + 16;
+        assert_eq!(&bytes[at..at + 4], b"apch");
+        bytes[at..at + 4].copy_from_slice(b"raw ");
+
+        let source = Mp4Source::open("raw.mov", bytes.into()).expect("open");
+        assert_eq!(source.info().video.as_ref().expect("video").has_alpha, depth == 32);
+        let frame = source.video_frame(FrameRequest::full(Tick::ZERO)).expect("frame");
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &frame.data else { panic!("expected RGBA") };
+        assert_eq!(pixels.as_slice(), expected);
+    }
+}
+
 /// A one-frame 64×32 ProRes MOV (bright left half, dark right half) whose `tkhd` matrix is
 /// replaced by `matrix` — built here, no media files.
 fn rotated_mov(matrix: [i32; 9]) -> Arc<[u8]> {

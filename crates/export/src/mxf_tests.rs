@@ -224,6 +224,64 @@ fn exclusive_op_atom_removes_its_audio_files_when_the_picture_file_is_taken() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// The muxer of an exclusive OP-Atom export to `path` with two channels at `rate`, whose picture goes to `picture`.
+fn exclusive_op_atom(path: &str, rate: FrameRate, picture: Option<std::fs::File>) -> Result<crate::mxf_out::MxfMux> {
+    let settings = ExportSettings { exclusive_output: true, output_file: picture.map(Arc::new), ..settings(Format::MxfOpAtom, MxfVideoCodec::Dnxhr, path) };
+    crate::mxf_out::MxfMux::new(crate::mxf_out::MxfSetup {
+        settings: &settings,
+        name: "Atom".into(),
+        width: 320,
+        height: 180,
+        rate,
+        audio: Some((48_000, 2)),
+        timecode: (0, false),
+    })
+}
+
+/// A channel file whose header cannot be written is taken back too: a retry of the export makes its files only where
+/// none is. A channel file of someone else stays.
+#[test]
+fn exclusive_op_atom_removes_the_audio_file_it_could_not_start() {
+    let path = tmp("atom_header.mxf");
+    let audio = opatom_audio_paths(&path, 2);
+    for file in audio.iter().chain([&path]) {
+        let _ = std::fs::remove_file(file);
+    }
+    // the writer refuses a frame shorter than a sample once the file is there, as a full disk fails the header
+    assert!(exclusive_op_atom(&path, FrameRate::new(96_000, 1), None).is_err());
+    assert!(audio.iter().all(|a| !Path::new(a).exists()), "the file of the first channel is left");
+    std::fs::write(&audio[1], b"someone else's file").unwrap();
+    assert!(exclusive_op_atom(&path, FrameRate::FPS_24, None).is_err());
+    assert!(!Path::new(&audio[0]).exists());
+    assert_eq!(std::fs::read(&audio[1]).unwrap(), b"someone else's file");
+    let _ = std::fs::remove_file(&audio[1]);
+}
+
+/// An export that stops while its picture file is still empty takes its channel files back; one that wrote picture
+/// keeps them, as its retry writes over its own files.
+#[test]
+fn exclusive_op_atom_that_stops_keeps_its_audio_files_only_with_a_picture() {
+    let path = tmp("atom_stopped.mxf");
+    let audio = opatom_audio_paths(&path, 2);
+    for file in audio.iter().chain([&path]) {
+        let _ = std::fs::remove_file(file);
+    }
+    drop(exclusive_op_atom(&path, FrameRate::FPS_24, None).unwrap());
+    assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0), "premise: the picture's header is written");
+    assert!(audio.iter().all(|a| Path::new(a).exists()));
+    for file in audio.iter().chain([&path]) {
+        std::fs::remove_file(file).unwrap();
+    }
+    // nothing can be written to the picture file, as on a full disk
+    std::fs::write(&path, b"").unwrap();
+    let stopped = exclusive_op_atom(&path, FrameRate::FPS_24, Some(std::fs::File::open(&path).unwrap()));
+    assert!(stopped.is_ok(), "premise: the header waits in memory");
+    drop(stopped);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0, "premise: the picture file is empty");
+    assert!(audio.iter().all(|a| !Path::new(a).exists()), "the channel files of the stopped export are left");
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn mxf_formats_and_presets() {
     assert_eq!(Format::from_name("mxf"), Some(Format::MxfOp1a));

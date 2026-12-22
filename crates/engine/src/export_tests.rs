@@ -316,6 +316,23 @@ fn queue_add_numbers_an_output_another_queued_item_writes() {
         .unwrap();
     assert_eq!(many["warnings"], json!([]));
     assert_eq!(paths(&mut s), [dir.path("set.wav"), dir.path("set_2.wav")]);
+    // the same file through another way of writing its folder is the same file
+    let folder = dir.0.join("renders");
+    std::fs::create_dir(&folder).unwrap();
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix adds the link"))]
+    let mut forms = vec![folder.join(".")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&folder, dir.0.join("link")).unwrap();
+        forms.push(dir.0.join("link"));
+    }
+    let add_to = |s: &mut Session, folder: &Path| s.execute("export.queue.add", json!({"path": folder.join("same.wav"), "format": "wav"})).unwrap();
+    assert_eq!(add_to(&mut s, &folder)["warnings"], json!([]));
+    for form in &forms {
+        let added = add_to(&mut s, form);
+        assert_eq!(added["warnings"], json!([crate::export_tools::RENAMED_WARNING]), "{form:?}: {added}");
+        assert_ne!(Path::new(paths(&mut s).last().unwrap()).file_name(), Some("same.wav".as_ref()), "{form:?}");
+    }
 }
 
 /// A generated queue name also skips what the host holds (web files are not on disk) and, for an
@@ -503,15 +520,19 @@ fn files_in(dir: &Path) -> Vec<String> {
 
 /// An image sequence writes numbered stills, never the path it is given: `file.exportMedia`, its
 /// job's result and `export.quick` name the first still as `path`, and the last as `lastPath`, and
-/// both exist (#4009). A single file keeps its path and has no `lastPath`.
+/// both exist (#4009). `export.resolve` answers the same names. A single file keeps its path and has no `lastPath`.
 #[test]
 fn an_image_sequence_reports_the_stills_it_wrote() {
     let mut s = demo();
     let dir = Scratch::new("sequence-path");
     let asked = dir.0.join("a.png");
     let p = json!({"path": asked.to_string_lossy(), "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "scale": 0.125, "wait": true});
-    let frames = s.execute("export.resolve", p.clone()).unwrap()["frames"].as_u64().unwrap();
+    let resolved = s.execute("export.resolve", p.clone()).unwrap();
+    let frames = resolved["frames"].as_u64().unwrap();
     let v = s.execute("file.exportMedia", p).unwrap();
+    for key in ["path", "lastPath", "basePath"] {
+        assert_eq!(resolved[key], v[key], "export.resolve names the same {key}: {resolved}");
+    }
     let (first, last) = (v["path"].as_str().unwrap(), v["lastPath"].as_str().unwrap());
     assert!(first.ends_with("a000.png") && last.ends_with(&format!("a{:03}.png", frames - 1)), "{v}");
     assert!(Path::new(first).exists() && Path::new(last).exists() && !asked.exists(), "{v}");
@@ -1169,7 +1190,7 @@ fn a_version_number_does_not_land_on_a_bin_jobs_reserved_sidecar() {
 
     // the plain name is free; with its version ending, its caption file is the bin's
     let error = s.execute("export.queue.add", json!({"path": plain, "format": "wav", "captionSidecar": "srt", "versionNumber": 2})).unwrap_err();
-    assert!(error.to_string().contains("overlaps output reserved by bin export"), "{error}");
+    assert!(error.to_string().contains("another queued export writes Shot_r2.srt"), "{error}");
     assert_eq!(queue(&mut s).len(), 1);
     s.execute("export.queue.add", json!({"path": plain, "format": "wav", "captionSidecar": "srt", "versionNumber": 3})).unwrap();
     assert_eq!(queue(&mut s).len(), 2);
@@ -1475,6 +1496,112 @@ fn jobs_and_queue_items_report_the_time_they_have_left() {
 }
 
 #[test]
+fn a_waiting_queue_start_sees_a_running_encode_through_then_the_rest() {
+    // an item started without waiting is still encoding when `export.queue.start` waits: the call
+    // returns once that encode is done and the rest of the queue is exported (#4143)
+    use crate::export_tools::QueueStatus;
+    let mut s = demo();
+    let dir = Scratch::new("queue-wait");
+    for name in ["running.wav", "next.wav"] {
+        s.execute(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path(name), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+    }
+    // the first item's encode runs in the background and ends a little later
+    let job = crate::Job::new(77, "Exporting".into(), crate::JobKind::Queue);
+    let (result, progress) = (job.result.clone(), job.progress.clone());
+    s.jobs.push(job);
+    s.export_queue.items[0].status = QueueStatus::Encoding;
+    s.export_queue.items[0].job = Some(77);
+    s.export_queue.running = true;
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let report = filmcraft_export::Report { frames: 1, ..Default::default() };
+        *result.lock().unwrap() = Some(Ok(report));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let items = queue(&mut s);
+    assert_eq!(items[0]["status"], "done", "{}", items[0]);
+    assert_eq!(items[1]["status"], "done", "the rest of the queue ran: {}", items[1]);
+    assert!(std::fs::metadata(dir.path("next.wav")).map(|m| m.len() > 44).unwrap_or(false));
+    ender.join().unwrap();
+}
+
+#[test]
+fn a_waiting_cancel_of_one_item_does_not_wait_for_another_items_encode() {
+    // B is cancelled before it starts while A still encodes: the cancel returns at once (#4143)
+    use crate::export_tools::QueueStatus;
+    let mut s = demo();
+    let dir = Scratch::new("queue-cancel-one");
+    for name in ["a.wav", "b.wav"] {
+        s.execute(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path(name), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+    }
+    // A's encode runs in the background and ends well after the cancel
+    let job = crate::Job::new(78, "Exporting".into(), crate::JobKind::Queue);
+    let (result, progress) = (job.result.clone(), job.progress.clone());
+    s.jobs.push(job);
+    s.export_queue.items[0].status = QueueStatus::Encoding;
+    s.export_queue.items[0].job = Some(78);
+    s.export_queue.running = true;
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        *result.lock().unwrap() = Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let b = s.export_queue.items[1].id;
+    let r = s.execute("export.queue.cancel", json!({"id": b, "wait": true})).unwrap();
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items[1]["status"], "cancelled", "{}", items[1]);
+    assert_eq!(items[0]["status"], "encoding", "the cancel of B waited for A: {}", items[0]);
+    ender.join().unwrap();
+}
+
+#[test]
+fn a_waiting_queue_never_returns_with_an_encode_unsettled() {
+    // an encode that ends between the queue's look at it and its decision to wait is still settled
+    // before `pump_queue` returns (#4143). 3000 finished encodes after it make that gap a few
+    // milliseconds wide, and the encode ends at points spread across it.
+    use crate::export_tools::{QueueItem, QueueStatus, pump_queue};
+    let mut s = demo();
+    let dir = Scratch::new("queue-settle");
+    s.execute(
+        "export.queue.add",
+        json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("x.wav"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+    )
+    .unwrap();
+    let base = s.export_queue.items[0].clone();
+    let finished = || Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
+    for delay_us in (0..40u64).map(|k| k * 100) {
+        s.jobs.clear();
+        s.export_queue.items.clear();
+        for k in 0..3001u64 {
+            let job = crate::Job::new(1000 + k, String::new(), crate::JobKind::Queue);
+            if k > 0 {
+                *job.result.lock().unwrap() = finished();
+            }
+            s.jobs.push(job);
+            s.export_queue.items.push(QueueItem { id: k + 1, status: QueueStatus::Encoding, job: Some(1000 + k), ..base.clone() });
+        }
+        s.export_queue.running = true;
+        let result = s.jobs[0].result.clone();
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_micros(delay_us));
+            *result.lock().unwrap() = finished();
+        });
+        pump_queue(&mut s, true);
+        ender.join().unwrap();
+        assert_eq!(s.export_queue.items[0].status, QueueStatus::Done, "ended after {delay_us} µs: returned with the encode unsettled");
+    }
+}
+
+#[test]
 fn hardware_encoding_is_off_unless_asked_for() {
     use filmcraft_export::HardwareEncoding::{Auto, Off};
     let s = demo();
@@ -1654,6 +1781,48 @@ fn ranges_resolve_and_sidecar_captions_are_written() {
     assert!(std::fs::read_to_string(dir.path("cap.vtt")).unwrap().starts_with("WEBVTT"));
     // a bad preset name is a clean error
     assert!(s.execute("file.exportMedia", json!({"preset": "Nope", "path": out})).is_err());
+}
+
+#[test]
+fn default_output_folder_persists_and_explicit_export_paths_take_precedence() {
+    let mut s = demo();
+    let dir = Scratch::new("default-output-folder");
+    let preferred = dir.path("Shared Renders");
+    let project = dir.path("Project");
+    let explicit = dir.path("Explicit");
+    std::fs::create_dir(&preferred).unwrap();
+    s.path = Some(Path::new(&project).join("edit.fcproj").to_string_lossy().into_owned());
+    let prefs_path = dir.0.join("preferences.json");
+    s.prefs_path = Some(prefs_path.clone());
+    let key = "general.defaultOutputFolder";
+    s.execute("prefs.set", json!({"key": key, "value": format!(" {preferred} ")})).unwrap();
+    s.prefs = crate::autosave::Preferences::load(&prefs_path);
+
+    let resolve = |s: &mut Session, params: Value| {
+        let output = s.execute("export.resolve", params).unwrap();
+        PathBuf::from(output["settings"]["path"].as_str().unwrap())
+    };
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&preferred)));
+    let explicit_path = Path::new(&explicit).join("cut.wav");
+    assert_eq!(resolve(&mut s, json!({"path": explicit_path, "format": "wav"})), explicit_path);
+
+    let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "startSeconds": 0, "endSeconds": 0.1, "wait": true})).unwrap();
+    let quick_path = Path::new(quick["path"].as_str().unwrap());
+    assert_eq!(quick_path.parent(), Some(Path::new(&preferred)));
+    assert!(quick_path.is_file());
+
+    s.execute("prefs.set", json!({"key": key, "value": ""})).unwrap();
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&project)));
+}
+
+#[test]
+fn relative_default_output_folder_is_ignored() {
+    let mut s = Session { path: Some("/projects/show/edit.fcproj".into()), ..Default::default() };
+    for value in ["renders", "./renders", "~renders"] {
+        s.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": value})).unwrap();
+        assert_eq!(crate::export_tools::configured_export_dir(&s), None, "{value}");
+        assert_eq!(crate::export_tools::default_export_dir(&s), PathBuf::from("/projects/show"), "{value}");
+    }
 }
 
 /// #1543: a caption that runs past the last clip used to stretch the export range, so the export
@@ -1960,9 +2129,9 @@ fn export_with_a_version_number_never_writes_over_a_file() {
     assert_eq!(files_in(&dir.0).len(), 6, "{:?}", files_in(&dir.0));
 }
 
-/// Rule 7: the count can miss a name (here one written in another Unicode form, which some file
-/// systems take for the same file). Every name is still checked before it is used, so the file
-/// under that name is not written over.
+/// The count can miss a name (here one written in another Unicode form, which some file systems
+/// take for the same file). Every name is still checked before it is used, so the file under that
+/// name is not written over.
 #[test]
 fn a_version_the_count_misses_is_not_written_over() {
     let mut s = demo();
@@ -2255,8 +2424,14 @@ fn a_queued_automatic_version_is_created_only_where_no_file_is() {
 /// browser build never does.
 #[derive(Default)]
 struct BrowserFiles {
+    /// The caption files offered for download.
+    published: std::sync::Mutex<Vec<String>>,
+    /// A path whose file cannot be written.
+    refused: std::sync::Mutex<Option<String>>,
     written: std::sync::Mutex<std::collections::BTreeSet<String>>,
     created: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The names in every folder.
+    names: Vec<String>,
 }
 
 impl crate::Services for BrowserFiles {
@@ -2268,10 +2443,22 @@ impl crate::Services for BrowserFiles {
         Ok(())
     }
     fn write_file_new(&self, path: &str, _: &[u8]) -> std::io::Result<()> {
+        if !self.exclusive_writes(&Path::new(path).parent().unwrap().to_string_lossy()) {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        if self.refused.lock().unwrap().as_deref() == Some(path) {
+            return Err(std::io::Error::other("the storage is full"));
+        }
         if !self.created.lock().unwrap().insert(path.to_owned()) {
             return Err(std::io::ErrorKind::AlreadyExists.into());
         }
         Ok(())
+    }
+    fn publish_export_sidecar(&self, path: &str) {
+        self.published.lock().unwrap().push(path.to_owned());
+    }
+    fn remove_file(&self, path: &str) -> std::io::Result<()> {
+        self.created.lock().unwrap().remove(path).then_some(()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
     }
     fn exclusive_writes(&self, dir: &str) -> bool {
         !Path::new(dir).starts_with("/opfs")
@@ -2280,7 +2467,7 @@ impl crate::Services for BrowserFiles {
         true
     }
     fn list_dir(&self, _dir: &str) -> Option<std::io::Result<Vec<String>>> {
-        Some(Ok(Vec::new()))
+        Some(Ok(self.names.clone()))
     }
 }
 
@@ -2290,6 +2477,87 @@ fn browser_session(host: std::sync::Arc<BrowserFiles>) -> Session {
     s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
     s.path = Some("/opfs/projects/Movie.fcproj".into());
     s
+}
+
+/// The highest version of a name is found wherever the folder's listing has it: after 20,000 other files too.
+#[test]
+fn an_automatic_version_number_reads_the_whole_folder() {
+    let names = (0..20_000).map(|n| format!("other{n}.txt")).chain(["clip_r42.wav".to_string()]).collect();
+    let mut s = browser_session(std::sync::Arc::new(BrowserFiles { names, ..Default::default() }));
+    let out = s.execute("export.resolve", wav("/exports/clip.wav".into(), json!({"versionNumber": true}))).unwrap();
+    assert_eq!(out["versionNumber"], json!(43), "{out}");
+}
+
+/// A typed version number says every file the export replaces, not only the media: its caption file too, when the
+/// sequence has captions to write there.
+#[test]
+fn a_typed_version_number_names_the_caption_file_it_replaces() {
+    let mut s = demo();
+    let dir = Scratch::new("version-typed-sidecar");
+    std::fs::write(dir.path("clip_r7.srt"), b"old").unwrap();
+    let ask = |s: &mut Session, command: &str| {
+        s.execute(command, wav(dir.path("clip.wav"), json!({"versionNumber": 7, "captionSidecar": "srt", "wait": true}))).unwrap()["warnings"].clone()
+    };
+    assert_eq!(ask(&mut s, "export.resolve"), json!([]), "without captions no caption file is written");
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+    for command in ["export.resolve", "export.queue.add", "file.exportMedia"] {
+        assert_eq!(ask(&mut s, command), json!(["replaces the existing file clip_r7.srt"]), "{command}");
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    }
+}
+
+/// The disk, where the file named here is made by someone else just after it was seen to be free.
+struct LateFile(std::sync::Mutex<Option<String>>);
+impl crate::Services for LateFile {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file_new(path, data)
+    }
+    fn remove_file(&self, path: &str) -> std::io::Result<()> {
+        crate::FsServices.remove_file(path)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        let size = crate::FsServices.file_size(path);
+        if size.is_err() && self.0.lock().unwrap().as_deref() == Some(path) {
+            std::fs::write(path, b"made meanwhile")?;
+        }
+        size
+    }
+}
+
+/// A file another program makes at the automatic name after the export looked for a free one is not written over by an
+/// export started at once: the export fails, and takes back the caption file it wrote first.
+#[test]
+fn an_automatic_version_started_at_once_is_created_only_where_no_file_is() {
+    let dir = Scratch::new("version-direct-late-file");
+    for (command, name) in [("file.exportMedia", "direct"), ("export.quick", "quick")] {
+        let late = dir.path(&format!("{name}_r1.wav"));
+        let mut s = Session::new(std::sync::Arc::new(LateFile(std::sync::Mutex::new(Some(late.clone())))));
+        s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
+        s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+        let mut export = || {
+            let started = s.execute(command, wav(dir.path(&format!("{name}.wav")), json!({"versionNumber": true, "captionSidecar": "srt", "wait": true})));
+            // `export.quick` answers with its job, which holds the outcome
+            let outcome = s.jobs.last().and_then(|job| job.result.lock().unwrap().clone());
+            (started, outcome)
+        };
+        let (started, outcome) = export();
+        assert!(matches!(outcome, Some(Err(_))), "{command}: {started:?} {outcome:?}");
+        assert_eq!(started.is_err(), command == "file.exportMedia", "{command}: {started:?}");
+        assert_eq!(std::fs::read(&late).unwrap(), b"made meanwhile", "{command}");
+        assert!(!Path::new(&dir.path(&format!("{name}_r1.srt"))).exists(), "{command}: the caption file of the failed export is left");
+        // the next export is written, and keeps its caption file
+        let (started, outcome) = export();
+        assert!(matches!(outcome, Some(Ok(_))), "{command}: {started:?} {outcome:?}");
+        for file in ["wav", "srt"] {
+            assert!(Path::new(&dir.path(&format!("{name}_r2.{file}"))).exists(), "{command}: no {file}");
+        }
+    }
 }
 
 /// A queued export with an automatic version number is made only where no file is, which the browser cannot do in its
@@ -2415,6 +2683,18 @@ fn queued_exports_of_one_name_take_different_versions() {
     );
     assert!(e.as_ref().is_err_and(|e| e.to_string().contains("clip_2_r5.wav")), "{e:?}");
     assert_eq!(queue(&mut s).len(), 5);
+    // a name with a version ending keeps that one, behind the item's number; without a version number it is part of the name
+    for (name, version, expected) in [
+        ("cut_r2.wav", json!(true), ["cut_r3.wav", "cut_2_r3.wav"]),
+        ("cut_r2.wav", json!(7), ["cut_r7.wav", "cut_2_r7.wav"]),
+        ("cut-V2.wav", json!(9), ["cut-V9.wav", "cut_2-V9.wav"]),
+        ("cut_r2.wav", json!(false), ["cut_r2.wav", "cut_r2_2.wav"]),
+    ] {
+        let ranges = json!([{"startSeconds": 0, "endSeconds": 0.25}, {"startSeconds": 1, "endSeconds": 1.25}]);
+        let held = queue(&mut s).len();
+        s.execute("export.queue.add", json!({"path": dir.path(name), "format": "wav", "ranges": ranges, "versionNumber": version})).unwrap();
+        assert_eq!(paths(&mut s)[held..], expected.map(|file| dir.path(file)), "{name} with {version}");
+    }
 }
 
 /// `export.resolve` names the file the export would write and writes nothing; the export that
@@ -2485,4 +2765,308 @@ fn the_setting_versions_names_the_app_picks() {
     let queued = s.execute("export.queue.add", short_wav(json!({}))).unwrap();
     assert_eq!(queued["items"][0]["path"], on["path"], "{queued}");
     assert_eq!(files_in(&dir.0), Vec::<String>::new(), "nothing was written");
+}
+
+/// The caption file of a queued automatic version belongs to its export: a run that fails takes it back, so a retry
+/// can write it, and a finished one offers it for download. That holds for an MCC with a packet on every frame, which is
+/// written without a caption track too.
+fn check_caption_file_of_a_queued_version(captions: bool, options: Value) {
+    let host = std::sync::Arc::new(BrowserFiles::default());
+    let mut s = browser_session(host.clone());
+    s.execute("sequence.settings", json!({"fps": 29.97})).unwrap();
+    if captions {
+        s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+    }
+    let mut p = wav("/exports/clip.wav".into(), options);
+    p["versionNumber"] = json!(true);
+    let added = s.execute("export.queue.add", p.clone()).unwrap();
+    let (id, path) = (added["added"][0].clone(), added["items"][0]["path"].as_str().unwrap().to_string());
+    let caption_file = Path::new(&path).with_extension(p["captionSidecar"].as_str().unwrap()).to_string_lossy().to_string();
+    *host.refused.lock().unwrap() = Some(path.clone());
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let item = queue(&mut s).remove(0);
+    assert!(item["error"].as_str().is_some_and(|error| error.contains("the storage is full")), "premise: the media could not be written: {item}");
+    assert!(host.created.lock().unwrap().is_empty(), "the failed export left {:?}", host.created.lock().unwrap());
+    assert!(host.published.lock().unwrap().is_empty(), "the failed export offered {:?}", host.published.lock().unwrap());
+    *host.refused.lock().unwrap() = None;
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    let item = queue(&mut s).remove(0);
+    assert_eq!(item["status"], json!("done"), "{item}");
+    assert_eq!(*host.published.lock().unwrap(), std::slice::from_ref(&caption_file));
+    let created: Vec<String> = host.created.lock().unwrap().iter().cloned().collect();
+    assert_eq!(created, [caption_file, path]);
+}
+
+#[test]
+fn a_queued_version_publishes_or_takes_back_its_caption_file() {
+    check_caption_file_of_a_queued_version(true, json!({"captionSidecar": "srt"}));
+}
+
+#[test]
+fn a_queued_version_publishes_or_takes_back_an_mcc_without_captions() {
+    check_caption_file_of_a_queued_version(false, json!({"captionSidecar": "mcc", "captionSidecarEveryFrame": true}));
+}
+
+/// An export started at once on a host that holds the exports is written as every other one there is, also in the
+/// project storage, which cannot add a file only if it is new.
+#[test]
+fn an_automatic_version_started_at_once_is_written_to_browser_storage() {
+    for command in ["file.exportMedia", "export.quick"] {
+        let host = std::sync::Arc::new(BrowserFiles::default());
+        let mut s = browser_session(host.clone());
+        let out = s.execute(command, wav("/opfs/renders/clip.wav".into(), json!({"versionNumber": true, "wait": true}))).unwrap();
+        let path = out["path"].as_str().unwrap();
+        assert!(host.written.lock().unwrap().contains(path), "{command}: {out} {:?}", s.jobs.last().map(|job| job.to_json()));
+    }
+}
+
+/// A queued automatic version that is cancelled before it wrote anything leaves no empty file, and its retry makes the
+/// file only where none is again.
+#[test]
+fn a_cancelled_automatic_version_leaves_no_empty_file() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue-cancel");
+    // a GIF is written in one piece after its last frame
+    let p =
+        json!({"path": dir.path("clip.gif"), "format": "gif", "range": "custom", "startSeconds": 0, "endSeconds": 4, "scale": 0.125, "versionNumber": true});
+    let added = s.execute("export.queue.add", p).unwrap();
+    let (id, path) = (added["added"][0].clone(), added["items"][0]["path"].as_str().unwrap().to_string());
+    s.execute("export.queue.start", json!({})).unwrap();
+    s.execute("export.queue.cancel", json!({"id": id, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("cancelled"), "premise: {:?}", queue(&mut s));
+    assert_eq!(files_in(&dir.0), Vec::<String>::new());
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("failed"), "{:?}", queue(&mut s));
+    assert_eq!(std::fs::read(&path).unwrap(), b"made meanwhile");
+    std::fs::remove_file(&path).unwrap();
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("done"), "{:?}", queue(&mut s));
+    assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
+}
+
+/// An automatic number is never the name of an export started at once with a typed number or a plain path, whether that
+/// export has written its file yet or not.
+#[test]
+fn an_automatic_version_goes_past_the_file_a_running_export_writes() {
+    let rows = [
+        ("file.exportMedia", "clip.gif", json!({"versionNumber": 2})),
+        ("export.quick", "clip.gif", json!({"versionNumber": 2})),
+        ("file.exportMedia", "clip_r2.gif", json!({})),
+    ];
+    for (command, name, more) in rows {
+        let mut s = demo();
+        let dir = Scratch::new("version-beside-running");
+        std::fs::write(dir.path("clip.gif"), b"keep").unwrap();
+        // a GIF is written in one piece after its last frame
+        let gif = |name: &str, more: &Value| {
+            let mut p = json!({"path": dir.path(name), "format": "gif", "range": "custom", "startSeconds": 0, "endSeconds": 4, "scale": 0.125});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        let running = s.execute(command, gif(name, &more)).unwrap();
+        assert_eq!(running["path"], json!(dir.path("clip_r2.gif")), "premise: {running}");
+        let automatic = json!({"versionNumber": true});
+        let resolved = s.execute("export.resolve", gif("clip.gif", &automatic)).unwrap();
+        assert_ne!(resolved["path"], running["path"], "{command} {more}");
+        let queued = s.execute("export.queue.add", gif("clip.gif", &automatic)).unwrap();
+        assert_ne!(queued["items"][0]["path"], running["path"], "{command} {more}");
+        s.execute("jobs.cancel", json!({"job": running["job"]})).unwrap();
+        wait_for_job(&mut s, &running["job"]);
+    }
+}
+
+/// A typed number whose export failed without a file is free for an automatic one again.
+#[test]
+fn a_failed_export_lets_go_of_its_typed_version_number() {
+    let mut s = demo();
+    let dir = Scratch::new("version-typed-failed");
+    // H.265 has no encoder in the tests
+    let hevc = |version: Value| json!({"format": "hevc", "path": dir.path("clip.mp4"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "wait": true, "versionNumber": version});
+    let failed = s.execute("file.exportMedia", hevc(json!(1)));
+    assert!(failed.as_ref().is_err_and(|e| e.to_string().contains("not available")), "premise: {failed:?}");
+    assert_eq!(files_in(&dir.0), Vec::<String>::new(), "premise");
+    let resolved = s.execute("export.resolve", hevc(json!(true))).unwrap();
+    assert_eq!(resolved["path"], json!(dir.path("clip_r1.mp4")));
+}
+
+/// On disk a queued automatic version is made only where no file is, also when the file there was made after the look
+/// at the start of the item.
+#[test]
+fn a_queued_automatic_version_on_disk_keeps_a_file_made_as_it_starts() {
+    let dir = Scratch::new("version-queue-create-new");
+    let disk = std::sync::Arc::new(LateFile(std::sync::Mutex::new(None)));
+    let mut s = Session::new(disk.clone());
+    s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
+    let added = s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    let path = added["items"][0]["path"].as_str().unwrap().to_string();
+    *disk.0.lock().unwrap() = Some(path.clone());
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"made meanwhile");
+    assert_eq!(queue(&mut s)[0]["status"], json!("failed"), "{:?}", queue(&mut s));
+}
+
+/// A queued automatic version that is refused as it starts leaves no empty file, so its retry is refused for the same
+/// reason and not because of a file of its own.
+#[test]
+fn a_queued_automatic_version_that_does_not_start_leaves_no_file() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue-no-encoder");
+    // H.265 has no encoder in the tests
+    let p = json!({"format": "hevc", "path": dir.path("clip.mp4"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "versionNumber": true});
+    let id = s.execute("export.queue.add", p).unwrap()["added"][0].clone();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    for _ in 0..2 {
+        let item = queue(&mut s).remove(0);
+        assert!(item["error"].as_str().is_some_and(|error| error.contains("not available")), "{item}");
+        assert_eq!(files_in(&dir.0), Vec::<String>::new());
+        s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    }
+}
+
+/// The length of a name is counted as the system counts it: macOS and Windows take 255 UTF-16 units, others 255 bytes.
+#[test]
+fn a_version_number_fits_a_long_name_that_is_not_ascii() {
+    let mut s = demo();
+    let dir = Scratch::new("version-long-japanese");
+    let name = |letters: usize| dir.path(&format!("{}.wav", "\u{3042}".repeat(letters)));
+    for version in [json!(true), json!(7)] {
+        // 90 letters are 270 bytes
+        let long = s.execute("file.exportMedia", wav(name(90), json!({"versionNumber": version, "wait": true})));
+        if cfg!(any(target_os = "macos", windows)) {
+            assert!(long.as_ref().is_ok_and(|out| Path::new(out["path"].as_str().unwrap()).exists()), "{long:?}");
+        } else {
+            assert!(long.as_ref().is_err_and(|e| e.to_string().contains("too long")), "{long:?}");
+        }
+        let too_long = s.execute("file.exportMedia", wav(name(250), json!({"versionNumber": version, "wait": true})));
+        assert!(too_long.as_ref().is_err_and(|e| e.to_string().contains("too long")), "{too_long:?}");
+    }
+}
+
+/// Every file the export writes must fit with the version ending: the channel files of an OP-Atom MXF and the caption
+/// file have longer names than the file itself. A caption file that is not written does not count.
+#[test]
+fn a_version_number_must_fit_the_names_beside_the_file_too() {
+    let mut s = demo();
+    let dir = Scratch::new("version-long-beside");
+    let resolve = |s: &mut Session, version: &Value, more: Value| {
+        let mut p = json!({"range": "custom", "startSeconds": 0, "endSeconds": 0.25, "versionNumber": version});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.execute("export.resolve", p)
+    };
+    let too_long = |r: &crate::Result<Value>| r.as_ref().is_err_and(|e| e.to_string().contains("too long"));
+    // `_r1.mxf` makes 254, `_r1_A1.mxf` 257; `_r1.wav` makes 255, `_r1.ttml` 256
+    let atom = |audio: bool| json!({"path": dir.path(&format!("{}.mxf", "n".repeat(247))), "format": "mxf-opatom", "audio": audio});
+    let captioned = json!({"path": dir.path(&format!("{}.wav", "n".repeat(248))), "format": "wav", "captionSidecar": "ttml"});
+    for version in [json!(true), json!(1)] {
+        let sound = resolve(&mut s, &version, atom(true));
+        assert!(too_long(&sound), "{sound:?}");
+        let silent = resolve(&mut s, &version, atom(false));
+        assert!(silent.is_ok(), "{silent:?}");
+        let plain = resolve(&mut s, &version, captioned.clone());
+        assert!(plain.is_ok(), "no captions, no caption file: {plain:?}");
+    }
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+    for version in [json!(true), json!(1)] {
+        let with_captions = resolve(&mut s, &version, captioned.clone());
+        assert!(too_long(&with_captions), "{with_captions:?}");
+    }
+}
+
+/// A typed number is refused for the queue when another queued export writes any of its files, here the caption file;
+/// so is the retry of an export whose caption file another one has since. Without captions there is no such file.
+#[test]
+fn a_typed_version_number_keeps_off_a_queued_caption_file() {
+    let mut s = demo();
+    let dir = Scratch::new("version-typed-queued-caption");
+    let add = |s: &mut Session, name: &str, format: &str| {
+        let mut p = wav(dir.path(name), json!({"versionNumber": 2, "captionSidecar": "srt"}));
+        p["format"] = json!(format);
+        s.execute("export.queue.add", p)
+    };
+    add(&mut s, "clip.aif", "aiff").unwrap();
+    let beside = add(&mut s, "clip.wav", "wav");
+    assert!(beside.is_ok(), "no captions, no caption file: {beside:?}");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+    let first = add(&mut s, "clip.aif", "aiff").unwrap()["added"][0].clone();
+    let refused = add(&mut s, "clip.wav", "wav");
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("another queued export writes clip_r2.srt; choose another number")), "{refused:?}");
+    assert_eq!(queue(&mut s).len(), 1);
+    // a cancelled export lets go of its files; once another one has them it is not retried over them
+    s.execute("export.queue.cancel", json!({"id": first})).unwrap();
+    add(&mut s, "clip.wav", "wav").unwrap();
+    let retried = s.execute("export.queue.retry", json!({"id": first}));
+    assert!(retried.as_ref().is_err_and(|e| e.to_string().contains("clip_r2.srt is taken since")), "{retried:?}");
+}
+
+/// An output folder written with `..` behind a folder that is not there yet is the folder the export makes its files
+/// in: the versions there are counted, and a typed number names the file it replaces.
+#[test]
+fn a_version_number_sees_the_files_behind_a_folder_that_is_not_there_yet() {
+    let mut s = demo();
+    let dir = Scratch::new("version-unmade-folder");
+    std::fs::create_dir(dir.0.join("renders")).unwrap();
+    std::fs::write(dir.path("renders/clip_r1.wav"), b"keep").unwrap();
+    let through = dir.path("new/../renders/clip.wav");
+    let typed = s.execute("export.resolve", wav(through.clone(), json!({"versionNumber": 1}))).unwrap();
+    assert_eq!(typed["warnings"], json!(["replaces the existing file clip_r1.wav"]), "{typed}");
+    let out = s.execute("file.exportMedia", wav(through, json!({"versionNumber": true, "wait": true}))).unwrap();
+    assert_eq!(out["versionNumber"], json!(2), "{out}");
+    assert_eq!(files_in(&dir.0.join("renders")), ["clip_r1.wav", "clip_r2.wav"]);
+    assert_eq!(std::fs::read(dir.path("renders/clip_r1.wav")).unwrap(), b"keep");
+}
+
+/// A folder whose files cannot be listed may hold a higher version: the automatic number is refused with the reason,
+/// not counted from nothing.
+#[cfg(unix)]
+#[test]
+fn an_automatic_version_number_is_refused_in_a_folder_that_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut s = demo();
+    let dir = Scratch::new("version-unlisted");
+    let drop_box = dir.0.join("drop");
+    std::fs::create_dir(&drop_box).unwrap();
+    std::fs::write(drop_box.join("clip_r5.wav"), b"keep").unwrap();
+    std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o333)).unwrap();
+    // the superuser lists every folder
+    let unlisted = std::fs::read_dir(&drop_box).is_err();
+    let out = s.execute("export.resolve", wav(dir.path("drop/clip.wav"), json!({"versionNumber": true})));
+    std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if unlisted {
+        assert!(out.as_ref().is_err_and(|e| e.to_string().contains("the output folder cannot be read")), "{out:?}");
+    }
+    // a folder that is not there yet has no versions
+    let new = s.execute("export.resolve", wav(dir.path("new/clip.wav"), json!({"versionNumber": true}))).unwrap();
+    assert_eq!(new["versionNumber"], json!(1), "{new}");
+}
+
+/// A cancelled bin export keeps its files' names for a retry. A queued export whose name the app picks, with a `_N` or
+/// an automatic version number, goes past them; it is not refused for a name nobody asked for.
+#[test]
+fn a_name_the_queue_picks_goes_past_a_cancelled_bin_export() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-queue-cancelled-name"));
+    let mut s = Session::default();
+    let bin_of = |s: &mut Session, name: &str| {
+        let clip = s.execute("file.newBarsAndTone", json!({"name": name, "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+        s.execute("file.newSequenceFromClip", json!({"items": [clip.clone()]})).unwrap();
+        s.execute("file.newBinFromSelection", json!({"items": [clip], "name": name})).unwrap()["bin"].clone()
+    };
+    let last = |out: &Value| Path::new(out["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap()).file_name().unwrap().to_owned();
+    let cancelled = |s: &mut Session, bin: Value| {
+        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav"})).unwrap();
+        s.execute("export.queue.cancel", json!({"id": added["added"][0]})).unwrap();
+        last(&added)
+    };
+    let shot = bin_of(&mut s, "Shot");
+    let version = bin_of(&mut s, "Take_r1");
+    let plain = json!({"path": dir.path("Shot.wav"), "format": "wav"});
+    s.execute("export.queue.add", plain.clone()).unwrap();
+    assert_eq!(cancelled(&mut s, shot), "Shot_2.wav", "premise");
+    assert_eq!(last(&s.execute("export.queue.add", plain).unwrap()), "Shot_3.wav");
+    assert_eq!(cancelled(&mut s, version), "Take_r1.wav", "premise");
+    let take = s.execute("export.queue.add", json!({"path": dir.path("Take.wav"), "format": "wav", "versionNumber": true})).unwrap();
+    assert_eq!(last(&take), "Take_r2.wav");
 }

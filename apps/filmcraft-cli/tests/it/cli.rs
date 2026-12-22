@@ -626,6 +626,79 @@ fn run_waits_for_an_export_on_its_last_line() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn run_waits_for_background_jobs() {
+    // #4143: the export queue and Project Manager finish their jobs before `run` exits
+    let dir = private_dir("fc-cli-run-jobs");
+    let queued = dir.join("queued.wav");
+    let collected = dir.join("collected");
+    let script = [
+        json!({"id": "export.queue.add", "params": {"path": queued.to_str().unwrap(), "format": "wav"}}),
+        json!({"id": "export.queue.start", "params": {}}),
+        json!({"id": "file.projectManager", "params": {"destination": collected.to_str().unwrap(), "mode": "collect", "projectName": "collected"}}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
+    assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
+    assert!(collected.join("collected.fcproj").is_file(), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_waits_when_a_lines_params_are_null() {
+    // #4143: `"params": null` is no params, so a job command on that line waits as with `{}`
+    let dir = private_dir("fc-cli-null-params");
+    let queued = dir.join("queued.wav");
+    let script =
+        [json!({"id": "export.queue.add", "params": {"path": queued.to_str().unwrap(), "format": "wav"}}), json!({"id": "export.queue.start", "params": null})]
+            .map(|line| format!("{line}\n"))
+            .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
+    assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The status of the first queue item in the `export.queue.start` line of a `run`'s output.
+fn queue_start_item_status(stdout: &str) -> String {
+    let start =
+        stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == "export.queue.start").expect("an export.queue.start line");
+    start["result"]["items"][0]["status"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn run_and_exec_keep_an_explicit_wait_false() {
+    // #4143: a caller can still start a job and return at once, from both entry points
+    let dir = private_dir("fc-cli-no-wait");
+    let started = cli(&["--demo", "exec", "file.exportMedia", &format!("path={}", dir.join("e.wav").display()), "format=wav", "wait=false"]);
+    let r = json_out(&started);
+    assert!(r["job"].is_u64() && r.get("result").is_none(), "{r}");
+    let script = [
+        json!({"id": "export.queue.add", "params": {"path": dir.join("q.wav").to_str().unwrap(), "format": "wav"}}),
+        json!({"id": "export.queue.start", "params": {"wait": false}}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    let start: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(start["result"]["items"][0]["status"], "encoding", "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `export --preset`: a built-in preset by name (dash or en dash), a custom range, a user preset
 /// from `--data-dir`, `--list-presets`, `--queue`, and a clean failure for an unknown preset.
 #[test]
@@ -660,15 +733,25 @@ fn single_frame_in_out_export_warns_in_json_and_stderr() {
 
 /// A stand-in for the desktop app's control channel: every request gets `reply` as its result.
 fn fake_app(reply: Value) -> String {
+    recording_app(reply).0
+}
+
+/// [`fake_app`], and the engine commands it was sent.
+fn recording_app(reply: Value) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = sent.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            let reply = reply.clone();
+            let (reply, log) = (reply.clone(), log.clone());
             std::thread::spawn(move || {
                 let mut w = conn.try_clone().unwrap();
                 for line in std::io::BufReader::new(conn).lines().map_while(Result::ok) {
                     let req: Value = serde_json::from_str(&line).unwrap();
+                    if let Some(command) = req["params"]["command"].as_str() {
+                        log.lock().unwrap().push(command.to_string());
+                    }
                     if writeln!(w, "{}", json!({"id": req["id"], "ok": true, "result": reply})).is_err() {
                         return;
                     }
@@ -676,7 +759,80 @@ fn fake_app(reply: Value) -> String {
             });
         }
     });
-    addr
+    (addr, sent)
+}
+
+/// `export --version-number` over the bridge starts nothing in an app that does not know version numbers: such an app
+/// ignores the option and would replace the file under the plain name.
+#[test]
+fn a_version_number_is_not_sent_to_an_app_that_ignores_it() {
+    let item = json!({"id": 2, "status": "done", "path": "new.wav", "offlineMedia": []});
+    let reply = json!({"job": null, "path": "new.wav", "added": [2], "items": [item], "warnings": []});
+    let mut numbered = reply.clone();
+    numbered["versionNumber"] = json!(1);
+    for (queue, command) in [(None, "file.exportMedia"), (Some("--queue"), "export.queue.add")] {
+        let export = |addr: &str| {
+            let mut args = vec!["--bridge", addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number"];
+            args.extend(queue);
+            cli(&args)
+        };
+        let (addr, sent) = recording_app(reply.clone());
+        let o = export(&addr);
+        let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(!o.status.success() && stderr.contains("version number"), "{command}: {stderr}");
+        assert!(!sent.lock().unwrap().iter().any(|sent| sent == command), "{command} was sent: {sent:?}");
+        let (addr, sent) = recording_app(numbered.clone());
+        let o = export(&addr);
+        assert!(o.status.success(), "{command}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(sent.lock().unwrap().iter().any(|sent| sent == command), "{command} was not sent: {sent:?}");
+    }
+}
+
+/// The number of `--version-number` stands after `=`. After a space it would be another argument, which `export` does
+/// not read, and `null` would switch the option off: both are refused before anything is written.
+#[test]
+fn a_version_number_that_would_be_dropped_is_refused() {
+    let dir = private_dir("fc-cli-version-usage");
+    let out = dir.join("still.wav");
+    let out = out.to_str().unwrap();
+    std::fs::write(out, b"keep").unwrap();
+    for args in [
+        &["--demo", "export", out, "--version-number", "7"][..],
+        &["--demo", "export", "--version-number", "7", out],
+        &["--demo", "export", "--version-number", "7", "--format", "wav"],
+        &["--demo", "export", out, "--version-number=null"],
+    ] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).current_dir(&dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("--version-number=N"), "{args:?}: {stderr}");
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(files, ["still.wav"], "{args:?}");
+        assert_eq!(std::fs::read(out).unwrap(), b"keep", "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--version-number=false` asks for no version, so an answer without one is right and the export runs.
+#[test]
+fn a_version_number_that_is_off_is_exported_over_the_bridge() {
+    let (addr, sent) = recording_app(json!({"job": null, "path": "new.wav", "warnings": []}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number=false"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(sent.lock().unwrap().iter().any(|sent| sent == "file.exportMedia"), "{sent:?}");
+}
+
+/// The advice to pass `--range entire` belongs to the warning about a range of one frame, not to the others.
+#[test]
+fn only_the_one_frame_warning_advises_another_range() {
+    let one_frame = "In/Out range is 1 frame; pass range: entire for the whole sequence";
+    let replaces = "replaces the existing file new_r7.srt";
+    let addr = fake_app(json!({"job": null, "path": "new_r7.wav", "versionNumber": 7, "warnings": [one_frame, replaces]}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number=7"]);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    let line = |warning: &str| stderr.lines().find(|line| line.contains(warning)).unwrap_or_else(|| panic!("{warning}: {stderr}"));
+    assert!(line(one_frame).contains("--range entire"), "{stderr}");
+    assert!(!line(replaces).contains("--range"), "{stderr}");
 }
 
 /// `export --queue` judges only the items it queued. `export.queue.add` answers with the whole queue,

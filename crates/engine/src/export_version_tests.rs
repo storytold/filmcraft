@@ -40,9 +40,9 @@ fn version_endings_are_read_back_as_written() {
     assert_eq!(read("G08_r002"), ("G08".to_string(), Some(('r', 2))));
 }
 
-/// Rules 3 to 5 of the design: one more than the highest version of the same name and extension;
-/// the plain name is version 1; for a plain name both letters count, for a name with its own ending
-/// only its own letter (as Replace From Folder ranks them).
+/// One more than the highest version of the same name and extension. The plain name is version 1. For
+/// a plain name both letters count, as a version is ranked by its number alone; for a name with its
+/// own ending only its own letter counts.
 #[test]
 fn next_number_is_one_more_than_the_highest() {
     let rows: &[(&[&str], &str, u32)] = &[
@@ -55,7 +55,7 @@ fn next_number_is_one_more_than_the_highest() {
         (&["G08-r5.mov"], "G08", 6),
         (&["G08.r5.mov"], "G08", 6),
         (&["G08 r5.mov"], "G08", 6),
-        // a plain name counts both letters: Replace From Folder ranks them by the number alone
+        // a plain name counts both letters: a version is ranked by its number alone
         (&["G08.mov", "G08_v9.mov"], "G08", 10),
         (&["G08_v3.mov", "G08_r2.mov"], "G08", 4),
         // letter case of the files is ignored

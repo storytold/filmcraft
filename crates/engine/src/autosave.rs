@@ -322,9 +322,10 @@ pub struct MediaPrefs {
     /// "Find media": which saved path of a media file a project tries first when it opens,
     /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
     pub find_media: String,
-    /// "Add version number to export file names": an export whose file the app names itself takes
-    /// the next free version ending (`G08_r2.mov`), as `versionNumber: true` does
-    /// ([`crate::export_tools`]).
+    /// "Add version number to export file names": `file.exportMedia`, `export.quick`,
+    /// `export.queue.add` and `export.resolve`, where the app names the file itself, take the next
+    /// free version ending (`G08_r2.mov`), as with `versionNumber: true` ([`crate::export_tools`]).
+    /// `export.queue.addBin` does not follow it: a bin export has its own rule for a free name.
     pub export_version_number: bool,
 }
 
@@ -694,6 +695,17 @@ pub fn recovery_root(data_dir: &Path) -> PathBuf {
     data_dir.join("Recovery")
 }
 
+/// Create `dir` and any missing parent. On Unix every folder made here is owner-only (`0o700`):
+/// the recovery journal holds unsaved projects, and with the default mode other accounts on the
+/// machine could read them. A folder that already exists keeps its mode.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 /// Is the session directory's lock free (owner gone)?
 fn lock_is_stale(dir: &Path) -> bool {
     let Ok(f) = File::options().read(true).write(true).open(dir.join(LOCK)) else { return true };
@@ -906,14 +918,14 @@ impl Persistence {
     /// dead sessions, and start the worker thread.
     pub fn start(cfg: &AutosaveConfig, prefs: AutoSavePrefs) -> io::Result<Self> {
         let root = recovery_root(&cfg.data_dir);
-        fs::create_dir_all(&root)?;
+        create_private_dir(&root)?;
         let started = unix_now();
         let pid = std::process::id();
         // Unique even for several sessions in one process within a second (tests, future multi-window).
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let session_dir = root.join(if seq == 0 { format!("{started}-{pid}") } else { format!("{started}-{pid}-{seq}") });
-        fs::create_dir_all(&session_dir)?;
+        create_private_dir(&session_dir)?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(session_dir.join(LOCK))?;
         // Unsupported locking only weakens stale detection; it must not stop the app.
         let _ = lock.try_lock();

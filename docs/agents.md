@@ -245,9 +245,9 @@ progress and stop it:
   with `jobs.cancel` (`export.queue.list` lists the Export Queue only, not direct exports, #1544). Other exports (`file.exportFrame`, interchange formats, …) finish quickly and
   ignore the token.
 - An image sequence (PNG, TIFF, DPX, ... stills) never writes the path it is given: `a.png` becomes
-  `a000.png`, `a001.png` and so on. `file.exportMedia`, `export.quick` and the job's `result` then
-  name the first still as `path`, the name `file.import` takes for the sequence, and the two commands
-  add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
+  `a000.png`, `a001.png` and so on. `file.exportMedia`, `export.quick`, `export.resolve` and the job's
+  `result` then name the first still as `path`, the name `file.import` takes for the sequence, and the
+  three commands add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
   long export's clean-up removes only the stills numbered from `basePath` with the digits of
   `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
 - Version Number: `file.exportMedia`, `export.quick`, `export.queue.add` and `export.resolve` take
@@ -255,22 +255,35 @@ progress and stop it:
   `G08_r2.mov`): one more than the highest version of that name in the output folder, where the
   plain name counts as version 1, and never a name that is taken (a file, a queued export, or an
   export this session started), for every file the export writes: the file, its caption file
-  (`captionSidecar`) and the channel files of an OP-Atom MXF. A queued export with an automatic
+  (`captionSidecar`) and the channel files of an OP-Atom MXF. An output folder that is there and
+  cannot be listed is an error, as its highest version is not known. A queued export with an automatic
   number fails and leaves the file as it is when one of its files was made while it waited, also
   one made as the export opens it: it makes its files only where none is. That holds until the
   export has made its file; a retry after that writes its files again, over whatever is there by
-  then. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
+  then. One that fails or is cancelled before it wrote anything leaves no empty file, and its retry makes the
+  file only where none is again. An export started at once with an automatic number makes its files on disk only where none
+  is, too, and removes the caption file it wrote when it fails or is cancelled. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
   export with an automatic number that the app names itself goes to `/exports` instead, as a bin
   export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export whose file another queued export holds since
   is refused, not renamed
-  (the new name would lose its version ending). A number from 1 to 9999 is used as it is; on a file that is there
-  the result's `warnings` say `replaces the existing file <name>`. A name that already ends in a
-  version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. The result names the
+  (the new name would lose its version ending). A number from 1 to 9999 is used as it is, except that
+  `export.queue.add` refuses it when another queued export writes one of its files; `export.resolve` does not
+  look at the queue for such a number. For each file the
+  export writes that is there (the file, its caption file, an OP-Atom channel file) the result's
+  `warnings` say `replaces the existing file <name>`. A name that already ends in a
+  version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. For `true` such a name counts as
+  that version even when its file is not there (`G08_r2.mov` becomes `G08_r3.mov`), and then only files
+  with the same letter count: beside `G08_r7.mov`, `G08_v2.mov` becomes `G08_v3.mov`. For a plain name both
+  letters count. Files with another extension are never counted. Of several items one `export.queue.add` numbers
+  (several `ranges`, or several `sequences` with one file `path`), each after the first gets its place in front of the
+  version ending: in an empty folder the second of `clip.wav` is `clip_2_r1.wav`, and with `versionNumber: 7` the second of `clip_r2.wav`
+  is `clip_2_r7.wav`. Without a version number an ending in the name is part of it (`clip_r2_2.wav`). The result names the
   final `path` and its `versionNumber`; `export.resolve` answers both without writing or taking
   the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version
   number to export file names" (`media.exportVersionNumber`) switches the automatic number on
   where the app names the file itself (no `path`, or a `path` that is only a folder);
-  `versionNumber: false` always wins. The setting is the open app's: a headless `filmcraft-cli` reads no
+  `versionNumber: false` always wins. `export.queue.addBin` does not follow the setting: it keeps its own
+  rule for a free name. The setting is the open app's: a headless `filmcraft-cli` reads no
   Settings, so there the parameter asks for a version, or `filmcraft-cli export --version-number` (the next
   free one) and `--version-number=N`.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
@@ -279,7 +292,7 @@ progress and stop it:
   The export still succeeds, including with `wait: true` over MCP or the bridge. Explicit custom,
   work-area and entire-sequence ranges are unchanged and do not warn. Queue additions collect
   warnings from the newly added ranges. `filmcraft-cli export` (including `--queue`)
-  also prints the warning on stderr and suggests `--range entire`; the warning does not change
+  also prints the warnings on stderr and suggests `--range entire` with this one; a warning does not change
   the exit status. Frame counts here use the sequence rate, even when the export rate differs.
 - A finished export's `result` (`file.exportMedia` with `wait: true`, its job in `jobs.list`, each
   finished item of `export.queue.list` and `export.queue.add`) names the video encoder that ran in `encoder`: `"NVENC"` or `"VideoToolbox"`, or `"software"` for
