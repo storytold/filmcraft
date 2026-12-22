@@ -616,6 +616,38 @@ fn import_collision_picks_suffixed_filename() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A preset of a file in the presets folder was stored as the file was read then. When files are read in another way since,
+/// an unchanged one is read once more.
+#[test]
+fn an_unchanged_preset_file_that_was_read_in_an_older_way_is_read_again() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-presets-reread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let load = || {
+        let mut library = crate::presets::PresetLibrary::default();
+        library.set_dir(&dir);
+        library
+    };
+    let file = load().library_dir().unwrap().join("Sample.prfpset");
+    std::fs::write(&file, SAMPLE_PRFPSET_XML).unwrap();
+    let presets = load().user;
+    assert_eq!(presets.len(), 1);
+    // what a version from before `frame_size` stored
+    let edit = |name: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut stored = serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+        change(&mut stored);
+        std::fs::write(dir.join(name), stored.to_string()).unwrap();
+    };
+    let read = std::fs::metadata(&file).unwrap();
+    let time = read.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    edit("effect-presets.json", &|stored| assert!(stored["presets"][0].as_object_mut().unwrap().remove("frame_size").is_some()));
+    edit("effect-preset-library.json", &|stored| {
+        stored["files"].as_object_mut().unwrap().values_mut().for_each(|f| f["stamp"] = json!(format!("{time}-{}", read.len())));
+    });
+    assert_eq!(load().user, presets);
+    assert_eq!(load().rescan().imported, 0, "once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A missing pin target of a layer the clip keeps must stay unused when a preset adds layers.
 #[test]
 fn applying_a_preset_does_not_reuse_a_missing_pin_target_of_an_untouched_layer() {

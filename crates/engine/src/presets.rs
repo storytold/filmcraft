@@ -102,7 +102,7 @@ struct PresetFile {
 /// One preset file loaded by the native library scan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct LibraryFile {
-    /// Modification time (nanoseconds since the epoch) and length: cheap change detection.
+    /// Modification time (nanoseconds since the epoch), length and [`READ_AS`]: cheap change detection.
     stamp: String,
     /// The (unique) preset names this file contributed, so a changed or removed file can be
     /// replaced without touching presets the user saved or imported by hand.
@@ -464,12 +464,16 @@ fn unique_preset_name(existing: &[EffectPreset], base: &str) -> String {
     format!("{base} ({})", existing.len() + 2)
 }
 
+/// Goes up when the same file gives another preset than before: the next scan then reads the files it knows once more.
+/// 2: [`EffectPreset::frame_size`].
+const READ_AS: u32 = 2;
+
 /// Compute a fingerprint based on file modification timestamp and size.
 fn file_stamp(path: &Path) -> Option<String> {
     let md = std::fs::metadata(path).ok()?;
     let len = md.len();
     let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-    Some(format!("{mtime}-{len}"))
+    Some(format!("{mtime}-{len}-{READ_AS}"))
 }
 
 /// Recursively discover preset files within a directory, collecting unreadable folders.
