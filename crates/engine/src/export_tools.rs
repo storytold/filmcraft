@@ -703,7 +703,7 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
 pub(crate) fn waited_job_error(s: &Session, id: u64) -> Result<()> {
     let Some(v) = s.jobs.iter().find(|j| j.id == id).map(crate::Job::to_json) else { return Ok(()) };
     match v["result"]["error"].as_str() {
-        Some(e) => Err(EngineError::Other(format!("{} failed: {e}", v["label"].as_str().unwrap_or("job")))),
+        Some(e) => Err(EngineError::Other(format!("{} failed (job {id}): {e}", v["label"].as_str().unwrap_or("job")))),
         None => Ok(()),
     }
 }
