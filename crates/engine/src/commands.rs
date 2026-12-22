@@ -3792,6 +3792,9 @@ fn build() -> Vec<CommandSpec> {
                     Some(Value::String(n)) if n.is_empty() || n.eq_ignore_ascii_case("none") => Some(None),
                     Some(v) => Some(Some(v.as_str().and_then(Label::from_name).ok_or_else(|| bad("timeline.setTrack", format!("unknown label {v}")))?)),
                 };
+                if let Some(v) = bool_p(p, "muted") {
+                    crate::voiceover::note_explicit_record_mute(s, tr, v);
+                }
                 let p = p.clone();
                 s.edit_sequence("Track Settings", |q, _, _| {
                     let t = q.track_mut(tr).ok_or(filmcraft_edit::EditError::NoTrack(tr))?;

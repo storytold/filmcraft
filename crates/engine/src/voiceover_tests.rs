@@ -502,6 +502,54 @@ fn a_mid_take_mixer_unmute_is_the_durable_choice_on_discard() {
     assert!(!track_muted(&s, ti), "discard restores the Mixer's durable choice (unmuted)");
 }
 
+/// An explicit Mixer mute of the record track during a take is the editor's durable
+/// choice too: the live value is already the temporary `true`, so only the requested
+/// value tells the hook — discard must stay muted, not restore the pre-take `false`.
+#[test]
+fn a_mid_take_mixer_mute_is_the_durable_choice_on_discard() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti), "temporarily muted while recording, unmuted before");
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    assert!(track_muted(&s, ti), "still muted while recording");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "discard keeps the Mixer's explicit mute");
+}
+
+/// Same for `timeline.setTrack`: an explicit `muted: true` during a take is durable.
+#[test]
+fn a_mid_take_set_track_mute_is_the_durable_choice_on_discard() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti));
+    s.execute("timeline.setTrack", json!({"track": rt, "muted": true})).unwrap();
+    assert!(track_muted(&s, ti), "still muted while recording");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "discard keeps the explicit mute");
+}
+
+/// A failed `edit_group` rolls its edits back whole, including a durable mute adopted
+/// mid-group: discard afterwards still restores the pre-group durable choice.
+#[test]
+fn a_failed_edit_group_rolls_back_the_adopted_durable_mute() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti), "muted before and during the take");
+    let view = rt.clone();
+    let r = s.edit_group("group", |s| {
+        s.execute("mixer.setStrip", json!({"strip": view, "muted": false}))?;
+        s.execute("no.such.command", json!({}))
+    });
+    assert!(r.is_err(), "the group fails on its last step");
+    assert!(track_muted(&s, ti), "the rollback restores the live temporary mute");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "discard restores the pre-group durable mute, not the failed group's unmute");
+}
+
 /// A settings change while a stopped take waits for a save retry must not reacquire the
 /// temporary mute: capture has stopped and the mute was already released (#6502).
 #[test]

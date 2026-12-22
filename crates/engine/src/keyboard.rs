@@ -380,6 +380,15 @@ fn toggle_targeted_tracks(s: &mut Session, kind: TrackKind, what: &'static str) 
         "solo" => "Toggle Solo",
         _ => "Toggle Track Output",
     };
+    // Toggling the record track's mute during a take is an explicit durable choice
+    // (see `note_explicit_record_mute`): register the value the toggle will set it to.
+    if what == "mute"
+        && let Some((seq_id, track, _)) = crate::voiceover::record_mute_prior(s)
+        && ids.contains(&track)
+    {
+        let all = ids.iter().filter_map(|i| s.active_sequence().and_then(|q| q.track(*i))).all(|t| t.muted);
+        s.voiceover.pending_mute_request = Some((seq_id, track, !all));
+    }
     s.edit_sequence(label, |q, _, _| {
         // all on → all off, else all on
         let get = |t: &filmcraft_project::Track| match what {

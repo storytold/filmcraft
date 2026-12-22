@@ -207,6 +207,12 @@ pub struct VoiceOver {
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+    /// An explicit editor mute request for a track, registered by a mute-setting command
+    /// just before its edit and consumed by that edit's post-edit hook
+    /// ([`Session::edit`]'s `adopt_durable_mute_after_edit`): a requested `true` for the
+    /// record track reads the same live as the untouched temporary mute, so the hook
+    /// cannot tell it from the project alone (#6502).
+    pub pending_mute_request: Option<(filmcraft_project::ItemId, TrackId, bool)>,
 }
 
 impl VoiceOver {
@@ -451,13 +457,32 @@ pub(crate) fn reapply_record_mute(s: &mut Session) {
     }
 }
 
+/// Register an explicit mute request for `track` in the active sequence, for the edit the
+/// calling mute-setting command is about to make. The post-edit hook consumes it (see
+/// `adopt_durable_mute_after_edit`); a request for any other track is ignored there.
+pub(crate) fn note_explicit_record_mute(s: &mut Session, track: TrackId, requested: bool) {
+    if let Some(seq) = s.state.active_sequence {
+        s.voiceover.pending_mute_request = Some((seq, track, requested));
+    }
+}
+
 /// After an edit commits while a take owns the record track's temporary mute: if the edit
 /// itself unmuted the record track (the temporary writes bypass `Session::edit`, so a live
 /// unmuted track here can only be an editor edit, e.g. in the Mixer), that is the editor's
 /// new durable choice. Adopt it as the restore target and put the temporary mute back, so
 /// recording stays muted but discard later restores the editor's choice, not the stale one.
-pub(crate) fn adopt_durable_mute_after_edit(s: &mut Session) {
+/// An explicit request registered for this edit (`explicit`) is the same choice made
+/// visible to the hook: it also covers requesting `true`, whose live value (muted) is
+/// indistinguishable from the untouched temporary mute.
+pub(crate) fn adopt_durable_mute_after_edit(s: &mut Session, explicit: Option<(filmcraft_project::ItemId, TrackId, bool)>) {
     let Some((seq_id, track, _prev)) = record_mute_prior(s) else { return };
+    if let Some((eseq, etrack, requested)) = explicit.filter(|(sq, tr, _)| *sq == seq_id && *tr == track) {
+        if let Some(rec) = s.voiceover.rec.as_mut() {
+            rec.muted_before = Some(requested);
+        }
+        set_track_muted(s, seq_id, track, true);
+        return;
+    }
     let live = s.project.sequence(seq_id).and_then(|q| q.audio_tracks.iter().find(|t| t.id == track)).map(|t| t.muted);
     if live == Some(false) {
         if let Some(rec) = s.voiceover.rec.as_mut() {

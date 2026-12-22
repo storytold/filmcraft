@@ -391,6 +391,11 @@ struct Checkpoint {
     state: EditorState,
     undo: usize,
     redo: Vec<HistoryStep>,
+    /// The record track's temporary-mute ownership at the checkpoint:
+    /// `(epoch, sequence, track, muted_before)` of the recording, if any. Edits made
+    /// since the checkpoint may have adopted a new durable mute into it; rolling back
+    /// must restore the checkpoint's target along with the project (#6502).
+    record_mute: Option<(u64, ItemId, TrackId, Option<bool>)>,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -1322,6 +1327,10 @@ impl Session {
     }
 
     fn edit_with_display_flag<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<(R, bool)>) -> Result<R> {
+        // An explicit record-track mute request registered by the calling command for
+        // this edit (see `note_explicit_record_mute`): taken here so a failed edit
+        // drops it instead of leaking it into the next one (#6502).
+        let explicit_mute = self.voiceover.pending_mute_request.take();
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let (r, display_only) = f(&mut p, &mut st)?;
@@ -1357,7 +1366,7 @@ impl Session {
         self.state = st;
         // An edit that changed the record track's durable mute during a take updates the
         // take's restore target (the temporary mute itself is put back) (#6502).
-        crate::voiceover::adopt_durable_mute_after_edit(self);
+        crate::voiceover::adopt_durable_mute_after_edit(self, explicit_mute);
         self.drop_stale_gap();
         self.bump_edit(display_only);
         Ok(r)
@@ -1455,7 +1464,13 @@ impl Session {
     }
 
     fn checkpoint(&self) -> Checkpoint {
-        Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
+        Checkpoint {
+            project: self.project.clone(),
+            state: self.state.clone(),
+            undo: self.history.undo.len(),
+            redo: self.history.redo.clone(),
+            record_mute: self.voiceover.rec.as_ref().map(|r| (r.epoch, r.seq, r.track, r.muted_before)),
+        }
     }
 
     /// Take back the edits made since `to`, and their undo steps. No step from before it may have
@@ -1469,6 +1484,17 @@ impl Session {
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
+        // A rolled-back edit may have adopted a new durable record-track mute into the
+        // recording (see `adopt_durable_mute_after_edit`); restore the checkpoint's
+        // target for the same recording, so the failed group leaves no trace (#6502).
+        if let Some((epoch, seq, track, prior)) = to.record_mute
+            && let Some(rec) = self.voiceover.rec.as_mut()
+            && rec.epoch == epoch
+            && rec.seq == seq
+            && rec.track == track
+        {
+            rec.muted_before = prior;
+        }
         self.bump();
     }
 
