@@ -283,7 +283,7 @@ fn edits_without_save_warn_that_they_were_not_saved() {
     let edit = cli(&["--project", &proj, "exec", "file.newBin", "name=dropped"]);
     assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
     assert!(warned(&edit), "no warning: {}", String::from_utf8_lossy(&edit.stderr));
-    assert!(String::from_utf8_lossy(&edit.stderr).contains("--save"));
+    assert!(String::from_utf8_lossy(&edit.stderr).contains("add --save to"));
     assert_eq!(std::fs::read(&proj).unwrap(), before);
     let mut child =
         crate::filmcraft_command().args(["--project", &proj, "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
@@ -372,6 +372,61 @@ fn edits_after_switching_projects_warn_with_active_path_not_launch_save() {
     assert_eq!(std::fs::read(&a).unwrap(), before_a);
     assert!(json_out(&cli(&["--project", &b, "inspect", "project"])).to_string().contains("saved-b"));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A script that stops at a failing or malformed line skips the save at the end, and one that opens
+/// or creates another project drops the edits made before it: both say so on stderr (#4607).
+#[test]
+fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
+    let (dir, proj) = lock_test_project("dropped");
+    let before = std::fs::read(&proj).unwrap();
+    let run_script = |args: &[&str], script: &str| -> Output {
+        let mut child = crate::filmcraft_command().args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let new_bin = "{\"id\":\"file.newBin\",\"params\":{\"name\":\"lost\"}}\n";
+
+    for (second, code) in [("{\"id\":\"no.such\"}\n", 1), ("not json\n", 2), ("{\"params\":{}}\n", 2)] {
+        for save in [&[][..], &["--save"][..]] {
+            let mut args = vec!["--project", proj.as_str()];
+            args.extend_from_slice(save);
+            args.extend_from_slice(&["run", "-"]);
+            let o = run_script(&args, &format!("{new_bin}{second}"));
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(o.status.code(), Some(code), "{second}: {stderr}");
+            assert!(stderr.contains("stopped early") && stderr.contains(&proj), "{second} {save:?}: {stderr}");
+            assert_eq!(std::fs::read(&proj).unwrap(), before, "{second} {save:?}");
+        }
+    }
+    // a run that stops before any edit has nothing to report
+    let o = run_script(&["--project", &proj, "run", "-"], "{\"id\":\"no.such\"}\n");
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("stopped early"), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let other = dir.join("other.fcproj").to_str().unwrap().to_string();
+    std::fs::copy(&proj, &other).unwrap();
+    let opens_other = format!("{{\"id\":\"file.open\",\"params\":{{\"path\":{}}}}}\n", json!(other));
+    for (replace, kind) in [
+        (opens_other.as_str(), "file.open"),
+        ("{\"id\":\"file.newProject\"}\n", "file.newProject"),
+        ("{\"id\":\"file.openDemoProject\"}\n", "file.openDemoProject"),
+    ] {
+        let o = run_script(&["--project", &proj, "run", "-"], &format!("{new_bin}{replace}"));
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{kind}: {stderr}");
+        assert!(stderr.contains(&format!("unsaved changes to {proj} were dropped")), "{kind}: {stderr}");
+        assert_eq!(std::fs::read(&proj).unwrap(), before, "{kind}");
+    }
+    // saving first, or reverting on purpose, drops nothing
+    for (script, kind) in [
+        (format!("{new_bin}{{\"id\":\"file.save\"}}\n{{\"id\":\"file.newProject\"}}\n"), "file.save"),
+        (format!("{new_bin}{{\"id\":\"file.revert\"}}\n"), "file.revert"),
+    ] {
+        let o = run_script(&["--project", &other, "run", "-"], &script);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() && !stderr.contains("dropped") && !stderr.contains("not saved"), "{kind}: {stderr}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

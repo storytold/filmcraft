@@ -103,8 +103,10 @@ SUBCOMMANDS
   --version                     print the version
 
 OPTIONS
-  --project <p.fcproj>          open this project first (headless); edits are kept only with
-                                --save or --save-as (without them, stderr warns they were dropped)
+  --project <p.fcproj>          open this project first (headless). In exec, run and import, edits
+                                are kept only by --save, --save-as or a file.save / file.saveAs line
+                                in the script; a local run that ends with unsaved edits warns on
+                                stderr. mcp has no --save: its client saves with file.save
   --demo                        open the built-in demo project (headless)
   --save                        save the project back to --project when done; runs saving one
                                 project take turns, so each edits what the last one saved
@@ -166,9 +168,15 @@ fn fail(msg: impl std::fmt::Display) -> ! {
 
 /// Where commands go: an in-process session, or the desktop app's control channel.
 enum Backend {
-    Local(Box<Session>),
+    /// The session, and the unsaved projects that `file.open`, `file.newProject` and the like
+    /// replaced during the run (each with its path, `None` when it never had one).
+    Local(Box<Session>, Vec<Option<String>>),
     Bridge(BridgeClient),
 }
+
+/// Commands that replace the open project without asking about its unsaved edits.
+/// `file.revert` is not one: it discards edits on purpose.
+const REPLACES_PROJECT: [&str; 4] = ["file.open", "file.newProject", "file.openDemoProject", "file.recover"];
 
 impl Backend {
     fn open(a: &Args) -> Self {
@@ -190,14 +198,14 @@ impl Backend {
         } else if a.flag("--demo") {
             let _ = s.execute("file.openDemoProject", json!({}));
         }
-        Backend::Local(Box::new(s))
+        Backend::Local(Box::new(s), Vec::new())
     }
 
     async fn exec(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         match self {
             // this process exits after the command, so a background export would never be written:
             // long commands wait unless the caller says otherwise (#2342)
-            Backend::Local(s) => {
+            Backend::Local(s, replaced) => {
                 // mask tracking is applied when its job finishes, which this process never sees (#3302)
                 if (filmcraft_automation::long_job::LONG_COMMANDS.contains(&id) || id == "masks.track")
                     && let Some(p) = params.as_object_mut()
@@ -207,7 +215,15 @@ impl Backend {
                         p.insert("wait".into(), json!(true));
                     }
                 }
-                s.execute(id, params).map_err(|e| e.to_string())
+                // a replaced project's unsaved edits are gone once the command succeeds (a refused
+                // command leaves the project as it was)
+                let lost = REPLACES_PROJECT.contains(&id) && s.is_dirty();
+                let lost_path = s.path.clone();
+                let r = s.execute(id, params).map_err(|e| e.to_string());
+                if lost && r.is_ok() {
+                    replaced.push(lost_path);
+                }
+                r
             }
             // a blocking export runs as an app job polled by the client (#91, #92)
             Backend::Bridge(b) => b.execute(id, params).await.map_err(|e| e.to_string()),
@@ -216,6 +232,7 @@ impl Backend {
 
     /// Save to the --project path (`--save`) or to `--save-as`. Bridge mode saves in the app.
     async fn finish(&mut self, a: &Args) {
+        self.warn_replaced();
         let r = if let Some(p) = a.opt("--save-as") {
             Some(self.exec("file.saveAs", json!({"path": p})).await)
         } else if a.flag("--save") {
@@ -226,7 +243,7 @@ impl Backend {
         } else {
             // the session ends with this process: say so when its edits are about to be dropped,
             // or a run that exits 0 looks like it changed the project (#4607)
-            if let Backend::Local(s) = &*self
+            if let Backend::Local(s, _) = &*self
                 && s.is_dirty()
             {
                 diag(format_args!("{}", unsaved_warning(s.path.as_deref(), a.opt("--project"))));
@@ -235,6 +252,48 @@ impl Backend {
         };
         if let Some(Err(e)) = r {
             fail(format!("saving: {e}"));
+        }
+    }
+
+    /// One stderr line for each project whose unsaved edits a later command of the run replaced.
+    fn warn_replaced(&self) {
+        if let Backend::Local(_, replaced) = self {
+            for lost in replaced {
+                diag(format_args!("{}", replaced_warning(lost.as_deref())));
+            }
+        }
+    }
+
+    /// For a run that stops before its end (a failing or malformed script line): `finish` never
+    /// runs, so nothing is saved, not even with `--save` or `--save-as`. Say what was dropped.
+    fn warn_stopped(&self) {
+        self.warn_replaced();
+        if let Backend::Local(s, _) = self
+            && s.is_dirty()
+        {
+            diag(format_args!("{}", stopped_warning(s.path.as_deref())));
+        }
+    }
+}
+
+/// The stderr line for a project whose unsaved edits `file.open`, `file.newProject` or another
+/// command that replaces the open project dropped during the run.
+fn replaced_warning(lost: Option<&str>) -> String {
+    match lost {
+        Some(p) => format!("filmcraft-cli: warning: the unsaved changes to {p} were dropped when a command replaced the project; put file.save before it in the script"),
+        None => "filmcraft-cli: warning: the unsaved changes to a project with no file were dropped when a command replaced it; put file.saveAs before it in the script".to_string(),
+    }
+}
+
+/// The stderr line for a run that stopped early with unsaved edits. The save at the end of the
+/// run did not happen, so `--save` and `--save-as` were not applied either.
+fn stopped_warning(active: Option<&str>) -> String {
+    match active {
+        Some(p) => format!(
+            "filmcraft-cli: warning: the run stopped early, so the changes to {p} were not saved, even with --save or --save-as; fix what stopped it and run again"
+        ),
+        None => {
+            "filmcraft-cli: warning: the run stopped early, so the changes were not saved, even with --save-as; fix what stopped it and run again".to_string()
         }
     }
 }
@@ -422,7 +481,10 @@ async fn cli_exec(a: &Args) {
     let mut b = Backend::open(a);
     match b.exec(id, params).await {
         Ok(v) => print(a, &v),
-        Err(e) => fail(format!("{id}: {e}")),
+        Err(e) => {
+            b.warn_stopped();
+            fail(format!("{id}: {e}"))
+        }
     }
     b.finish(a).await;
 }
@@ -438,14 +500,22 @@ async fn cli_run(a: &Args) {
     let mut b = Backend::open(a);
     let mut failed = 0;
     for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
-        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
-        let id = v["id"].as_str().unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
+        // a malformed line ends the run here, so `finish` (and its save) never happens
+        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| {
+            b.warn_stopped();
+            usage(format!("line {}: {e}", n + 1))
+        });
+        let id = v["id"].as_str().unwrap_or_else(|| {
+            b.warn_stopped();
+            usage(format!("line {}: missing \"id\"", n + 1))
+        });
         match b.exec(id, v.get("params").cloned().unwrap_or(json!({}))).await {
             Ok(r) => outln!("{}", json!({"line": n + 1, "id": id, "ok": true, "result": r})),
             Err(e) => {
                 outln!("{}", json!({"line": n + 1, "id": id, "ok": false, "error": e}));
                 failed += 1;
                 if !a.flag("--keep-going") {
+                    b.warn_stopped();
                     std::process::exit(1);
                 }
             }
@@ -479,7 +549,10 @@ async fn cli_import(a: &Args) {
     let mut b = Backend::open(a);
     match b.exec("file.import", json!({"paths": paths})).await {
         Ok(v) => print(a, &v),
-        Err(e) => fail(format!("import: {e}")),
+        Err(e) => {
+            b.warn_stopped();
+            fail(format!("import: {e}"))
+        }
     }
     b.finish(a).await;
 }
@@ -559,7 +632,7 @@ async fn cli_render(a: &Args) {
     if a.opt("--bridge").is_some() {
         usage("render is headless; with --bridge use the MCP `render_frame` tool or `exec` ui commands");
     }
-    let Backend::Local(mut s) = Backend::open(a) else { usage("render is headless") };
+    let Backend::Local(mut s, _) = Backend::open(a) else { usage("render is headless") };
     let secs: f64 = finite_opt(a, "--seconds").unwrap_or(0.0);
     let scale: f32 = finite_opt(a, "--scale").unwrap_or(1.0);
     let out = a.opt("--out").unwrap_or("frame.png");
@@ -581,7 +654,7 @@ async fn cli_mcp(a: &Args) {
     let server = match a.opt("--bridge") {
         Some(addr) => filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e)),
         None => match Backend::open(a) {
-            Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
+            Backend::Local(s, _) => filmcraft_automation::FilmcraftMcp::headless(*s),
             Backend::Bridge(_) => usage("mcp: use --bridge ADDR to drive a running app"),
         },
     };
@@ -828,7 +901,7 @@ mod format_tests {
     #[test]
     fn unsaved_warning_names_active_project_and_omits_save_flag_when_switched() {
         let same = super::unsaved_warning(Some("a.fcproj"), Some("a.fcproj"));
-        assert!(same.contains("the changes were not saved to a.fcproj") && same.contains("add --save") && same.contains("--save-as"), "{same}");
+        assert!(same.contains("the changes were not saved to a.fcproj") && same.contains("add --save to") && same.contains("--save-as"), "{same}");
 
         let switched = super::unsaved_warning(Some("b.fcproj"), Some("a.fcproj"));
         assert!(switched.contains("the changes were not saved to b.fcproj"), "{switched}");
@@ -843,6 +916,20 @@ mod format_tests {
         let untitled = super::unsaved_warning(None, Some("a.fcproj"));
         assert!(untitled.contains("the changes were not saved;") && untitled.contains("--save-as"), "{untitled}");
         assert!(!untitled.contains("a.fcproj") && !untitled.contains("--save ") && !untitled.contains("file.save"), "{untitled}");
+    }
+
+    #[test]
+    fn stopped_and_replaced_warnings_name_the_project_and_the_way_out() {
+        let stopped = super::stopped_warning(Some("a.fcproj"));
+        assert!(stopped.contains("stopped early") && stopped.contains("a.fcproj") && stopped.contains("even with --save"), "{stopped}");
+        assert!(!stopped.contains("add --save to"), "{stopped}");
+        let untitled = super::stopped_warning(None);
+        assert!(untitled.contains("stopped early") && !untitled.contains("a.fcproj"), "{untitled}");
+
+        let lost = super::replaced_warning(Some("a.fcproj"));
+        assert!(lost.contains("unsaved changes to a.fcproj") && lost.contains("file.save"), "{lost}");
+        let lost_new = super::replaced_warning(None);
+        assert!(lost_new.contains("no file") && lost_new.contains("file.saveAs"), "{lost_new}");
     }
 
     #[test]
