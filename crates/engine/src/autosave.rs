@@ -819,6 +819,8 @@ struct Snapshot {
     path: Option<String>,
     /// [`crate::Session::loaded_schema`].
     loaded_schema: u32,
+    /// [`crate::Session::document_epoch`].
+    epoch: u64,
 }
 
 enum Msg {
@@ -854,6 +856,8 @@ pub enum WorkerEvent {
     SavedProject {
         path: String,
         revision: u64,
+        /// [`crate::Session::document_epoch`] of the project written: another may be open by now.
+        epoch: u64,
     },
     Error(String),
 }
@@ -969,8 +973,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>, loaded_schema: u32) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path, loaded_schema }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>, loaded_schema: u32, epoch: u64) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path, loaded_schema, epoch }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1375,7 +1379,7 @@ impl Worker {
                     let bytes = filmcraft_format::encode(&stored, false);
                     match kept.and_then(|()| filmcraft_format::atomic_write(Path::new(p), &bytes).map_err(|e| e.to_string())) {
                         Ok(()) => {
-                            let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
+                            let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision, epoch: s.epoch });
                         }
                         Err(e) => self.error(format!("saving {p}: {e}")),
                     }

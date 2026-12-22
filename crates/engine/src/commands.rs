@@ -5976,7 +5976,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Keep the project file at `path` as `<name> (schema vN backup).fcproj` before a save in the
 /// current schema replaces it, and return the backup's path. A name another project's backup has
-/// is left alone: the copy gets the next number. `None` when there is nothing to keep: no file, or
+/// is left alone: the copy gets the next number. The backup is as private as the original. `None` when there is nothing to keep: no file, or
 /// one that is in the current schema already. An error means the original is not safe yet, so the
 /// caller must not replace it. `loaded` is the schema a file that no longer says its own had.
 pub(crate) fn keep_older_original(services: &dyn crate::Services, path: &str, loaded: u32) -> Result<Option<String>> {
@@ -5991,11 +5991,13 @@ pub(crate) fn keep_older_original(services: &dyn crate::Services, path: &str, lo
     }
     for n in 1..=MAX_SCHEMA_BACKUPS {
         let backup = schema_backup_path(path, schema, n);
-        match services.write_file_new(&backup, &original) {
+        match services.write_file_copy(&backup, &original, path) {
             Ok(()) => return Ok(Some(backup)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // this very file, kept by a save that failed after it
-                if services.read_file_bounded(&backup, filmcraft_format::MAX_PROJECT_BYTES).is_ok_and(|kept| kept == original) {
+                // this very file, kept by a save that failed after it; a link to the project is no copy
+                if !services.same_file(&backup, path)
+                    && services.read_file_bounded(&backup, filmcraft_format::MAX_PROJECT_BYTES).is_ok_and(|kept| kept == original)
+                {
                     return Ok(Some(backup));
                 }
             }

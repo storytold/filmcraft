@@ -95,6 +95,27 @@ fn first_save_keeps_the_original_beside_another_projects_backup() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// #6899: the backup of a private project is private, and a link to the project is not taken for one.
+#[cfg(unix)]
+#[test]
+fn first_save_keeps_a_private_original_private_and_apart_from_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp_dir("legacy-private");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(fixture).unwrap();
+    let path = d.join("old.fcproj");
+    std::fs::write(&path, &original).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&path, d.join("old (schema v1 backup).fcproj")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let r = s.execute("file.save", json!({})).unwrap();
+    let backup = r["backup"].as_str().unwrap_or_else(|| panic!("no backup: {r}"));
+    assert_eq!(std::fs::read(backup).unwrap(), original);
+    assert_eq!(std::fs::metadata(backup).unwrap().permissions().mode() & 0o777, 0o600);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// #6899: while the original can't be read there is no backup, so the save leaves it alone and says so.
 #[test]
 fn first_save_leaves_an_original_it_cannot_read() {

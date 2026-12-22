@@ -239,6 +239,14 @@ pub trait Services: Send + Sync {
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         self.write_file_new(path, data)
     }
+    /// [`Services::write_file_new`] for a copy of the file `original`, made with its permissions where the host has them.
+    fn write_file_copy(&self, path: &str, data: &[u8], _original: &str) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
+    /// Whether `a` and `b` are names of one file, links followed.
+    fn same_file(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
@@ -345,6 +353,12 @@ impl Services for FsServices {
     }
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         publish_new(std::path::Path::new(path), data)
+    }
+    fn write_file_copy(&self, path: &str, data: &[u8], original: &str) -> std::io::Result<()> {
+        filmcraft_format::atomic_write_new_copy(std::path::Path::new(path), data, std::path::Path::new(original))
+    }
+    fn same_file(&self, a: &str, b: &str) -> bool {
+        a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
     }
     fn exclusive_writes(&self, _dir: &str) -> bool {
         true
@@ -1009,7 +1023,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), self.loaded_schema);
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), self.loaded_schema, self.document_epoch);
         } else {
             p.send_clean();
         }
@@ -1030,7 +1044,9 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision } if self.path.as_deref() == Some(path.as_str()) => {
+                autosave::WorkerEvent::SavedProject { path, revision, epoch }
+                    if epoch == self.document_epoch && self.path.as_deref() == Some(path.as_str()) =>
+                {
                     self.loaded_schema = filmcraft_format::SCHEMA_VERSION;
                     if revision > self.saved_revision && revision <= self.revision {
                         self.saved_revision = revision;

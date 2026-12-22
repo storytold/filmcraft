@@ -234,6 +234,16 @@ fn auto_save_and_recovery_keep_the_original_of_an_older_project() {
     assert_eq!(std::fs::read(&backup).unwrap(), original);
     a.poll_persistence();
     assert!(a.execute("file.save", json!({})).unwrap()["backup"].is_null(), "the file is no older project now");
+
+    // an older project put back and opened before Auto Save's word of its save comes in
+    a.execute("file.newBin", json!({"name": "Again"})).unwrap();
+    a.persistence.as_ref().unwrap().auto_save_now().unwrap();
+    std::fs::remove_file(&backup).unwrap();
+    std::fs::write(d.join("old.fcproj"), &original).unwrap();
+    a.execute("file.open", json!({"path": d.join("old.fcproj"), "force": true})).unwrap();
+    a.poll_persistence();
+    a.execute("file.save", json!({})).unwrap();
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
     a.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 
