@@ -190,6 +190,14 @@ pub enum EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
+/// How a project is saved: to its own file, by Save or Save As, or to a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    Save,
+    SaveAs,
+    Copy,
+}
+
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
@@ -203,6 +211,12 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// [`Services::write_file`] for a project file, with how it is saved. A host that stores the
+    /// project itself can't tell by the path: in a browser Save As asks for no name, and the project
+    /// can be closed as soon as it is saved.
+    fn write_project(&self, path: &str, data: &[u8], _kind: SaveKind) -> std::io::Result<()> {
+        self.write_file(path, data)
+    }
     /// [`Services::write_file`] with the contents written by `fill` as they are made, for files
     /// too large to build in memory first. The default collects them and calls `write_file`
     /// (hosts without a filesystem keep the file in memory anyway); `fill` failing writes nothing.
@@ -675,10 +689,6 @@ pub struct Session {
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
-    /// How many times `file.saveAs` wrote the project. A Save As back to the project's own file
-    /// leaves the session as a Save does, so a frontend that hands the written files on tells the
-    /// two apart by this.
-    pub save_as_count: u64,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -882,7 +892,6 @@ impl Session {
             demo_epoch: None,
             saved_revision: 1,
             path: None,
-            save_as_count: 0,
             #[cfg(not(target_arch = "wasm32"))]
             project_folders: false,
             #[cfg(not(target_arch = "wasm32"))]

@@ -1,5 +1,5 @@
 // Saves in a page that hosts the app. Runs in page host mode (`data-host="page"` on the canvas, packaging/web/README.md).
-// - Save As says so (`saveAs: true`) once the page has the project too, and a Save does not (#6775).
+// - Save As says so (`saveAs: true`) once the page has the project too, and a Save of that project does not (#6775).
 // - The page opens another project between a project's first save and the hand-over of the saved file: the page still
 //   gets the saved project, as its document (`saveAs: true`).
 export async function checkHostSave({ send, evaluate, navigate, url }) {
@@ -20,21 +20,32 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
     await evaluate('filmcraft.execute("file.newBin", {name: "Incoming bin"})');
     await evaluate('filmcraft.execute("file.saveAs", {path: "/projects/Incoming source.fcproj"})');
     await evaluate('(async () => { window.__incoming = (await filmcraft.readFile("/projects/Incoming source.fcproj")).slice(); })()');
-    // What the page hears of the File menu's `id`. In a browser Save As asks for no name, so every save has the project's.
-    const menuSave = (id) => evaluate(`(async () => {
-      window.__saves.length = 0;
-      await filmcraft.request("ui.menu.invoke", {id: ${JSON.stringify(id)}});
-      const deadline = performance.now() + 30000;
-      while (!window.__saves.length) {
-        if (performance.now() > deadline) throw new Error("nothing was saved");
-        await new Promise(requestAnimationFrame);
-      }
-      return window.__saves.map((s) => ({name: s.name, saveAs: s.saveAs}));
-    })()`);
-    await evaluate('filmcraft.execute("file.newProject", {name: "Reel"})');
-    const saves = [await menuSave("file.save"), await menuSave("file.save"), await menuSave("file.saveAs"), await menuSave("file.save")];
-    report.cases.push({ key: "saveAsAgain", saves });
-    report.gates.saveAsAgain = JSON.stringify(saves) === JSON.stringify([true, false, true, false].map((saveAs) => [{ name: "Reel.fcproj", saveAs }]));
+    // What the page hears of each way to save, one after the other. In a browser Save As asks for no name.
+    const menu = (id) => `filmcraft.request("ui.menu.invoke", {id: ${JSON.stringify(id)}})`;
+    const saveOnClosing = `await filmcraft.execute("file.newBin", {name: "Late bin"}); await ${menu("file.closeProject")};
+      await filmcraft.request("ui.dialog.confirm", {dialog: "top", choice: "save"})`;
+    const reel = (saveAs) => ["Reel.fcproj", saveAs];
+    for (const [key, run, expected] of [
+      ["firstSave", `await filmcraft.execute("file.newProject", {name: "Reel"}); await ${menu("file.save")}`, [reel(true)]],
+      ["save", `await ${menu("file.save")}`, [reel(false)]],
+      ["saveAsAgain", `await ${menu("file.saveAs")}`, [reel(true)]],
+      ["saveAfterSaveAs", `await ${menu("file.save")}`, [reel(false)]],
+      ["saveAndSaveAsInOneFrame", `await Promise.all([${menu("file.save")}, ${menu("file.saveAs")}])`, [reel(false), reel(true)]],
+      ["saveOnClosing", saveOnClosing, [reel(false)]],
+      // the page has another project
+      ["saveOnClosingUnknown", `await filmcraft.execute("file.open", {path: "/projects/Incoming source.fcproj"}); ${saveOnClosing}`, [["Incoming source.fcproj", true]]],
+      ["newProjectAtPath", `await filmcraft.execute("file.newProject", {path: "/projects/Fresh.fcproj"})`, [["Fresh.fcproj", true]]],
+    ]) {
+      const heard = await evaluate(`(async () => {
+        window.__saves.length = 0;
+        ${run};
+        const deadline = performance.now() + 30000;
+        while (window.__saves.length < ${expected.length} && performance.now() < deadline) await new Promise(requestAnimationFrame);
+        return window.__saves.map((s) => [s.name, s.saveAs]);
+      })()`);
+      report.cases.push({ key, heard });
+      report.gates[key] = JSON.stringify(heard) === JSON.stringify(expected);
+    }
     for (const [key, project, incoming] of [["sameName", "Cut", "Cut"], ["otherName", "Edit", "Trailer"]]) {
       await evaluate(`filmcraft.execute("file.newProject", {name: ${JSON.stringify(project)}})`);
       await evaluate('filmcraft.execute("file.newBin", {name: "Saved bin"})');

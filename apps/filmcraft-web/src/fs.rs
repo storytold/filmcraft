@@ -17,7 +17,7 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use filmcraft_engine::Services;
+use filmcraft_engine::{SaveKind, Services};
 use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
 use wasm_bindgen_futures::JsFuture;
 
@@ -47,8 +47,9 @@ struct Fs {
     failed: HashMap<(u32, u64), String>,
     /// Called when fetched bytes arrive (repaint the UI so pending frames are retried).
     on_data: Option<Rc<dyn Fn()>>,
-    /// Called after a file was written (path, bytes): the app offers it as a download.
-    on_write: Option<Rc<dyn Fn(&str, &[u8])>>,
+    /// Called after a file was written (path, bytes, and how when it is the project): the app offers
+    /// it as a download. Any other file is a `Copy`.
+    on_write: Option<Rc<dyn Fn(&str, &[u8], SaveKind)>>,
 }
 
 thread_local! {
@@ -61,7 +62,7 @@ pub fn set_on_data(f: impl Fn() + 'static) {
 }
 
 /// Hook for written files (downloads).
-pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
+pub fn set_on_write(f: impl Fn(&str, &[u8], SaveKind) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
@@ -363,6 +364,10 @@ impl Services for WebServices {
     }
 
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        self.write_project(path, data, SaveKind::Copy)
+    }
+
+    fn write_project(&self, path: &str, data: &[u8], kind: SaveKind) -> io::Result<()> {
         if let Some(rel) = path.strip_prefix("/opfs/") {
             crate::opfs::write(rel.to_string(), data.to_vec());
         }
@@ -374,7 +379,7 @@ impl Services for WebServices {
         if !path.starts_with("/opfs/")
             && let Some(h) = hook
         {
-            h(path, data);
+            h(path, data, kind);
         }
         Ok(())
     }
@@ -410,7 +415,7 @@ impl Services for WebServices {
             Some((fs.on_write.clone()?, bytes.clone()))
         });
         if let Some((hook, bytes)) = written {
-            hook(path, &bytes);
+            hook(path, &bytes, SaveKind::Copy);
         }
     }
 
@@ -522,7 +527,7 @@ mod exclusive_write_tests {
         let path = "/exports/staged-caption-test.srt";
         let downloads = Rc::new(RefCell::new(Vec::new()));
         let received = downloads.clone();
-        set_on_write(move |path, bytes| received.borrow_mut().push((path.to_owned(), bytes.to_vec())));
+        set_on_write(move |path, bytes, _| received.borrow_mut().push((path.to_owned(), bytes.to_vec())));
         host.stage_export_sidecar(path, b"caption").unwrap();
         assert_eq!(host.write_file_new(path, b"collision").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert!(downloads.borrow().is_empty());
