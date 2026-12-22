@@ -74,7 +74,7 @@ fn theme_id(id: &str) -> ThemeId {
 /// What FilmCraft shows for every field the suite has not chosen: FilmCraft Dark in dark mode,
 /// the light look in light mode, dark mode, the compact sizes and the creative component set (the
 /// defaults of the old `darkTheme`, `lightTheme` and `appearanceMode`).
-fn defaults() -> AppDefaults {
+pub(crate) fn defaults() -> AppDefaults {
     AppDefaults {
         theme: ThemePair { light: theme_id(PRO), dark: theme_id(STUDIO) },
         mode: ModeChoice::Dark,

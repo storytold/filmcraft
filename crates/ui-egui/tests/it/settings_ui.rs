@@ -378,7 +378,7 @@ fn reset_appearance_saves_and_drops_a_pending_pick() {
 
     let pick_light = |d: &mut Driver| {
         d.menu("app.settings.appearance");
-        d.harness.get_by_label("Mode").click();
+        d.harness.get_by_label("Appearance Mode").click();
         d.frames(3);
         d.harness.get_by_label("Light").click();
         d.frames(3);
