@@ -101,7 +101,7 @@ pub(crate) fn spelled_out(file: &str) -> String {
 /// file services use; std adds the long-path prefix itself where an open needs it. A path whose
 /// ordinary spelling reads as something else (a reserved device name, a name of dots) keeps the
 /// verbatim form.
-pub(crate) fn ordinary_spelling(path: String) -> String {
+fn ordinary_spelling(path: String) -> String {
     let ordinary = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
     } else if let Some(rest) = path.strip_prefix(r"\\?\").filter(|rest| matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())) {

@@ -9,9 +9,13 @@
 //! - **Matching.** [`check_candidate`] compares a candidate with the clip: file name, extension,
 //!   fingerprint ("Clip ID"), duration, media start (timecode) and stream metadata.
 //! - **Relink others automatically.** Linking one file derives a folder remap (the old path's
-//!   prefix → the new one) and applies it to every other missing file, checking each one.
-//! - **Search.** [`search`] walks a folder for files named like the missing ones.
+//!   prefix → the new one) and applies it to every other missing file, checking each one. With the
+//!   file name left out of the match, renamed files are linked too, by their fingerprint only.
+//! - **Search.** [`search`] walks a folder for files named like the missing ones or, with the file
+//!   name left out of the match, for files of any name that pass the other checks.
 
+use std::cell::OnceCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -579,8 +583,8 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, folder: Option<&str>,
             }
         }
     }
-    // With any name allowed, the rest may have been renamed: looked for in the folder searched, or beside the file
-    // chosen, and linked only where there is no doubt which file is theirs.
+    // With any name allowed, the rest may have been renamed: looked for by their fingerprints in the folder searched, or
+    // beside the file chosen.
     // The folder given counts only when the chosen file is in it: a file located by hand somewhere else opens no
     // other folder tree than its own. The folder the file sits in is compared, not where a file link points: a link
     // found in the search folder is still in it.
@@ -592,109 +596,45 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, folder: Option<&str>,
     if !o.file_name
         && let Some(folder) = folder
     {
-        out.extend(renamed_others(s, skip, new, &folder, &out, o));
+        out.extend(renamed_others(s, skip, &folder, &out, o));
     }
     out
 }
 
-/// The missing items other than `skip` and those `planned` whose file in `folder` is certain: one with the original's
-/// fingerprint, else the only passing file of the original's size that is no item's media or proxy and no other item wants.
-/// A file of the right size is certain only when the whole folder was looked through: one left out could be the same size.
-fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planned: &[Plan], o: &MatchOptions) -> Vec<Plan> {
-    let (index, complete) = index_folder_complete(folder, 20_000);
-    // A file found here or picked by the user: a link and the file it points to are one file.
-    let real = |p: &str| crate::doc_path::spelled_out(p);
-    // A stored path is looked up only where the document lets it be followed; one it refuses is compared by its
-    // spelling, never opened, and still counts as taken.
-    let stored = |p: &str| match s.media.follow(p) {
-        Ok(file) => real(&file),
-        Err(_) => lexical(p),
-    };
-    // a file is taken when either spelling of it is: a stored path refused above is known only by its text
-    let is_taken = |taken: &BTreeSet<String>, p: &str| taken.contains(&real(p)) || taken.contains(&lexical(p));
-    let mut taken: BTreeSet<String> = s
-        .project
-        .items
-        .values()
-        .filter_map(|i| i.as_media())
-        .flat_map(|m| [Some(&m.media), m.proxy.as_ref()])
-        .filter_map(|media| match media {
-            Some(MediaRef::File { path }) => Some(stored(path)),
-            _ => None,
+/// The missing items other than `skip` and those `planned` whose file is in `folder` under any name: the file with the
+/// fingerprint recorded at import, which a rename or a move keeps, whether or not Clip ID is ticked. A file that only has
+/// the original's size is another file: [`search`] offers it, and the user decides. Of several files with the fingerprint
+/// the one [`search`] lists first is taken.
+fn renamed_others(s: &Session, skip: ItemId, folder: &Path, planned: &[Plan], o: &MatchOptions) -> Vec<Plan> {
+    let wanted: Vec<(Missing, MediaIdentity)> = scan(&s.project, &s.media, &*s.services)
+        .into_iter()
+        .filter(|m| m.status == "missing" && ItemId(m.item) != skip && planned.iter().all(|p| p.item != ItemId(m.item)))
+        .filter_map(|m| s.project.item(ItemId(m.item)).and_then(|i| i.as_media()).and_then(|media| media.identity).map(|id| (m, id)))
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let files = FolderFiles::new(&index_folder(folder, 20_000));
+    let picks: Vec<(ItemId, MediaIdentity, Vec<&FolderFile>)> = wanted
+        .iter()
+        .map(|(m, identity)| {
+            let (stem, extension) = split_ext(&m.file_name);
+            let mut own: Vec<&FolderFile> = files.of_size(identity.size).filter(|f| f.identity(&*s.services) == Some(*identity)).collect();
+            own.sort_by_key(|f| {
+                let (name, ext) = split_ext(file_name(&f.path));
+                (Reverse((name.eq_ignore_ascii_case(stem), ext.eq_ignore_ascii_case(extension))), f.path.as_str())
+            });
+            (ItemId(m.item), *identity, own)
         })
         .collect();
-    for p in std::iter::once(chosen).chain(planned.iter().map(|p| p.cand.path.as_str())) {
-        taken.insert(real(p));
-        taken.insert(lexical(p));
-    }
-    // per item: the file picked, as it was checked, and every free file of its size it could be
-    let mut wants: Vec<(ItemId, Option<Candidate>, BTreeSet<String>)> = Vec::new();
-    // missing items with no recorded size: never linked here, but any file could be theirs
-    let mut no_size: Vec<ItemId> = Vec::new();
-    for m in scan(&s.project, &s.media, &*s.services) {
-        let id = ItemId(m.item);
-        // one planned already is settled, unless its Script marks hold it back: it stays missing, and a file here may be its
-        let plan = planned.iter().find(|p| p.item == id);
-        if id == skip || m.status != "missing" || plan.is_some_and(|p| !needs_script_review(s, id, p.cand.identity())) {
-            continue;
-        }
-        // never a guess: only a file of the original's size, which a rename or a move keeps
-        let Some(size) = s.project.item(id).and_then(|i| i.as_media()).and_then(|m| m.identity).map(|i| i.size) else {
-            no_size.push(id);
-            continue;
-        };
-        let Ok(found) = any_name_candidates(s, id, &index, o, true) else { continue };
-        let sized = |c: &&Candidate| c.identity().map(|i| i.size) == Some(size);
-        let free: BTreeSet<String> = found.iter().filter(sized).filter(|c| !is_taken(&taken, &c.path)).map(|c| real(&c.path)).collect();
-        let fingerprint = found.iter().find(|c| c.identity_match == Some(true));
-        let only = (complete && free.len() == 1).then(|| found.iter().find(|c| free.contains(&real(&c.path)))).flatten();
-        let pick = if plan.is_none() { fingerprint.or(only).cloned() } else { None };
-        wants.push((id, pick, free));
-    }
-    // a file of the right size that another missing item could be is no certain answer
-    let demand = |path: &str| {
-        let r = real(path);
-        wants.iter().filter(|w| w.2.contains(&r)).count()
-    };
     #[cfg(test)]
     crate::media_pool::run_seam(&RENAMED_PICKED);
-    let mut out: Vec<Plan> = Vec::new();
-    for (id, pick, _) in &wants {
-        let Some(pick) = pick else { continue };
-        let path = &pick.path;
-        if pick.identity_match != Some(true) && (demand(path) > 1 || no_size.iter().any(|u| check_candidate(s, *u, path, o).is_ok_and(|c| c.ok))) {
-            continue;
-        }
-        // opened again, to have the source the item reads; a file replaced since it was looked at is not the one chosen,
-        // even where the new one is of the same size
-        if let Ok(c) = check_candidate(s, *id, path, o)
-            && c.ok
-            && c.identity() == pick.identity()
-        {
-            out.push(Plan { item: *id, cand: c });
-        }
-    }
-    let claims = |path: &str| out.iter().filter(|p| real(&p.cand.path) == real(path)).count();
-    let unsure: Vec<ItemId> = out.iter().filter(|p| p.cand.identity_match != Some(true) && claims(&p.cand.path) > 1).map(|p| p.item).collect();
-    out.retain(|p| !unsure.contains(&p.item));
-    out
-}
-
-/// `path` made absolute and its `.` and `..` folded, by its text alone: the file system is not asked.
-pub(crate) fn lexical(path: &str) -> String {
-    let path = crate::doc_path::ordinary_spelling(path.to_string());
-    let p = std::path::absolute(&path).unwrap_or_else(|_| PathBuf::from(&path));
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    out.to_string_lossy().into_owned()
+    // opened now, to be checked and to have the source the item reads; a file replaced since it was identified is not the
+    // one picked
+    let open = |(item, identity, own): (ItemId, MediaIdentity, Vec<&FolderFile>)| {
+        own.iter().find_map(|f| check_candidate(s, item, &f.path, o).ok().filter(|c| c.ok && c.identity() == Some(identity))).map(|cand| Plan { item, cand })
+    };
+    picks.into_iter().filter_map(open).collect()
 }
 
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
@@ -795,28 +735,12 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Files under `root` by lower-case file name (breadth-first, at most `limit` files).
 pub fn index_folder(root: &Path, limit: usize) -> BTreeMap<String, Vec<PathBuf>> {
-    index_folder_complete(root, limit).0
-}
-
-/// [`index_folder`], and whether every file under `root` is in it: false when the limit stopped the walk or a folder
-/// or an entry could not be read.
-pub fn index_folder_complete(root: &Path, limit: usize) -> (BTreeMap<String, Vec<PathBuf>>, bool) {
     let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     let mut queue = std::collections::VecDeque::from([root.to_path_buf()]);
     let mut n = 0;
-    let mut complete = true;
     while let Some(d) = queue.pop_front() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            complete = false;
-            continue;
-        };
-        let mut entries = Vec::new();
-        for e in rd {
-            match e {
-                Ok(e) => entries.push(e),
-                Err(_) => complete = false,
-            }
-        }
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let p = e.path();
@@ -824,10 +748,7 @@ pub fn index_folder_complete(root: &Path, limit: usize) -> (BTreeMap<String, Vec
             if name.starts_with('.') {
                 continue;
             }
-            let Ok(file_type) = e.file_type() else {
-                complete = false;
-                continue;
-            };
+            let Ok(file_type) = e.file_type() else { continue };
             // A relink search must stay within the folder explicitly chosen by the user. In
             // particular, following a directory symlink can make a small loop defeat the file
             // budget and walk an unrelated tree. Symlinked files are still candidates.
@@ -838,55 +759,109 @@ pub fn index_folder_complete(root: &Path, limit: usize) -> (BTreeMap<String, Vec
                 out.entry(name.to_ascii_lowercase()).or_default().push(p);
                 n += 1;
                 if n >= limit {
-                    return (out, false);
+                    return out;
                 }
             }
         }
     }
-    (out, complete)
+    out
 }
 
-/// How many files a search that allows any name opens at most, per item.
+/// A file in a folder looked through for missing items whose names need not match. What is read of it is kept for the
+/// other items of the request.
+struct FolderFile {
+    path: String,
+    size: u64,
+    identity: OnceCell<Option<MediaIdentity>>,
+}
+
+impl FolderFile {
+    /// The file's identity, None when it can't be read.
+    fn identity(&self, services: &dyn Services) -> Option<MediaIdentity> {
+        let read = || crate::media_pool::read_record(&self.path, services, crate::media_pool::Identify::Required).ok().and_then(|r| r.identity);
+        *self.identity.get_or_init(read)
+    }
+}
+
+/// The files of a folder index, each one's size looked at once.
+struct FolderFiles {
+    files: Vec<FolderFile>,
+    /// Places in `files` by size.
+    by_size: BTreeMap<u64, Vec<usize>>,
+}
+
+impl FolderFiles {
+    fn new(index: &BTreeMap<String, Vec<PathBuf>>) -> Self {
+        let mut out = Self { files: Vec::new(), by_size: BTreeMap::new() };
+        for path in index.values().flatten() {
+            let Ok(meta) = std::fs::metadata(path) else { continue };
+            out.by_size.entry(meta.len()).or_default().push(out.files.len());
+            out.files.push(FolderFile { path: path.to_string_lossy().into_owned(), size: meta.len(), identity: OnceCell::new() });
+        }
+        out
+    }
+
+    fn of_size(&self, size: u64) -> impl Iterator<Item = &FolderFile> {
+        self.by_size.get(&size).into_iter().flatten().filter_map(|&i| self.files.get(i))
+    }
+}
+
+/// How many files a search that allows any name opens as media at most, per item, besides those that have the item's own
+/// name or its fingerprint.
 pub(crate) const ANY_NAME_LIMIT: usize = 2000;
 
-/// The files of `index` that pass every check as the new file of `item` when the name need not match. A renamed or moved
-/// file keeps its size, so the media files of the recorded size are opened first and, where one passes, they are the
-/// answer; only otherwise are the other media files opened, up to [`ANY_NAME_LIMIT`]. With `same_size_only` the other
-/// files are never opened: a caller that only takes a file of the recorded size has no use for them.
-fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<PathBuf>>, o: &MatchOptions, same_size_only: bool) -> Result<Vec<Candidate>> {
-    let Some(m) = s.project.item(item).and_then(|i| i.as_media()) else { return Ok(Vec::new()) };
-    let MediaRef::File { path } = &m.media else { return Ok(Vec::new()) };
+/// `named`, the files checked because they have the item's name, and the files of any other name that pass every check as
+/// the new file of `item`. A renamed or moved file keeps its size, so the files of the recorded size are opened first and,
+/// where one passes, no others are; only otherwise are the other media files. The error says that more than
+/// [`ANY_NAME_LIMIT`] files were left to open: they were not, and what was found until then is given with it.
+fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Vec<Candidate>, o: &MatchOptions) -> (Vec<Candidate>, Option<EngineError>) {
+    let mut found = named;
+    let Some(m) = s.project.item(item).and_then(|i| i.as_media()) else { return (found, None) };
+    let MediaRef::File { path } = &m.media else { return (found, None) };
     let extension = split_ext(file_name(path)).1;
-    let size = m.identity.map(|i| i.size);
-    let (same, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = index
-        .iter()
-        .filter(|(name, _)| !o.extension || split_ext(name).1.eq_ignore_ascii_case(extension))
-        .flat_map(|(_, paths)| paths)
-        .partition(|f| size.is_some_and(|size| std::fs::metadata(f).is_ok_and(|m| m.len() == size)));
-    // Any file of the original's size may be it, whatever it is called. A file of another size is opened only when its
-    // name says it is media: an unknown kind is read whole to be identified, and the folder may hold anything.
-    let same: Vec<&PathBuf> = same.into_iter().filter(|f| !o.extension || filmcraft_media::is_importable(f)).collect();
-    let rest: Vec<&PathBuf> = rest.into_iter().filter(|f| filmcraft_media::is_importable(f)).collect();
-    let passing = |files: &[&PathBuf]| -> Vec<Candidate> {
-        // a name that is not media's says nothing about what is in the file: a disk image is not read whole to find out
-        let max_whole = |f: &Path| if filmcraft_media::is_importable(f) { u64::MAX } else { crate::media_pool::PROBE_WHOLE_FILE_MAX };
-        let checked = files.iter().filter_map(|f| check_candidate_within(s, item, &f.to_string_lossy(), o, max_whole(f)).ok());
+    let listed: BTreeSet<String> = found.iter().map(|c| c.path.clone()).collect();
+    let fits = |f: &&FolderFile| (!o.extension || split_ext(file_name(&f.path)).1.eq_ignore_ascii_case(extension)) && !listed.contains(&f.path);
+    let passing = |files: &[&FolderFile]| -> Vec<Candidate> {
+        // Nobody chose these files. A video file is known by its start, and a name that is not media's says nothing about
+        // what is in the file: neither is read whole to find out when it is large.
+        let max_whole = |f: &Path| {
+            let video = f.extension().and_then(|e| e.to_str()).is_some_and(|e| filmcraft_media::VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(e)));
+            if filmcraft_media::is_importable(f) && !video { u64::MAX } else { crate::media_pool::PROBE_WHOLE_FILE_MAX }
+        };
+        let checked = files.iter().filter_map(|f| check_candidate_within(s, item, &f.path, o, max_whole(Path::new(&f.path))).ok());
         // results are listed, not played: the decoder is opened again for the file chosen
         checked.filter(|c| c.ok).map(|c| Candidate { source: None, ..c }).collect()
     };
-    let found = passing(&same);
-    // no file of another size can pass the fingerprint check
-    if !found.is_empty() || same_size_only || (o.clip_id && size.is_some()) {
-        return Ok(found);
+    let too_many = |n: usize| (n > ANY_NAME_LIMIT).then(|| bad("media.search", format!("{n} files to open without the file name; choose a smaller folder")));
+    let size = m.identity.map(|i| i.size);
+    let same = size.into_iter().flat_map(|size| files.of_size(size)).filter(fits);
+    let (own, other): (Vec<&FolderFile>, Vec<&FolderFile>) = same.partition(|f| f.identity(&*s.services) == m.identity);
+    found.extend(passing(&own));
+    // no other file can pass the fingerprint check
+    if o.clip_id && size.is_some() {
+        return (found, None);
     }
-    if rest.len() > ANY_NAME_LIMIT {
-        return Err(bad("media.search", format!("{} files to open without the file name; choose a smaller folder", rest.len())));
+    if let Some(e) = too_many(other.len()) {
+        return (found, Some(e));
     }
-    Ok(passing(&rest))
+    found.extend(passing(&other));
+    if size.is_some() && found.iter().any(|c| c.ok && c.identity().map(|i| i.size) == size) {
+        return (found, None);
+    }
+    // A file of another size is opened only when its name says it is media: the folder may hold anything.
+    let rest: Vec<&FolderFile> =
+        files.files.iter().filter(|f| Some(f.size) != size).filter(fits).filter(|f| filmcraft_media::is_importable(Path::new(&f.path))).collect();
+    if let Some(e) = too_many(other.len() + rest.len()) {
+        return (found, Some(e));
+    }
+    found.extend(passing(&rest));
+    (found, None)
 }
 
-/// `media.search {folder, item?, exactName?}`: candidate files for one missing item (or all). In a search for all, an item
-/// that could not be searched for has an `error` beside its empty `candidates`.
+/// `media.search {folder, item?, exactName?, match?}`: candidate files for one missing item (or all): those with its name,
+/// with what is wrong with them, and with `match.fileName` false those of any other name that pass the checks. An item with
+/// too many files to open has an `error` beside the `candidates` found without them; a search for that item alone fails
+/// when there are none.
 pub fn search(s: &Session, p: &Value) -> Result<Value> {
     let folder = str_p(p, "folder").ok_or_else(|| bad("media.search", "need `folder`"))?;
     let exact = bool_p(p, "exactName").unwrap_or(true);
@@ -896,15 +871,19 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
         None => scan(&s.project, &s.media, &*s.services).into_iter().filter(|m| m.status == "missing").map(|m| ItemId(m.item)).collect(),
     };
     let index = index_folder(Path::new(folder), 20_000);
+    let files = (!o.file_name).then(|| FolderFiles::new(&index));
     let mut out = Vec::new();
     for id in items {
         let Some(MediaRef::File { path }) = s.project.item(id).and_then(|i| i.as_media()).map(|m| m.media.clone()) else { continue };
         let fname = file_name(&path).to_ascii_lowercase();
         let stem = split_ext(&fname).0.to_string();
         let mut cands: Vec<Candidate> = Vec::new();
-        if o.file_name {
-            let named = index.iter().filter(|(name, _)| if exact { **name == fname } else { split_ext(name).0 == stem || name.contains(&stem) });
-            for f in named.flat_map(|(_, paths)| paths) {
+        for (name, paths) in &index {
+            let hit = if exact { *name == fname } else { split_ext(name).0 == stem || name.contains(&stem) };
+            if !hit {
+                continue;
+            }
+            for f in paths {
                 if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
                     // results are listed, not played: holding every candidate's decoder (and a
                     // decoded still for each alias of one image) kept them all in memory;
@@ -913,19 +892,21 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                     cands.push(c);
                 }
             }
-        } else {
-            match any_name_candidates(s, id, &index, &o, false) {
-                Ok(found) => cands = found,
-                // one item with too many files to open does not keep back what was found for the others
-                Err(e) if u64_p(p, "item").is_none() => {
-                    out.push(json!({"item": id.0, "candidates": [], "error": e.to_string()}));
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
+        }
+        let mut error = None;
+        if let Some(files) = &files {
+            (cands, error) = any_name_candidates(s, id, files, cands, &o);
         }
         cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.cmp(&b.path)));
-        out.push(json!({"item": id.0, "candidates": cands}));
+        let mut row = json!({"item": id.0, "candidates": cands});
+        if let Some(e) = error {
+            // one item with too many files to open does not keep back what was found for the others
+            if cands.is_empty() && u64_p(p, "item").is_some() {
+                return Err(e);
+            }
+            row["error"] = json!(e.to_string());
+        }
+        out.push(row);
     }
     Ok(json!({"results": out}))
 }
@@ -1135,7 +1116,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Search for Media",
             menu: &[],
             shortcut: None,
-            params: r#"{"folder":str,"item":id?,"exactName":bool=true}"#,
+            params: r#"{"folder":str,"item":id?,"exactName":bool=true,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?}"#,
             enabled: always,
             run: |s, p| search(s, p),
             journal: false,

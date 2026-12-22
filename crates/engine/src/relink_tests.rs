@@ -140,7 +140,7 @@ fn folder_search_finds_a_renamed_file_when_the_name_need_not_match() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Linking one renamed file finds the other renamed ones beside it, where there is only one file each can be.
+/// Linking one renamed file finds the other renamed ones beside it by their fingerprints.
 #[test]
 fn relinking_one_renamed_file_finds_the_other_renamed_ones() {
     let root = tmp_dir("relink-renamed-others");
@@ -155,11 +155,11 @@ fn relinking_one_renamed_file_finds_the_other_renamed_ones() {
         r["relinked"].as_array().unwrap().len()
     };
     assert_eq!(link(json!({"fileName": false})), 2, "the fingerprint tells which file is which");
-    let by_length = json!({"fileName": false, "clipId": false, "metadata": false});
-    assert_eq!(link(by_length.clone()), 2, "the file of the original's size");
+    let unchecked = json!({"fileName": false, "clipId": false, "metadata": false});
+    assert_eq!(link(unchecked.clone()), 2, "it does so with Clip ID unticked too");
     std::fs::remove_file(media.join("two.mov")).unwrap();
     make_movie(&media.join("three.mov"), DemoScene::OceanSunset, W, H, 12);
-    assert_eq!(link(by_length), 1, "a file that is only as long may be anything: it is left to the user");
+    assert_eq!(link(unchecked), 1, "a file that is only as long may be anything: it is left to the user");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -203,21 +203,6 @@ fn a_renamed_file_with_another_extension_is_found_when_the_extension_need_not_ma
     let r = s.execute("media.search", json!({"folder": root.to_string_lossy(), "item": items[0].0, "match": matching})).unwrap();
     let found = r["results"][0]["candidates"].as_array().unwrap();
     assert!(found.iter().any(|c| c["path"].as_str().unwrap().ends_with("take.dat") && c["ok"] == true), "{r}");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// A folder walk that stopped early says so: a file of the right size left out could be the one, so only a fingerprint
-/// is then sure.
-#[test]
-fn a_folder_walk_cut_short_is_not_complete() {
-    let root = tmp_dir("relink-index-complete");
-    for n in 0..3 {
-        std::fs::write(root.join(format!("f{n}.mov")), b"x").unwrap();
-    }
-    assert!(crate::relink::index_folder_complete(&root, 10).1);
-    let (index, complete) = crate::relink::index_folder_complete(&root, 2);
-    assert!(!complete);
-    assert_eq!(index.values().map(Vec::len).sum::<usize>(), 2);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -266,16 +251,6 @@ fn a_linked_file_picked_in_the_search_folder_keeps_the_whole_folder() {
     let r = s.execute("media.relink", params).unwrap();
     assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "the other file is elsewhere in the search folder: {r}");
     let _ = std::fs::remove_dir_all(&root);
-}
-
-/// A stored path that cannot be followed is compared by its text, in the spelling a found file has: a verbatim path and
-/// its ordinary form are one file, and `..` is folded.
-#[test]
-fn a_stored_path_is_compared_in_its_ordinary_spelling() {
-    use crate::relink::lexical;
-    assert_eq!(lexical(r"\\?\UNC\host\share\a.mov"), lexical(r"\\host\share\a.mov"));
-    #[cfg(unix)]
-    assert_eq!(lexical("/media/day1/../a.mov"), "/media/a.mov");
 }
 
 /// With every name allowed, a file of another size is opened only when its name says it is media: an unknown kind of
@@ -351,41 +326,91 @@ fn a_large_unknown_file_of_the_same_size_is_not_read_whole() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A video file that is all zeros (a copy cut short) is not read whole by a search nobody chose it in: what is in a video
+/// file shows at its start.
+#[test]
+fn a_large_damaged_video_is_not_read_whole_by_a_search_for_any_name() {
+    let root = tmp_dir("relink-large-damaged");
+    let (path, items) = saved_project(&root);
+    let folder = root.join("Search");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::remove_file(root.join("Media").join("a.mov")).unwrap();
+    let size = crate::media_pool::PROBE_WHOLE_FILE_MAX + 1;
+    std::fs::File::create(folder.join("cut short.mov")).unwrap().set_len(size).unwrap();
+    let longest = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut s = open(&path);
+    s.services = std::sync::Arc::new(LongestRead(longest.clone()));
+    let (found, r) = searched(&mut s, &folder, items[0], &json!({"fileName": false, "clipId": false}));
+    assert!(found.is_empty(), "{r}");
+    let longest = longest.load(std::sync::atomic::Ordering::Relaxed) as u64;
+    assert!(longest > 0 && longest < size, "read {longest} of {size} bytes at once");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Change the identity recorded for item `id`.
 fn set_identity(s: &mut Session, id: ItemId, change: impl FnOnce(&mut filmcraft_project::MediaIdentity)) {
     let p = std::sync::Arc::make_mut(&mut s.project);
     change(p.item_mut(id).and_then(|i| i.as_media_mut()).unwrap().identity.as_mut().unwrap());
 }
 
-/// A file that is another item's proxy is in use: it is not taken for a missing original of the same size.
+/// The bytes of the movie `file` with one byte of its media data changed: another file of the same size and duration.
+fn same_size_other_bytes(file: &std::path::Path) -> Vec<u8> {
+    let mut bytes = std::fs::read(file).unwrap();
+    let data = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+    bytes[data + 64] ^= 1;
+    bytes
+}
+
+/// A rename or a move keeps the fingerprint, so a file that only has a missing clip's size is another file: Relink Others
+/// leaves it to the user, with Clip ID unticked too.
 #[test]
-fn another_items_proxy_is_not_linked_as_a_missing_original() {
-    let root = tmp_dir("relink-proxy-taken");
+fn a_different_file_of_the_same_size_is_not_linked_with_the_others() {
+    let root = tmp_dir("relink-same-size");
     let (path, items) = saved_project(&root);
     let media = root.join("Media");
-    let (one, two) = (media.join("one.mov"), media.join("two.mov"));
+    let (one, take) = (media.join("one.mov"), media.join("take.mov"));
     std::fs::rename(media.join("a.mov"), &one).unwrap();
-    std::fs::rename(media.join("b.mov"), &two).unwrap();
-    let link = |proxy: bool| -> usize {
-        let mut s = open(&path);
-        // known by its size only
-        set_identity(&mut s, items[1], |id| id.fingerprint ^= 1);
-        if proxy {
-            let p = std::sync::Arc::make_mut(&mut s.project);
-            p.item_mut(items[0]).and_then(|i| i.as_media_mut()).unwrap().proxy =
-                Some(filmcraft_project::MediaRef::File { path: two.to_string_lossy().into_owned() });
-        }
-        let params = json!({"item": items[0].0, "path": one.to_string_lossy(), "match": {"fileName": false, "clipId": false}});
-        s.execute("media.relink", params).unwrap()["relinked"].as_array().unwrap().len()
-    };
-    assert_eq!(link(false), 2, "a free file of the original's size");
-    assert_eq!(link(true), 1, "the file is the first item's proxy");
+    std::fs::write(&take, same_size_other_bytes(&media.join("b.mov"))).unwrap();
+    std::fs::remove_file(media.join("b.mov")).unwrap();
+    let mut s = open(&path);
+    let matching = json!({"fileName": false, "clipId": false});
+    let r = s.execute("media.relink", json!({"item": items[0].0, "path": one.to_string_lossy(), "match": matching})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "{r}");
+    // Search still offers it, for the user to pick
+    let r = s.execute("media.search", json!({"folder": media.to_string_lossy(), "item": items[1].0, "match": matching})).unwrap();
+    let found = r["results"][0]["candidates"].as_array().unwrap();
+    assert!(found.iter().any(|c| c["path"].as_str().unwrap().ends_with("take.mov") && c["ok"] == true), "{r}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A file picked by its size and replaced by another of that size before it is linked is not the one that was checked.
+/// The renamed file of a clip made offline is that clip's: it is not given to a missing clip of the same size.
 #[test]
-fn a_file_replaced_after_it_was_picked_by_size_is_not_linked() {
+fn an_offline_clips_renamed_file_is_not_given_to_another_clip() {
+    let root = tmp_dir("relink-offline-claim");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let (a, b, c) = (media.join("a.mov"), media.join("b.mov"), media.join("c.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    std::fs::write(&c, same_size_other_bytes(&b)).unwrap();
+    let (mut s, items, _) = session_with(&[&a, &b, &c]);
+    s.execute("media.makeOffline", json!({"items": [items[2].0]})).unwrap();
+    let project = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": project})).unwrap();
+    drop(s);
+    std::fs::rename(&a, media.join("one.mov")).unwrap();
+    std::fs::remove_file(&b).unwrap();
+    std::fs::rename(&c, media.join("three.mov")).unwrap();
+    let mut s = open(&project);
+    let params = json!({"item": items[0].0, "path": media.join("one.mov").to_string_lossy(), "match": {"fileName": false, "clipId": false}});
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A file picked by its fingerprint and replaced by another of that size before it is linked is not the one that was picked.
+#[test]
+fn a_file_replaced_after_it_was_picked_is_not_linked() {
     let root = tmp_dir("relink-replaced");
     let (path, items) = saved_project(&root);
     let media = root.join("Media");
@@ -393,20 +418,185 @@ fn a_file_replaced_after_it_was_picked_by_size_is_not_linked() {
     std::fs::rename(media.join("a.mov"), &one).unwrap();
     std::fs::rename(media.join("b.mov"), &two).unwrap();
     let mut s = open(&path);
-    set_identity(&mut s, items[1], |id| id.fingerprint ^= 1);
     let file = two.clone();
-    crate::media_pool::set_seam(&crate::relink::RENAMED_PICKED, move || {
-        let mut bytes = std::fs::read(&file).unwrap();
-        let data = bytes.windows(4).position(|w| w == b"mdat").unwrap();
-        bytes[data + 64] ^= 1;
-        std::fs::write(&file, bytes).unwrap();
-    });
+    crate::media_pool::set_seam(&crate::relink::RENAMED_PICKED, move || std::fs::write(&file, same_size_other_bytes(&file)).unwrap());
     let params = json!({"item": items[0].0, "path": one.to_string_lossy(), "match": {"fileName": false, "clipId": false}});
     let r = s.execute("media.relink", params).unwrap();
     assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "{r}");
-    // the file as it is now still passes: only the replacement stopped it
+    // the file as it is now still passes the ticked checks: only the replacement stopped it
     let params = json!({"item": items[1].0, "path": two.to_string_lossy(), "match": {"fileName": false, "clipId": false}});
     assert_eq!(s.execute("media.relink", params).unwrap()["relinked"].as_array().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Of the files with a clip's fingerprint, Relink Others takes the one Search lists first: the clip's own name before a
+/// copy under another name.
+#[test]
+fn relink_others_prefers_the_file_with_the_clips_own_name_to_a_copy() {
+    let root = tmp_dir("relink-own-name-first");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    let (day1, day2) = (root.join("Moved/day1"), root.join("Moved/day2"));
+    std::fs::create_dir_all(&day1).unwrap();
+    std::fs::create_dir_all(&day2).unwrap();
+    std::fs::rename(media.join("a.mov"), day1.join("a2.mov")).unwrap();
+    std::fs::copy(media.join("b.mov"), day2.join("a backup.mov")).unwrap();
+    std::fs::rename(media.join("b.mov"), day2.join("b.mov")).unwrap();
+    let mut s = open(&path);
+    let folder = root.join("Moved").to_string_lossy().into_owned();
+    let r = s.execute("media.search", json!({"folder": folder, "item": items[1].0, "match": {"fileName": false}})).unwrap();
+    let first = r["results"][0]["candidates"][0]["path"].as_str().unwrap().to_string();
+    assert_eq!(std::path::Path::new(&first), day2.join("b.mov"));
+    let params = json!({"item": items[0].0, "path": day1.join("a2.mov").to_string_lossy(), "folder": folder, "match": {"fileName": false}});
+    let r = s.execute("media.relink", params).unwrap();
+    let linked = r["relinked"].as_array().unwrap().iter().find(|x| x["item"] == items[1].0).unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(linked["path"], json!(first));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The candidates `media.search` gives for `item` in `folder`, as (file name, whether it passes), and the whole answer.
+fn searched(s: &mut Session, folder: &std::path::Path, item: ItemId, matching: &serde_json::Value) -> (Vec<(String, bool)>, serde_json::Value) {
+    let r = s.execute("media.search", json!({"folder": folder.to_string_lossy(), "item": item.0, "match": matching})).unwrap();
+    let name = |c: &serde_json::Value| std::path::Path::new(c["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned();
+    let found = r["results"][0]["candidates"].as_array().unwrap().iter().map(|c| (name(c), c["ok"] == true)).collect();
+    (found, r)
+}
+
+/// With File Name unticked the file that still has the clip's name is listed as before: with its problem when it fails a
+/// check, beside another file that has the original's size, and in a folder with too many other files to open.
+#[test]
+fn a_search_for_any_name_still_lists_the_file_with_the_clips_own_name() {
+    let root = tmp_dir("relink-any-name-own-name");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    let b = media.join("b.mov");
+    std::fs::write(media.join("Tr4.mov"), same_size_other_bytes(&b)).unwrap();
+    // tagged anew: an empty box more, the same pictures
+    let mut bytes = std::fs::read(&b).unwrap();
+    bytes.extend_from_slice(&[0, 0, 0, 8, b'f', b'r', b'e', b'e']);
+    std::fs::write(&b, bytes).unwrap();
+    let mut s = open(&path);
+
+    let (found, r) = searched(&mut s, &media, items[1], &json!({"fileName": false}));
+    assert_eq!(found, [("b.mov".to_string(), false)], "{r}");
+    assert!(r["results"][0]["candidates"][0]["problems"][0].as_str().unwrap().contains("not the same file"), "{r}");
+
+    let loose = json!({"fileName": false, "clipId": false});
+    let (found, r) = searched(&mut s, &media, items[1], &loose);
+    assert_eq!(found, [("b.mov".to_string(), true), ("Tr4.mov".to_string(), true)], "{r}");
+
+    std::fs::remove_file(media.join("Tr4.mov")).unwrap();
+    for n in 0..=crate::relink::ANY_NAME_LIMIT {
+        std::fs::write(media.join(format!("other {n}.mov")), b"x").unwrap();
+    }
+    let (found, r) = searched(&mut s, &media, items[1], &loose);
+    assert_eq!(found, [("b.mov".to_string(), true)], "{r}");
+    assert!(r["results"][0]["error"].is_string(), "the other files were not looked at, and the answer says so: {r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Files of the original's size count toward the most files a search opens; the one with the fingerprint is found anyway.
+#[test]
+fn files_of_the_originals_size_count_toward_the_limit_but_a_fingerprint_is_found() {
+    let root = tmp_dir("relink-same-size-limit");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    std::fs::rename(media.join("b.mov"), media.join("two.mov")).unwrap();
+    let size = std::fs::metadata(media.join("two.mov")).unwrap().len();
+    for n in 0..=crate::relink::ANY_NAME_LIMIT {
+        std::fs::File::create(media.join(format!("other {n}.mov"))).unwrap().set_len(size).unwrap();
+    }
+    let mut s = open(&path);
+    let loose = json!({"fileName": false, "clipId": false});
+    let (found, r) = searched(&mut s, &media, items[1], &loose);
+    assert_eq!(found, [("two.mov".to_string(), true)]);
+    assert!(r["results"][0]["error"].is_string());
+    std::fs::remove_file(media.join("two.mov")).unwrap();
+    assert!(s.execute("media.search", json!({"folder": media.to_string_lossy(), "item": items[1].0, "match": loose})).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A file imported by its content under an extension FilmCraft does not list is found after a rename that keeps it.
+#[test]
+fn a_renamed_file_with_an_unlisted_extension_is_found() {
+    let root = tmp_dir("relink-unlisted-ext");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let (a, b) = (media.join("a.mov"), media.join("b.qt"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&media.join("b.mov"), DemoScene::CityNight, W, H, 12);
+    std::fs::rename(media.join("b.mov"), &b).unwrap();
+    assert!(!filmcraft_media::is_importable(&b));
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    let project = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": project})).unwrap();
+    drop(s);
+    std::fs::rename(&a, media.join("one.mov")).unwrap();
+    std::fs::rename(&b, media.join("two.qt")).unwrap();
+    let mut s = open(&project);
+    let (found, r) = searched(&mut s, &media, items[1], &json!({"fileName": false}));
+    assert_eq!(found, [("two.qt".to_string(), true)], "{r}");
+    let params = json!({"item": items[0].0, "path": media.join("one.mov").to_string_lossy(), "match": {"fileName": false}});
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The file system, counting how often each file is opened.
+#[derive(Default)]
+struct CountedOpens(std::sync::Mutex<std::collections::BTreeMap<String, usize>>);
+
+impl crate::Services for CountedOpens {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        crate::FsServices.file_size(path)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+        *self.0.lock().unwrap().entry(name).or_default() += 1;
+        crate::FsServices.reader(path)
+    }
+}
+
+/// Many renamed files of one size: linking one opens each of the others once to identify it and once to link it, not once
+/// for every missing clip.
+#[test]
+fn renamed_files_of_one_size_are_each_identified_once() {
+    const CLIPS: usize = 8;
+    let root = tmp_dir("relink-identified-once");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let first = media.join("clip 0.mov");
+    make_movie(&first, DemoScene::Aurora, W, H, 12);
+    let files: Vec<std::path::PathBuf> = (0..CLIPS).map(|n| media.join(format!("clip {n}.mov"))).collect();
+    let bytes = std::fs::read(&first).unwrap();
+    let data = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+    for (n, file) in files.iter().enumerate().skip(1) {
+        let mut other = bytes.clone();
+        other[data + 64] ^= n as u8;
+        std::fs::write(file, other).unwrap();
+    }
+    let (mut s, items, _) = session_with(&files.iter().map(|f| f.as_path()).collect::<Vec<_>>());
+    let project = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": project})).unwrap();
+    drop(s);
+    for (n, file) in files.iter().enumerate() {
+        std::fs::rename(file, media.join(format!("take {n}.mov"))).unwrap();
+    }
+    let mut s = open(&project);
+    let opens = std::sync::Arc::new(CountedOpens::default());
+    s.services = opens.clone();
+    let params = json!({"item": items[0].0, "path": media.join("take 0.mov").to_string_lossy(), "match": {"fileName": false}});
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), CLIPS, "{r}");
+    let opens = opens.0.lock().unwrap();
+    assert_eq!(opens.len(), CLIPS);
+    assert!(opens.values().all(|n| *n <= 2), "{opens:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
