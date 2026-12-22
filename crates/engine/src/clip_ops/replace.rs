@@ -45,6 +45,8 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
         }
         _ => None,
     };
+    // a sequence is mixed to one stream
+    let streams = s.project.resolve_media(new_item).map_or(1, |(_, m, _)| m.info.audio_streams.len());
     let src_ph = s.state.source_playhead;
     let ph = s.playhead();
     let targets = with_links(s, &crate::commands::target_clips_p(s, p, cmd)?.unwrap_or_else(|| s.state.selection.clone()));
@@ -85,6 +87,7 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             }
             out.push(c.0);
         }
+        play_a_stream_there_is(q, &out, streams);
         if out.is_empty() {
             return Err(EngineError::Other("the replacement has no video or audio for the selected clips".into()));
         }
@@ -96,6 +99,19 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
         result["sourceInClamped"] = json!(clamped);
     }
     Ok(result)
+}
+
+/// Those of the replaced `clips` that play an audio stream their new media, with `streams` of them, doesn't have would be
+/// silent: they play the first one instead. Of linked clips one does, since the others would only add the same sound.
+fn play_a_stream_there_is(q: &mut filmcraft_project::Sequence, clips: &[u64], streams: usize) {
+    let replaced = |i: &filmcraft_project::TrackItem| clips.contains(&i.id.0);
+    let heard = q.audio_tracks.iter().flat_map(|t| &t.items).filter(|i| replaced(i) && i.audio_stream < streams);
+    let mut heard: std::collections::HashSet<u64> = heard.filter_map(|i| i.link).collect();
+    for i in q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).filter(|i| replaced(i) && i.audio_stream >= streams) {
+        if i.link.is_none_or(|l| heard.insert(l)) {
+            i.audio_stream = 0;
+        }
+    }
 }
 
 /// The clips among `clips` that play past the end of their media, with how many sequence frames
