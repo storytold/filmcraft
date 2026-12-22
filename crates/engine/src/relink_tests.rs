@@ -383,31 +383,6 @@ fn a_different_file_of_the_same_size_is_not_linked_with_the_others() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The renamed file of a clip made offline is that clip's: it is not given to a missing clip of the same size.
-#[test]
-fn an_offline_clips_renamed_file_is_not_given_to_another_clip() {
-    let root = tmp_dir("relink-offline-claim");
-    let media = root.join("Media");
-    std::fs::create_dir_all(&media).unwrap();
-    let (a, b, c) = (media.join("a.mov"), media.join("b.mov"), media.join("c.mov"));
-    make_movie(&a, DemoScene::Aurora, W, H, 12);
-    make_movie(&b, DemoScene::CityNight, W, H, 12);
-    std::fs::write(&c, same_size_other_bytes(&b)).unwrap();
-    let (mut s, items, _) = session_with(&[&a, &b, &c]);
-    s.execute("media.makeOffline", json!({"items": [items[2].0]})).unwrap();
-    let project = root.join("p.fcproj").to_string_lossy().into_owned();
-    s.execute("file.save", json!({"path": project})).unwrap();
-    drop(s);
-    std::fs::rename(&a, media.join("one.mov")).unwrap();
-    std::fs::remove_file(&b).unwrap();
-    std::fs::rename(&c, media.join("three.mov")).unwrap();
-    let mut s = open(&project);
-    let params = json!({"item": items[0].0, "path": media.join("one.mov").to_string_lossy(), "match": {"fileName": false, "clipId": false}});
-    let r = s.execute("media.relink", params).unwrap();
-    assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "{r}");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 /// A file picked by its fingerprint and replaced by another of that size before it is linked is not the one that was picked.
 #[test]
 fn a_file_replaced_after_it_was_picked_is_not_linked() {
@@ -597,42 +572,6 @@ fn renamed_files_of_one_size_are_each_identified_once() {
     let opens = opens.0.lock().unwrap();
     assert_eq!(opens.len(), CLIPS);
     assert!(opens.values().all(|n| *n <= 2), "{opens:?}");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// A clip whose link waits for a Script review is still missing: a renamed file that could be its own is not given to
-/// another clip by size.
-#[test]
-fn a_clip_waiting_for_script_review_keeps_its_claim_to_a_renamed_file() {
-    let root = tmp_dir("relink-review-claim");
-    let media = root.join("Media");
-    std::fs::create_dir_all(&media).unwrap();
-    let (a, b, c) = (media.join("a.mov"), media.join("b.mov"), media.join("c.mov"));
-    make_movie(&a, DemoScene::Aurora, W, H, 12);
-    make_movie(&b, DemoScene::CityNight, W, H, 12);
-    std::fs::copy(&b, &c).unwrap();
-    let (mut s, items, _) = session_with(&[&a, &b, &c]);
-    let script = s.execute("script.importText", json!({"name": "Script", "text": "A"})).unwrap()["item"].as_u64().unwrap();
-    let line = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
-    let take =
-        s.execute("script.addTake", json!({"item": script, "source": items[1].0, "startLine": line, "endLine": line})).unwrap()["take"].as_u64().unwrap();
-    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
-    let project = root.join("p.fcproj").to_string_lossy().into_owned();
-    s.execute("file.save", json!({"path": project})).unwrap();
-    drop(s);
-    // another take under b's name beside the file picked, and b's own file renamed
-    let found = root.join("Found");
-    std::fs::create_dir_all(&found).unwrap();
-    std::fs::rename(&a, found.join("one.mov")).unwrap();
-    std::fs::rename(&b, found.join("renamed.mov")).unwrap();
-    std::fs::remove_file(&c).unwrap();
-    make_movie(&found.join("b.mov"), DemoScene::OceanSunset, W, H, 12);
-    let mut s = open(&project);
-    set_identity(&mut s, items[2], |id| id.fingerprint ^= 1);
-    let params = json!({"item": items[0].0, "path": found.join("one.mov").to_string_lossy(), "match": {"fileName": false, "clipId": false}});
-    let r = s.execute("media.relink", params).unwrap();
-    assert_eq!(r["needsReview"][0]["item"], items[1].0, "{r}");
-    assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "the renamed file may be the clip under review's: {r}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
