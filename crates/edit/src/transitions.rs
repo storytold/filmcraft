@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use filmcraft_project::{Sequence, Track, Transition, TransitionAlign, TransitionId};
+use filmcraft_project::{ClipId, Sequence, Track, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::Tick;
 
 use crate::{Edge, EditError, Result};
@@ -82,11 +82,23 @@ pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
 }
 
 /// The transitions at the other ends of the clips `tr` joins: the one at its outgoing clip's start and the one at its
-/// incoming clip's end. Fades of a multicamera clip are not among them: they may cross.
+/// incoming clip's end; where two meet at that cut, the one that [`reaches_further`] into the clip. Fades of a
+/// multicamera clip are not among them: they may cross.
 fn neighbours<'a>(track: &'a Track, tr: &Transition) -> (Option<&'a Transition>, Option<&'a Transition>) {
-    let find =
-        |wanted: &dyn Fn(&Transition) -> bool| track.transitions.iter().find(|x| x.id != tr.id && wanted(x)).filter(|x| track.multicam_fade_span(x).is_none());
-    (find(&|x| tr.from.is_some() && x.to == tr.from), find(&|x| tr.to.is_some() && x.from == tr.to))
+    let find = |edge: Edge, wanted: &dyn Fn(&Transition) -> bool| {
+        let others = track.transitions.iter().filter(|x| x.id != tr.id && wanted(x) && track.multicam_fade_span(x).is_none());
+        others.reduce(|kept, x| if reaches_further(edge, x, kept) { x } else { kept })
+    };
+    (find(Edge::In, &|x| tr.from.is_some() && x.to == tr.from), find(Edge::Out, &|x| tr.to.is_some() && x.from == tr.to))
+}
+
+/// Whether `x` reaches further into a clip than `other`, both transitions at that `edge` of it: at its start the one that
+/// ends later, at its end the one that starts earlier.
+fn reaches_further(edge: Edge, x: &Transition, other: &Transition) -> bool {
+    match edge {
+        Edge::In => x.end() > other.end(),
+        Edge::Out => x.start < other.start,
+    }
 }
 
 /// How much of a clip of `length` the transition at its start keeps, when it covers `head` of the clip and the one at
@@ -118,8 +130,19 @@ pub fn keep_apart(track: &mut Track, frame: Tick) {
     if track.transitions.len() < 2 {
         return;
     }
-    let at_start: HashMap<_, _> = track.transitions.iter().enumerate().filter_map(|(n, x)| Some((x.to?, n))).collect();
-    let at_end: HashMap<_, _> = track.transitions.iter().enumerate().filter_map(|(n, x)| Some((x.from?, n))).collect();
+    // the same one of two that meet at a cut as `neighbours` finds
+    let reaching = |edge: Edge, clip: fn(&Transition) -> Option<ClipId>| {
+        let mut at: HashMap<ClipId, usize> = HashMap::new();
+        for (n, x) in track.transitions.iter().enumerate() {
+            let Some(clip) = clip(x) else { continue };
+            let kept = at.entry(clip).or_insert(n);
+            if reaches_further(edge, x, &track.transitions[*kept]) {
+                *kept = n;
+            }
+        }
+        at
+    };
+    let (at_start, at_end) = (reaching(Edge::In, |x| x.to), reaching(Edge::Out, |x| x.from));
     for item in track.items.iter().filter(|i| i.multicam.is_none()) {
         let (Some(&head), Some(&tail)) = (at_start.get(&item.id), at_end.get(&item.id)) else { continue };
         let (first, last) = (&track.transitions[head], &track.transitions[tail]);
@@ -140,7 +163,7 @@ pub fn keep_apart(track: &mut Track, frame: Tick) {
 /// that is too short for both. One centred on its cut stays centred.
 pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
-    let plain = |c: Option<filmcraft_project::ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
+    let plain = |c: Option<ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
     let (before, after) = neighbours(track, tr);
     if let (Some(x), Some(clip)) = (before, plain(tr.from))
         && let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame)
@@ -168,7 +191,7 @@ pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
 pub(crate) fn make_room(track: &mut Track, tr: &Transition, frame: Tick) {
     let (before, after) = neighbours(track, tr);
     let (before, after) = (before.map(|x| x.id), after.map(|x| x.id));
-    let cut = |clip: Option<filmcraft_project::ClipId>, at: fn(&filmcraft_project::TrackItem) -> Tick| clip.and_then(|c| track.item(c)).map(at);
+    let cut = |clip: Option<ClipId>, at: fn(&filmcraft_project::TrackItem) -> Tick| clip.and_then(|c| track.item(c)).map(at);
     let (start, end) = (cut(tr.from, |clip| clip.start), cut(tr.to, |clip| clip.end()));
     for x in &mut track.transitions {
         if Some(x.id) == before && x.start < tr.start && x.end() > tr.start {
@@ -313,7 +336,7 @@ pub fn remove(seq: &mut Sequence, ids: &[TransitionId]) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filmcraft_project::{ClipId, ItemId, Label, Project, SequenceSettings, TrackItem, find_effect};
+    use filmcraft_project::{ItemId, Label, Project, SequenceSettings, TrackItem, find_effect};
     use filmcraft_time::FrameRate;
 
     const R: FrameRate = FrameRate::FPS_24;
@@ -553,6 +576,38 @@ mod tests {
         let mut kept = q.clone();
         keep_apart(&mut kept.video_tracks[0], f(1));
         assert_eq!(kept, q);
+    }
+
+    /// One transition ends at a cut where another starts: the one that reaches into the clip is the neighbour, in whatever
+    /// order the track holds them. What [`fit`] plans for a transition at the clip's other end is then what stays stored.
+    #[test]
+    fn the_transition_that_reaches_into_the_clip_is_the_neighbour() {
+        let at_start = [transition(4, 40, 8, Some(1), Some(2)), transition(5, 48, 6, None, Some(2))];
+        let at_end = [transition(4, 58, 8, Some(2), Some(3)), transition(5, 52, 6, Some(2), None)];
+        for (pair, added) in [(at_start, transition(6, 52, 12, Some(2), Some(3))), (at_end, transition(6, 42, 12, Some(1), Some(2)))] {
+            for swap in [false, true] {
+                let mut q = seq();
+                let t = &mut q.video_tracks[0];
+                t.items = vec![clip(1, 0, 48), clip(2, 48, 10), clip(3, 58, 48)];
+                t.transitions = pair.to_vec();
+                if swap {
+                    t.transitions.swap(0, 1);
+                }
+                let planned = fit(t, &added, f(1));
+                assert!(planned.duration < added.duration, "swapped {swap}: it shares the clip with the one that reaches into it");
+                let mut stored = t.clone();
+                make_room(&mut stored, &planned, f(1));
+                stored.transitions.push(planned);
+                let before = stored.clone();
+                keep_apart(&mut stored, f(1));
+                assert_eq!(stored, before, "swapped {swap}: the stored edit keeps what was planned");
+                // the same two, already crossing in a file
+                t.transitions.push(added.clone());
+                keep_apart(t, f(1));
+                let [reaching, added] = [5, 6].map(|id| t.transitions.iter().find(|x| x.id.0 == id).unwrap().range());
+                assert!(reaching.end() <= added.start || added.end() <= reaching.start, "swapped {swap}: {reaching:?} crosses {added:?}");
+            }
+        }
     }
 
     /// A centred transition that `fit` shortens stays centred on its cut, also when the incoming clip is a
