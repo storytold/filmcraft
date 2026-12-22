@@ -1026,3 +1026,29 @@ fn a_write_pass_keeps_a_fixed_setting_as_its_value() {
     assert!(s.execute("mixer.writeAutomation", json!({"strip": "A2", "lane": lane, "points": [[0, before], [sec(1.0), before]]})).is_err());
     assert!(attack(&s).keyframes.is_empty());
 }
+
+/// Playback stopped while a fixed setting is still held: the pass ends without it, letting go keeps the new value as the
+/// setting's one value, and Escape still takes it back.
+#[test]
+fn a_fixed_setting_held_when_the_pass_stops_is_kept_on_release() {
+    for mode in ["Write", "Latch", "Touch"] {
+        for cancel in [false, true] {
+            let mut s = demo();
+            let slot = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"]})).unwrap()["slot"].as_u64().unwrap();
+            let lane = format!("fx.{slot}.attack");
+            let attack = |s: &Session| duck_of(s, 1).unwrap().param("attack").unwrap().clone();
+            let before = attack(&s).value.as_f64().unwrap();
+            let moved = duck_range("attack").1;
+            assert!(moved > before, "the premise: the move changes it");
+            set_mode(&mut s, "A2", mode);
+            s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+            s.execute("mixer.touch", json!({"strip": "A2", "lane": lane, "value": moved, "time": sec(1.0)})).unwrap();
+            s.execute("mixer.recordStop", json!({"time": sec(2.0)})).unwrap();
+            s.execute("mixer.release", json!({"strip": "A2", "lane": lane, "time": sec(2.0), "cancel": cancel})).unwrap();
+            let expected = if cancel { before } else { moved };
+            assert_eq!(attack(&s).value.as_f64(), Some(expected), "{mode}, cancel {cancel}");
+            assert!(attack(&s).keyframes.is_empty(), "no automation written ({mode})");
+            assert!(!s.previews.live.is_active(), "nothing stays held after the release ({mode})");
+        }
+    }
+}

@@ -430,11 +430,22 @@ pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
     json!({"recording": s.mixrec.active(), "cancelled": true})
 }
 
+/// Let go of what the pass on `pass` held, at its end. A fixed setting ([`fixed_lane`]) still held is no part of the
+/// pass, so it stays held until its own release stores it or its cancel takes it back.
+fn clear_recorded_holds(s: &Session, pass: Option<ItemId>) {
+    let seq = s.active_sequence().filter(|_| pass.is_none() || pass == s.state.active_sequence);
+    for (strip, lane) in s.previews.live.overrides().into_keys() {
+        if !seq.and_then(|q| q.strip(strip)).is_some_and(|tr| fixed_lane(&tr, &lane)) {
+            s.previews.live.clear(strip, &lane);
+        }
+    }
+}
+
 /// End the pass at `t`: write every gesture as keyframes (one undo step).
 pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
     let rec = std::mem::take(&mut s.mixrec);
     let Some(seq_id) = rec.seq.filter(|_| !rec.gestures.is_empty()) else {
-        s.previews.live.clear_all();
+        clear_recorded_holds(s, rec.seq);
         return Ok(json!({"recording": false, "lanes": 0}));
     };
     let automatch = Tick::from_seconds_f64(s.prefs.audio.automatch_time);
@@ -504,7 +515,7 @@ pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
         }
         Ok(())
     });
-    s.previews.live.clear_all();
+    clear_recorded_holds(s, Some(seq_id));
     s.previews.live.publish_project(s.project.clone());
     result?;
     Ok(json!({"recording": false, "lanes": written.len(), "keyframes": keyframes, "written": written}))
