@@ -742,18 +742,20 @@ fn an_odd_frame_size_shows_the_size_the_file_gets() {
         let digits: String = element["value"].as_str().unwrap_or_default().chars().filter(char::is_ascii_digit).collect();
         digits.parse().unwrap_or_else(|_| panic!("a size in {element}"))
     };
-    for format in [Format::H264, Format::Gif] {
+    let (w, h) = d.app().ui.export.settings.frame_size.expect("a frame size of its own");
+    assert_eq!((w % 2, h % 2), (0, 0), "premise: the size starts even");
+    // one more than the size gives the old size back for H.264, so three more shows that typing changes it
+    for (format, more) in [(Format::H264, 1), (Format::H264, 3), (Format::Gif, 1)] {
         d.app().ui.export.settings.format = format;
         d.frames(3);
-        let (w, h) = d.app().ui.export.settings.frame_size.expect("a frame size of its own");
-        let typed = (w | 1, h | 1);
+        let typed = (w + more, h + more);
         type_into(&mut d, "export.video.width", &typed.0.to_string());
         type_into(&mut d, "export.video.height", &typed.1.to_string());
         let out = d.app().ui.export.settings.resolve(1920, 1080, filmcraft_time::FrameRate::FPS_24, 48_000);
         let shown = (field(&mut d, "export.video.width"), field(&mut d, "export.video.height"));
         assert_eq!(shown, (out.width, out.height), "{format:?}: the fields show the size the file gets");
         if format == Format::H264 {
-            assert_ne!(shown, typed, "premise: H.264 stores even sizes");
+            assert_eq!(shown, (typed.0 - 1, typed.1 - 1), "H.264 stores the even size below the typed one");
             let summary = d.find_element("export.summary.video").expect("the summary")["label"].as_str().unwrap_or_default().to_string();
             assert!(summary.contains(&format!("{}x{}", out.width, out.height)), "the Summary names the same size: {summary}");
         } else {
