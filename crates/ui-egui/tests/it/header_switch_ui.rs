@@ -39,6 +39,27 @@ fn an_alt_click_on_a_mute_leaves_only_that_track_audible_and_a_second_one_puts_t
     assert_eq!(d.mutes(), before, "A1 is muted again");
 }
 
+/// A save under a new name renames the project without an undo step: what the Alt click kept is still this one's.
+#[test]
+fn a_second_alt_click_puts_the_mutes_back_after_save_as() {
+    let mut d = Driver::open(demo_session(), builder());
+    d.app().ui.timeline.audio_track_h = 32.0;
+    d.frames(5);
+    d.press_switch("timeline.track.A1.muted", json!({}));
+    let before = d.mutes();
+    assert!(before.starts_with("10"), "premise: A1 is muted: {before}");
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    let (name, steps) = (d.app().session.project.name.clone(), d.app().session.history.undo.len());
+    let path = std::env::temp_dir().join(format!("alt-click-save-as-{}.fcproj", std::process::id()));
+    d.exec("file.saveAs", json!({"path": path.to_str().unwrap()}));
+    std::fs::remove_file(&path).unwrap();
+    assert_ne!(d.app().session.project.name, name, "premise: the project took the file's name");
+    assert_eq!(d.app().session.history.undo.len(), steps, "premise: with no undo step");
+
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    assert_eq!(d.mutes(), before, "A1 is muted again");
+}
+
 /// Undo brings back an earlier Alt click with what it kept: a second Alt click then restores the mutes from before
 /// that click, not those of a later Alt click on the same track that was undone.
 #[test]

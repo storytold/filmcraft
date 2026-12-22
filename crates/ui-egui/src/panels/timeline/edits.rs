@@ -413,20 +413,19 @@ pub(crate) struct ShownOnly {
     key: &'static str,
     track: u64,
     before: Vec<Shown>,
-    /// The project as the click left it. This one counts while that is the project or undo can bring it back: undo
-    /// past the click, an edit that replaces what was undone or a step the history let go leaves it out.
-    after: std::sync::Weak<filmcraft_project::Project>,
+    /// The stamp of the project as the click left it. This one counts while that is the project or undo can bring it
+    /// back: undo past the click, an edit that replaces what was undone or a step the history let go leaves it out.
+    after: filmcraft_project::EditStamp,
 }
 
 impl ShownOnly {
     /// How late in the history the project this click left stands: the undo steps before it, or none when it is
     /// neither the project nor one undo can bring back.
     fn at(&self, session: &filmcraft_engine::Session) -> Option<usize> {
-        let after = self.after.as_ptr();
-        if std::ptr::eq(after, std::sync::Arc::as_ptr(&session.project)) {
+        if self.after.same(session.project.edit_stamp) {
             return Some(session.history.undo.len());
         }
-        session.history.undo.iter().rposition(|step| std::ptr::eq(after, std::sync::Arc::as_ptr(&step.1)))
+        session.history.undo.iter().rposition(|step| self.after.same(step.1.edit_stamp))
     }
 }
 
@@ -473,7 +472,7 @@ fn keep_shown_only(app: &mut FilmcraftApp, key: &'static str, track: u64, before
     let project = app.session.project_instance.clone();
     let session = &app.session;
     app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && kept.at(session).is_some());
-    let (sequence, after) = (app.session.state.active_sequence, std::sync::Arc::downgrade(&app.session.project));
+    let (sequence, after) = (app.session.state.active_sequence, app.session.project.edit_stamp);
     app.shown_only.push(ShownOnly { project, sequence, key, track, before, after });
 }
 
