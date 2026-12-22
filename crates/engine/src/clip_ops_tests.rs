@@ -168,6 +168,109 @@ fn set_param_with_moves_the_other_clips_by_the_same_amount() {
     assert!(s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 50.0, "mask": 0, "with": [b]})).is_err());
 }
 
+/// #4603: a malformed `with`, or an id of no clip in the sequence, is refused and changes nothing.
+#[test]
+fn set_param_refuses_a_malformed_with_or_an_unknown_clip() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    let before = f64_param(&clip(&s, b), "motion", "scale");
+    let undo = s.history.undo.len();
+    for with in [json!("oops"), json!(5), json!(["12"]), json!([32.0]), json!([-1]), json!([9_999_999]), json!([b, 9_999_999]), json!({"id": b})] {
+        let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 150.0, "with": with}));
+        assert!(r.is_err(), "`with` {with} is refused");
+    }
+    assert_eq!(f64_param(&clip(&s, a), "motion", "scale"), 100.0, "the named clip is untouched");
+    assert_eq!(f64_param(&clip(&s, b), "motion", "scale"), before, "so is the other");
+    assert_eq!(s.history.undo.len(), undo, "no undo step");
+    // an empty or null list is no companions
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 120.0, "with": []})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 130.0, "with": null})).unwrap();
+}
+
+/// #4603: a clip in `with` that can't take the change is left alone and listed in the result.
+#[test]
+fn set_param_with_lists_the_clips_it_leaves_alone() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo();
+    let a = v1(&s)[0].id.0;
+    let (b, c) = (v1(&s)[1].id.0, v1(&s)[2].id.0);
+    let overlay = s.active_sequence().unwrap().video_tracks[1].items[0].id.0;
+    let edit_clip = |s: &mut Session, id: u64, f: &dyn Fn(&mut TrackItem)| {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        f(p.sequence_mut(seq).unwrap().find_item_mut(ClipId(id)).unwrap().1);
+        s.project = std::sync::Arc::new(p);
+    };
+    // the overlay's track is locked; B has Motion off and a number where Position holds a point
+    {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        p.sequence_mut(seq).unwrap().video_tracks[1].locked = true;
+        s.project = std::sync::Arc::new(p);
+    }
+    edit_clip(&mut s, b, &|it| {
+        let m = it.effect_mut("motion").unwrap();
+        m.enabled = false;
+        m.param_mut("position").unwrap().value = ParamValue::Float(7.0);
+    });
+    let point = |s: &Session, id: u64| match clip(s, id).effect("motion").unwrap().param("position").unwrap().value {
+        ParamValue::Vec2(v) => (v.x, v.y),
+        ref other => panic!("a point: {other:?}"),
+    };
+    let (pa, po, pc) = (point(&s, a), point(&s, overlay), point(&s, c));
+    let r = s
+        .execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "position", "value": [pa.0 + 10.0, pa.1 + 20.0], "with": [overlay, b, c]}))
+        .unwrap();
+    let skipped: Vec<(u64, String)> =
+        r["skipped"].as_array().unwrap().iter().map(|e| (e["clip"].as_u64().unwrap(), e["reason"].as_str().unwrap().to_string())).collect();
+    let ids: Vec<u64> = skipped.iter().map(|(id, _)| *id).collect();
+    assert!(ids.contains(&overlay) && ids.contains(&b) && !ids.contains(&c), "skipped: {skipped:?}");
+    assert_eq!(point(&s, overlay), po, "the locked clip keeps its Position");
+    assert!(!clip(&s, b).effect("motion").unwrap().enabled, "a clip that can't take the value is not switched on either");
+    assert_eq!(clip(&s, b).effect("motion").unwrap().param("position").unwrap().value, ParamValue::Float(7.0));
+    assert_eq!(point(&s, c), (pc.0 + 10.0, pc.1 + 20.0), "the clip that can take it moved by as much");
+    // every companion took it: an empty list; no `with`: no list
+    let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 90.0, "with": [c]})).unwrap();
+    assert_eq!(r["skipped"], json!([]));
+    let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 95.0})).unwrap();
+    assert!(r.get("skipped").is_none());
+    // a clip without the effect
+    let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let r = s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "scale", "value": 80.0, "with": [audio]})).unwrap();
+    assert_eq!(r["skipped"][0]["clip"], json!(audio));
+}
+
+/// #4603: a point coordinate whose shift can't be computed ("auto" is NaN) stays as the other clip
+/// had it, instead of taking the named clip's coordinate.
+#[test]
+fn a_point_with_an_auto_coordinate_keeps_its_own_value_when_shifted() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[1].id.0);
+    let set_pos = |s: &mut Session, id: u64, x: f64, y: f64| {
+        let mut p = (*s.project).clone();
+        let seq = s.state.active_sequence.unwrap();
+        p.sequence_mut(seq).unwrap().find_item_mut(ClipId(id)).unwrap().1.effect_mut("motion").unwrap().param_mut("position").unwrap().value =
+            ParamValue::Vec2(filmcraft_geom::Vec2 { x, y });
+        s.project = std::sync::Arc::new(p);
+    };
+    let pos = |s: &Session, id: u64| match clip(s, id).effect("motion").unwrap().param("position").unwrap().value {
+        ParamValue::Vec2(v) => (v.x, v.y),
+        ref other => panic!("a point: {other:?}"),
+    };
+    // the other clip's X is auto: only its Y moves with the named clip's
+    set_pos(&mut s, a, 100.0, 100.0);
+    set_pos(&mut s, b, f64::NAN, 50.0);
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "position", "value": [110.0, 100.0], "with": [b]})).unwrap();
+    let pb = pos(&s, b);
+    assert!(pb.0.is_nan() && pb.1 == 50.0, "auto X stays auto, Y unchanged: {pb:?}");
+    // the named clip's X is auto: nothing to shift by, so the other clip stays where it was
+    set_pos(&mut s, a, f64::NAN, 100.0);
+    set_pos(&mut s, b, 100.0, 50.0);
+    s.execute("effects.setParam", json!({"clip": a, "effect": "motion", "param": "position", "value": [970.0, 110.0], "with": [b]})).unwrap();
+    assert_eq!(pos(&s, b), (100.0, 60.0), "X kept, Y moved by 10");
+}
+
 /// #4817: a drag that folds into one undo step moves the companions by the whole drag's change
 /// from where they started, not by the last step's, so dragging a value down and back up leaves
 /// them where they were even where they clamped on the way.
@@ -373,6 +476,15 @@ fn indexed_set_param_with_enables_disabled_companion_motion_and_opacity() {
     s.execute("effects.setParam", json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": 25.0, "with": [b]})).unwrap();
     assert!(!clip(&s, b).effect("brightness_contrast").unwrap().enabled, "non-intrinsic companion effect stays disabled");
     assert_eq!(f64_param(&clip(&s, b), "brightness_contrast", "contrast"), 25.0);
+
+    // the named clip's own Motion is switched on by its index too, as it is by name
+    for (id, idx) in [(a, motion_slot_a), (b, motion_slot_b)] {
+        s.execute("effects.toggleEnabled", json!({"clip": id, "index": idx})).unwrap();
+        assert!(!clip(&s, id).effect("motion").unwrap().enabled);
+    }
+    s.execute("effects.setParam", json!({"clip": a, "effect": motion_slot_a, "param": "rotation", "value": 12.0, "with": [b]})).unwrap();
+    assert!(clip(&s, a).effect("motion").unwrap().enabled, "the named clip's Motion is on");
+    assert!(clip(&s, b).effect("motion").unwrap().enabled, "so is the other's");
 }
 
 #[test]

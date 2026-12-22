@@ -401,19 +401,15 @@ pub(crate) fn clip_p(p: &Value, k: &str) -> Option<ClipId> {
 
 /// The value another clip's parameter takes when one clip's changes from `old` to `new` (#4603):
 /// a number or point moves by the same amount, so several clips keep their arrangement; a point
-/// coordinate either side doesn't know (NaN, "auto") takes the new coordinate itself. Any other
-/// kind of value is copied. `None` when the result would not be a finite value of `other`'s kind.
+/// coordinate whose shift can't be computed (either clip's coordinate is NaN, "auto", or the sum
+/// overflows) stays as the other clip had it. Any other kind of value is copied. `None` when the
+/// result would not be a finite number of `other`'s kind.
 fn shifted_param(old: &ParamValue, new: &ParamValue, other: &ParamValue) -> Option<ParamValue> {
-    let shift = |o: f64, n: f64, x: f64| {
-        let moved = x + (n - o);
-        if moved.is_finite() { moved } else { n }
-    };
+    let shift = |o: f64, n: f64, x: f64| Some(x + (n - o)).filter(|moved| moved.is_finite());
     match (old, new, other) {
-        (ParamValue::Float(o), ParamValue::Float(n), ParamValue::Float(x)) => {
-            Some(ParamValue::Float(shift(*o, *n, *x))).filter(|v| matches!(v, ParamValue::Float(f) if f.is_finite()))
-        }
+        (ParamValue::Float(o), ParamValue::Float(n), ParamValue::Float(x)) => shift(*o, *n, *x).map(ParamValue::Float),
         (ParamValue::Vec2(o), ParamValue::Vec2(n), ParamValue::Vec2(x)) => {
-            Some(ParamValue::Vec2(filmcraft_geom::Vec2 { x: shift(o.x, n.x, x.x), y: shift(o.y, n.y, x.y) }))
+            Some(ParamValue::Vec2(filmcraft_geom::Vec2 { x: shift(o.x, n.x, x.x).unwrap_or(x.x), y: shift(o.y, n.y, x.y).unwrap_or(x.y) }))
         }
         (_, ParamValue::Float(_) | ParamValue::Vec2(_), _) => None,
         _ => (std::mem::discriminant(new) == std::mem::discriminant(other)).then(|| new.clone()),
@@ -447,7 +443,21 @@ fn effect_param_value_at(
     ph: Tick,
 ) -> Option<ParamValue> {
     let (_, it) = seq.find_item(c)?;
-    let mt = it.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(it, ph, seq.settings.frame_rate)));
+    effect_param_value_in(it, seq.settings.frame_rate, effect_id, nth, pid, at, ph)
+}
+
+/// [`effect_param_value_at`] for a clip already in hand, so a caller with many clips can visit the
+/// tracks once instead of searching the sequence for each.
+fn effect_param_value_in(
+    it: &filmcraft_project::TrackItem,
+    rate: filmcraft_time::FrameRate,
+    effect_id: &str,
+    nth: usize,
+    pid: &str,
+    at: Option<Tick>,
+    ph: Tick,
+) -> Option<ParamValue> {
+    let mt = it.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(it, ph, rate)));
     let e = nth_effect(it, effect_id, nth)?;
     e.param(pid).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(pid)).map(|d| d.default.clone()))
 }
@@ -514,6 +524,57 @@ fn apply_ultra_key_setting(e: &mut filmcraft_project::EffectInstance, pid: &str,
                 e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
             }
         }
+    }
+}
+
+/// What `effects.setParam` does to each clip in `with` (#4603).
+struct CompanionEdit<'a> {
+    effect_id: &'a str,
+    nth: usize,
+    pid: &'a str,
+    keyframe: bool,
+    /// the value the edit wrote on the named clip
+    new: &'a ParamValue,
+    /// the named clip's value before the edit (before the drag, for a merged drag)
+    old: &'a ParamValue,
+}
+
+impl CompanionEdit<'_> {
+    /// Move `it`'s parameter by the edit's change at `omt`, the value `baseline` it had before the
+    /// drag when known. Nothing is touched unless the whole edit can be made, so a clip that
+    /// can't take it keeps its effect switched off too; `Err` says why it was left alone.
+    fn apply(&self, it: &mut filmcraft_project::TrackItem, omt: Tick, baseline: Option<ParamValue>) -> std::result::Result<(), &'static str> {
+        let oe = nth_effect_mut(it, self.effect_id, self.nth).ok_or("it has no such effect")?;
+        let odef = oe.def().and_then(|d| d.param(self.pid)).cloned();
+        if self.keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
+            return Err("the parameter cannot be animated");
+        }
+        let now = match oe.params.get(self.pid) {
+            Some(prm) => prm.value_at(omt),
+            None => odef.as_ref().ok_or("it has no such parameter")?.default.clone(),
+        };
+        let shifted = shifted_param(self.old, self.new, &baseline.unwrap_or(now)).ok_or("its value is of another kind or cannot take the change")?;
+        let ov = match (odef.as_ref().map(|d| &d.kind), shifted) {
+            (Some(filmcraft_project::ParamKind::Float { min, max, .. }), ParamValue::Float(x)) if min <= max => ParamValue::Float(x.clamp(*min, *max)),
+            (_, ov) => ov,
+        };
+        if matches!(self.effect_id, "opacity" | "motion") {
+            oe.enabled = true;
+        }
+        // instances saved before a parameter existed get it from the definition
+        if !oe.params.contains_key(self.pid)
+            && let Some(d) = &odef
+        {
+            oe.params.insert(self.pid.to_string(), filmcraft_project::Param::new(d.default.clone()));
+        }
+        let prm = oe.params.get_mut(self.pid).ok_or("it has no such parameter")?;
+        if self.keyframe {
+            prm.put_keyframe(omt, ov);
+        } else {
+            prm.set_at(omt, ov);
+        }
+        apply_ultra_key_setting(oe, self.pid, self.new);
+        Ok(())
     }
 }
 
@@ -3913,7 +3974,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"with":[id]? (other clips that change by the same amount in the same undo step: a number or point moves by the difference, other values are copied; clips without the effect are skipped; not with `mask`),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"with":[id]? (other clips of the sequence that change by the same amount in the same undo step: a number or point moves by the difference, held inside the parameter's range, so a clip near the limit can move less; other values are copied; a Motion or Opacity that is switched off on such a clip is switched on; not with `mask`; a clip that is on a locked track, lacks the effect or the parameter, or whose value cannot take the change is left alone and listed under `skipped` in the result; a malformed list or an id of no clip in the sequence is an error),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -3922,12 +3983,30 @@ fn build() -> Vec<CommandSpec> {
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
                 // `with`: other clips that take the same change (#4603), each once and never `clip`
+                let with_ids: Vec<u64> = match p.get("with") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|v| v.as_u64().ok_or_else(|| bad("effects.setParam", "`with` elements must be integer clip ids")))
+                        .collect::<Result<_>>()?,
+                    Some(_) => return Err(bad("effects.setParam", "`with` must be an array of clip ids")),
+                };
+                if !with_ids.is_empty() {
+                    // one pass over the sequence finds every id
+                    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                    let wanted: std::collections::HashSet<u64> = with_ids.iter().copied().collect();
+                    let present: std::collections::HashSet<u64> =
+                        seq.all_tracks().flat_map(|t| t.items.iter()).map(|i| i.id.0).filter(|id| wanted.contains(id)).collect();
+                    if let Some(missing) = with_ids.iter().find(|id| !present.contains(id)) {
+                        return Err(bad("effects.setParam", format!("`with` names clip {missing}, which is not in the active sequence")));
+                    }
+                }
                 let mut seen = std::collections::HashSet::from([c]);
-                let with: Vec<ClipId> =
-                    p.get("with").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(ClipId).filter(|oc| seen.insert(*oc)).collect();
+                let with: Vec<ClipId> = with_ids.into_iter().map(ClipId).filter(|oc| seen.insert(*oc)).collect();
                 if !with.is_empty() && p.get("mask").is_some_and(|m| !m.is_null()) {
                     return Err(bad("effects.setParam", "`with` cannot be combined with `mask`"));
                 }
+                let with_set: std::collections::HashSet<ClipId> = with.iter().copied().collect();
                 // an explicit `time` outside the clip keeps its keyframe there, before the start as after
                 // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
                 let at = time_p(s, p, "");
@@ -3951,7 +4030,7 @@ fn build() -> Vec<CommandSpec> {
                     .is_some_and(|k| s.history.merge_key.as_deref() == Some(k) && s.history.undo.last().is_some_and(|u| u.0 == "Change Effect Parameter"));
                 let before = if merged { s.history.undo.last().map(|u| u.1.clone()) } else { None };
                 let start_seq = before.as_deref().and_then(|p| s.state.active_sequence.and_then(|id| p.sequence(id)));
-                let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                let (keyframes, value, skipped) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let rate = q.settings.frame_rate;
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
                     let mt = it.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(it, ph, rate)));
@@ -3980,7 +4059,8 @@ fn build() -> Vec<CommandSpec> {
                     if keyframe && def.is_some_and(|d| !d.animatable) {
                         return Err(bad("effects.setParam", format!("`{pid}` cannot be animated")));
                     }
-                    if eff == json!("opacity") || eff == json!("motion") {
+                    // by the resolved effect, so an index switches Motion and Opacity on as their names do
+                    if matches!(eff_id.as_str(), "opacity" | "motion") {
                         e.enabled = true;
                     }
                     // instances saved before a parameter existed get it from the definition
@@ -4014,47 +4094,46 @@ fn build() -> Vec<CommandSpec> {
                     apply_ultra_key_setting(e, &pid, &v);
                     // the value each clip started the drag with (#4817); the current value when this
                     // is not a drag that folds into an earlier step
-                    let started =
-                        |c: ClipId, now: ParamValue| start_seq.and_then(|seq| effect_param_value_at(seq, c, &eff_id, eff_nth, &pid, at, ph)).unwrap_or(now);
-                    let p0 = started(c, old);
-                    // #4603: the other selected clips change by the same amount, in the same step
-                    for &oc in &with {
-                        let Some((_, oit)) = q.find_item_mut(oc) else { continue };
-                        let omt = oit.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(oit, ph, rate)));
-                        let Some(oe) = nth_effect_mut(oit, &eff_id, eff_nth) else {
-                            continue;
-                        };
-                        let odef = oe.def().and_then(|d| d.param(&pid)).cloned();
-                        if keyframe && odef.as_ref().is_some_and(|d| !d.animatable) {
-                            continue;
-                        }
-                        if matches!(eff_id.as_str(), "opacity" | "motion") {
-                            oe.enabled = true;
-                        }
-                        if !oe.params.contains_key(&pid)
-                            && let Some(d) = &odef
-                        {
-                            oe.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
-                        }
-                        let Some(oprm) = oe.params.get_mut(&pid) else { continue };
-                        let Some(ov) = shifted_param(&p0, &v, &started(oc, oprm.value_at(omt))) else { continue };
-                        let ov = match (odef.as_ref().map(|d| &d.kind), ov) {
-                            (Some(filmcraft_project::ParamKind::Float { min, max, .. }), ParamValue::Float(x)) if min <= max => {
-                                ParamValue::Float(x.clamp(*min, *max))
+                    let p0 = start_seq.and_then(|seq| effect_param_value_at(seq, c, &eff_id, eff_nth, &pid, at, ph)).unwrap_or(old);
+                    // #4603: the other selected clips change by the same amount, in the same step.
+                    // The tracks are visited once, for the clips and for the drag's starting values.
+                    let mut skipped: Vec<(ClipId, &'static str)> = Vec::new();
+                    if !with_set.is_empty() {
+                        let baselines: std::collections::HashMap<ClipId, ParamValue> = start_seq
+                            .map(|seq| {
+                                seq.all_tracks()
+                                    .flat_map(|t| t.items.iter())
+                                    .filter(|i| with_set.contains(&i.id))
+                                    .filter_map(|i| effect_param_value_in(i, seq.settings.frame_rate, &eff_id, eff_nth, &pid, at, ph).map(|b| (i.id, b)))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let edit = CompanionEdit { effect_id: &eff_id, nth: eff_nth, pid: &pid, keyframe, new: &v, old: &p0 };
+                        for t in q.all_tracks_mut() {
+                            let locked = t.locked;
+                            for oit in t.items.iter_mut().filter(|i| with_set.contains(&i.id)) {
+                                let oc = oit.id;
+                                if locked {
+                                    skipped.push((oc, "its track is locked"));
+                                    continue;
+                                }
+                                let omt = oit.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(oit, ph, rate)));
+                                if let Err(why) = edit.apply(oit, omt, baselines.get(&oc).cloned()) {
+                                    skipped.push((oc, why));
+                                }
                             }
-                            (_, ov) => ov,
-                        };
-                        if keyframe {
-                            oprm.put_keyframe(omt, ov);
-                        } else {
-                            oprm.set_at(omt, ov);
                         }
-                        apply_ultra_key_setting(oe, &pid, &v);
+                        skipped.sort_by_key(|(oc, _)| oc.0);
                     }
-                    Ok((keyframes, accepted_value))
+                    Ok((keyframes, accepted_value, skipped))
                 })?;
                 // 0 keyframes: the value is static (`time` was not used)
-                Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
+                let mut result = json!({"keyframes": keyframes, "param": pid, "value": value});
+                if !with.is_empty() {
+                    // the clips of `with` that were left alone, and why
+                    result["skipped"] = skipped.into_iter().map(|(oc, why)| json!({"clip": oc.0, "reason": why})).collect();
+                }
+                Ok(result)
             }
         ),
         cmd!("effects.toggleAnimation", "Toggle Animation", [], None, r#"{"clip":id,"effect":str|index,"param":str,"mask":n?}"#, has_seq, |s, p| {
