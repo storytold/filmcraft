@@ -180,9 +180,10 @@ mod tests {
         (0..n).map(|_| r.uniform() * amp).collect()
     }
 
-    /// A non-default setting for every parameter (to exercise real processing paths).
-    fn tweak(fx: &mut dyn AudioEffect) {
-        for p in fx.params() {
+    /// A non-default setting for every parameter (to exercise real processing paths), except the
+    /// ones in `keep`.
+    fn tweak(fx: &mut dyn AudioEffect, keep: &[&str]) {
+        for p in fx.params().iter().filter(|p| !keep.contains(&p.id)) {
             let v = match p.unit {
                 Unit::Toggle => 1.0,
                 Unit::Choice => p.max,
@@ -228,6 +229,8 @@ mod tests {
         let change_at = 11111;
         // each effect once as it is, and once on its reference model where it has one
         for (e, reference) in effects().iter().flat_map(|e| [(e, false), (e, true)]).filter(|(e, r)| !r || e.params.iter().any(|p| p.id == "model")) {
+            // the pass keeps its model, and the reference Chorus pass stays in Chorus mode
+            let keep: &[&str] = if reference && e.id == "chorus_flanger" { &["model", "mode"] } else { &["model"] };
             let run = |sizes: &mut dyn FnMut() -> usize| {
                 let mut fx = (e.create)(SR, 2);
                 if reference {
@@ -238,7 +241,7 @@ mod tests {
                 let mut changed = false;
                 while pos < n {
                     if !changed && pos == change_at {
-                        tweak(fx.as_mut());
+                        tweak(fx.as_mut(), keep);
                         changed = true;
                     }
                     let mut len = sizes().min(n - pos);
@@ -296,8 +299,9 @@ mod tests {
                         for p in e.params {
                             fx.set_param(p.id, if setting == 0.0 { p.min } else { p.max });
                         }
+                        // the extremes don't pick the model; the pass does (a no-op without one)
+                        fx.set_param("model", if reference { 1.0 } else { 0.0 });
                         if reference {
-                            fx.set_param("model", 1.0);
                             fx.set_param("mode", 0.0);
                         }
                         let mut l = noise(3, 24000, 4.0);

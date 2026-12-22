@@ -422,7 +422,7 @@ fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     C.get_or_init(Default::default)
 }
 
-fn structure_hash(item: &TrackItem) -> u64 {
+fn structure_hash(item: &TrackItem, timing: &TrackItem) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (e, m) in active(item) {
@@ -430,6 +430,9 @@ fn structure_hash(item: &TrackItem) -> u64 {
         m.dsp.hash(&mut h);
         uses_reference_model(e).hash(&mut h);
         if uses_reference_model(e) {
+            // The sweep is summed over the stored clip's media time: a retimed or moved clip
+            // starts a new chain.
+            (timing.start.0, timing.duration.0, timing.source_in.0, timing.speed.to_bits(), timing.reverse, timing.frame_hold.map(|t| t.0)).hash(&mut h);
             // A contiguous cache hit keeps the phase accumulated under the previous automation.
             for id in ["rate", "speed", "mode"] {
                 let Some(param) = e.param(id) else { continue };
@@ -538,12 +541,34 @@ fn mode_cuts(mode: &filmcraft_project::Param, media: impl Fn(i64) -> Tick, start
     }
     cuts.sort_unstable();
     cuts.dedup();
+    // A ramped Mode (the Float keys `clipMixer.set` writes) switches between two keys, where
+    // it crosses the half-way point the DSP rounds at: cut there too.
+    let flanger = |pos: i64| mode.scalar_at(media(pos)) as f32 >= 0.5;
+    let mut switches = Vec::new();
+    for span in cuts.windows(2) {
+        let (mut lo, mut hi) = (span[0], span[1] - 1);
+        let last = flanger(hi);
+        if flanger(lo) == last {
+            continue;
+        }
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if flanger(mid) == last {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        switches.push(lo);
+    }
+    cuts.extend(switches);
+    cuts.sort_unstable();
     cuts
 }
 
-/// A mode choice holds until its next key. Find each change on run's absolute grid,
-/// including for reverse playback. The reference chorus pauses during Flanger
-/// and latches its initial speed on its first active block.
+/// Find each Mode change on run's absolute grid, including for reverse playback. The
+/// reference chorus pauses during Flanger and latches its initial speed on its first
+/// active block.
 fn chorus_sweep(
     mode: &filmcraft_project::Param,
     media: impl Fn(i64) -> Tick,
@@ -648,16 +673,11 @@ impl History<'_> {
         if prefix.is_empty() {
             return (self.read)(clock.seek, len);
         }
-        let mut upstream = Vec::new();
-        let mut downstream = self.latency;
         let before = SweepClock { seek: clock.seek - self.pre as i64, ..clock };
-        for (effect, mapping) in prefix {
-            if let Some(mut dsp) = new_dsp(mapping, effect, clock.sr, self.width, 0.0) {
-                downstream -= dsp.latency();
-                seek_sweep(dsp.as_mut(), effect, self.timing, &before, downstream);
-                upstream.push(dsp);
-            }
-        }
+        let mut upstream: Vec<_> = prefix.iter().filter_map(|(effect, mapping)| new_dsp(mapping, effect, clock.sr, self.width, 0.0)).collect();
+        // the prefix's own paused inserts need their retained audio too; the prefix gets
+        // shorter at every level, so this ends
+        self.prime(prefix, &mut upstream, before);
         let mut input = (self.read)(before.seek, self.pre + len);
         run(&mut upstream, prefix, self.item, self.timing, before.seek, &mut input, clock.sr);
         input.into_iter().map(|channel| channel[self.pre..].to_vec()).collect()
@@ -696,7 +716,7 @@ pub(crate) fn process_for_source(
 ) -> Vec<Vec<f32>> {
     let anchor = timing.start;
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    let key = (item.id.0, structure_hash(item, timing), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
@@ -938,6 +958,13 @@ mod tests {
         assert_eq!(chorus_sweep(&mode, media, &clock, 2048, duration), (256, 1152, 384.0));
         let reverse = |i| Tick(1024) - media(i);
         assert_eq!(chorus_sweep(&mode, reverse, &clock, 2048, duration).2, 512.0);
+        // a Float ramp switches half-way between its keys, in both directions
+        let mut ramp = Param::new(ParamValue::Float(0.0));
+        ramp.put_keyframe(Tick(0), ParamValue::Float(0.0));
+        ramp.put_keyframe(Tick(1024), ParamValue::Float(1.0));
+        clock.seek = 1536;
+        assert_eq!(chorus_sweep(&ramp, media, &clock, 2048, duration), (0, 1536, 512.0));
+        assert_eq!(chorus_sweep(&ramp, reverse, &clock, 2048, duration), (768, 1536, 768.0));
     }
 
     #[test]
