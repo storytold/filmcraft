@@ -418,6 +418,13 @@ fn run_that_stops_early_or_replaces_the_project_warns_about_dropped_edits() {
         assert!(stderr.contains(&format!("unsaved changes to {proj} were dropped")), "{kind}: {stderr}");
         assert_eq!(std::fs::read(&proj).unwrap(), before, "{kind}");
     }
+    // `file.import` with `replace` starts a new project inside the engine: the edits are dropped too,
+    // whether or not the import itself then succeeds
+    let import = format!("{{\"id\":\"file.import\",\"params\":{{\"paths\":[{}],\"replace\":true}}}}\n", json!(dir.join("missing.mov").to_str().unwrap()));
+    let o = run_script(&["--project", &proj, "--keep-going", "run", "-"], &format!("{new_bin}{import}"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains(&format!("unsaved changes to {proj} were dropped")), "file.import: {stderr}");
+    assert_eq!(std::fs::read(&proj).unwrap(), before, "file.import");
     // saving first, or reverting on purpose, drops nothing
     for (script, kind) in [
         (format!("{new_bin}{{\"id\":\"file.save\"}}\n{{\"id\":\"file.newProject\"}}\n"), "file.save"),

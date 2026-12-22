@@ -174,9 +174,8 @@ enum Backend {
     Bridge(BridgeClient),
 }
 
-/// Commands that replace the open project without asking about its unsaved edits.
-/// `file.revert` is not one: it discards edits on purpose.
-const REPLACES_PROJECT: [&str; 4] = ["file.open", "file.newProject", "file.openDemoProject", "file.recover"];
+/// The one command that replaces the open project and drops its unsaved edits on purpose.
+const DISCARDS_EDITS: &str = "file.revert";
 
 impl Backend {
     fn open(a: &Args) -> Self {
@@ -215,13 +214,15 @@ impl Backend {
                         p.insert("wait".into(), json!(true));
                     }
                 }
-                // a replaced project's unsaved edits are gone once the command succeeds (a refused
-                // command leaves the project as it was)
-                let lost = REPLACES_PROJECT.contains(&id) && s.is_dirty();
-                let lost_path = s.path.clone();
+                // any command can replace the open project (`file.open`, `file.newProject`,
+                // `file.import` with `replace`, ...), and the session renews `project_instance`
+                // when it does, even if the command fails afterwards: unsaved edits are gone then
+                let before = (s.is_dirty() && id != DISCARDS_EDITS).then(|| (s.project_instance.clone(), s.path.clone()));
                 let r = s.execute(id, params).map_err(|e| e.to_string());
-                if lost && r.is_ok() {
-                    replaced.push(lost_path);
+                if let Some((instance, path)) = before
+                    && !std::sync::Arc::ptr_eq(&instance, &s.project_instance)
+                {
+                    replaced.push(path);
                 }
                 r
             }
