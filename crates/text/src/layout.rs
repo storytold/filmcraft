@@ -525,6 +525,15 @@ fn shape_items(text: &str, chars: &[CharInfo], sty: &Styles, para: &ParagraphSty
     items
 }
 
+/// Whether the line break opportunity at byte `p` lies inside a Korean word. UAX #14 lets a line end
+/// between any two Hangul syllables, but Korean is written with spaces between its words and reads
+/// badly when a title splits one.
+fn inside_korean_word(text: &str, p: usize) -> bool {
+    let hangul = |c: char| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3131}'..='\u{318E}' | '\u{A960}'..='\u{A97C}' | '\u{AC00}'..='\u{D7FB}');
+    let (Some(before), Some(after)) = (text[..p].chars().next_back(), text[p..].chars().next()) else { return false };
+    before.is_alphanumeric() && after.is_alphanumeric() && (hangul(before) || hangul(after))
+}
+
 impl Para<'_> {
     fn range_w(&self, r: Range<usize>) -> f32 {
         self.char_adv[r].iter().sum()
@@ -544,23 +553,30 @@ impl Para<'_> {
         (end, w)
     }
 
-    /// Line breaking: byte ranges of the lines at the paragraph width.
+    /// Line breaking: byte ranges of the lines at the paragraph width. A Korean word is only split
+    /// when it is wider than the paragraph on its own.
     fn line_ranges(&self) -> Vec<Range<usize>> {
         let text = self.text;
         let Some(maxw) = self.style.width else { return std::iter::once(0..text.len()).collect() };
         let mut ranges: Vec<Range<usize>> = Vec::new();
         let mut start = 0usize;
         let mut last_ok: Option<usize> = None;
+        // the last break inside a Korean word, past `last_ok`
+        let mut last_inside: Option<usize> = None;
         for (p, _) in unicode_linebreak::linebreaks(text) {
             loop {
                 let r = start..p;
                 let (ce, _) = self.trailing_ws(&r);
                 let w = self.range_w(start..ce);
-                if w <= maxw || last_ok.is_none() {
-                    last_ok = Some(p);
+                if w <= maxw || (last_ok.is_none() && last_inside.is_none()) {
+                    if inside_korean_word(text, p) {
+                        last_inside = Some(p);
+                    } else {
+                        (last_ok, last_inside) = (Some(p), None);
+                    }
                     break;
                 }
-                let Some(b) = last_ok.take() else { break };
+                let Some(b) = last_ok.take().or_else(|| last_inside.take()) else { break };
                 ranges.push(start..b);
                 start = b;
             }
