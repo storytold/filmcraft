@@ -2658,6 +2658,51 @@ fn a_cancelled_automatic_version_leaves_no_empty_file() {
     assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
 }
 
+/// An automatic number is never the name of an export started at once with a typed number or a plain path, whether that
+/// export has written its file yet or not.
+#[test]
+fn an_automatic_version_goes_past_the_file_a_running_export_writes() {
+    let rows = [
+        ("file.exportMedia", "clip.gif", json!({"versionNumber": 2})),
+        ("export.quick", "clip.gif", json!({"versionNumber": 2})),
+        ("file.exportMedia", "clip_r2.gif", json!({})),
+    ];
+    for (command, name, more) in rows {
+        let mut s = demo();
+        let dir = Scratch::new("version-beside-running");
+        std::fs::write(dir.path("clip.gif"), b"keep").unwrap();
+        // a GIF is written in one piece after its last frame
+        let gif = |name: &str, more: &Value| {
+            let mut p = json!({"path": dir.path(name), "format": "gif", "range": "custom", "startSeconds": 0, "endSeconds": 4, "scale": 0.125});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        let running = s.execute(command, gif(name, &more)).unwrap();
+        assert_eq!(running["path"], json!(dir.path("clip_r2.gif")), "premise: {running}");
+        let automatic = json!({"versionNumber": true});
+        let resolved = s.execute("export.resolve", gif("clip.gif", &automatic)).unwrap();
+        assert_ne!(resolved["path"], running["path"], "{command} {more}");
+        let queued = s.execute("export.queue.add", gif("clip.gif", &automatic)).unwrap();
+        assert_ne!(queued["items"][0]["path"], running["path"], "{command} {more}");
+        s.execute("jobs.cancel", json!({"job": running["job"]})).unwrap();
+        wait_for_job(&mut s, &running["job"]);
+    }
+}
+
+/// A typed number whose export failed without a file is free for an automatic one again.
+#[test]
+fn a_failed_export_lets_go_of_its_typed_version_number() {
+    let mut s = demo();
+    let dir = Scratch::new("version-typed-failed");
+    // H.265 has no encoder in the tests
+    let hevc = |version: Value| json!({"format": "hevc", "path": dir.path("clip.mp4"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "wait": true, "versionNumber": version});
+    let failed = s.execute("file.exportMedia", hevc(json!(1)));
+    assert!(failed.as_ref().is_err_and(|e| e.to_string().contains("not available")), "premise: {failed:?}");
+    assert_eq!(files_in(&dir.0), Vec::<String>::new(), "premise");
+    let resolved = s.execute("export.resolve", hevc(json!(true))).unwrap();
+    assert_eq!(resolved["path"], json!(dir.path("clip_r1.mp4")));
+}
+
 /// On disk a queued automatic version is made only where no file is, also when the file there was made after the look
 /// at the start of the item.
 #[test]
