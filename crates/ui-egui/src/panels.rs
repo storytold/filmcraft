@@ -377,7 +377,18 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // width must not cap the next panel's menu, or a short menu shrinks it (#4689)
     // The frame that opens the menu: the menu measures itself again then, so a menu whose items
     // changed since it last opened (the Source menu's recent clips) takes its new size.
-    let fresh = ui.ctx().data(|d| d.get_temp::<u64>(egui::Id::unique("panel-menu-opened"))) == Some(ui.ctx().cumulative_frame_nr());
+    // The opening is a token the viewport that draws the menu has not seen yet: frame counters are
+    // per viewport, so a menu drawn in a panel's own window cannot be matched by frame number.
+    let opened = egui::Id::unique("panel-menu-opened");
+    let seen = egui::Id::unique("panel-menu-seen");
+    let fresh = ui.ctx().data_mut(|d| {
+        let token = d.get_temp::<u64>(opened);
+        let fresh = token.is_some() && token != d.get_temp::<u64>(seen);
+        if let Some(token) = token {
+            d.insert_temp(seen, token);
+        }
+        fresh
+    });
     let area = egui::Area::new(id.with(("area", p))).order(egui::Order::Foreground).fixed_pos(pos).sizing_pass(fresh).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             let scroll =
