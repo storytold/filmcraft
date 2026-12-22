@@ -288,7 +288,47 @@ pub struct Heard {
     /// The project the levels were heard in: named, not kept.
     project: std::sync::Weak<Project>,
     /// By everything the render reads of a clip (see [`Ear::listen`]).
-    levels: HashMap<String, Option<(Level, Vec<f32>)>>,
+    levels: HashMap<String, Listened>,
+}
+
+/// What was heard of one clip.
+enum Listened {
+    /// Its level and envelope; `None` when there is nothing to measure.
+    Whole(Option<(Level, Vec<f32>)>),
+    /// Its first part: the rest was still loading.
+    Part(Box<Part>),
+}
+
+/// A clip measured up to a point. The next run goes on from there: the browser keeps only so much of its files, and a
+/// clip with more sound than that is never there as a whole.
+struct Part {
+    meter: LoudnessMeter,
+    /// The mean power per [`HOP_S`], where an envelope is asked for.
+    power: Vec<f64>,
+    /// The first sample of the sequence that is not measured yet.
+    pos: i64,
+    /// Where an earlier run had to stop.
+    stopped: Option<i64>,
+    /// How many seconds after a missing one are asked for with it.
+    ahead: i64,
+}
+
+/// The seconds [`Part::ahead`] starts with, and the most it grows to.
+const AHEAD_S: i64 = 8;
+const MAX_AHEAD_S: i64 = 64;
+
+impl Part {
+    /// The sound at `pos` is missing: how far to ask for more. Further each time the measuring got on, and less when it
+    /// did not: then what was asked for can have pushed out of the reader what is needed first.
+    fn stop(&mut self) -> i64 {
+        self.ahead = match self.stopped {
+            None => AHEAD_S,
+            Some(before) if self.pos > before => (self.ahead * 2).clamp(1, MAX_AHEAD_S),
+            Some(_) => self.ahead / 2,
+        };
+        self.stopped = Some(self.pos);
+        self.ahead
+    }
 }
 
 impl Heard {
@@ -303,7 +343,7 @@ impl Heard {
 
     /// What was heard in `project`: nothing when it is another project than the one remembered,
     /// and nothing more than [`MAX_HEARD`] renders.
-    fn of(self, project: &Arc<Project>) -> HashMap<String, Option<(Level, Vec<f32>)>> {
+    fn of(self, project: &Arc<Project>) -> HashMap<String, Listened> {
         let same = self.project.strong_count() > 0 && std::ptr::eq(self.project.as_ptr(), Arc::as_ptr(project));
         if same && self.levels.len() <= MAX_HEARD { self.levels } else { HashMap::new() }
     }
@@ -368,7 +408,7 @@ struct Ear<'a> {
     /// How the sequence reads its clips.
     reading: Reading,
     /// What was heard before of this same project.
-    heard: Option<&'a RefCell<HashMap<String, Option<(Level, Vec<f32>)>>>>,
+    heard: Option<&'a RefCell<HashMap<String, Listened>>>,
     /// The pool the sources come from: what was heard of a clip is the sound of its file as the pool read it then.
     pool: &'a crate::media_pool::MediaPool,
     /// What the pool opens files with, to ask it which file supplies a clip's audio.
@@ -380,12 +420,12 @@ impl Ear<'_> {
     /// for with its envelope (a strength set later makes its curve from it), a clip with a planned curve never: so
     /// one clip is never remembered without an envelope it is later asked for.
     fn listen(&self, item: &TrackItem, envelope: bool) -> Option<(Level, Vec<f32>)> {
-        let Some(heard) = self.heard else { return self.render(item, envelope) };
+        let Some(heard) = self.heard else { return self.render(item, envelope, self.start(item)).ok().flatten() };
         // everything the render reads of the clip and of its track, and which reading of which file it plays: a file
         // read again after it changed on disk or a relink (the pool's generation), and the file the pool takes the
         // audio from now (a proxy while proxies are on and it opens, else the original: a proxy that could not be
         // opened and opens later is tried again by the pool) are another sound under the same project
-        let Ok(clip) = serde_json::to_string(item) else { return self.render(item, envelope) };
+        let Ok(clip) = serde_json::to_string(item) else { return self.render(item, envelope, self.start(item)).ok().flatten() };
         // whether this clip's own reads are deferred (the lookup of its file, then its sound); what an earlier clip of
         // the run flagged is put back for the run to see
         let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
@@ -396,22 +436,47 @@ impl Ear<'_> {
             "{clip}|{read}|{audio}|{:?}|{:?}|{:?}|{}|{}|{:?}",
             self.track.kind, self.track.channels, self.track.mixer.input_map, self.sr, self.mono, self.reading
         );
-        if let Some(known) = heard.borrow().get(&key) {
+        // the file itself is still loading (the web build): what plays for now is not its sound
+        if filmcraft_media::pending::is_set() {
+            return None;
+        }
+        let mut heard = heard.borrow_mut();
+        if let Some(Listened::Whole(known)) = heard.get(&key) {
             return known.clone();
         }
-        let level = self.render(item, envelope);
-        // sound that is still loading (the web build) read as silence: that is not how the clip sounds
-        if !filmcraft_media::pending::is_set() {
-            heard.borrow_mut().insert(key, level.clone());
+        let part = match heard.remove(&key) {
+            Some(Listened::Part(part)) => part,
+            _ => self.start(item),
+        };
+        match self.render(item, envelope, part) {
+            Ok(level) => {
+                heard.insert(key, Listened::Whole(level.clone()));
+                level
+            }
+            Err(part) => {
+                heard.insert(key, Listened::Part(part));
+                None
+            }
         }
-        level
+    }
+
+    /// `item` with nothing measured yet.
+    fn start(&self, item: &TrackItem) -> Box<Part> {
+        Box::new(Part {
+            meter: LoudnessMeter::new(self.sr as f64, if self.reading == Reading::Mono { 1 } else { 2 }),
+            power: Vec::new(),
+            pos: item.start.to_units_floor(self.sr as i64),
+            stopped: None,
+            ahead: AHEAD_S,
+        })
     }
 
     /// The level of `item`, rendered a second at a time (a long clip is never held in memory), and
     /// with `envelope` also its level envelope (dB per [`HOP_S`] from the clip's first sample).
     /// `None` when there is nothing to measure: silence, a clip too short for a loudness value, or
-    /// samples that are not numbers.
-    fn render(&self, item: &TrackItem, envelope: bool) -> Option<(Level, Vec<f32>)> {
+    /// samples that are not numbers. It goes on from `part`, and answers how far it got (`Err`, with the deferral
+    /// flagged) when sound is still loading (the web build), which would read as silence.
+    fn render(&self, item: &TrackItem, envelope: bool, mut part: Box<Part>) -> std::result::Result<Option<(Level, Vec<f32>)>, Box<Part>> {
         #[cfg(test)]
         RENDERS.with(|n| n.set(n.get() + 1));
         let sr = self.sr;
@@ -419,17 +484,26 @@ impl Ear<'_> {
         let mut alone = Track::new(self.track.id, self.track.kind, self.track.name.clone());
         alone.channels = self.track.channels;
         alone.items = vec![item.clone()];
-        let first = item.start.to_units_floor(sr as i64);
         let end = item.end().to_units_floor(sr as i64);
         let hop = ((sr as f64 * HOP_S).round() as usize).max(1);
         let chunk = hop * 100;
-        let mut meter = LoudnessMeter::new(sr as f64, if self.reading == Reading::Mono { 1 } else { 2 });
-        let mut power: Vec<f64> = Vec::new();
-        let mut pos = first;
-        while pos < end {
-            let n = ((end - pos) as usize).min(chunk);
-            let mut buf = filmcraft_render::audio::track_input(self.project, &alone, pos, n, sr, self.sources);
-            let [left, right] = buf.channels.as_mut_slice() else { return None };
+        let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
+        while part.pos < end {
+            let n = ((end - part.pos) as usize).min(chunk);
+            let play = |pos: i64, n: usize| filmcraft_render::audio::track_input(self.project, &alone, pos, n, sr, self.sources);
+            let mut buf = play(part.pos, n);
+            if filmcraft_media::pending::is_set() {
+                // the read asked for what is missing; what comes after it is asked for as well, by reading it
+                let until = end.min(part.pos + part.stop() * sr as i64);
+                let mut pos = part.pos + n as i64;
+                while pos < until {
+                    let n = ((until - pos) as usize).min(chunk);
+                    play(pos, n);
+                    pos += n as i64;
+                }
+                return Err(part);
+            }
+            let [left, right] = buf.channels.as_mut_slice() else { return Ok(None) };
             // the track's input map, as the mixer applies it before anything else of the track
             match self.track.mixer.input_map {
                 InputMap::Stereo => {}
@@ -452,7 +526,7 @@ impl Ear<'_> {
             }
             let (left, right) = (&*left, &*right);
             if left.iter().chain(right).any(|v| !v.is_finite()) {
-                return None;
+                return Ok(None);
             }
             // what is measured goes by the Mix of the sequence
             let fold: Vec<f32> = match self.reading {
@@ -474,19 +548,20 @@ impl Ear<'_> {
                 Reading::Stereo if self.track.channels == AudioChannels::Mono => vec![fold.as_slice(), fold.as_slice()],
                 Reading::Stereo => vec![left.as_slice(), right.as_slice()],
             };
-            meter.process(&sides);
+            part.meter.process(&sides);
             if envelope {
                 for i in (0..n).step_by(hop) {
                     let e = (i + hop).min(n);
                     let sum: f64 = sides.iter().map(|c| c.get(i..e).unwrap_or_default().iter().map(|v| (*v as f64).powi(2)).sum::<f64>()).sum();
-                    power.push(sum / (sides.len() * (e - i)).max(1) as f64);
+                    part.power.push(sum / (sides.len() * (e - i)).max(1) as f64);
                 }
             }
-            pos += n as i64;
+            part.pos += n as i64;
         }
+        let Part { meter, power, .. } = *part;
         let level = Level { lufs: meter.integrated(), peak_db: meter.true_peak_dbtp() };
         if !(level.lufs.is_finite() && level.peak_db.is_finite()) {
-            return None;
+            return Ok(None);
         }
         let h = WINDOW_HOPS / 2;
         let env = (0..power.len())
@@ -496,7 +571,7 @@ impl Ear<'_> {
                 (10.0 * m.max(1e-12).log10()).max(-120.0) as f32
             })
             .collect();
-        Some((level, env))
+        Ok(Some((level, env)))
     }
 }
 
@@ -691,6 +766,13 @@ fn clips_p(s: &Session, p: &Value) -> Result<Vec<ClipId>> {
     }
 }
 
+/// The clips and the target (LUFS) a run takes that names neither: the selection with its linked clips, and the Dialogue
+/// target of the preferences.
+pub fn defaults(s: &Session) -> Result<(Vec<ClipId>, f64)> {
+    let p = json!({});
+    Ok((clips_p(s, &p)?, ask_p(s, &p)?.target))
+}
+
 /// A clip of the run before it is decided what happens to it.
 struct Probe<'a> {
     track: &'a Track,
@@ -866,8 +948,8 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // kept for the next run on this project, also when this one is refused below
     s.level_speech_heard = Heard { project: Arc::downgrade(&s.project), levels: heard.into_inner() };
-    // Every clip was read to its end, so everything that is missing is on its way now. One clip without its sound can
-    // also change what is written for the others (which of them are too quiet to be speech), so none is written.
+    // What is missing next of each clip is on its way now, and the next run goes on from there. One clip without its sound
+    // can also change what is written for the others (which of them are too quiet to be speech), so none is written.
     if filmcraft_media::pending::take() {
         return Err(EngineError::Other(STILL_LOADING.into()));
     }

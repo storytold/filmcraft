@@ -78,12 +78,14 @@ impl Plan {
         let params = json!({"clips": clips, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace, "dryRun": true});
         match app.session.execute(CMD, params) {
             Ok(listed) => Self::from_result(app, &listed),
-            Err(error) => {
-                let summary = error.to_string();
-                let loading = summary == STILL_LOADING;
-                Self { rows: Vec::new(), summary, reading: String::new(), changed: 0, measuring: false, loading, listed: Value::Null }
-            }
+            Err(error) => Self::refused(error.to_string()),
         }
+    }
+
+    /// No list, and why.
+    fn refused(summary: String) -> Self {
+        let loading = summary == STILL_LOADING;
+        Self { summary, loading, ..Self::default() }
     }
 
     fn from_result(app: &FilmcraftApp, listed: &Value) -> Self {
@@ -341,12 +343,23 @@ impl FormOwner for LevelSpeechForm {
 }
 
 /// Open Level Speech for the selected clips. Nothing to level (no audio clip selected): no dialog,
-/// the refusal comes back for the status line.
+/// the refusal comes back for the status line. Sound that is still loading (the web build) is no such refusal: the
+/// dialog opens, says so, and lists the clips once it is there.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
-    let first = app.session.execute(CMD, json!({"dryRun": true})).map_err(|e| e.to_string())?;
-    let clips: Vec<u64> = first["clips"].as_array().into_iter().flatten().filter_map(|r| r["clip"].as_u64()).collect();
-    let made_from = Values { target: first["targetLufs"].as_f64().unwrap_or(-23.0), strength: 0.0, replace: false };
-    let plan = Arc::new(Mutex::new(Plan::from_result(app, &first)));
+    let plan = match app.session.execute(CMD, json!({"dryRun": true})) {
+        Ok(first) => Plan::from_result(app, &first),
+        Err(error) => {
+            let plan = Plan::refused(error.to_string());
+            if !plan.loading {
+                return Err(plan.summary);
+            }
+            plan
+        }
+    };
+    let (clips, target) = filmcraft_engine::level_speech::defaults(&app.session).map_err(|e| e.to_string())?;
+    let clips: Vec<u64> = clips.iter().map(|c| c.0).collect();
+    let made_from = Values { target, strength: 0.0, replace: false };
+    let plan = Arc::new(Mutex::new(plan));
     let count = clips.len();
     let mut form = HostedParamDialog::command(ctx, "levelSpeech", DialogFields::new(), {
         let plan = plan.clone();

@@ -617,6 +617,71 @@ fn a_clip_still_loading_is_refused_not_measured_as_silence() {
     assert_eq!(renders() - heard, 1, "only the clip that was loading is listened to again");
 }
 
+/// A source read as the browser reads a large file: only the last `HELD` seconds that came in are kept, and a read that
+/// needs another one asks for it and is put off.
+struct SmallCache {
+    file: filmcraft_media::SharedSource,
+    held: std::sync::Mutex<Vec<i64>>,
+    asked: std::sync::Mutex<Vec<i64>>,
+}
+
+impl SmallCache {
+    const HELD: usize = 3;
+
+    /// What was asked for comes in, and pushes out what came in first.
+    fn arrive(&self) {
+        let mut held = self.held.lock().unwrap();
+        held.append(&mut self.asked.lock().unwrap());
+        let over = held.len().saturating_sub(Self::HELD);
+        held.drain(..over);
+    }
+}
+
+impl filmcraft_media::MediaSource for SmallCache {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.file.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.file.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sr: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        let sr_i = i64::from(sr);
+        let missing = (start.max(0) / sr_i..=(start + frames as i64 - 1).max(0) / sr_i).find(|s| !self.held.lock().unwrap().contains(s));
+        if let Some(second) = missing {
+            let mut asked = self.asked.lock().unwrap();
+            if !asked.contains(&second) {
+                asked.push(second);
+            }
+            return Err(filmcraft_media::MediaError::Io(filmcraft_media::pending::would_block().to_string()));
+        }
+        self.file.audio(start, frames, sr)
+    }
+}
+
+/// A clip with more sound than the browser keeps of its file is never there as a whole. Each run goes on from where the
+/// one before had to stop, so it is levelled all the same, and to the values the whole file gives.
+#[test]
+fn a_clip_longer_than_the_browser_keeps_is_measured_over_several_runs() {
+    let mut s = session(2, "Standard");
+    let sig = speech(20.0, 0.1, |t| t % 5.0 < 3.5);
+    let sig: Vec<f32> = sig.iter().enumerate().map(|(i, v)| if (i / (5 * SR as usize)).is_multiple_of(2) { *v } else { v * 0.3 }).collect();
+    let clip = place(&mut s, "take", stereo_wav(&sig), "A1", 0.0);
+    let ask = json!({"clips": [clip.0], "target": -20.0, "strength": 100, "dryRun": true});
+    let whole = rows(&s.execute(CMD, ask.clone()).unwrap());
+    assert!(whole[0]["keyframes"].as_array().is_some_and(|k| !k.is_empty()), "premise: the clip gets a curve, so it is listened to twice: {whole:?}");
+    let media = item(&s, clip).item;
+    let source = Arc::new(SmallCache { file: s.media.cached(media).unwrap(), held: Default::default(), asked: Default::default() });
+    s.media.insert(media, source.clone());
+    for _ in 0..200 {
+        match s.execute(CMD, ask.clone()) {
+            Ok(r) => return assert_eq!(rows(&r), whole, "the values of the whole file"),
+            Err(e) => assert!(e.to_string().contains("still loading"), "{e}"),
+        }
+        source.arrive();
+    }
+    panic!("the clip is still refused as loading after 200 runs");
+}
+
 /// A read deferred before the run is another reader's: it does not refuse the run, and stays flagged for its reader.
 #[test]
 fn a_read_deferred_before_the_run_is_left_for_its_reader() {

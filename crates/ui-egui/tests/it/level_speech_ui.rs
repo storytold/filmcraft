@@ -333,6 +333,24 @@ fn level_speech_lists_by_itself_once_the_sound_has_loaded() {
     d.click("levelSpeech.cancel");
 }
 
+/// The dialog opens too while the sound is loading, so nobody has to ask again: it lists the clips once they are there.
+#[test]
+fn level_speech_opens_while_the_sound_is_loading() {
+    let s = two_phrases();
+    let media = s.active_sequence().unwrap().audio_tracks[0].items[0].item;
+    let source = Arc::new(Loading { file: s.media.cached(media).unwrap(), away: true.into() });
+    s.media.insert(media, source.clone());
+    let mut d = Driver::open(s, builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(1.0 / 60.0));
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open(), "Level Speech is open");
+    let listed = |d: &mut Driver, text: &str| d.harness.query_all_by_label_contains(text).count() > 0;
+    assert!(listed(&mut d, "still loading"), "it says why there is no list");
+    assert_eq!(d.find_element("levelSpeech.ok").map(|e| e["enabled"].clone()), Some(json!(false)), "OK is off");
+    source.away.store(false, std::sync::atomic::Ordering::Relaxed);
+    d.wait_until("the list, with nothing touched", |d| listed(d, "1 to change"));
+    d.click("levelSpeech.cancel");
+}
+
 #[test]
 fn level_speech_cancel_changes_nothing() {
     let (s, ids) = session(&[("quiet", 0.1), ("loud", 0.8)]);
