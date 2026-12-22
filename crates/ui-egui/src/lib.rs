@@ -216,6 +216,9 @@ pub struct FilmcraftApp {
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
+    /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:
+    /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
+    pub(crate) cut_chords: [bool; 2],
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// Selection follows ordinary keyframe moves through the session's undo history.
@@ -223,6 +226,8 @@ pub struct FilmcraftApp {
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
     /// pointer when it began, and the media time and level of the two keyframes then.
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
+    /// The running Shift drag of a Volume line, which moves every selected audio clip's level.
+    pub(crate) volumes_drag: Option<panels::timeline_volume::VolumesDrag>,
     /// The mask corners as the running roundness drag shows them: the mask is rounded once, on
     /// release, so the widget is bound to its own live radius until then.
     pub(crate) corner_drag: Option<Vec<craft::draw::ui::corner::CornerTarget>>,
@@ -247,6 +252,12 @@ pub struct FilmcraftApp {
     pub(crate) control: Option<craft::automation::ControlChannel>,
     /// The `ui.resize` requests waiting for the window to present a frame at their size.
     pub(crate) resizes: Vec<app::control::ResizeWait>,
+    /// The running `ui.drag`, advanced one step at a time in the control step so it can
+    /// follow a pointer hold; later requests wait for it.
+    pub(crate) control_drag: Option<control::ControlDrag>,
+    /// A `ui.drag` step was withdrawn and the drag has ended: its held reply gets
+    /// the input-cancelled error at the pass's end, not success.
+    pub(crate) control_drag_withdrawn: bool,
     /// The running control server; dropping it stops the server, so the app holds it beside `control`.
     #[allow(dead_code)] // held for its drop
     #[cfg(not(target_arch = "wasm32"))]
@@ -366,6 +377,9 @@ pub struct FilmcraftApp {
     pub(crate) dock_frame_input: bool,
     /// Whether the previous frame's first pass had input events.
     pub(crate) dock_last_frame_input: bool,
+    /// The frame whose forwarded floating-window keys were last replayed: a later pass or
+    /// repeated body run of that frame forwards the same batch again, and it must fire once.
+    pub(crate) dock_forwarded_keys_frame: Option<u64>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a
@@ -423,6 +437,10 @@ pub struct FilmcraftApp {
     fonts_ready: bool,
     /// Where every language change installs the interface fonts from.
     font_source: appearance::FontSource,
+    /// The web font the host is fetching for a language choice, if any (see `apply_language`).
+    pending_web_font: Option<i18n::WebFontRequest>,
+    /// The id of the latest web font request; a late answer to an older request is ignored.
+    web_font_request_id: u64,
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
@@ -430,6 +448,11 @@ pub struct FilmcraftApp {
     /// the panels have drawn, so they are imported next frame.
     window_files: Vec<craft::ui::runtime::drag::OsFile>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
+    /// The Timeline's setup as it was last read from or written to its file (see `keep_timeline_setup`); `None` before it
+    /// is read.
+    timeline_setup: Option<state::TimelineSetup>,
+    /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
+    timeline_setup_unsaved: bool,
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,

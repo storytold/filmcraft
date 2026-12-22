@@ -48,9 +48,11 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             fired: Vec::new(),
+            cut_chords: [false; 2],
             edit_marks: Default::default(),
             key_moves: Default::default(),
             line_grabs: Default::default(),
+            volumes_drag: None,
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
@@ -60,6 +62,8 @@ impl FilmcraftApp {
             offer_recovery,
             control: None,
             resizes: Vec::new(),
+            control_drag: None,
+            control_drag_withdrawn: false,
             #[cfg(not(target_arch = "wasm32"))]
             control_listener: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -121,6 +125,7 @@ impl FilmcraftApp {
             dock_key_focus: None,
             dock_frame_input: false,
             dock_last_frame_input: false,
+            dock_forwarded_keys_frame: None,
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
@@ -143,9 +148,13 @@ impl FilmcraftApp {
             quit_confirmed: false,
             fonts_ready: false,
             font_source: appearance::FontSource::default(),
+            pending_web_font: None,
+            web_font_request_id: 0,
             timeline_view_of: None,
             window_files: Vec::new(),
             timeline_view_last: None,
+            timeline_setup: None,
+            timeline_setup_unsaved: false,
             fps: 60.0,
             last_time: 0.0,
             tl: Default::default(),
@@ -218,6 +227,19 @@ impl FilmcraftApp {
     pub fn with_font_source(mut self, source: appearance::FontSource) -> Self {
         self.font_source = source;
         self
+    }
+
+    /// Completes the web font request `id` that `apply_language` made, with the bytes the host
+    /// fetched or the failure. The current request installs the font and applies its language; a
+    /// request a later choice superseded is ignored. A font that fails the check leaves the
+    /// language as it was and says so in the status line; choosing the language again retries.
+    pub fn complete_web_font(&mut self, ctx: &egui::Context, id: u64, fetched: Result<Vec<u8>, String>) {
+        let Some(pending) = self.pending_web_font.take_if(|p| p.id == id) else { return };
+        match fetched.and_then(|bytes| self.font_source.set_web_chinese(bytes)) {
+            Ok(()) => i18n::apply_language(self, ctx, &pending.code),
+            Err(_) => self.ui.status = tl!("Could not load the language font. Please try again.").into(),
+        }
+        ctx.request_repaint();
     }
 
     /// Forward browser picks and drops to the window's file intake.
@@ -475,6 +497,7 @@ impl FilmcraftApp {
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
             self.apply_prefs(&ctx);
+            self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             self.ui.project_panel.sync_project(&self.session.project_instance);
@@ -531,6 +554,7 @@ impl eframe::App for FilmcraftApp {
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::framework::before_input(ctx, self);
+        self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
@@ -548,6 +572,7 @@ impl eframe::App for FilmcraftApp {
     fn on_exit(&mut self) {
         self.cancel_control();
         self.remember_layout();
+        self.keep_timeline_setup(false, true);
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.
         self.session.shutdown();
