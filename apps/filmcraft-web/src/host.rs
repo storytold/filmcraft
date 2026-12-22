@@ -14,30 +14,34 @@
 //!   [`MAX_OPEN_BYTES`] (512 MiB), or a project over [`PROJECT_OPEN_MAX`] (256 MiB, the whole-file
 //!   read), refused before any byte is copied; anything malformed is a message in the app's
 //!   status bar, never a crash.
-//! - `filmcraft:save` (to the host): `{ name, saveAs, bytes }` for every file FilmCraft would
-//!   otherwise download — see the `saveAs` rule below.
+//! - `filmcraft:host` (from the host): `{ export: true }`, in reply to `filmcraft:ready`, says that
+//!   the host stores exports and copies beside the document.
+//! - `filmcraft:save` (to the host): `{ name, saveAs, export, bytes }` for every file FilmCraft would
+//!   otherwise download — see the `saveAs` and `export` rule below.
 //! - `filmcraft:dirty` whenever unsaved changes appear or go away (the session's own
 //!   unsaved-changes state), `filmcraft:failed` when the app couldn't start.
 //!
-//! ## The `saveAs` rule
+//! ## The `saveAs` and `export` rule
 //!
 //! Every file the app writes for the user — saved projects, video/frame/audio exports,
 //! captions, interchange documents (AAF, OMF, EDL, markers), extracted audio, the schema
 //! backup kept beside an upgraded project — is queued from the write hook
 //! ([`Saves::install`]) and handed to the file service at the next frame ([`Saves::flush`]), when the
 //! frame's commands have settled and the session's state is final, but before a file the host sent
-//! opens in that frame. Nothing reaches the
-//! browser's download in host mode. `saveAs` says whether the file becomes the document's file
-//! — the project the next Save writes ([`is_save_as`], pure and unit-tested):
+//! opens in that frame. `saveAs` says whether the file becomes the document's file — the project
+//! the next Save writes ([`is_save_as`], pure and unit-tested) — and `export` whether it is a file
+//! of its own:
 //!
 //! - Save As (also the first Save of an untitled project, which the UI runs as Save As):
 //!   `true`, under the name the host already has as the document too, since a browser asks for
 //!   no name and the host is the one that can store a new file. So is a Save of a project the
 //!   host does not have as the document. From then on, Saves of that document carry its name
 //!   with `false`.
-//! - A Save of the document under its own name, including one the host opened: `false`.
+//! - A Save of the document under its own name, including one the host opened: both `false`.
 //! - Everything else — Save a Copy, exports, captions, interchange, extracted audio, the
-//!   schema backup: `false`. They are copies; the document's file stays the same.
+//!   schema backup: `export: true`. They are copies; the document's file stays the same. A host
+//!   that has not said it stores exports would take one for a Save of the document, so for it the
+//!   browser downloads them.
 //!
 //! "The document the host has" is what the host can know: the project it opened over this
 //! bridge, and every file it received with `saveAs: true`. A project opened inside the app
@@ -200,7 +204,13 @@ impl Saves {
             // listener reacts to a save synchronously, and may open a file right back.
             let before = self.host_document.borrow().clone();
             let save_as = is_save_as(&path, saved_as, before.as_deref(), current.as_deref());
-            let intent = if save_as { craft::host::WriteIntent::SaveAs } else { craft::host::WriteIntent::Save };
+            let intent = if save_as {
+                craft::host::WriteIntent::SaveAs
+            } else if current.as_deref() == Some(path.as_str()) {
+                craft::host::WriteIntent::Save
+            } else {
+                craft::host::WriteIntent::Copy
+            };
             let handed = host.files().write(std::path::Path::new(&path), &bytes, intent);
             if save_as {
                 saved_as = false;
@@ -216,10 +226,9 @@ impl Saves {
                     }
                 }
             }
-            match handed {
-                Ok(true) => {}
-                Ok(false) => log::error!("couldn't hand {name} to the host: write was declined"),
-                Err(e) => log::error!("couldn't hand {name} to the host: {e}"),
+            // `Ok(false)`: the host did not take it, so the browser downloaded it.
+            if let Err(e) = handed {
+                log::error!("couldn't hand {name} to the host: {e}");
             }
         }
     }

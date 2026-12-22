@@ -1,5 +1,7 @@
 // Saves in a page that hosts the app. Runs in page host mode (`data-host="page"` on the canvas, packaging/web/README.md).
 // - Save As says so (`saveAs: true`) once the page has the project too, and a Save does not (#6775).
+// - Save a Copy and an export are not a Save of the project: they come as `export: true` once the page said that it
+//   stores exports, and not at all before (the browser downloads them).
 // - The page opens another project between a project's first save and the hand-over of the saved file: the page still
 //   gets the saved project, as its document (`saveAs: true`).
 export async function checkHostSave({ send, evaluate, navigate, url }) {
@@ -11,7 +13,7 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
       if (document.readyState !== "interactive" || !canvas) return;
       canvas.dataset.host = "page";
       window.__saves = [];
-      canvas.addEventListener("filmcraft:save", (e) => window.__saves.push({ name: e.detail.name, saveAs: e.detail.saveAs, text: new TextDecoder().decode(e.detail.bytes) }));
+      canvas.addEventListener("filmcraft:save", (e) => window.__saves.push({ name: e.detail.name, saveAs: e.detail.saveAs, export: e.detail.export, text: new TextDecoder().decode(e.detail.bytes) }));
     }, true);`,
   });
   try {
@@ -35,6 +37,27 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
     const saves = [await menuSave("file.save"), await menuSave("file.save"), await menuSave("file.saveAs"), await menuSave("file.save")];
     report.cases.push({ key: "saveAsAgain", saves });
     report.gates.saveAsAgain = JSON.stringify(saves) === JSON.stringify([true, false, true, false].map((saveAs) => [{ name: "Reel.fcproj", saveAs }]));
+    // What the page hears of a copy of the project, an EDL of its sequence and a Save, all written in this order.
+    const copies = () => evaluate(`(async () => {
+      window.__saves.length = 0;
+      await filmcraft.execute("file.saveCopy", {path: "/projects/Reel copy.fcproj"});
+      await filmcraft.execute("file.exportEdl", {path: "/exports/Reel.edl"});
+      await filmcraft.execute("file.save");
+      const deadline = performance.now() + 30000;
+      while (!window.__saves.some((s) => s.name === "Reel.fcproj")) {
+        if (performance.now() > deadline) throw new Error("nothing was saved");
+        await new Promise(requestAnimationFrame);
+      }
+      return window.__saves.map((s) => [s.name, s.saveAs, s.export]);
+    })()`);
+    await evaluate('filmcraft.execute("file.newSequence", {name: "Reel"})');
+    const saved = ["Reel.fcproj", false, false];
+    const heard = { copiesDownload: await copies() };
+    await evaluate('document.getElementById("filmcraft_canvas").dispatchEvent(new CustomEvent("filmcraft:host", {detail: {export: true}}))');
+    heard.copiesAreExports = await copies();
+    report.cases.push({ key: "copies", ...heard });
+    report.gates.copiesDownload = JSON.stringify(heard.copiesDownload) === JSON.stringify([saved]);
+    report.gates.copiesAreExports = JSON.stringify(heard.copiesAreExports) === JSON.stringify([["Reel copy.fcproj", false, true], ["Reel.edl", false, true], saved]);
     for (const [key, project, incoming] of [["sameName", "Cut", "Cut"], ["otherName", "Edit", "Trailer"]]) {
       await evaluate(`filmcraft.execute("file.newProject", {name: ${JSON.stringify(project)}})`);
       await evaluate('filmcraft.execute("file.newBin", {name: "Saved bin"})');
