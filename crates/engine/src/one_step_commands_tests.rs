@@ -251,13 +251,19 @@ fn graphics_templates() {
         let clip = run(s, "graphics.template.apply", p)["clip"].clone();
         json!({"clip": clip, "values": {"Headline": "Other", "Size": 60}})
     });
-    one_step("Upgrade Caption to Graphic", "graphics.upgradeCaption", |s| {
+    let captions = |s: &mut Session| {
         for at in [600, 610] {
             run(s, "captions.add", json!({"text": "Hello", "seconds": at, "durationSeconds": 2}));
         }
         let tracks = run(s, "captions.list", json!({}))["tracks"].clone();
         let ids: Vec<Value> = tracks[0]["captions"].as_array().unwrap().iter().filter(|c| c["text"] == "Hello").map(|c| c["id"].clone()).collect();
         json!({"captions": ids})
+    };
+    one_step("Upgrade Caption to Graphic", "graphics.upgradeCaption", captions);
+    fails_whole("graphics.upgradeCaption", |s| {
+        let p = captions(s);
+        run(s, "captions.setTrack", json!({"track": "C1", "locked": true}));
+        p
     });
 }
 
