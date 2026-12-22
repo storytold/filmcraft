@@ -685,8 +685,18 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
             *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Rendering segment {} of {nseg}", k + 1);
             let name = part_name(&t.seg.hash, t.off, t.len, t.seg.frames);
             let part = dir.join(format!("{name}.part"));
+            // The part file is made here, new, and the export writes through this handle (never by the path again):
+            // an entry planted at the name, a link above all, cannot redirect the picture into another file.
+            let part_file = match create_part(&part) {
+                Ok(file) => Arc::new(file),
+                Err(e) => {
+                    outcome = Err(format!("{}: {e}", part.display()));
+                    break;
+                }
+            };
             let first = t.seg.first_frame.saturating_add(t.off);
             let settings = filmcraft_export::ExportSettings {
+                output_file: Some(part_file),
                 format: filmcraft_export::Format::ProRes,
                 path: part.to_string_lossy().to_string(),
                 range: Some(TimeRange::from_bounds(rate.tick_of(first), rate.tick_of(first.saturating_add(t.len)))),
@@ -792,7 +802,7 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
             let fin = dir.join(audio_name(&g.hash));
             let written = (|| -> std::io::Result<Option<u64>> {
                 use std::io::Write;
-                let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
+                let mut file = std::io::BufWriter::new(create_part(&part)?);
                 file.write_all(&header)?;
                 let mut pos = g.first_sample;
                 let mut chunk = Vec::new();
@@ -871,6 +881,18 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
 /// chunk). None when the writer refuses (a zero rate, or a size even RF64 cannot hold) and
 /// when the file would need RF64: a preview segment past 4 GiB is refused here as it was by
 /// the hand-written header, rather than streaming hours of audio into an intermediate file.
+/// A new, empty preview part file at `path`, open for writing. A leftover from an earlier run (or whatever else
+/// holds the name, a symbolic link included, which is removed and never followed) is replaced, and the file is
+/// created exclusively, so what is written goes only to the file made here.
+fn create_part(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)
+}
+
 pub(crate) fn wav_header_f32(frames: u64, rate: u32) -> Option<Vec<u8>> {
     filmcraft_export::header(filmcraft_export::PcmContainer::Wav, 2, rate, filmcraft_export::SampleFormat::Float32, frames)
         .ok()
@@ -955,4 +977,28 @@ pub fn bar_json(s: &Session) -> Result<Value> {
             "hash": g.hash,
         })).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(all(test, unix))]
+mod part_file_tests {
+    use super::*;
+
+    /// A link planted at the name of a preview part file is replaced, and the file it pointed at is left alone.
+    #[test]
+    fn a_part_file_is_new_and_never_written_through_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let part = dir.path().join("seg.mov.part");
+        std::os::unix::fs::symlink(&victim, &part).unwrap();
+        {
+            use std::io::Write;
+            create_part(&part).unwrap().write_all(b"preview").unwrap();
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(!std::fs::symlink_metadata(&part).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&part).unwrap(), b"preview");
+        // a leftover of an earlier run is replaced by an empty file
+        assert_eq!(create_part(&part).unwrap().metadata().unwrap().len(), 0);
+    }
 }
