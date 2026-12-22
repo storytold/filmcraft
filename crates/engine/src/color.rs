@@ -223,6 +223,8 @@ fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, bool)> {
 /// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
 pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
     let (clip, has) = lumetri_target(s, p, cmd)?;
+    // every Color Grading command comes through here: a locked clip keeps the grade it has
+    crate::commands::unlocked_effect_targets(s, &[clip])?;
     if !has {
         s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}))?;
     }
@@ -245,11 +247,9 @@ pub(crate) fn set_lumetri_param(s: &mut Session, clip: ClipId, idx: usize, param
 
 fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
     let cmd = if param == "input_lut" { "lumetri.setInputLut" } else { "lumetri.setLook" };
-    // refused before the import: a clip that cannot take Color Grading must not leave the LUT in the project
-    let (target, has) = lumetri_target(s, p, cmd)?;
-    if !has {
-        crate::commands::unlocked_effect_targets(s, &[target])?;
-    }
+    // refused before the import: a locked clip must not leave the LUT in the project
+    let (target, _) = lumetri_target(s, p, cmd)?;
+    crate::commands::unlocked_effect_targets(s, &[target])?;
     let r = match (str_p(p, "path"), str_p(p, "lut")) {
         (Some(path), _) => {
             let path = path.to_string();

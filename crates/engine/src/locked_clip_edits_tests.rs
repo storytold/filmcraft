@@ -226,3 +226,63 @@ fn a_refused_lut_is_not_imported() {
     assert_eq!(s.project.luts.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A shared name ("Invert") is the one of the clips that can take it: a locked picture selected
+/// with open sound does not turn it into the video effect, which no open clip could take.
+#[test]
+fn a_locked_clip_does_not_choose_a_shared_effect_name() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (picture, sound) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].id)
+    };
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let kept = s.active_sequence().unwrap().find_item(picture).unwrap().1.effects.clone();
+    for by_selection in [false, true] {
+        let p = if by_selection {
+            s.state.selection = vec![picture, sound];
+            json!({"effect": "Invert"})
+        } else {
+            json!({"clips": [picture.0, sound.0], "effect": "Invert"})
+        };
+        let r = s.execute("effects.apply", p).unwrap_or_else(|e| panic!("by selection {by_selection}: {e}"));
+        assert!(r["applied"].as_array().unwrap().iter().all(|a| a["effect"] == "invert_a"), "{r}");
+        assert_eq!(s.active_sequence().unwrap().find_item(picture).unwrap().1.effects, kept, "the locked picture is left alone");
+    }
+}
+
+/// The Color Grading commands refuse a locked clip that has Color Grading already, as
+/// `effects.setParam` does, and change it once the track is unlocked.
+#[test]
+fn locked_track_refuses_color_grading_commands() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (clip, after) = {
+        let it = &s.active_sequence().unwrap().video_tracks[0].items[0];
+        (it.id, it.end() + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND))
+    };
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let locked = s.execute("effects.setParam", json!({"clip": clip.0, "effect": "lumetri", "param": "saturation", "value": 50.0})).unwrap_err().to_string();
+    let lut = "builtin:slog3-sgamut3cine-to-rec709";
+    let edits = [
+        ("lumetri.setInputLut", json!({"clip": clip.0, "lut": lut})),
+        ("lumetri.setLook", json!({"clip": clip.0, "lut": lut})),
+        ("lumetri.setSection", json!({"clip": clip.0, "section": "basic", "on": false})),
+        ("lumetri.applyMatch", json!({"clip": clip.0, "referenceTime": after.0})),
+    ];
+    let mut wrong = Vec::new();
+    for (id, p) in &edits {
+        let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
+        let answer = s.execute(id, p.clone()).map_err(|e| e.to_string());
+        if answer.as_ref().err() != Some(&locked) || *s.project != *snap || s.history.undo.len() != undo_len {
+            wrong.push(format!("{id}: {answer:?}, changed {}", *s.project != *snap));
+        }
+    }
+    assert!(wrong.is_empty(), "not refused as locked: {wrong:#?}");
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": false})).unwrap();
+    for (id, p) in &edits {
+        s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} unlocked: {e}"));
+    }
+}
