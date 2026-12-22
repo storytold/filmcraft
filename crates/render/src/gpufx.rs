@@ -602,10 +602,10 @@ impl FxOp {
 
                 let curves_on = on(e, "curves_on");
                 let has_curves = curves_on && {
-                    ["curve_luma", "curve_red", "curve_green", "curve_blue"].iter().any(|id| curve_param(e, id).is_some_and(|c| !is_identity_curve(&c)))
+                    ["curve_luma", "curve_red", "curve_green", "curve_blue"].iter().any(|id| curve_param(e, id, cx).is_some_and(|c| !is_identity_curve(&c)))
                         || ["hue_vs_sat", "hue_vs_hue", "hue_vs_luma", "luma_vs_sat", "sat_vs_sat"]
                             .iter()
-                            .any(|id| curve_param(e, id).is_some_and(|c| !c.is_empty()))
+                            .any(|id| curve_param(e, id, cx).is_some_and(|c| !c.is_empty()))
                 };
 
                 let wheels_on = on(e, "wheels_on");
@@ -741,7 +741,7 @@ impl FxOp {
                     && match *grade {
                         GradeSpace::Sdr => true,
                         GradeSpace::Pq { white, norm } => white.is_finite() && norm.is_finite() && norm > 0.0,
-                        GradeSpace::Hlg { white, gamma } => white.is_finite() && gamma.is_finite() && gamma > 0.0,
+                        GradeSpace::Hlg { white, ootf } => white.is_finite() && ootf.exponent().is_finite() && ootf.exponent() > -1.0,
                     }
                     && fin(gains)
                     && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
@@ -1124,22 +1124,24 @@ impl FxOp {
                     // #2094: below LIFT_LUMA_FLOOR the hue-preserving scale is held and the rest is added equally
                     let (k, add) = lift_scale(l, nl);
                     v = v.map(|q| q * k + add);
-                    // contrast: smooth S-curve around mid grey (HDR: over 0 … HDR White;
-                    // speculars above it keep their distance from white)
+                    // contrast: smooth S-curve around mid grey (HDR: over 0 … HDR White; speculars
+                    // above it keep their distance from the graded white)
+                    let mut white = 1.0;
                     if contrast.abs() > 1e-4 {
                         let k = 1.0 + contrast;
-                        v = v.map(|q| {
-                            if hdr && q > 1.0 {
-                                return q;
-                            }
-                            let q = q.clamp(0.0, 1.0);
+                        let curve = |q: f32| {
                             let s = q * q * (3.0 - 2.0 * q);
                             if k >= 1.0 { q + (s - q) * (k - 1.0) } else { 0.5 + (q - 0.5) * k }
-                        });
+                        };
+                        let top = curve(1.0);
+                        if hdr {
+                            white = top;
+                        }
+                        v = v.map(|q| if hdr && q > 1.0 { top + (q - 1.0) } else { curve(q.clamp(0.0, 1.0)) });
                     }
-                    // HDR Specular: brightness of the highlights above HDR White
+                    // HDR Specular: brightness of the highlights above (the graded) HDR White
                     if specular.abs() > 1e-4 {
-                        v = v.map(|q| if q > 1.0 { 1.0 + (q - 1.0) * (1.0 + specular).max(0.0) } else { q });
+                        v = v.map(|q| if q > white { white + (q - white) * (1.0 + specular).max(0.0) } else { q });
                     }
                     // faded film: lift blacks and compress
                     if faded > 0.0 {

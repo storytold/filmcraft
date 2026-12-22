@@ -4,7 +4,7 @@
 //! To regenerate, put NVIDIA's MIT-licensed `nvEncodeAPI.h` 12.1 in `ffnvcodec/` next to a program
 //! printing `sizeof` / `alignof` / `offsetof` of the structures of `src/nvenc/ffi.rs`, the constants
 //! and GUIDs it uses and, for the bit-fields of the `flags` words (`offsetof` cannot take those), the
-//! word with that one field set (see docs/testing.md). H.264 and HEVC are both covered.
+//! word with that one field set (see docs/testing.md). H.264, HEVC and AV1 are covered.
 //!
 //! The expectations were generated with MSVC (Windows x64, LLP64) and also hold on Linux x86_64
 //! (LP64), where these tests run too: every field the structures use is a fixed-width integer
@@ -512,6 +512,10 @@ fn constants_match_the_header() {
     assert_eq!(NV_ENC_ERR_ENCODER_BUSY as i64, 18, "NV_ENC_ERR_ENCODER_BUSY");
     assert_eq!(NV_ENC_ERR_LOCK_BUSY as i64, 13, "NV_ENC_ERR_LOCK_BUSY");
     assert_eq!(NV_ENC_DEVICE_TYPE_DIRECTX as i64, 0, "NV_ENC_DEVICE_TYPE_DIRECTX");
+    // derived by hand from the header (the external-input enums)
+    assert_eq!(NV_ENC_DEVICE_TYPE_CUDA as i64, 1, "NV_ENC_DEVICE_TYPE_CUDA");
+    assert_eq!(NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR as i64, 1, "NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR");
+    assert_eq!(NV_ENC_INPUT_IMAGE as i64, 0, "NV_ENC_INPUT_IMAGE");
     assert_eq!(NV_ENC_MEMORY_HEAP_SYSMEM_CACHED as i64, 2, "NV_ENC_MEMORY_HEAP_SYSMEM_CACHED");
     assert_eq!(NV_ENC_BUFFER_FORMAT_NV12 as i64, 1, "NV_ENC_BUFFER_FORMAT_NV12");
     assert_eq!(NV_ENC_PARAMS_RC_VBR as i64, 1, "NV_ENC_PARAMS_RC_VBR");
@@ -535,6 +539,7 @@ fn constants_match_the_header() {
 fn capabilities_constants_match_the_header() {
     assert_eq!(NV_ENC_CAPS_NUM_MAX_BFRAMES as i64, 0, "NV_ENC_CAPS_NUM_MAX_BFRAMES");
     assert_eq!(NV_ENC_CAPS_SUPPORTED_RATECONTROL_MODES as i64, 1, "NV_ENC_CAPS_SUPPORTED_RATECONTROL_MODES");
+    assert_eq!(NV_ENC_CAPS_SUPPORT_LOOKAHEAD as i64, 37, "NV_ENC_CAPS_SUPPORT_LOOKAHEAD");
     assert_eq!(NV_ENC_CAPS_WIDTH_MAX as i64, 16, "NV_ENC_CAPS_WIDTH_MAX");
     assert_eq!(NV_ENC_CAPS_HEIGHT_MAX as i64, 17, "NV_ENC_CAPS_HEIGHT_MAX");
     assert_eq!(NV_ENC_CAPS_WIDTH_MIN as i64, 45, "NV_ENC_CAPS_WIDTH_MIN");
@@ -557,6 +562,9 @@ fn versions_constants_match_the_header() {
     assert_eq!(NV_ENC_LOCK_BITSTREAM_VER as i64, 4043374604, "NV_ENC_LOCK_BITSTREAM_VER");
     assert_eq!(NV_ENC_LOCK_INPUT_BUFFER_VER as i64, 1895890956, "NV_ENC_LOCK_INPUT_BUFFER_VER");
     assert_eq!(NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER as i64, 1895890956, "NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER");
+    // derived by hand from the header: version 4 of the struct, `NVENCAPI_VERSION | 4 << 16 | 0x7 << 28`
+    assert_eq!(NV_ENC_MAP_INPUT_RESOURCE_VER as i64, 1896087564, "NV_ENC_MAP_INPUT_RESOURCE_VER");
+    assert_eq!(NV_ENC_REGISTER_RESOURCE_VER as i64, 1896087564, "NV_ENC_REGISTER_RESOURCE_VER");
 }
 
 #[test]
@@ -601,6 +609,8 @@ fn guids_match_the_header() {
     assert_eq!(NV_ENC_CODEC_HEVC_GUID.to_u128(), 0x790cdc8845224d7b9425bda9975f7603u128, "NV_ENC_CODEC_HEVC_GUID");
     assert_eq!(NV_ENC_HEVC_PROFILE_MAIN_GUID.to_u128(), 0xb514c39ab55b40fa878ff1253b4dfdecu128, "NV_ENC_HEVC_PROFILE_MAIN_GUID");
     assert_eq!(NV_ENC_HEVC_PROFILE_MAIN10_GUID.to_u128(), 0xfa4d2b6c3a5b411a80180a3f5e3c9be5u128, "NV_ENC_HEVC_PROFILE_MAIN10_GUID");
+    assert_eq!(NV_ENC_CODEC_AV1_GUID.to_u128(), 0x0a3522890aa74759862d5d15cd16d254u128, "NV_ENC_CODEC_AV1_GUID");
+    assert_eq!(NV_ENC_AV1_PROFILE_MAIN_GUID.to_u128(), 0x5f2a39f5f14e4f959a9eb76d568fcf97u128, "NV_ENC_AV1_PROFILE_MAIN_GUID");
 }
 
 /// The bit-field masks of the `flags` words (the C compiler's layout of each bit-field set alone).
@@ -617,4 +627,37 @@ fn bit_field_masks_match_the_header() {
     assert_eq!(HEVC_OUTPUT_RECOVERY_POINT_SEI, 0x40000, "NV_ENC_CONFIG_HEVC.outputRecoveryPointSEI");
     assert_eq!(HEVC_CHROMA_FORMAT_MASK >> HEVC_CHROMA_FORMAT_SHIFT, 3, "chromaFormatIDC is 2 bits");
     assert_eq!(HEVC_PIXEL_BIT_DEPTH_MASK >> HEVC_PIXEL_BIT_DEPTH_SHIFT, 7, "pixelBitDepthMinus8 is 3 bits");
+}
+
+// The expected external-input (register and map resource) layouts below were derived by hand from
+// the NVIDIA nvEncodeAPI.h 12.1 definitions, not printed by the C program; so are the version words
+// and enum values of the same calls in `versions_constants_match_the_header` and
+// `constants_match_the_header`.
+#[test]
+fn nv_enc_external_input_structs_match_the_header() {
+    assert_eq!((size_of::<NV_ENC_REGISTER_RESOURCE>(), align_of::<NV_ENC_REGISTER_RESOURCE>()), (1536, 8));
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, resourceToRegister), 24);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, registeredResource), 32);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, bufferFormat), 40);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, reserved2), 1048);
+    assert_eq!((size_of::<NV_ENC_MAP_INPUT_RESOURCE>(), align_of::<NV_ENC_MAP_INPUT_RESOURCE>()), (1544, 8));
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, registeredResource), 16);
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, mappedResource), 24);
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, reserved2), 1040);
+}
+
+// The expected AV1 layout and depth/flags values below were derived by hand from the NVIDIA
+// nvEncodeAPI.h 12.1 definitions.
+#[test]
+fn av1_layout_and_depth_flags_match_nvidia_api_12_1() {
+    assert_eq!((size_of::<NV_ENC_CONFIG_AV1>(), align_of::<NV_ENC_CONFIG_AV1>()), (1552, 8));
+    assert_eq!(offset_of!(NV_ENC_CONFIG_AV1, flags), 16);
+    assert_eq!(offset_of!(NV_ENC_CONFIG_AV1, idrPeriod), 20);
+    assert_eq!(offset_of!(NV_ENC_CONFIG_AV1, tileWidths), 48);
+    assert_eq!(offset_of!(NV_ENC_CONFIG_AV1, colorPrimaries), 68);
+    assert_eq!(offset_of!(NV_ENC_CONFIG_AV1, filmGrainParams), 96);
+    assert_eq!(offset_of!(NV_ENC_CONFIG_AV1, reserved1), 112);
+    assert_eq!(offset_of!(NV_ENC_CONFIG_AV1, reserved2), 1056);
+    // API 12.1 bit-field layout: repeatSeqHdr=1, chromaFormatIDC=1, both depth-minus-8 fields=2.
+    assert_eq!(AV1_REPEAT_SEQ_HDR | (1 << AV1_CHROMA_FORMAT_SHIFT) | (2 << AV1_INPUT_DEPTH_SHIFT) | (2 << AV1_OUTPUT_DEPTH_SHIFT), 0x120a0);
 }

@@ -286,11 +286,11 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             specular,
             ..
         } => {
-            // the grading signal: mode 0 sRGB, 1 PQ (p3.w = norm), 2 HLG (p3.w = white, p4.w = gamma)
+            // the grading signal: mode 0 sRGB, 1 PQ (p3.w = norm), 2 HLG (p3.w = white, p4.w = OOTF exponent)
             let (mode, g0, g1) = match *grade {
                 filmcraft_color::GradeSpace::Sdr => (0u32, 0.0, 0.0),
                 filmcraft_color::GradeSpace::Pq { norm, .. } => (1, norm, 0.0),
-                filmcraft_color::GradeSpace::Hlg { white, gamma } => (2, white, gamma),
+                filmcraft_color::GradeSpace::Hlg { white, ootf } => (2, white, ootf.exponent()),
             };
             let ge = [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure];
             let b0 = -bl * 0.15;
@@ -345,11 +345,8 @@ impl FxStage {
             && l.max_compute_workgroups_per_dimension >= 1
     }
 
-    pub(crate) fn new(device: &wgpu::Device, composite: &wgpu::ShaderModule, layer_bgl: &wgpu::BindGroupLayout) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("filmcraft-fx"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fx.wgsl").into()),
-        });
+    pub(crate) fn new(device: &wgpu::Device, wgsl: &str, composite: &wgpu::ShaderModule, layer_bgl: &wgpu::BindGroupLayout) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("filmcraft-fx"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
