@@ -537,7 +537,9 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
     // the clip's layers keep the uids the template refers to
     if base_uids.contains(&0) {
         let uids: Vec<u64> = t.layers.iter().map(layer_uid).collect();
-        // bookkeeping, not an edit the user undoes: it leaves no step, and a full history loses none to it
+        // bookkeeping, not an edit the user undoes: it leaves no step, a full history loses none to it, and the
+        // project keeps the stamp of its last edit
+        let stamp = s.project.edit_stamp;
         let (steps, limit) = (s.history.undo.len(), std::mem::replace(&mut s.history.limit, usize::MAX));
         let _ = s.edit_sequence("Export Graphics Template", move |q, _, _| {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
@@ -548,6 +550,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         });
         s.history.limit = limit;
         s.history.undo.truncate(steps);
+        std::sync::Arc::make_mut(&mut s.project).edit_stamp = stamp;
     }
     Ok(json!({"path": path, "id": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(), "fonts": t.resources.fonts.len()}))
 }
