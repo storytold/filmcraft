@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::FilmcraftApp;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
+use crate::panels::timeline::model::media_span;
 use crate::panels::timeline_volume::VolumesDrag;
 use crate::panels::{slip_monitor, timeline_automation};
 
@@ -126,12 +127,27 @@ pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta:
     let set: HashSet<ClipId> = trimmed.iter().copied().collect();
     let kept = selection.filter(|c| !set.contains(c)).collect();
     let clips = EdgeClips { trimmed, kept };
-    let delta = stuck(app, seq, &clips, edge, delta);
+    let delta = stuck(app, seq, &clips, clip, edge, delta);
     (clips, delta)
 }
 
-/// `delta` of an edge drag of `clips`, held at the clip outside the selection that the edge has reached and not yet passed.
-fn stuck(app: &FilmcraftApp, seq: &Sequence, clips: &EdgeClips, edge: ClipEdge, delta: Tick) -> Tick {
+/// How far `edge` of `clip` can grow: to the end of the media the Timeline shows, which is as far as the pointer pulls it,
+/// or of the media the trim may use, whichever comes first.
+fn most_growth(app: &FilmcraftApp, seq: &Sequence, clip: ClipId, edge: ClipEdge) -> Tick {
+    let far = if edge == ClipEdge::Out { Tick::MAX } else { -Tick::MAX };
+    let used = filmcraft_engine::commands::trim_delta_linked(&app.session, clip, engine_edge(edge), filmcraft_edit::TrimMode::Overwrite, far, false);
+    let used = used.map_or(Tick::MAX, Tick::abs);
+    let shown = seq.find_item(clip).and_then(|(_, it)| {
+        let media = media_span(it, app.session.project.item(it.item)?.duration(), it.start)?;
+        Some(if edge == ClipEdge::Out { media.end() - it.end() } else { it.start - media.start })
+    });
+    shown.map_or(used, |shown| shown.min(used))
+}
+
+/// `delta` of a drag of `edge` of `grabbed` that trims `clips`, held at the clip outside the selection that the edge has
+/// reached and not yet passed. A pull as far as `grabbed` can grow passes it too: with little media left there is no
+/// longer pull to pass it with.
+fn stuck(app: &FilmcraftApp, seq: &Sequence, clips: &EdgeClips, grabbed: ClipId, edge: ClipEdge, delta: Tick) -> Tick {
     /// A trimmed clip: its link, its room up to the next trimmed or kept clip, and the distances at which a clip before
     /// that one would hold the edge now.
     struct Pulled {
@@ -181,7 +197,7 @@ fn stuck(app: &FilmcraftApp, seq: &Sequence, clips: &EdgeClips, edge: ClipEdge, 
         clip.holds.iter().copied().filter(move |distance| *distance < room)
     });
     // the nearest clip still holding the edge: one passed for good no longer holds it
-    let grow = reached.min().unwrap_or(grow);
+    let grow = reached.min().filter(|_| grow < most_growth(app, seq, grabbed, edge)).unwrap_or(grow);
     if edge == ClipEdge::Out { grow } else { -grow }
 }
 
@@ -206,7 +222,7 @@ impl Preview {
         let (Some(shown), Some(seq)) = (shown, app.session.active_sequence()) else { return edge_drag(app, clip, edge, delta, linked) };
         let there = |set: &[ClipId]| set.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect();
         let clips = EdgeClips { trimmed: there(&shown.clips.trimmed), kept: there(&shown.clips.kept) };
-        let delta = if (shown.edge, shown.pulled) == (edge, delta) { shown.delta } else { stuck(app, seq, &clips, edge, delta) };
+        let delta = if (shown.edge, shown.pulled) == (edge, delta) { shown.delta } else { stuck(app, seq, &clips, clip, edge, delta) };
         (clips, delta)
     }
 
@@ -751,6 +767,55 @@ mod tests {
         assert_eq!(q.find_item(beside.id).unwrap().1, &beside);
     }
 
+    /// With less media left past the cut than the pull that takes an edge over the next clip, the edge goes over it once
+    /// the pull has reached the end of the media. Before that it sticks, and it never goes over a selected clip.
+    #[test]
+    fn an_edge_goes_over_the_next_clip_at_the_end_of_a_short_handle() {
+        let second = Tick(TICKS_PER_SECOND);
+        // a quarter of a second of media, where the edge sticks for two seconds
+        let handle = Tick(TICKS_PER_SECOND / 4);
+        for edge in [ClipEdge::Out, ClipEdge::In] {
+            for (speed, reverse) in [(1.0, false), (1.0, true), (1.7, false), (0.3, false), (0.3, true)] {
+                for beside_selected in [false, true] {
+                    let case = format!("{edge:?}, speed {speed}, reverse {reverse}, beside selected {beside_selected}");
+                    let (mut app, first, after) = two_pictures_at_a_cut();
+                    app.ui.timeline.time.points_per_second = STICK / 2.0;
+                    let (mut first, mut after) = (first, after);
+                    (first.start, first.duration) = (Tick::ZERO, second);
+                    (after.start, after.duration) = (second, second);
+                    let (grabbed, sign) = if edge == ClipEdge::Out { (&mut first, 1) } else { (&mut after, -1) };
+                    (grabbed.speed, grabbed.reverse) = (speed, reverse);
+                    let media = app.session.project.item(grabbed.item).unwrap().duration();
+                    let source = |t: Tick| Tick((t.0 as f64 * speed) as i64);
+                    grabbed.source_in = if (edge == ClipEdge::Out) != reverse { media - source(second) - source(handle) } else { source(handle) };
+                    // as far as the Timeline lets the pointer pull the edge
+                    let span = media_span(grabbed, media, grabbed.start).unwrap();
+                    let most = if edge == ClipEdge::Out { span.end() - grabbed.end() } else { grabbed.start - span.start };
+                    assert!((most - handle).0.abs() < 10, "premise: {case}: {most:?}");
+                    let grabbed = grabbed.id;
+                    let beside = if edge == ClipEdge::Out { after.clone() } else { first.clone() };
+                    let seq_id = app.session.state.active_sequence.unwrap();
+                    let track = &mut std::sync::Arc::make_mut(&mut app.session.project).sequence_mut(seq_id).unwrap().video_tracks[0];
+                    track.items = vec![first, after];
+                    track.transitions.clear();
+                    app.session.state.selection = vec![if beside_selected { beside.id } else { grabbed }];
+                    let ctx = egui::Context::default();
+                    for (pull, over) in [(Tick(most.0 / 2), Tick::ZERO), (most, if beside_selected { Tick::ZERO } else { most })] {
+                        let delta = Tick(sign * pull.0);
+                        let edit = ClipEdit::Trim { clip: fw_clip(grabbed), edge, kind: TrimKind::Trim, delta, linked: true };
+                        let id = GestureId::new(1);
+                        super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(EditEvent::update(id, edit.clone()))]);
+                        let commit = EditEvent::commit(id, craft::behavior::Mixed::Same(edit.clone()), edit);
+                        super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(commit)]);
+                        let now = app.session.active_sequence().unwrap().find_item(beside.id).unwrap().1;
+                        // the engine rounds the end of the media on its own
+                        assert!((beside.duration - now.duration - over).0.abs() < 10, "{case}, pulled {pull:?}: {:?}", now.duration);
+                    }
+                }
+            }
+        }
+    }
+
     /// Only a clip that a trimmed one can reach holds the edge: not one behind another clip of the selection, nor one
     /// further than a linked partner lets it go.
     #[test]
@@ -758,11 +823,12 @@ mod tests {
         let second = Tick(TICKS_PER_SECOND);
         let (mut app, first, _) = two_pictures_at_a_cut();
         let seq_id = app.session.state.active_sequence.unwrap();
-        // a clip one second long
+        // a clip one second long, two seconds into its media
         let clip = |n: u64, start: i64, link: Option<u64>| TrackItem {
             id: ClipId(9_000_000 + n),
             start: Tick(start * TICKS_PER_SECOND),
             duration: second,
+            source_in: second + second,
             link,
             ..first.clone()
         };

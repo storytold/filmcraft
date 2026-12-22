@@ -633,7 +633,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
 /// The whole media (`media` long) under `it`, on the timeline, when it is shown at `start`. The media before the clip's
 /// first frame is its head: the media before `source_in`, or for a reversed clip, which plays from its source out
 /// down to its source in, the media after `source_out`.
-fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
+pub(super) fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
     let speed = it.speed.abs();
     if !(speed.is_finite() && speed > 0.0) {
         return None;
