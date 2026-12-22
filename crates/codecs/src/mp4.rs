@@ -508,6 +508,9 @@ impl Mp4Source {
         track.samples.get(..a.held).and_then(|s| s.get(i)).ok_or_else(|| CodecError::Container("audio packet out of range".into()))?;
         let pk_start = a.starts.get(i).copied().unwrap_or(0);
         let data = self.read(ti, i)?;
+        // false when an ordinary I/O pre-roll read failed: the packet is concealed for this request
+        // without caching, while a deferred web read stops the request immediately (#5014)
+        let mut primed = true;
         let (samples, failed) = match &entry.codec {
             CodecConfig::Pcm(p) => (decode_pcm(&data, p), false),
             c => {
@@ -517,6 +520,7 @@ impl Mp4Source {
                 // Non-sequential access: reset and prime with the preceding packets (codec pre-roll:
                 // one packet, or `OPUS_PRE_ROLL` worth for Opus).
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
+                    st.last_decoded = None;
                     let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
                     d.reset();
                     let from = if a.preroll > 0 {
@@ -525,18 +529,21 @@ impl Mp4Source {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        match self.read(ti, j) {
-                            Ok(prev) => {
+                        match crate::audio::read_preroll(|| self.read(ti, j))? {
+                            Some(prev) => {
                                 if let Err(e) = d.decode(&prev, 0) {
                                     log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
                                 }
                             }
-                            Err(e) => log::debug!("track {ti}: audio priming packet {j} unreadable: {e:?}"),
+                            None => {
+                                log::debug!("track {ti}: audio priming packet {j} unreadable");
+                                primed = false;
+                            }
                         }
                     }
                 }
                 let result = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, pk_start.max(0) as u64);
-                st.last_decoded = Some(i);
+                st.last_decoded = primed.then_some(i);
                 match result {
                     Ok(samples) => (samples, false),
                     Err(_) => (Vec::new(), true),
@@ -544,7 +551,9 @@ impl Mp4Source {
             }
         };
         let p = Arc::new(DecodedAudioPacket { samples, failed });
-        crate::audio::cache_packet(&mut st.packets, &mut st.order, &mut st.bytes, i, &p);
+        if primed {
+            crate::audio::cache_packet(&mut st.packets, &mut st.order, &mut st.bytes, i, &p);
+        }
         Ok(p)
     }
 }
