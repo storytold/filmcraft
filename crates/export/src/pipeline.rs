@@ -184,15 +184,16 @@ impl Drop for Pipeline {
     /// another thread (a monitor) are left alone.
     fn drop(&mut self) {
         // A part of a larger job hands its working renderers to the next part (building them is
-        // most of a short part's setup); a standalone export frees them with the rest.
-        if let Some(pool) = self.renderer.take()
-            && !self.trim_pool
-            && !pool.failed.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            keep_idle_renderers(std::mem::take(&mut *pool.renderers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+        // most of a short part's setup); a standalone export frees them with the rest. One without
+        // renderers, as with GPU rendering off, leaves alone what a job beside it keeps.
+        if let Some(pool) = self.renderer.take() {
+            if self.trim_pool {
+                crate::release_idle_renderers();
+            } else if !pool.failed.load(std::sync::atomic::Ordering::SeqCst) {
+                keep_idle_renderers(std::mem::take(&mut *pool.renderers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+            }
         }
         if self.trim_pool {
-            crate::release_idle_renderers();
             filmcraft_frame::pool::trim_f32();
             filmcraft_codecs::release_idle();
             filmcraft_frame::pool::trim_planes();
