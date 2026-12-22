@@ -4981,15 +4981,18 @@ fn copy_selection(s: &mut Session) {
             }
         }
     }
-    set_clipboard(&mut s.state, (clip, markers));
+    let frame = (q.settings.width, q.settings.height);
+    set_clipboard(&mut s.state, frame, (clip, markers));
     s.state.clipboard_transitions = transitions;
 }
 
 /// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
 type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>);
 
-fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
+/// `frame` is the frame size of the sequence the clips come from.
+fn set_clipboard(st: &mut crate::EditorState, frame: (u32, u32), (clips, markers): Clipboard) {
     st.clipboard = clips;
+    st.clipboard_frame = frame;
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
@@ -5002,7 +5005,8 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
 fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let Some(cut) = cut else { return 0 };
     let copied = cut.0.len();
-    set_clipboard(&mut s.state, cut);
+    let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or_default();
+    set_clipboard(&mut s.state, frame, cut);
     copied
 }
 

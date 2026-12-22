@@ -298,6 +298,7 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let scale = bool_p(p, "scaleTimes").unwrap_or(true);
     let src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
     let src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
+    let copied_in = s.state.clipboard_frame;
     let targets = with_links(s, &clips_p(s, p));
     let (frame, sizes) = clip_sizes(s, &targets)?;
     let n = s.edit_sequence("Paste Attributes", |q, ctx, _| {
@@ -312,13 +313,13 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
                 let Some(e) = src.effect(def.id) else { continue };
                 let mut e = e.clone();
                 retime_effect(&mut e, src, &before, scale);
-                crate::presets::fit_to_picture(&mut e, &project, frame, src.item, before.item);
+                crate::presets::fit_to_picture(&mut e, &project, (src.item, copied_in), (before.item, frame));
                 put_attributes(dst, e, part, || fresh_effect(def, frame, sizes.get(c).copied().unwrap_or(frame)));
             }
             for e in src.effects.iter().filter(|e| is_attribute_effect(e) && wants_effect(&sel, e)) {
                 let mut e = e.clone();
                 retime_effect(&mut e, src, &before, scale);
-                crate::presets::fit_to_picture(&mut e, &project, frame, src.item, before.item);
+                crate::presets::fit_to_picture(&mut e, &project, (src.item, copied_in), (before.item, frame));
                 dst.effects.push(e);
             }
             if sel.label {

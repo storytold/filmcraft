@@ -77,7 +77,7 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             }
             // points and masks are in the pixels of the clip's picture, which may have another size now
             let old_item = it.item;
-            it.effects.iter_mut().for_each(|e| crate::presets::fit_to_picture(e, &project, frame, old_item, new_item));
+            it.effects.iter_mut().for_each(|e| crate::presets::fit_to_picture(e, &project, (old_item, frame), (new_item, frame)));
             it.item = new_item;
             it.name = pi.name.clone();
             it.label = pi.label;

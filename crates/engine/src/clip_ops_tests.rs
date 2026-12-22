@@ -270,6 +270,7 @@ fn points_and_masks_keep_their_spot_on_a_picture_of_another_size() {
     let mut s = demo();
     let cut = s.state.active_sequence.unwrap();
     s.execute("file.newSequence", json!({"width": 640, "height": 480})).unwrap();
+    let small_cut = s.state.active_sequence;
     let small = ItemId(s.execute("file.newBarsAndTone", json!({})).unwrap()["item"].as_u64().unwrap());
     let small_layer = ItemId(s.execute("file.newAdjustmentLayer", json!({})).unwrap()["item"].as_u64().unwrap());
     s.state.active_sequence = Some(cut);
@@ -319,6 +320,16 @@ fn points_and_masks_keep_their_spot_on_a_picture_of_another_size() {
         assert!(same(&s, to), "Paste Attributes: {:?}, was {before:?}", spots(&s, to));
         assert_eq!(clip(&s, to).effect("motion").unwrap().param("position").unwrap(), &position);
     }
+
+    // an adjustment layer copied in a sequence of another size
+    select(&mut s, &[layer]);
+    s.execute("edit.copy", json!({})).unwrap();
+    s.state.active_sequence = small_cut;
+    let c = s.execute("timeline.place", json!({"item": small.0, "track": "V1", "time": 0})).unwrap()["clips"][0].as_u64().unwrap();
+    select(&mut s, &[c]);
+    s.execute("edit.pasteAttributes", json!({})).unwrap();
+    assert!(same(&s, c), "Paste Attributes from a layer: {:?}, was {before:?}", spots(&s, c));
+    s.state.active_sequence = Some(cut);
 
     s.execute("clip.replaceFromBin", json!({"clips": [a.id.0], "item": small.0})).unwrap();
     assert!(same(&s, a.id.0), "Replace With Clip: {:?}, was {before:?}", spots(&s, a.id.0));
