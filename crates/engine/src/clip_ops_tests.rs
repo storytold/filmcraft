@@ -2094,3 +2094,30 @@ fn set_transition_reports_the_span_left_after_crossing_fades_are_pulled_apart() 
         assert_eq!((answer["start"].as_i64(), answer["duration"].as_i64()), (Some(stored.start.0), Some(stored.duration.0)), "merged: {merge}");
     }
 }
+
+/// Fades that already cross on a clip, as a project made before fades shared their clip can hold them, are not
+/// rewritten by an edit that leaves that clip and its fades alone. (An edit of the clip itself makes them share it:
+/// `fades_at_both_ends_of_a_clip_never_cross`.)
+#[test]
+fn crossing_fades_from_before_stay_when_something_else_is_edited() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let frames = rate.frame_at(clip.duration);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip.id.0, "edge": edge, "frames": 5})).unwrap();
+    }
+    let track = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0];
+    track.transitions.iter_mut().find(|x| x.to == Some(clip.id)).unwrap().duration = rate.tick_of(frames - 2);
+    let crossed = track.transitions.clone();
+    let fades = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].transitions.clone();
+    // edits elsewhere in the sequence: another track, and another clip of the same track
+    let other = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("clip.rename", json!({"clips": [other], "name": "Renamed"})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"clip": other, "edge": "in", "frames": 5})).unwrap();
+    let neighbour = s.active_sequence().unwrap().audio_tracks[0].items[1].id.0;
+    s.execute("clip.rename", json!({"clips": [neighbour], "name": "Renamed too"})).unwrap();
+    assert_eq!(fades(&s), crossed, "the crossing fades of the untouched clip are as they were saved");
+}

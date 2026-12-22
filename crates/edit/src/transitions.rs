@@ -127,6 +127,13 @@ pub(crate) fn stored_alignment(tr: &Transition, cut: Tick, frame: Tick) -> Trans
 /// Shortens the transitions at the two ends of a clip that cross on it, as an edit that made the clip shorter or a
 /// paste can leave them, so they meet ([`share`]). Crossed, neither could be resized: each covered the other's end.
 pub fn keep_apart(track: &mut Track, frame: Tick) {
+    keep_apart_since(track, None, frame);
+}
+
+/// [`keep_apart`] after an edit, where `before` is the track as it was: a clip that kept its place and its two
+/// transitions is left alone. Fades that crossed before the edit (a project made before they shared their clip can
+/// hold them) are so not rewritten by an edit elsewhere on the track.
+pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) {
     if track.transitions.len() < 2 {
         return;
     }
@@ -146,6 +153,12 @@ pub fn keep_apart(track: &mut Track, frame: Tick) {
     for item in track.items.iter().filter(|i| i.multicam.is_none()) {
         let (Some(&head), Some(&tail)) = (at_start.get(&item.id), at_end.get(&item.id)) else { continue };
         let (first, last) = (&track.transitions[head], &track.transitions[tail]);
+        if let Some(old) = before {
+            let same = |x: &Transition| old.transitions.iter().find(|o| o.id == x.id) == Some(x);
+            if old.item(item.id).is_some_and(|o| (o.start, o.duration) == (item.start, item.duration)) && same(first) && same(last) {
+                continue;
+            }
+        }
         let Some(keep) = share(item.duration, first.end() - item.start, item.end() - last.start, frame) else { continue };
         let meet = item.start + keep;
         let first = &mut track.transitions[head];
@@ -545,6 +558,27 @@ mod tests {
         assert_eq!(drag(&q, 4, Some(Edge::Out), 1), (48, 8));
         assert_eq!(drag(&q, 4, Some(Edge::Out), -5), (48, 3));
         assert_eq!(drag(&q, 5, Some(Edge::In), 6), (55, 3));
+    }
+
+    /// After an edit only what it changed is looked at: a clip that kept its place and its two transitions keeps
+    /// them as they are, crossing or not.
+    #[test]
+    fn crossing_transitions_the_edit_did_not_touch_stay() {
+        let old = short(8, 9);
+        let mut q = old.clone();
+        keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
+        assert_eq!(q, old, "nothing changed, nothing shared");
+        // the clip got shorter
+        let mut q = old.clone();
+        q.video_tracks[0].items[1].duration = f(9);
+        q.video_tracks[0].transitions[1].start = f(48);
+        keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
+        assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
+        // one of its transitions got longer
+        let mut q = old.clone();
+        q.video_tracks[0].transitions[0].duration = f(9);
+        keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
+        assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
     }
 
     /// Two transitions that cross on a clip share it by their lengths, each at least a frame.
