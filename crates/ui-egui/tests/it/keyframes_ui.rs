@@ -771,6 +771,12 @@ fn the_keyframe_area_hides_and_comes_back_as_it_was() {
     d.ok("ui.scroll", json!({"x": wide[0], "y": wide[1] + wide[3] / 2.0, "dx": -60.0}));
     d.frames(10);
     assert_eq!(d.rect("effectControls.motion.scale"), wide, "the rows fit: nothing scrolls sideways");
+    // the keys stay selected, and the shortcuts that delete selected keys must not reach what nobody sees
+    for key in ["Delete", "Backspace", "Shift+Delete"] {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+        assert_eq!((d.scale(&clip), d.undo_len()), (keys.clone(), undo), "{key} deletes no hidden keyframe");
+    }
 
     d.click("effectControls.showKeyframes");
     assert_eq!(d.rect(&id), key);
