@@ -140,16 +140,16 @@ impl Bridge {
         let _ = self.host.post_failed(error, None);
     }
 
-    /// The host's project opened: the host has this file as the document, so a Save of it goes
-    /// out under its own name (`saveAs: false`).
-    fn opened_document(&self, path: &str) {
-        *self.saves.host_document.borrow_mut() = Some(path.to_string());
-    }
-
-    /// A project was opened at `path`, which can be the name of the host's document: until
-    /// [`Bridge::opened_document`] says otherwise, it is one the host does not have.
-    pub fn opened_here(&self, path: &str) {
-        self.saves.host_document.borrow_mut().take_if(|document| document == path);
+    /// A project was opened at `path`. One that the host sent is its document now, so a Save of it
+    /// goes out under its own name (`saveAs: false`). Any other is new to the host, under the name
+    /// of its document too.
+    pub fn opened(&self, path: &str, sent_by_host: bool) {
+        let mut document = self.saves.host_document.borrow_mut();
+        if sent_by_host {
+            *document = Some(path.to_string());
+        } else {
+            document.take_if(|document| document == path);
+        }
     }
 
     /// The save queue shared with the web app.
@@ -159,10 +159,9 @@ impl Bridge {
 
     /// Hear `filmcraft:open` and open or import the file like one the user picked or dropped.
     fn listen(&self) {
-        let bridge = self.clone();
-        self.host.listen(move |message| {
+        self.host.listen(|message| {
             if let Message::Open { name, data } = message {
-                deliver_open(&bridge, name.as_deref(), &data);
+                deliver_open(name.as_deref(), &data);
             }
         });
     }
@@ -225,7 +224,7 @@ impl Saves {
 
 /// Handle a `filmcraft:open` payload: checked, then opened or imported like a file the user
 /// picked or dropped. `name` is `None` when the host sent none it could clean; the file then takes the default name.
-fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
+fn deliver_open(name: Option<&str>, data: &FileData) {
     let FileData::Bytes(array) = data else {
         return rejected_open("FilmCraft reads bytes, not a File".to_string());
     };
@@ -243,13 +242,9 @@ fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
         }
         let bytes = array.to_vec();
         let path = format!("/projects/{name}");
-        let opened = bridge.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match crate::import::open_project_bytes(path.clone(), bytes).await {
-                // The host has this file as the document now: a Save of it goes out under its
-                // own name (`saveAs: false`).
-                Ok(_) => opened.opened_document(&path),
-                Err(e) => crate::post(move |w, _| w.app.status(e)),
+            if let Err(e) = crate::import::open_project_bytes(path, bytes, true).await {
+                crate::post(move |w, _| w.app.status(e));
             }
         });
     } else {

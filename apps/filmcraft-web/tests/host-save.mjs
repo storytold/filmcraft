@@ -61,6 +61,19 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
     })()`);
     report.cases.push({ key: "ownFile", saves: own });
     report.gates.ownFileUnderTheDocumentsName = JSON.stringify(own) === JSON.stringify([false, true, false].map((saveAs) => ["Trailer.fcproj", saveAs]));
+    // The page sends a project, its document again or another one, and a Save follows in the same frame: the page has it.
+    for (const [key, name] of [["savedAsItOpenedAgain", "Trailer.fcproj"], ["savedAsItOpened", "Next.fcproj"]]) {
+      const saves = await evaluate(`(async () => {
+        window.__saves.length = 0;
+        document.getElementById("filmcraft_canvas").dispatchEvent(new CustomEvent("filmcraft:open", {detail: {name: ${JSON.stringify(name)}, bytes: window.__incoming}}));
+        await filmcraft.execute("file.save");
+        const deadline = performance.now() + 30000;
+        while (!window.__saves.length && performance.now() < deadline) await new Promise(requestAnimationFrame);
+        return window.__saves.map((s) => [s.name, s.saveAs]);
+      })()`);
+      report.cases.push({ key, saves });
+      report.gates[key] = JSON.stringify(saves) === JSON.stringify([[name, false]]);
+    }
   } finally {
     await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   }
