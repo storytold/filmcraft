@@ -1158,13 +1158,20 @@ fn a_subclip_replaces_the_picture_and_sound_its_media_replaces() {
     let media: Vec<u64> = s.execute("file.import", files).unwrap()["items"].as_array().unwrap().iter().filter_map(|i| i.as_u64()).collect();
     let q = s.active_sequence().unwrap();
     let (picture, linked) = (q.video_tracks[0].items[0].clone(), q.audio_tracks[0].items[0].clone());
-    for (media, has_picture) in media.into_iter().zip([true, false]) {
+    s.execute("clip.link", json!({"clips": [picture.id.0, linked.id.0]})).unwrap();
+    // the sound of the movie is used with its channels swapped
+    s.execute("project.select", json!({"items": [media[0]]})).unwrap();
+    s.execute("clip.audioChannels", json!({"format": "stereo", "clips": [[1, 0]]})).unwrap();
+    for (media, has_picture, channels) in [(media[0], true, vec![1, 0]), (media[1], false, vec![])] {
         let sub = s.execute("clip.makeSubclip", json!({"item": media, "startFrame": 2, "endFrame": 20})).unwrap()["item"].as_u64().unwrap();
         for with in [media, sub] {
-            s.execute("clip.replaceFromBin", json!({"item": with, "clips": [picture.id.0, linked.id.0]})).unwrap();
+            s.execute("clip.replaceFromBin", json!({"item": with, "clips": [picture.id.0]})).unwrap();
             assert_eq!(clip(&s, picture.id.0).item.0, if has_picture { with } else { picture.item.0 }, "the picture");
-            assert_eq!(clip(&s, linked.id.0).item.0, with, "the sound");
+            let sound = clip(&s, linked.id.0);
+            assert_eq!((sound.item.0, &sound.source_channels), (with, &channels), "the sound");
             s.execute("edit.undo", json!({})).unwrap();
+            let sound = clip(&s, linked.id.0);
+            assert_eq!((sound.item, &sound.source_channels), (linked.item, &linked.source_channels), "undone");
         }
     }
     let _ = std::fs::remove_dir_all(&root);
