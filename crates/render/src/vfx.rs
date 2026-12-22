@@ -118,6 +118,20 @@ pub fn reframes_to_sequence(item: &TrackItem) -> bool {
         .any(|e| e.enabled && e.effect == "auto_reframe" && chv(e, "aspect") == 0 && e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None))
 }
 
+impl ItemEnv<'_> {
+    /// The clip's media time now as the media counts it, like the Timecode panel's Media row: from the file's own
+    /// start, at its frame rate, drop-frame when it does. What has no media (a nested sequence, an adjustment
+    /// layer) counts as the sequence does.
+    fn media_clock(&self, display: TimeDisplay) -> String {
+        let s = &self.seq.settings;
+        let (start, rate, drop_frame) = match self.project.resolve_media(self.item.item) {
+            Some((_, m, _)) => (m.timecode_start(), m.frame_rate(), m.info.drop_frame_timecode),
+            None => (Tick::ZERO, s.frame_rate, s.drop_frame),
+        };
+        format_time(start + self.item.source_time_at(self.t), rate, drop_frame, display, s.sample_rate as i64)
+    }
+}
+
 impl FxEnv for ItemEnv<'_> {
     fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
         let t2 = self.t + Tick::from_seconds_f64(dt);
@@ -170,19 +184,14 @@ impl FxEnv for ItemEnv<'_> {
         self.seq.settings.frame_rate.as_f64()
     }
     fn media_timecode(&self) -> String {
-        let s = &self.seq.settings;
-        format_time(self.item.source_time_at(self.t), s.frame_rate, s.drop_frame, TimeDisplay::Timecode, s.sample_rate as i64)
+        self.media_clock(TimeDisplay::Timecode)
     }
     fn sequence_time(&self, display: TimeDisplay) -> Option<String> {
         let s = &self.seq.settings;
         Some(format_time(self.t, s.frame_rate, s.drop_frame, display, s.sample_rate as i64))
     }
     fn media_time(&self, display: TimeDisplay) -> Option<String> {
-        let s = &self.seq.settings;
-        // frames of the clip's own media: counted at the source's frame rate (the sequence's when
-        // the source has no video rate)
-        let rate = self.sources.source(self.item.item).map(|src| src.info().frame_rate()).filter(|r| r.num > 0 && r.den > 0).unwrap_or(s.frame_rate);
-        Some(format_time(self.item.source_time_at(self.t), rate, s.drop_frame, display, s.sample_rate as i64))
+        Some(self.media_clock(display))
     }
     fn file_name(&self) -> String {
         self.project.item(self.item.item).map(|p| p.name.clone()).unwrap_or_default()
