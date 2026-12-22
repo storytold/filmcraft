@@ -431,7 +431,9 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
 - **Model** (`project::mixer`). Every audio track, submix and the Mix has a `MixerStrip`. Static
   values stay in `Track::volume_db`, `pan`, `muted` and the send/effect parameters; automation is
   keyframes in sequence ticks: lanes `volume`, `pan`, `mute` (hold), `send.<i>.level` in
-  `MixerStrip::lanes`, and insert parameters (`fx.<slot>.<param>`) in the effect's own keyframes.
+  `MixerStrip::lanes`, and insert parameters (`fx.<slot>.<param>`) in the effect's own keyframes. An
+  insert parameter that is not `animatable` (switches, choices, fixed numbers, all of Ducking) is not
+  automated: it has one value.
   Up to 5 inserts (`EffectInstance::post_fader` picks the side) and 5 sends per strip. Submixes feed
   the Mix or a submix after them (no feedback). All fields have serde defaults, so older projects
   load unchanged.

@@ -1104,6 +1104,21 @@ fn setting_a_fixed_setting_replaces_its_old_keyframes() {
     }
 }
 
+/// Switches, choices and fixed numbers of any track effect take no automation, not only Ducking's.
+#[test]
+fn a_fixed_setting_of_any_insert_refuses_keyframes() {
+    let mut s = demo();
+    let slot = s.execute("mixer.addInsert", json!({"strip": "A2", "effect": "phaser"})).unwrap()["slot"].as_u64().unwrap();
+    let mut key = |cmd: &str, param: &str| {
+        let lane = format!("fx.{slot}.{param}");
+        s.execute(cmd, json!({"strip": "A2", "lane": lane, "time": 0, "value": 4.0, "points": [[0, 4.0], [sec(1.0), 6.0]]}))
+    };
+    for cmd in ["mixer.setKeyframe", "mixer.writeAutomation"] {
+        assert!(key(cmd, "stages").is_err(), "{cmd}: Stages is fixed");
+        key(cmd, "rate").unwrap();
+    }
+}
+
 /// `mixer.inspect` reports the Ducking numbers that play, also for a file with keyframes on them.
 #[test]
 fn a_keyed_ducking_amount_plays_the_value_inspect_reports() {

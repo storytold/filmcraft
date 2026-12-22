@@ -123,13 +123,16 @@ override go, nothing is committed; `clipMixer.release` takes `cancel` too),
 `mixer.addInsert` / `removeInsert` / `setInsert`, `mixer.setDucking` / `removeDucking` (live ducking: the
 strip goes down by `amountDb` while the audio tracks in `listen` sound above `thresholdDb`, with `attackMs`,
 `holdMs`, `releaseMs`; worked out at each play and export, so it follows edits; stored as the track effect
-`ducking`, its track list as the text parameter `listen`, which `setInsert` refuses to change; its numbers take no
-automation: a `mixer.touch` of one is held live and `mixer.release` stores it as the plain value, also during a
-pass or after it stopped, and `setKeyframe` / `writeAutomation` refuse them), `mixer.addSend` / `setSend` / `removeSend`,
+`ducking`, its track list as the text parameter `listen`, which `setInsert` refuses to change),
+`mixer.addSend` / `setSend` / `removeSend`,
 `mixer.setKeyframe` / `deleteKeyframe` / `moveKeyframe` / `clearLane`, `mixer.writeAutomation`
 (`setKeyframe` takes `keys: [[ticks, value]]` instead of `time` and `value` to write several keyframes in one
 step; `moveKeyframe` moves the key at `time` to `newTime` and replies `{"time"}`, where the key landed;
-both take a gesture's `merge` key and `begin`, so a drag is one undo step);
+both take a gesture's `merge` key and `begin`, so a drag is one undo step).
+An insert's setting whose `animatable` is false in `effects.list {"detail": true}` (every switch and choice, some numbers, all of
+Ducking) takes no automation: `setKeyframe` and `writeAutomation` refuse it, a pass does not record it, a
+`mixer.touch` of it is held live and `mixer.release` stores it as the plain value, also during a pass or after it
+stopped, and `setValue`, `release` and `setInsert` remove keyframes it still has from an older file.
 `clipMixer.set`; `clip.audioGain {clips?, mode: set|adjust|normalizeMax|normalizeAll, db}`, `clip.audioPeak`;
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
