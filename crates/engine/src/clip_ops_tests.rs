@@ -260,6 +260,71 @@ fn paste_and_remove_attributes_take_single_parameters() {
     assert_eq!(clip(&s, b.id.0), before);
 }
 
+/// A clip's points and masks are in the pixels of its own picture, so the same spot of a picture of another size is
+/// another number. Replace With Clip and Paste Attributes kept the numbers, and the picture, a mask or an effect jumped
+/// to some other spot. Motion's Position is a place in the sequence and keeps its number.
+#[test]
+fn points_and_masks_keep_their_spot_on_a_picture_of_another_size() {
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{Mask, MaskPath, ParamValue};
+    let mut s = demo();
+    let cut = s.state.active_sequence.unwrap();
+    s.execute("file.newSequence", json!({"width": 640, "height": 480})).unwrap();
+    let small = ItemId(s.execute("file.newBarsAndTone", json!({})).unwrap()["item"].as_u64().unwrap());
+    let small_layer = ItemId(s.execute("file.newAdjustmentLayer", json!({})).unwrap()["item"].as_u64().unwrap());
+    s.state.active_sequence = Some(cut);
+    let end = s.active_sequence().unwrap().duration();
+    let [b, layer] = [(small, "V1"), (small_layer, "V2")]
+        .map(|(i, t)| s.execute("timeline.place", json!({"item": i.0, "track": t, "time": end.0})).unwrap()["clips"][0].as_u64().unwrap());
+
+    // on the large clip: an anchor that moves away from the centre, an effect's point and a mask
+    let a = v1(&s)[0].clone();
+    let (w, h) = s.project.source_size(a.item).unwrap();
+    let (w, h) = (f64::from(w), f64::from(h));
+    assert_ne!((w, h), (640.0, 480.0));
+    s.execute("effects.apply", json!({"clips": [a.id.0], "effect": "transform"})).unwrap();
+    let mut p = (*s.project).clone();
+    let it = p.sequence_mut(cut).unwrap().find_item_mut(a.id).unwrap().1;
+    let anchor = it.effect_mut("motion").unwrap().param_mut("anchor").unwrap();
+    anchor.put_keyframe(a.source_in, ParamValue::Vec2(Vec2::new(w * 0.5, h * 0.5)));
+    anchor.put_keyframe(a.source_out(), ParamValue::Vec2(Vec2::new(w * 0.25, h * 0.75)));
+    it.effect_mut("transform").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(w * 0.75, h * 0.25));
+    it.effect_mut("opacity").unwrap().masks.push(Mask::new("Mask (1)", MaskPath::rect(w * 0.25, h * 0.25, w * 0.75, h)));
+    s.project = std::sync::Arc::new(p);
+    let position = a.effect("motion").unwrap().param("position").unwrap().clone();
+
+    // where they are in the picture they are measured in, in shares of its width and height; a mask's feather goes with
+    // its area. The effects of an adjustment layer work on the sequence's picture, only the anchor is in the layer's own.
+    let spots = |s: &Session, id: u64| -> Vec<f64> {
+        let it = clip(s, id);
+        let own = s.project.source_size(it.item).unwrap();
+        let settings = &s.active_sequence().unwrap().settings;
+        let worked_on = if it.item == small_layer { (settings.width, settings.height) } else { own };
+        let share = |p: Vec2, (w, h): (u32, u32)| [p.x / f64::from(w), p.y / f64::from(h)];
+        let anchor = &it.effect("motion").unwrap().param("anchor").unwrap().keyframes;
+        let mask = &it.effect("opacity").unwrap().masks[0];
+        let mut points = vec![it.effect("transform").unwrap().param("position").unwrap().value.as_vec2().unwrap()];
+        points.extend(mask.path_at(Tick::ZERO).vertices.iter().map(|v| v.p));
+        let points = anchor.iter().flat_map(|k| share(k.value.as_vec2().unwrap(), own)).chain(points.iter().flat_map(|p| share(*p, worked_on)));
+        points.chain([mask.feather.f64_at(Tick::ZERO) / (f64::from(worked_on.0) * f64::from(worked_on.1)).sqrt()]).collect()
+    };
+    let before = spots(&s, a.id.0);
+    let same = |s: &Session, id: u64| spots(s, id).iter().zip(&before).all(|(x, y)| (x - y).abs() < 1e-9);
+
+    select(&mut s, &[a.id.0]);
+    s.execute("edit.copy", json!({})).unwrap();
+    for to in [b, layer] {
+        select(&mut s, &[to]);
+        s.execute("edit.pasteAttributes", json!({})).unwrap();
+        assert!(same(&s, to), "Paste Attributes: {:?}, was {before:?}", spots(&s, to));
+        assert_eq!(clip(&s, to).effect("motion").unwrap().param("position").unwrap(), &position);
+    }
+
+    s.execute("clip.replaceFromBin", json!({"clips": [a.id.0], "item": small.0})).unwrap();
+    assert!(same(&s, a.id.0), "Replace With Clip: {:?}, was {before:?}", spots(&s, a.id.0));
+    assert_eq!(clip(&s, a.id.0).effect("motion").unwrap().param("position").unwrap(), &position);
+}
+
 /// A paste onto several clips is one undo step, and one redo brings all of it back.
 #[test]
 fn paste_attributes_onto_several_clips_is_one_undo_step() {

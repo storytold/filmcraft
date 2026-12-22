@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{ClipId, EffectInstance, Keyframe, Mask, MaskPath, Param, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Keyframe, Mask, MaskPath, Param, ParamValue, Project, TrackItem, TrackKind};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -740,62 +740,69 @@ fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
     }
 }
 
+/// Scale what `e` measures in the pixels of its clip's picture from a picture of size `from` to one of size `to`, so it
+/// keeps its place there: the points `of_picture` takes by id, and the masks.
+fn scale_geometry(e: &mut EffectInstance, from: (u32, u32), to: (u32, u32), of_picture: impl Fn(&str) -> bool) {
+    let sx = to.0 as f64 / from.0.max(1) as f64;
+    let sy = to.1 as f64 / from.1.max(1) as f64;
+    if (sx - 1.0).abs() <= 1e-9 && (sy - 1.0).abs() <= 1e-9 {
+        return;
+    }
+    let scale = |prm: &mut Param| {
+        scale_value(&mut prm.value, sx, sy);
+        for k in &mut prm.keyframes {
+            scale_value(&mut k.value, sx, sy);
+        }
+    };
+    // Point params scale only when they are positions (the def kind says so)
+    for q in e.def().into_iter().flat_map(|d| &d.params).filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point) && of_picture(q.id)) {
+        e.params.get_mut(q.id).into_iter().for_each(scale);
+    }
+    for m in &mut e.masks {
+        scale(&mut m.path);
+        // feather / expansion are lengths: scale by the mean factor
+        let s = (sx * sy).sqrt();
+        for prm in [&mut m.feather, &mut m.expansion] {
+            prm.map_values(|v| match v {
+                ParamValue::Float(v) => ParamValue::Float(v * s),
+                other => other,
+            });
+        }
+    }
+}
+
+/// Fit an effect that was made on a clip of `from` to a clip of `to`, in a sequence of size `frame`: Motion's Anchor
+/// Point, the points of a standard effect and the masks keep their spot in the picture. Motion's Position is a place in
+/// the sequence, and a graphic's layers are laid out in its own frame.
+pub(crate) fn fit_to_picture(e: &mut EffectInstance, project: &Project, frame: (u32, u32), from: ItemId, to: ItemId) {
+    if filmcraft_project::graphic::is_layer(e) {
+        return;
+    }
+    // an adjustment layer's effects work on the sequence's picture; only its Motion places the layer itself
+    let size = |item: ItemId| match project.item(item)?.kind {
+        ItemKind::AdjustmentLayer { .. } if e.effect != "motion" => Some(frame),
+        _ => project.source_size(item),
+    };
+    if let Some((from, to)) = size(from).zip(size(to)) {
+        let intrinsic = e.def().is_some_and(|d| d.intrinsic);
+        scale_geometry(e, from, to, |id| !intrinsic || id == "anchor");
+    }
+}
+
 /// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled).
 pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Vec<EffectInstance> {
-    let sx = size.0 as f64 / p.source_size.0.max(1) as f64;
-    let sy = size.1 as f64 / p.source_size.1.max(1) as f64;
-    let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
     let mut out = p.effects.clone();
     for e in &mut out {
         // an analysis belongs to the clip it was taken from (a preset file may carry one)
         crate::stabilizer::clear_analysis(e);
-        // Point params scale only when they are positions (the def kind says so)
-        let point_ids: Vec<String> = e
-            .def()
-            .map(|d| d.params.iter().filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point)).map(|q| q.id.to_string()).collect())
-            .unwrap_or_default();
-        for (id, prm) in e.params.iter_mut() {
+        for prm in params_mut(e) {
             for k in &mut prm.keyframes {
                 k.time = retime(k.time, p.keyframes, p.source_duration, target);
             }
             prm.keyframes.sort_by_key(|k| k.time);
             prm.keyframes.dedup_by_key(|k| k.time);
-            if geometric && point_ids.contains(id) {
-                scale_value(&mut prm.value, sx, sy);
-                for k in &mut prm.keyframes {
-                    scale_value(&mut k.value, sx, sy);
-                }
-            }
         }
-        for m in &mut e.masks {
-            for prm in m.params_mut() {
-                for k in &mut prm.keyframes {
-                    k.time = retime(k.time, p.keyframes, p.source_duration, target);
-                }
-                prm.keyframes.sort_by_key(|k| k.time);
-                prm.keyframes.dedup_by_key(|k| k.time);
-                if geometric {
-                    scale_value(&mut prm.value, sx, sy);
-                    for k in &mut prm.keyframes {
-                        scale_value(&mut k.value, sx, sy);
-                    }
-                }
-            }
-            if geometric {
-                // feather / expansion are lengths: scale by the mean factor
-                let s = (sx * sy).sqrt();
-                for prm in [&mut m.feather, &mut m.expansion] {
-                    if let ParamValue::Float(v) = &mut prm.value {
-                        *v *= s;
-                    }
-                    for k in &mut prm.keyframes {
-                        if let ParamValue::Float(v) = &mut k.value {
-                            *v *= s;
-                        }
-                    }
-                }
-            }
-        }
+        scale_geometry(e, p.source_size, size, |_| true);
     }
     out
 }
