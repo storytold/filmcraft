@@ -88,6 +88,7 @@ pub fn hot_number(ui: &mut Ui, label: &str, id: egui::Id, value: f64, options: H
 /// The single-line text editor shown after a click on a hot number.
 fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: (f64, f64), suffix: &str, buf: &mut String) -> (Response, Option<f64>) {
     let editing_id = id.with("editing");
+    let applied_id = id.with("applied");
     let edit_id = id.with("edit");
     let select_all_id = id.with("select-all");
     arrows_start_from_the_end(ui, edit_id, buf);
@@ -95,13 +96,23 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
     let stepped = step_typed_value(ui, edit_id, buf, value, range, suffix);
     let r = accessible_name(ui.add(egui::TextEdit::singleline(buf).id(edit_id).desired_width(56.0).font(Tokens::ui(12.0))), label);
     let mut out = stepped;
+    if stepped.is_some() {
+        let applied = buf.clone();
+        ui.data_mut(|d| d.insert_temp(applied_id, applied));
+    }
     if r.lost_focus() {
+        // text that is still what the field showed or last applied is not a new edit: committing it
+        // again would round the value, or re-limit it against a partner value that has moved on
+        let unchanged = ui.data(|d| d.get_temp::<String>(applied_id)).is_some_and(|a| a == *buf);
         // the field's own unit can be typed anywhere; calc ignores the common ones
         let typed = if suffix.trim().is_empty() { buf.clone() } else { buf.replace(suffix.trim(), "") };
-        if let Some(v) = crate::calc::eval(&typed, value) {
+        if !unchanged && let Some(v) = crate::calc::eval(&typed, value) {
             out = Some(v.clamp(range.0, range.1));
         }
-        ui.data_mut(|d| d.remove::<String>(editing_id));
+        ui.data_mut(|d| {
+            d.remove::<String>(editing_id);
+            d.remove::<String>(applied_id);
+        });
     } else {
         let b = buf.clone();
         ui.data_mut(|d| d.insert_temp(editing_id, b));
@@ -256,6 +267,7 @@ fn hot_number_display(ui: &mut Ui, id: egui::Id, value: f64, options: HotNumberO
     if resp.clicked() {
         ui.data_mut(|d| {
             d.insert_temp(id.with("editing"), format!("{value:.decimals$}"));
+            d.insert_temp(id.with("applied"), format!("{value:.decimals$}"));
             d.insert_temp(id.with("select-all"), true);
         });
         ui.ctx().request_repaint();

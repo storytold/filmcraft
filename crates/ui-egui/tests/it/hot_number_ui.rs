@@ -269,6 +269,14 @@ mod arrow_step {
     }
 
     #[test]
+    fn leaving_the_field_after_a_step_applies_nothing_again() {
+        let mut h = editing(12.5, "12.5", (-36000.0, 36000.0), 1);
+        press(&mut h, Key::ArrowUp, Modifiers::NONE);
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().changes, [13.5], "the step was applied once; leaving the field is not a new edit");
+    }
+
+    #[test]
     fn the_value_stays_selected_so_typing_replaces_it() {
         let mut h = editing(0.5, "0.50", (-5.0, 5.0), 2);
         press(&mut h, Key::ArrowUp, Modifiers::NONE);
