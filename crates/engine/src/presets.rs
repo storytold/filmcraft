@@ -195,10 +195,11 @@ impl PresetLibrary {
         // Only rewrite the (possibly multi-megabyte) user file when the library actually
         // contributed or removed presets; a plain start-up must not touch it.
         if (report.imported > 0 || report.removed > 0)
-            && let Err(e) = self.persist()
+            && let Err(e) = self.persist_scan()
         {
             log::warn!("{e}");
-        } else if report.changed
+        }
+        if report.changed
             && let Err(e) = self.persist_index()
         {
             log::warn!("{e}");
@@ -214,15 +215,21 @@ impl PresetLibrary {
         let report = self.scan_library();
         let mut errors = report.errors.clone();
         if (report.imported > 0 || report.removed > 0)
-            && let Err(e) = self.persist()
+            && let Err(e) = self.persist_scan()
         {
             errors.push(e);
-        } else if report.changed
+        }
+        if report.changed
             && let Err(e) = self.persist_index()
         {
             errors.push(e);
         }
         ScanReport { errors, ..report }
+    }
+
+    /// [`Self::persist`] for the presets a scan has read. If it fails, the next scan reads their files again.
+    fn persist_scan(&mut self) -> std::result::Result<(), String> {
+        self.persist().inspect_err(|_| self.library.values_mut().for_each(|f| f.stamp.clear()))
     }
 
     fn persist(&self) -> std::result::Result<(), String> {

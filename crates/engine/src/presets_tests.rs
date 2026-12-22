@@ -616,6 +616,21 @@ fn import_collision_picks_suffixed_filename() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Store what the presets folder of `dir` gave as a version from before `frame_size` did.
+fn store_as_before_frame_size(dir: &std::path::Path) {
+    let edit = |name: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut stored = serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+        change(&mut stored);
+        std::fs::write(dir.join(name), stored.to_string()).unwrap();
+    };
+    edit("effect-presets.json", &|stored| assert!(stored["presets"][0].as_object_mut().unwrap().remove("frame_size").is_some()));
+    edit("effect-preset-library.json", &|stored| {
+        for f in stored["files"].as_object_mut().unwrap().values_mut() {
+            f["stamp"] = json!(f["stamp"].as_str().unwrap().rsplit_once('-').unwrap().0);
+        }
+    });
+}
+
 /// A preset of a file in the presets folder was stored as the file was read then. When files are read in another way since,
 /// an unchanged one is read once more.
 #[test]
@@ -627,31 +642,62 @@ fn an_unchanged_preset_file_that_was_read_in_an_older_way_is_read_again() {
         library.set_dir(&dir);
         library
     };
-    let file = load().library_dir().unwrap().join("Sample.prfpset");
-    std::fs::write(&file, SAMPLE_PRFPSET_XML).unwrap();
+    std::fs::write(load().library_dir().unwrap().join("Sample.prfpset"), SAMPLE_PRFPSET_XML).unwrap();
     let presets = load().user;
     assert_eq!(presets.len(), 1);
-    // what a version from before `frame_size` stored
-    let edit = |name: &str, change: &dyn Fn(&mut serde_json::Value)| {
-        let mut stored = serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
-        change(&mut stored);
-        std::fs::write(dir.join(name), stored.to_string()).unwrap();
-    };
-    let read = std::fs::metadata(&file).unwrap();
-    let time = read.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    edit("effect-presets.json", &|stored| assert!(stored["presets"][0].as_object_mut().unwrap().remove("frame_size").is_some()));
-    edit("effect-preset-library.json", &|stored| {
-        stored["files"].as_object_mut().unwrap().values_mut().for_each(|f| f["stamp"] = json!(format!("{time}-{}", read.len())));
-    });
-    // the presets cannot be stored the first time: something is in the way of their file
-    let (stored, aside) = (dir.join("effect-presets.json"), dir.join("aside"));
-    std::fs::rename(&stored, &aside).unwrap();
-    std::fs::create_dir(&stored).unwrap();
-    load();
-    std::fs::remove_dir(&stored).unwrap();
-    std::fs::rename(&aside, &stored).unwrap();
+    store_as_before_frame_size(&dir);
     assert_eq!(load().user, presets);
     assert_eq!(load().rescan().imported, 0, "once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Presets that a scan could not store are read from their file again, and are there once, whatever is stored after it.
+#[test]
+fn presets_that_could_not_be_stored_are_read_again() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-presets-unstored-{}", std::process::id()));
+    let load = || {
+        let mut library = crate::presets::PresetLibrary::default();
+        library.set_dir(&dir);
+        library
+    };
+    for (stored_before, then) in [false, true].into_iter().flat_map(|b| ["nothing", "scan", "save"].map(|then| (b, then))) {
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = load().library_dir().unwrap();
+        std::fs::write(folder.join("Sample.prfpset"), SAMPLE_PRFPSET_XML).unwrap();
+        let (stored, aside) = (dir.join("effect-presets.json"), dir.join("aside"));
+        let presets = load().user;
+        if stored_before {
+            store_as_before_frame_size(&dir);
+            std::fs::rename(&stored, &aside).unwrap();
+        } else {
+            std::fs::remove_file(&stored).unwrap();
+            std::fs::remove_file(dir.join("effect-preset-library.json")).unwrap();
+        }
+        // a folder is in the way of the file while the presets are read
+        std::fs::create_dir(&stored).unwrap();
+        let (mut s, clips) = demo();
+        s.presets.set_dir(&dir);
+        std::fs::remove_dir(&stored).unwrap();
+        if stored_before {
+            std::fs::rename(&aside, &stored).unwrap();
+        }
+        match then {
+            "scan" => {
+                std::fs::write(folder.join("Empty.json"), r#"{"format": "filmcraft.effect-presets", "version": 1, "presets": []}"#).unwrap();
+                s.presets.rescan();
+            }
+            "save" => {
+                s.state.selection = vec![clips[1]];
+                s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+                s.execute("presets.save", json!({"name": "Mine"})).unwrap();
+            }
+            _ => {}
+        }
+        let mut user = load().user;
+        user.retain(|p| p.name != "Mine");
+        assert_eq!(user, presets, "stored before: {stored_before}, then: {then}");
+        assert_eq!(load().rescan().imported, 0, "once");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
