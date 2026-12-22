@@ -416,6 +416,7 @@ fn parse_item<'a, 'input>(
             keyframes: mode,
             source_duration: Tick(duration),
             source_size: (1920, 1080),
+            frame_size: Some((1920, 1080)),
             effects,
             builtin: false,
         },

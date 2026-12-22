@@ -953,7 +953,7 @@ write the same JSON format:
 ```json
 {"format": "filmcraft.effect-presets", "version": 1, "presets": [
   {"name": "My Vignette", "description": "", "keyframes": "AnchorToIn",
-   "source_duration": 2540160000000, "source_size": [1920, 1080],
+   "source_duration": 2540160000000, "source_size": [1920, 1080], "frame_size": [1920, 1080],
    "effects": [ /* EffectInstance, exactly as in .fcproj: effect, enabled, params, masks */ ]}
 ]}
 ```
@@ -962,10 +962,12 @@ Keyframe times are relative to the in point of the clip the preset was saved fro
 (`source_duration` is that clip's media length in ticks). Applying re-times them: `Scale` stretches
 them over the target clip, `AnchorToIn` / `AnchorToOut` keep their distance from the target's in /
 out point. Point parameters, mask paths, feather and expansion are scaled by the target / source
-frame-size ratio. Intrinsic effects (Motion, Opacity…) replace the clip's own instance; other
-effects are added. Applying is one undo step; saving, renaming, deleting and importing change the
-library, not the project, and are not undoable. Files with another `format`, a newer `version` or
-unknown effect ids are refused.
+frame-size ratio. Motion's Position is a place in the sequence and is scaled by the ratio of the two
+sequences' frame sizes (`frame_size`; a file without it scales the position like the other points).
+Intrinsic effects (Motion, Opacity…) replace the clip's own instance; other effects are added.
+Applying is one undo step; saving, renaming, deleting and importing change the library, not the
+project, and are not undoable. Files with another `format`, a newer `version` or unknown effect ids
+are refused.
 
 ## Marker web addresses (schema v17)
 

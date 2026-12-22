@@ -334,12 +334,45 @@ fn mask_geometry_scales_to_the_target_frame_size() {
     let (s, clips) = demo();
     let it = item(&s, clips[0]);
     let p = crate::presets::builtin_presets().into_iter().find(|p| p.name == "Spotlight").unwrap();
-    let fx = crate::presets::instantiate(&p, &it, (960, 540));
+    let fx = crate::presets::instantiate(&p, &it, (960, 540), (1920, 1080));
     let m = &fx[0].masks[0];
     let path = m.path_at(it.source_in);
     let c = path.centroid();
     assert!((c.x - 480.0).abs() < 1e-6 && (c.y - 270.0).abs() < 1e-6, "{c:?}");
     assert_eq!(m.feather.value, ParamValue::Float(80.0));
+}
+
+/// Motion's Position is a place in the sequence. A preset puts a clip at the same place of the frame, whatever the size
+/// of the clip's picture and of the sequence.
+#[test]
+fn a_preset_places_a_clip_in_the_frame_of_the_sequence() {
+    let (mut s, clips) = demo();
+    s.execute("effects.setParam", json!({"clip": clips[0].0, "effect": "motion", "param": "position", "value": [480.0, 270.0]})).unwrap();
+    let motion = item(&s, clips[0]).effects.iter().position(|e| e.effect == "motion").unwrap();
+    s.execute("presets.save", json!({"clip": clips[0].0, "name": "Corner", "effects": [motion]})).unwrap();
+    let share = |s: &Session, c: ClipId| {
+        let p = item(s, c).effect("motion").unwrap().param("position").unwrap().value.as_vec2().unwrap();
+        let q = &s.active_sequence().unwrap().settings;
+        (p.x / f64::from(q.width), p.y / f64::from(q.height))
+    };
+    let presets = [("Corner", share(&s, clips[0])), ("PiP 35% Upper Right", (1530.0 / 1920.0, 270.0 / 1080.0))];
+    let made = [(1920, 1080), (3840, 2160)].map(|(w, h)| {
+        s.execute("file.newSequence", json!({"width": w, "height": h})).unwrap();
+        (s.state.active_sequence, s.execute("file.newBarsAndTone", json!({})).unwrap()["item"].as_u64().unwrap())
+    });
+    for (sequence, _) in made {
+        s.state.active_sequence = sequence;
+        for (_, picture) in made {
+            let end = s.active_sequence().unwrap().duration();
+            let placed = s.execute("timeline.place", json!({"item": picture, "track": "V1", "time": end.0})).unwrap();
+            let c = ClipId(placed["clips"][0].as_u64().unwrap());
+            for (name, place) in presets {
+                s.execute("presets.apply", json!({"preset": name, "clips": [c.0]})).unwrap();
+                let sizes = (s.project.source_size(item(&s, c).item).unwrap(), s.active_sequence().unwrap().settings.width);
+                assert_eq!(share(&s, c), place, "{name} on a picture of {:?} in a frame {} wide", sizes.0, sizes.1);
+            }
+        }
+    }
 }
 
 /// A host without a filesystem (the web): files exist only through `Services`.
@@ -727,6 +760,7 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
         keyframes: KeyframeMode::Scale,
         source_duration: secs(10.0),
         source_size: (1920, 1080),
+        frame_size: Some((1920, 1080)),
         effects: fresh,
         builtin: false,
     });

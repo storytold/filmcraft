@@ -77,6 +77,10 @@ pub struct EffectPreset {
     /// Frame size (clip pixels) of the clip the preset was saved from.
     #[serde(default = "hd")]
     pub source_size: (u32, u32),
+    /// Frame size of the sequence the preset was saved in, where Motion's Position is a place. None in a file that does
+    /// not say it: the position then scales with the clip's picture, as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_size: Option<(u32, u32)>,
     pub effects: Vec<EffectInstance>,
     /// Built-in (not saved, cannot be deleted).
     #[serde(skip)]
@@ -619,6 +623,7 @@ fn preset(name: &str, description: &str, keyframes: KeyframeMode, secs: f64, eff
         keyframes,
         source_duration: Tick((secs * TICKS_PER_SECOND as f64) as i64),
         source_size: hd(),
+        frame_size: Some(hd()),
         effects,
         builtin: true,
     }
@@ -709,6 +714,7 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
         keyframes: mode.unwrap_or_default(),
         source_duration: media_len(it),
         source_size: size,
+        frame_size: None,
         effects,
         builtin: false,
     }
@@ -740,6 +746,16 @@ fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
     }
 }
 
+/// Scale the points and paths of `prm`, its keyframes' too, from an area of size `from` to one of size `to`.
+fn scale_param(prm: &mut Param, from: (u32, u32), to: (u32, u32)) {
+    let sx = to.0 as f64 / from.0.max(1) as f64;
+    let sy = to.1 as f64 / from.1.max(1) as f64;
+    scale_value(&mut prm.value, sx, sy);
+    for k in &mut prm.keyframes {
+        scale_value(&mut k.value, sx, sy);
+    }
+}
+
 /// Scale what `e` measures in the pixels of its clip's picture from a picture of size `from` to one of size `to`, so it
 /// keeps its place there: the points `of_picture` takes by id, and the masks.
 fn scale_geometry(e: &mut EffectInstance, from: (u32, u32), to: (u32, u32), of_picture: impl Fn(&str) -> bool) {
@@ -748,12 +764,7 @@ fn scale_geometry(e: &mut EffectInstance, from: (u32, u32), to: (u32, u32), of_p
     if (sx - 1.0).abs() <= 1e-9 && (sy - 1.0).abs() <= 1e-9 {
         return;
     }
-    let scale = |prm: &mut Param| {
-        scale_value(&mut prm.value, sx, sy);
-        for k in &mut prm.keyframes {
-            scale_value(&mut k.value, sx, sy);
-        }
-    };
+    let scale = |prm: &mut Param| scale_param(prm, from, to);
     // Point params scale only when they are positions (the def kind says so)
     for q in e.def().into_iter().flat_map(|d| &d.params).filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point) && of_picture(q.id)) {
         e.params.get_mut(q.id).into_iter().for_each(scale);
@@ -789,8 +800,9 @@ pub(crate) fn fit_to_picture(e: &mut EffectInstance, project: &Project, frame: (
     }
 }
 
-/// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled).
-pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Vec<EffectInstance> {
+/// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled), whose picture has the size `size`, in
+/// a sequence with the frame size `frame`.
+pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), frame: (u32, u32)) -> Vec<EffectInstance> {
     let mut out = p.effects.clone();
     for e in &mut out {
         // an analysis belongs to the clip it was taken from (a preset file may carry one)
@@ -802,7 +814,11 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
             prm.keyframes.sort_by_key(|k| k.time);
             prm.keyframes.dedup_by_key(|k| k.time);
         }
-        scale_geometry(e, p.source_size, size, |_| true);
+        let placed_in = p.frame_size.filter(|_| e.effect == "motion");
+        scale_geometry(e, p.source_size, size, |id| placed_in.is_none() || id != "position");
+        if let Some((from, position)) = placed_in.zip(e.params.get_mut("position")) {
+            scale_param(position, from, frame);
+        }
     }
     out
 }
@@ -951,7 +967,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mt = it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)));
     let size = clip_size(s, it);
-    let preset = capture(it, &idx, &name, str_p(p, "description").unwrap_or(""), mode, mt, size);
+    let frame_size = Some((seq.settings.width, seq.settings.height));
+    let preset = EffectPreset { frame_size, ..capture(it, &idx, &name, str_p(p, "description").unwrap_or(""), mode, mt, size) };
     let out = preset_json(&preset);
     if s.presets.is_library_preset(&name) {
         return Err(bad("presets.save", format!("`{name}` is part of the preset library and cannot be overwritten")));
@@ -990,7 +1007,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let mut fx: Vec<_> = instantiate(&preset, it, size)
+                let mut fx: Vec<_> = instantiate(&preset, it, size, frame)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
@@ -1054,7 +1071,7 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     // the type clicked and let the rest be added like `presets.apply`
     // An imported preset can carry effects of the other kind (audio on a video clip): drop them
     // exactly as `presets.apply` does, so they are neither stored nor counted as extras.
-    let mut effects: Vec<_> = instantiate(&preset, &target, size)
+    let mut effects: Vec<_> = instantiate(&preset, &target, size, frame)
         .into_iter()
         .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
         .collect();
