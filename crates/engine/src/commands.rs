@@ -1116,6 +1116,8 @@ pub fn overwrite_trim_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge:
     let min_duration = q.settings.frame_rate.frame_duration();
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
     let d = over_trim(&mut q, clips, lead, edge, delta, &mut ctx)?;
+    // an edit drops the transitions of clips it moved apart (`Session::edit`), as a shorter clip leaves its cut
+    q.all_tracks_mut().for_each(edit::remove_orphan_transitions);
     Ok((d, q))
 }
 

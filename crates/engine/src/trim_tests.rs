@@ -731,3 +731,21 @@ fn an_overwrite_trim_never_cuts_one_clip_of_a_link_for_another() {
         }
     }
 }
+
+/// A shorter clip leaves the cut it shared, so the edit takes the transition across it away: the preview has to say so
+/// before the release does it.
+#[test]
+fn an_overwrite_trim_preview_has_the_transitions_the_edit_leaves() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let ids = |q: &filmcraft_project::Sequence| q.all_tracks().flat_map(|t| &t.transitions).map(|t| (t.id, t.start, t.end())).collect::<Vec<_>>();
+    let before = s.active_sequence().unwrap().clone();
+    let (across, clip) =
+        before.all_tracks().flat_map(|t| &t.transitions).find_map(|t| t.to.and(t.from).map(|from| (t.id, from))).expect("a transition across a cut");
+    let shorter = -s.sequence_rate().tick_of(5);
+    let (_, shown) = commands::overwrite_trim_preview(&s, &[clip], clip, filmcraft_edit::Edge::Out, shorter).unwrap();
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "delta": shorter.0, "overwrite": true, "clips": [clip.0]})).unwrap();
+    let after = ids(s.active_sequence().unwrap());
+    assert!(!after.iter().any(|t| t.0 == across), "premise: the edit takes the transition away");
+    assert_eq!(ids(&shown), after);
+}
