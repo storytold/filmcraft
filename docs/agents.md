@@ -387,13 +387,17 @@ Notes:
   as dragging an edge in the Timeline does: the clip gives up what the edge covers, and is removed
   when it is covered whole or would keep less than a frame. `"clips": [ids]` trims a set by the same
   amount; no clip of the set grows over another, and linked partners in it move together or stay as
-  they are, except that a clip on a locked track stays while its partners move. `"keep": [ids]` names
-  clips that are not trimmed and never gone over: the edge stops where one begins. The Timeline sends
-  the selected clips an Option-drag leaves out. `clips` and `keep` are read only when the trim
-  overwrites: without `"overwrite": true`, or with `"mode": "ripple"`, which wins over it, both are
-  ignored and only `clip` and its linked partners are trimmed. The reply's `delta` is
-  how far the edge of `clip` moved, which can differ from what was asked: less where the edge stops,
-  or more where a clip shorter than a frame grows to one.
+  they are, except that a clip on a locked track stays while its partners move. The set is taken as
+  given, with `clip`: linked partners are not added to it, and `linked` is not read. `"keep": [ids]`
+  names clips that are not trimmed, not even as linked partners or in `clips`, and never gone over:
+  the edge stops where one begins. The Timeline sends the selected clips that the drag does not trim.
+  A `clips` or `keep` that is not an array of ids of clips in the active sequence is an error, as is
+  a `keep` with `clip` in it. Both are read only when the trim overwrites: without
+  `"overwrite": true`, or with `"mode": "ripple"`, which wins over it, both are ignored and only
+  `clip` and its linked partners are trimmed. The reply's `delta` is how far the edge of `clip` moved,
+  which can differ from what was asked: less where the edge stops, or more where a clip shorter than
+  a frame grows to one. A trim that shortens moves nothing when one of its clips is already shorter
+  than a frame.
 - Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
 
