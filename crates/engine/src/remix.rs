@@ -129,13 +129,13 @@ fn make_plan(s: &Session, c: ClipId, target: Tick, segments: f64, variations: f6
     let sr = seq.settings.sample_rate.max(1) as i64;
     let (_, it) = seq.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
     let old = filmcraft_render::remix::Remix::of(it);
-    let (original, speed, reverse) = old.as_ref().map_or((it.duration, it.speed, it.reverse), |r| (r.original, r.speed, r.reverse));
+    let (original, playback) = old.as_ref().map_or((it.duration, Some((it.speed, it.reverse))), |r| (r.original, r.playback));
     let a = analysis(s, it.item, it.source_in, original)?;
     let params = Params { segments: segments.clamp(0.0, 100.0), variations: variations.clamp(0.0, 100.0) };
     let plan = dsp::plan(&a, target.to_units_floor(sr), params).map_err(|e| EngineError::Other(format!("cannot remix: {e}")))?;
     let pieces = plan.pieces.iter().map(|p| TickPiece { src: it.source_in + Tick::from_units(p.src, sr), len: Tick::from_units(p.len, sr) }).collect();
     let xfade = Tick::from_units(plan.xfade, sr);
-    let rm = Remix { target, segments: params.segments, variations: params.variations, original, speed, reverse, xfade, pieces };
+    let rm = Remix { target, segments: params.segments, variations: params.variations, original, playback, xfade, pieces };
     Ok((Tick::from_units(plan.len(), sr), rm, a))
 }
 
@@ -159,8 +159,8 @@ fn apply(s: &mut Session, label: &str, c: ClipId, dur: Tick, rm: Option<Remix>) 
                 r.store(it);
             }
             None => {
-                if let Some(r) = filmcraft_render::remix::take(it) {
-                    (it.speed, it.reverse) = (r.speed, r.reverse);
+                if let Some(playback) = filmcraft_render::remix::take(it).and_then(|r| r.playback) {
+                    (it.speed, it.reverse) = playback;
                 }
             }
         }

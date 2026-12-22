@@ -163,6 +163,24 @@ fn revert_restores_the_speed_and_direction_of_the_clip() {
     }
 }
 
+/// A remix of an older project doesn't say how the clip played before it, so the clip keeps what it has.
+#[test]
+fn revert_of_a_remix_without_a_speed_and_direction_leaves_those_of_the_clip() {
+    let (m, _) = music();
+    let (mut s, c) = session(&m, None);
+    s.execute("clip.remix.enable", json!({})).unwrap();
+    s.edit_sequence("Older project", |q, _, _| {
+        let params = &mut q.find_item_mut(c).unwrap().1.effect_mut(filmcraft_render::remix::EFFECT).unwrap().params;
+        assert!(params.remove("speed").is_some() && params.remove("reverse").is_some());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("clip.remix.properties", json!({"segments": 80.0})).unwrap();
+    s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": 100.0, "reverse": true, "ripple": false})).unwrap();
+    s.execute("clip.remix.revert", json!({})).unwrap();
+    assert!(item(&s, c).reverse);
+}
+
 #[test]
 fn overlaps_are_refused_and_noise_cannot_be_remixed() {
     let (m, _) = music();
