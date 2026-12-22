@@ -333,6 +333,18 @@ fn not_found(path: &str) -> io::Error {
 pub struct WebServices;
 
 impl WebServices {
+    /// Offer a new file that is in the table as a download.
+    fn publish(path: &str, kind: SaveKind) {
+        let written = FS.with(|fs| {
+            let fs = fs.borrow();
+            let Entry::Mem(bytes) = fs.entries.get(path)? else { return None };
+            Some((fs.on_write.clone()?, bytes.clone()))
+        });
+        if let Some((hook, bytes)) = written {
+            hook(path, &bytes, kind);
+        }
+    }
+
     fn entry_reader(path: &str) -> io::Result<SharedReader> {
         FS.with(|fs| match fs.borrow().entries.get(path) {
             Some(Entry::Blob { id, size }) => Ok(Arc::new(BlobReader { id: *id, size: *size }) as SharedReader),
@@ -409,14 +421,13 @@ impl Services for WebServices {
     }
 
     fn publish_export_sidecar(&self, path: &str) {
-        let written = FS.with(|fs| {
-            let fs = fs.borrow();
-            let Entry::Mem(bytes) = fs.entries.get(path)? else { return None };
-            Some((fs.on_write.clone()?, bytes.clone()))
-        });
-        if let Some((hook, bytes)) = written {
-            hook(path, &bytes, SaveKind::Copy);
-        }
+        Self::publish(path, SaveKind::Copy);
+    }
+
+    fn write_new_project(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        self.stage_export_sidecar(path, data)?;
+        Self::publish(path, SaveKind::SaveAs);
+        Ok(())
     }
 
     /// Drop a file the app wrote into the virtual table, so a retry can take its name again. A file

@@ -183,13 +183,12 @@ impl Saves {
     /// in the write hook, one file at a time against the host's document as the earlier hand-overs
     /// left it. It goes by how each file was saved, not by the project the session has now: the
     /// prompt on closing saves the project and closes it in one frame.
-    pub fn flush(&self, ctx: &egui::Context, session: &Session) {
+    pub fn flush(&self, ctx: &egui::Context) {
         let Some(host) = craft::host::Host::try_of_ctx(ctx) else { return };
         let written = std::mem::take(&mut *self.written.borrow_mut());
         if written.is_empty() {
             return;
         }
-        let current = session.path.clone();
         for (path, kind) in written {
             let Some(bytes) = crate::fs::mem_bytes(&path) else {
                 log::warn!("host save {path}: the written bytes are gone");
@@ -200,12 +199,11 @@ impl Saves {
             // previous hand-overs, and the borrow is dropped before sending: in page mode a host
             // listener reacts to a save synchronously, and may open a file right back.
             let before = self.host_document.borrow().clone();
-            // New Project writes the project's file like any new file, so for it the session tells.
-            let project_file = kind != SaveKind::Copy || current.as_deref() == Some(path.as_str());
-            let save_as = is_save_as(&path, kind == SaveKind::SaveAs, project_file, before.as_deref());
+            let save_as = is_save_as(&path, kind == SaveKind::SaveAs, kind != SaveKind::Copy, before.as_deref());
             let intent = if save_as {
                 craft::host::WriteIntent::SaveAs
-            } else if project_file {
+            } else if kind != SaveKind::Copy || before.as_deref() == Some(path.as_str()) {
+                // a copy over the page's document changes it, as a Save does
                 craft::host::WriteIntent::Save
             } else {
                 craft::host::WriteIntent::Copy

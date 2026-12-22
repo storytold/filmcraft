@@ -5953,7 +5953,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
     if let Some(path) = &path {
         // The folder can be gone by now: it isn't made again.
-        s.services.write_file_new_in_folder(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
+        s.services.write_new_project(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => taken(path),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => no_folder(path),
             _ => EngineError::Other(format!("{path}: {e}")),

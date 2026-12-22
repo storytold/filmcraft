@@ -253,6 +253,11 @@ pub trait Services: Send + Sync {
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         self.write_file_new(path, data)
     }
+    /// [`Services::write_file_new_in_folder`] for the file a new project starts in: the project's own, as the
+    /// one Save As writes ([`Services::write_project`]).
+    fn write_new_project(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new_in_folder(path, data)
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {

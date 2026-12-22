@@ -122,8 +122,8 @@ impl eframe::App for WebApp {
         let actions = ACTIONS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         for f in actions {
             // An action may open another project, under the same file name even: what was saved
-            // before it goes out first, while the saved bytes and the project's path are still there.
-            self.saves.flush(ctx, &self.app.session);
+            // before it goes out first, while the saved bytes are still there.
+            self.saves.flush(ctx);
             f(self, ctx);
         }
         self.app.logic_inner(ctx);
@@ -138,7 +138,7 @@ impl eframe::App for WebApp {
         }
         // In host mode: files written this frame (commands, exports) go to the host, and it
         // hears when unsaved changes appear or go away.
-        self.saves.flush(ctx, &self.app.session);
+        self.saves.flush(ctx);
         if let Some(host) = &self.host {
             host.sync(&self.app.session);
         }
