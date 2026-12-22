@@ -5,6 +5,8 @@
 //! whole edit. Locked caption tracks refuse edits. Sync-locked caption tracks follow insert and
 //! extract edits on the media tracks (see [`crate::insert`] / [`crate::extract`]).
 
+use std::collections::{HashMap, HashSet};
+
 use filmcraft_project::{Caption, CaptionTrack, ClipId, Sequence, TrackId};
 use filmcraft_time::{Tick, TimeRange};
 
@@ -176,19 +178,32 @@ pub fn trim_caption(seq: &mut Sequence, id: ClipId, edge: Edge, delta: Tick, ctx
 /// Move captions by `delta`, clamped so they stay at or after zero and do not overlap captions
 /// that are not moving. Returns the delta applied.
 pub fn move_captions(seq: &mut Sequence, ids: &[ClipId], delta: Tick) -> Result<Tick> {
+    let moving: HashSet<ClipId> = ids.iter().copied().collect();
+    // Where each moving caption is (on the first track that holds it, as `owner` finds it), and
+    // the captions that stay on each track.
+    let mut at: HashMap<ClipId, (usize, TimeRange)> = HashMap::with_capacity(moving.len());
+    let mut staying: Vec<Staying> = Vec::with_capacity(seq.caption_tracks.len());
+    for (n, tr) in seq.caption_tracks.iter().enumerate() {
+        let mut stay = Vec::new();
+        for c in &tr.captions {
+            if moving.contains(&c.id) {
+                at.entry(c.id).or_insert((n, c.range()));
+            } else {
+                stay.push(c.range());
+            }
+        }
+        staying.push(Staying::new(stay));
+    }
     let mut lo = Tick::MIN;
     let mut hi = Tick::MAX;
-    let mut tracks = Vec::new();
+    let mut tracks = HashSet::new();
     for id in ids {
-        let tid = owner(seq, *id)?;
-        let tr = seq.caption_track(tid).ok_or(EditError::NoTrack(tid))?;
-        if tr.locked {
+        let &(n, c) = at.get(id).ok_or(EditError::NoItem(*id))?;
+        if seq.caption_tracks[n].locked {
             return Err(EditError::Locked);
         }
-        let c = tr.caption(*id).ok_or(EditError::NoItem(*id))?;
         lo = lo.max(-c.start);
-        // nearest non-moving neighbours on each side
-        for o in tr.captions.iter().filter(|o| !ids.contains(&o.id)) {
+        for o in staying[n].around(c) {
             if o.end() <= c.start {
                 lo = lo.max(o.end() - c.start);
             } else if o.start >= c.end() {
@@ -197,23 +212,45 @@ pub fn move_captions(seq: &mut Sequence, ids: &[ClipId], delta: Tick) -> Result<
                 return Err(EditError::Other("captions overlap".into()));
             }
         }
-        if !tracks.contains(&tid) {
-            tracks.push(tid);
-        }
+        tracks.insert(n);
     }
     // a gap between moving and non-moving captions is jumped over only when it fits entirely
     let d = delta.clamp(lo.min(Tick::ZERO), hi.max(Tick::ZERO));
     if d == Tick::ZERO {
         return Err(EditError::Nothing);
     }
-    for tid in tracks {
-        let Some(tr) = seq.caption_track_mut(tid) else { continue };
-        for c in tr.captions.iter_mut().filter(|c| ids.contains(&c.id)) {
+    for (_, tr) in seq.caption_tracks.iter_mut().enumerate().filter(|(n, _)| tracks.contains(n)) {
+        for c in tr.captions.iter_mut().filter(|c| moving.contains(&c.id)) {
             c.start += d;
         }
         tr.sort();
     }
     Ok(d)
+}
+
+/// The captions of one track that a move leaves where they are.
+struct Staying {
+    ranges: Vec<TimeRange>,
+    /// Starts and ends both run in time order. Always so on a track without overlaps; older files
+    /// can hold others.
+    ordered: bool,
+}
+
+impl Staying {
+    fn new(ranges: Vec<TimeRange>) -> Self {
+        let ordered = ranges.windows(2).all(|w| w[0].start <= w[1].start && w[0].end() <= w[1].end());
+        Self { ranges, ordered }
+    }
+
+    /// The ones that can limit how far `c` moves: the last that ends before it and the one after
+    /// that, or all of them when they are not in order.
+    fn around(&self, c: TimeRange) -> &[TimeRange] {
+        if !self.ordered {
+            return &self.ranges;
+        }
+        let next = self.ranges.partition_point(|o| o.end() <= c.start);
+        &self.ranges[next.saturating_sub(1)..self.ranges.len().min(next + 1)]
+    }
 }
 
 /// Place copies of `captions` on `track`, overwriting what lies under them (captions there are cut
@@ -431,6 +468,18 @@ mod tests {
         assert_eq!(move_captions(&mut seq, &[ClipId(1001), ClipId(1002)], Tick(5)).unwrap(), Tick(5));
         assert_eq!(spans(&seq, tid)[1..], [(105, 115, "b".into()), (115, 165, "c".into())]);
         assert!(seq.check().is_ok());
+    }
+
+    #[test]
+    fn captions_moved_together_stop_at_the_nearest_that_stays() {
+        let (mut seq, tid) = seq_with(&[(0, 10, "a"), (20, 10, "b"), (40, 10, "c"), (60, 10, "d"), (75, 10, "e")]);
+        assert_eq!(move_captions(&mut seq, &[ClipId(1001), ClipId(1003)], Tick(1000)).unwrap(), Tick(5), "d reaches e first");
+        assert_eq!(move_captions(&mut seq, &[ClipId(1001), ClipId(1003)], Tick(-1000)).unwrap(), Tick(-15), "d reaches c, b reaches a");
+        assert_eq!(spans(&seq, tid)[1], (10, 20, "b".into()));
+        // an older file can hold captions over each other: the one that ends last is in the way
+        let (mut seq, tid) = seq_with(&[(0, 100, "long"), (10, 10, "over it"), (200, 10, "moved")]);
+        assert_eq!(move_captions(&mut seq, &[ClipId(1002)], Tick(-1000)).unwrap(), Tick(-100));
+        assert_eq!(spans(&seq, tid)[2], (100, 110, "moved".into()));
     }
 
     #[test]
