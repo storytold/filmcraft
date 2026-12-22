@@ -173,18 +173,34 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
 }
 
 /// `tr`, a transition about to be added, as long as the ones at the other ends of its clips leave it: it shares a clip
-/// that is too short for both. One centred on its cut stays centred.
+/// that is too short for both. One centred on its cut stays centred. Where `tr` takes the place of a transition
+/// that is already there, it gets that one's room and no more: the transitions at the other ends stay as they are,
+/// however often the place is filled again.
 pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
     let plain = |c: Option<ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
+    // the one `add_transition` takes away for `tr`
+    let replaced = track.transitions.iter().find(|x| x.id != tr.id && x.from == tr.from && x.to == tr.to && x.range().overlaps(&tr.range()));
     let (before, after) = neighbours(track, tr);
-    if let (Some(x), Some(clip)) = (before, plain(tr.from))
+    let mut end = tr.end();
+    if let (Some(x), Some(_)) = (before, plain(tr.from))
+        && let Some(old) = replaced
+        && x.end() <= old.start
+        && x.end() > out.start
+    {
+        out.start = x.end();
+    } else if let (Some(x), Some(clip)) = (before, plain(tr.from))
         && let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame)
     {
         out.start = clip.start + keep;
     }
-    let mut end = tr.end();
-    if let (Some(x), Some(clip)) = (after, plain(tr.to))
+    if let (Some(x), Some(_)) = (after, plain(tr.to))
+        && let Some(old) = replaced
+        && x.start >= old.end()
+        && x.start < end
+    {
+        end = x.start;
+    } else if let (Some(x), Some(clip)) = (after, plain(tr.to))
         && let Some(keep) = share(clip.duration, tr.end() - clip.start, clip.end() - x.start, frame)
     {
         end = clip.start + keep;

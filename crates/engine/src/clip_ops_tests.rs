@@ -2121,3 +2121,34 @@ fn crossing_fades_from_before_stay_when_something_else_is_edited() {
     s.execute("clip.rename", json!({"clips": [neighbour], "name": "Renamed too"})).unwrap();
     assert_eq!(fades(&s), crossed, "the crossing fades of the untouched clip are as they were saved");
 }
+
+/// Putting a transition where one already is replaces that one in its room: the transition at the other end of the
+/// clip stays as long as it was, however often the first is replaced.
+#[test]
+fn replacing_a_fade_leaves_the_one_at_the_other_end_as_it_is() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("edit.selectAll", json!({})).unwrap();
+    let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+    s.execute("edit.clear", json!({})).unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    s.execute("timeline.place", json!({"item": item, "track": "A1", "time": 0, "sourceIn": 0, "duration": rate.tick_of(40).0, "video": false})).unwrap();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let fades = |s: &Session| -> Vec<(i64, i64)> {
+        let t = &s.active_sequence().unwrap().audio_tracks[0];
+        let mut f: Vec<_> = t.transitions.iter().map(|x| (rate.frame_at(x.start), rate.frame_at(x.end()))).collect();
+        f.sort_unstable();
+        f
+    };
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 30})).unwrap();
+    }
+    assert_eq!(fades(&s), [(0, 20), (20, 40)], "premise: the two share the clip");
+    for edge in ["out", "out", "in", "in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 30})).unwrap();
+        assert_eq!(fades(&s), [(0, 20), (20, 40)], "after the fade {edge} was put there again");
+    }
+    // a shorter one put in its place is as short as asked, and the other end still does not move
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "out", "frames": 10})).unwrap();
+    assert_eq!(fades(&s), [(0, 20), (30, 40)]);
+}
