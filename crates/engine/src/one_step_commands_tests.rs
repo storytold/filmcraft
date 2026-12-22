@@ -298,3 +298,14 @@ fn unstacking_cards() {
         json!({"items": [ids[0]]})
     });
 }
+
+#[test]
+fn a_layer_from_a_file() {
+    let dir = tmp_dir("one-step-layer");
+    let path = dir.join("logo.png");
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([40, 120, 200, 255])).save(&path).unwrap();
+    one_step("New Layer from File", "graphics.newFromFile", |_| json!({"path": path.to_string_lossy()}));
+    // a sound has no picture to place
+    let sound = crate::media_test_util::write_wav(&dir.join("tone.wav"), 0.1);
+    fails_whole("graphics.newFromFile", |_| json!({"path": sound}));
+}
