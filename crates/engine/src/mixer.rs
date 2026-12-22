@@ -293,8 +293,8 @@ pub fn record_start(s: &mut Session, t: Tick) -> Result<Value> {
     Ok(json!({"recording": true, "writing": n}))
 }
 
-/// Whether `lane` is an insert's setting that takes no automation (its `animatable` is off, as Ducking's Attack, Hold
-/// and Release): a move of it changes its one value, in every automation mode, and a pass records none of it.
+/// Whether `lane` is an insert's setting that takes no automation (its `animatable` is off, as for all of Ducking's
+/// numbers): a move of it changes its one value, in every automation mode, and a pass records none of it.
 fn fixed_lane(tr: &Track, lane: &str) -> bool {
     parse_fx_lane(lane).and_then(|(slot, p)| tr.effects.get(slot)?.def()?.param(p)).is_some_and(|d| !d.animatable)
 }
@@ -652,13 +652,19 @@ fn value_p(p: &Value, lane: &str, cmd: &str) -> Result<f64> {
 }
 
 /// Set a control outside a recording pass: the static value, or a keyframe at `t` when the lane
-/// is automated and the strip reads automation.
+/// is automated and the strip reads automation. A fixed setting ([`fixed_lane`]) gets its one value: keyframes it
+/// still has from a file or an older build go, or they would play instead of it.
 pub fn set_value(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<()> {
     let lane = lane.to_string();
     let hold = lane_info(&lane).is_some_and(|i| i.hold);
     s.edit_sequence("Track Mixer Adjust", move |q, _, _| {
         q.with_strip_mut(strip, |tr| {
-            let animated = !fixed_lane(tr, &lane) && tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
+            if fixed_lane(tr, &lane)
+                && let Some(p) = tr.lane_mut(&lane)
+            {
+                p.keyframes.clear();
+            }
+            let animated = tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
             if animated {
                 if let Some(p) = tr.lane_mut(&lane) {
                     set_keyframe(p, t, v, hold);
@@ -946,6 +952,7 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    let fixed = e.def().and_then(|d| d.param(k)).is_some_and(|d| !d.animatable);
                     // a hidden per-instance flag is not a parameter, so an edit can't flip it
                     let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
                     // a text parameter (Ducking's track list) would be wiped by a number
@@ -957,6 +964,10 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                         (ParamValue::Choice(_), v) => ParamValue::Choice(v.as_u64().unwrap_or(0) as u32),
                         (_, v) => ParamValue::Float(v.as_f64().ok_or_else(|| bad("mixer.setInsert", format!("`{k}` needs a number")))?),
                     };
+                    // a setting that takes no automation has one value: old keyframes would play instead of it
+                    if fixed {
+                        par.keyframes.clear();
+                    }
                 }
             }
             Ok(())

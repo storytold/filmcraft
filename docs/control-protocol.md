@@ -124,7 +124,8 @@ override go, nothing is committed; `clipMixer.release` takes `cancel` too),
 strip goes down by `amountDb` while the audio tracks in `listen` sound above `thresholdDb`, with `attackMs`,
 `holdMs`, `releaseMs`; worked out at each play and export, so it follows edits; stored as the track effect
 `ducking`, its track list as the text parameter `listen`, which `setInsert` refuses to change; its numbers take no
-automation: `mixer.touch` in a pass changes the stored value, and `setKeyframe` / `writeAutomation` refuse them), `mixer.addSend` / `setSend` / `removeSend`,
+automation: a `mixer.touch` of one is held live and `mixer.release` stores it as the plain value, also during a
+pass or after it stopped, and `setKeyframe` / `writeAutomation` refuse them), `mixer.addSend` / `setSend` / `removeSend`,
 `mixer.setKeyframe` / `deleteKeyframe` / `moveKeyframe` / `clearLane`, `mixer.writeAutomation`
 (`setKeyframe` takes `keys: [[ticks, value]]` instead of `time` and `value` to write several keyframes in one
 step; `moveKeyframe` moves the key at `time` to `newTime` and replies `{"time"}`, where the key landed;

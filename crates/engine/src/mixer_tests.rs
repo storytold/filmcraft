@@ -1052,3 +1052,74 @@ fn a_fixed_setting_held_when_the_pass_stops_is_kept_on_release() {
         }
     }
 }
+
+/// A setting that takes no automation can carry keyframes from a file or an older build, and the renderer plays them.
+/// Setting it by any way leaves one value that plays at every time, in one undo step.
+#[test]
+fn setting_a_fixed_setting_replaces_its_old_keyframes() {
+    for mode in ["Read", "Latch", "Off"] {
+        for way in ["setValue", "setValue in a pass", "touch", "touch in a pass", "touch past the pass", "setInsert"] {
+            let mut s = demo();
+            let a2 = s.active_sequence().unwrap().audio_tracks[1].id;
+            let slot = s.execute("mixer.addInsert", json!({"strip": "A2", "effect": "phaser"})).unwrap()["slot"].as_u64().unwrap();
+            let lane = format!("fx.{slot}.stages");
+            set_mode(&mut s, "A2", mode);
+            s.edit_sequence("old keyframes", |q, _, _| {
+                let e = q.mix_track_mut(a2).and_then(|tr| tr.effects.get_mut(slot as usize)).ok_or(EngineError::NoSequence)?;
+                let p = e.param_mut("stages").ok_or(EngineError::NoSequence)?;
+                p.put_keyframe(Tick::ZERO, ParamValue::Float(4.0));
+                p.put_keyframe(Tick(sec(5.0)), ParamValue::Float(4.0));
+                Ok(())
+            })
+            .unwrap();
+            let stages = |s: &Session| s.active_sequence().unwrap().audio_tracks[1].effects[slot as usize].param("stages").unwrap().clone();
+            let undo = s.history.undo.len();
+            let value = json!({"strip": "A2", "lane": lane, "value": 8.0, "time": sec(1.0)});
+            let release = json!({"strip": "A2", "lane": lane, "time": sec(2.0)});
+            let pass = way.contains("pass");
+            if pass {
+                s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+            }
+            if way.starts_with("setValue") {
+                s.execute("mixer.setValue", value).unwrap();
+            } else if way == "setInsert" {
+                s.execute("mixer.setInsert", json!({"strip": "A2", "slot": slot, "params": {"stages": 8.0}})).unwrap();
+            } else {
+                s.execute("mixer.touch", value).unwrap();
+                if way == "touch past the pass" {
+                    s.execute("mixer.recordStop", json!({"time": sec(1.5)})).unwrap();
+                }
+                s.execute("mixer.release", release).unwrap();
+            }
+            if pass {
+                s.execute("mixer.recordStop", json!({"time": sec(3.0)})).unwrap();
+            }
+            for t in [0.0, 1.0, 7.0] {
+                assert_eq!(stages(&s).scalar_at(Tick(sec(t))), 8.0, "{way}, {mode}: at {t} s");
+            }
+            assert_eq!(s.history.undo.len(), undo + 1, "{way}, {mode}: one undo step");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(stages(&s).keyframes.len(), 2, "{way}, {mode}: undo brings the keyframes back");
+        }
+    }
+}
+
+/// `mixer.inspect` reports the Ducking numbers that play, also for a file with keyframes on them.
+#[test]
+fn a_keyed_ducking_amount_plays_the_value_inspect_reports() {
+    let mut s = demo();
+    s.execute("mixer.setStrip", json!({"strip": "A2", "solo": true})).unwrap();
+    let plain = music_rms(&s, 2.0);
+    let slot = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"], "amountDb": 20.0})).unwrap()["slot"].as_u64().unwrap();
+    let a2 = s.active_sequence().unwrap().audio_tracks[1].id;
+    s.edit_sequence("keyframes from a file", |q, _, _| {
+        let e = q.mix_track_mut(a2).and_then(|tr| tr.effects.get_mut(slot as usize)).ok_or(EngineError::NoSequence)?;
+        e.param_mut("amount").ok_or(EngineError::NoSequence)?.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        Ok(())
+    })
+    .unwrap();
+    let shown = s.execute("mixer.inspect", json!({})).unwrap()["strips"][1]["ducking"]["amountDb"].as_f64().unwrap();
+    let played = 20.0 * (plain / music_rms(&s, 2.0)).log10();
+    assert_eq!(shown, 20.0);
+    assert!((played - shown).abs() < 0.5, "{played} dB down, inspect says {shown}");
+}
