@@ -286,6 +286,23 @@ fn solo_and_mute_logic() {
     assert!(close(x[4], 0.7, 1e-6) && close(x[5], 0.3, 1e-6), "{x:?}");
 }
 
+/// A soloed track plays on through everything it feeds, and a Solo Safe submix keeps everything that feeds it, also
+/// where the two meet in one submix.
+#[test]
+fn a_soloed_track_and_a_solo_safe_submix_meet_in_one_submix() {
+    let mut r = Rig::new(&[dc1, dc2, dc4]);
+    let (dialogue, stem, room) = (r.add_submix("Dialogue"), r.add_submix("Stem"), r.add_submix("Room"));
+    r.track(0).mixer.output = Some(dialogue);
+    r.track(1).mixer.output = Some(dialogue);
+    r.submix(dialogue).mixer.output = Some(stem);
+    r.submix(dialogue).mixer.sends.push(TrackSend::new(room));
+    let everything = level(&r);
+    r.track(0).solo = true;
+    r.submix(stem).mixer.solo_safe = true;
+    let heard = level(&r);
+    assert!(close(heard, everything - 0.4, 1e-6), "only A3 is soloed away: {heard} of {everything}");
+}
+
 #[test]
 fn sends_route_to_submixes() {
     let mut r = Rig::new(&[dc]);
