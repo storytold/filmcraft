@@ -1046,12 +1046,14 @@ fn versioned_path(
                 folder_names(s, path).map_err(|e| bad(cmd, format!("the output folder cannot be read to find the next version number of {name}: {e}")))?;
             let first = export_version::next_number(names.iter().map(String::as_str), stem, extension.unwrap_or(""));
             // a number is free when every file the export writes is: its own, its caption file and the channel files of
-            // an OP-Atom MXF, on disk, with the host, held by a queued export or given out before
+            // an OP-Atom MXF, on disk, with the host, held by a queued export or given out before; for the queue also
+            // held by a bin export that did not finish, whose files `export.queue.add` refuses
             let free = |number: &u32| {
-                output_files(&s.project, seq, settings, &export_version::with_number(path, *number)).iter().all(|file| {
+                let candidate = export_version::with_number(path, *number);
+                output_files(&s.project, seq, settings, &candidate).iter().all(|file| {
                     let key = queue_path_key(file);
                     !version_taken(s, file) && !claims.holds_file(&key) && !s.export_queue.given.iter().any(|(given, _)| *given == key)
-                })
+                }) && !(queueing && claims.is_reserved(&s.project, seq, settings, &candidate))
             };
             let Some(number) = (first..=u32::MAX).take(VERSION_STEPS).find(free) else {
                 return Err(bad(cmd, format!("no free version number for {name} in its folder")));
@@ -1540,7 +1542,8 @@ impl Stills {
 
 /// The outputs queue items hold: an item that will write or has written its file keeps it, so
 /// another with the same output gets the next free `_N` instead of overwriting it (#4175).
-/// Cancelled and failed items let go. Image sequences hold the stills they write.
+/// Cancelled and failed items let go, except bin exports, whose names a retry uses again
+/// (`reserved`). Image sequences hold the stills they write.
 struct QueueClaims {
     /// As [`queue_path_key`]s.
     paths: Vec<String>,
@@ -1548,12 +1551,14 @@ struct QueueClaims {
     /// [`queue_path_key`]s. An automatic version number keeps off them too.
     files: Vec<String>,
     stills: Vec<Stills>,
+    /// What [`bin::check_output_reservations`] refuses: a name the queue picks goes past it.
+    reserved: bin::Reservations,
 }
 
 impl QueueClaims {
     /// What the queue's items hold, except item `except`.
     fn of(s: &Session, except: Option<u64>) -> QueueClaims {
-        let mut c = QueueClaims { paths: Vec::new(), files: Vec::new(), stills: Vec::new() };
+        let mut c = QueueClaims { paths: Vec::new(), files: Vec::new(), stills: Vec::new(), reserved: bin::Reservations::of(s) };
         for i in
             s.export_queue.items.iter().filter(|i| Some(i.id) != except && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding | QueueStatus::Done))
         {
@@ -1573,6 +1578,12 @@ impl QueueClaims {
         self.paths.iter().chain(&self.files).any(|held| held == key)
     }
 
+    /// Whether an export of `seq` with `settings` to `path` would write to a bin export's files, whatever its status.
+    fn is_reserved(&self, project: &Project, seq: ItemId, settings: &ExportSettings, path: &str) -> bool {
+        let settings = ExportSettings { path: path.to_owned(), ..settings.clone() };
+        self.reserved.holder(project, seq, &settings).is_some()
+    }
+
     /// Whether an export of `seq` with `settings` would write what the queue holds.
     fn holds(&self, project: &Project, seq: ItemId, settings: &ExportSettings) -> bool {
         self.paths.contains(&queue_path_key(&settings.path)) || Stills::of(project, seq, settings).is_some_and(|x| self.stills.iter().any(|t| t.overlap(&x)))
@@ -1586,7 +1597,7 @@ impl QueueClaims {
         Some(free_queue_path(&settings.path, |c| {
             let mut t = settings.clone();
             t.path = c.to_string();
-            !self.holds(project, seq, &t) && !output_occupied(s, c, settings.format)
+            !self.holds(project, seq, &t) && !self.is_reserved(project, seq, settings, c) && !output_occupied(s, c, settings.format)
         }))
     }
 }

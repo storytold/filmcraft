@@ -183,22 +183,32 @@ pub(super) fn retry_path(s: &Session, item: &QueueItem) -> Result<String> {
     if names.free(&output_stems(path, &item.settings), &item.settings) { Ok(path.clone()) } else { Ok(names.take(&item.sequence_name, &item.settings)) }
 }
 
+/// The outputs the queue's bin exports hold, each with its item. A cancelled or failed one holds
+/// its output too, for a retry.
+pub(super) struct Reservations(Vec<(u64, OutputFiles)>);
+
+impl Reservations {
+    pub(super) fn of(s: &Session) -> Self {
+        let reserved = s.export_queue.items.iter().filter(|item| item.settings.exclusive_output);
+        Self(reserved.map(|item| (item.id, OutputFiles::new(&item.project, item.sequence, &item.settings))).collect())
+    }
+
+    /// The bin export whose output an export of `sequence` with `settings` would write to.
+    pub(super) fn holder(&self, project: &Project, sequence: ItemId, settings: &ExportSettings) -> Option<u64> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let output = OutputFiles::new(project, sequence, settings);
+        self.0.iter().find(|(_, other)| output.overlaps(other)).map(|(id, _)| *id)
+    }
+}
+
 /// An explicitly named queue export may overwrite its output as usual. Reject it if a bin job
 /// already owns the same output in this queue, including files derived from the given base name.
 pub(super) fn check_output_reservations(s: &Session, project: &Project, items: &[PendingExport]) -> Result<()> {
-    let reserved: Vec<_> = s
-        .export_queue
-        .items
-        .iter()
-        .filter(|item| item.settings.exclusive_output)
-        .map(|item| (item.id, OutputFiles::new(&item.project, item.sequence, &item.settings)))
-        .collect();
-    if reserved.is_empty() {
-        return Ok(());
-    }
+    let reserved = Reservations::of(s);
     for item in items {
-        let output = OutputFiles::new(project, item.sequence, &item.settings);
-        if let Some((id, _)) = reserved.iter().find(|(_, other)| output.overlaps(other)) {
+        if let Some(id) = reserved.holder(project, item.sequence, &item.settings) {
             return Err(bad(
                 "export.queue.add",
                 format!("{} overlaps output reserved by bin export {id}; choose another name or directory", item.settings.path),

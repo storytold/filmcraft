@@ -2810,3 +2810,31 @@ fn an_automatic_version_number_is_refused_in_a_folder_that_cannot_be_listed() {
     let new = s.execute("export.resolve", wav(dir.path("new/clip.wav"), json!({"versionNumber": true}))).unwrap();
     assert_eq!(new["versionNumber"], json!(1), "{new}");
 }
+
+/// A cancelled bin export keeps its files' names for a retry. A queued export whose name the app picks, with a `_N` or
+/// an automatic version number, goes past them; it is not refused for a name nobody asked for.
+#[test]
+fn a_name_the_queue_picks_goes_past_a_cancelled_bin_export() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-queue-cancelled-name"));
+    let mut s = Session::default();
+    let bin_of = |s: &mut Session, name: &str| {
+        let clip = s.execute("file.newBarsAndTone", json!({"name": name, "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+        s.execute("file.newSequenceFromClip", json!({"items": [clip.clone()]})).unwrap();
+        s.execute("file.newBinFromSelection", json!({"items": [clip], "name": name})).unwrap()["bin"].clone()
+    };
+    let last = |out: &Value| Path::new(out["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap()).file_name().unwrap().to_owned();
+    let cancelled = |s: &mut Session, bin: Value| {
+        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav"})).unwrap();
+        s.execute("export.queue.cancel", json!({"id": added["added"][0]})).unwrap();
+        last(&added)
+    };
+    let shot = bin_of(&mut s, "Shot");
+    let version = bin_of(&mut s, "Take_r1");
+    let plain = json!({"path": dir.path("Shot.wav"), "format": "wav"});
+    s.execute("export.queue.add", plain.clone()).unwrap();
+    assert_eq!(cancelled(&mut s, shot), "Shot_2.wav", "premise");
+    assert_eq!(last(&s.execute("export.queue.add", plain).unwrap()), "Shot_3.wav");
+    assert_eq!(cancelled(&mut s, version), "Take_r1.wav", "premise");
+    let take = s.execute("export.queue.add", json!({"path": dir.path("Take.wav"), "format": "wav", "versionNumber": true})).unwrap();
+    assert_eq!(last(&take), "Take_r2.wav");
+}
