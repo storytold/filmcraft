@@ -4,9 +4,10 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag_by, save_shot, with_shots};
 use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
 use craft::behavior::flow::Axis;
+use egui_kittest::kittest::Queryable as _;
 use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::{Value, json};
 
@@ -184,10 +185,9 @@ fn a_width_maximize_ended_another_way_leaves_no_width_mode() {
     }
 }
 
-/// A saved layout can hold a dock: columns side by side, each with its own fixed width. A frame of one of them takes
-/// the whole width too: the other columns step aside, its own column grows, and the group below it in that column stays.
-#[test]
-fn a_frame_in_a_dock_column_takes_the_whole_width() {
+/// The demo project with a saved layout that holds a dock: columns side by side, each with its own fixed width. The
+/// Timeline's column, with Info below it, is left of Project's, which is at the window's right edge.
+fn in_a_dock_column() -> (Driver, Layout<PanelKind>) {
     let mut d = Driver::demo();
     let tabs = |panel| Node::tabs(vec![panel], 0);
     let columns = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Project), tabs(PanelKind::Timeline));
@@ -203,14 +203,23 @@ fn a_frame_in_a_dock_column_takes_the_whole_width() {
     d.frames(3);
     d.ok("ui.panel.show", json!({"panel": "Timeline"}));
     d.frames(3);
+    (d, layout)
+}
+
+/// The right end of the Timeline's first track: how far its frame reaches.
+fn reach(d: &mut Driver) -> f32 {
+    let track = d.ok("ui.elements", json!({"prefix": "timeline.track.V1"}))[0]["rect"].clone();
+    track[0].as_f64().zip(track[2].as_f64()).map(|(left, width)| left + width).expect("the Timeline shows its tracks") as f32
+}
+
+/// A frame of a dock's column takes the whole width too: the other columns step aside, its own column grows, and the
+/// group below it in that column stays.
+#[test]
+fn a_frame_in_a_dock_column_takes_the_whole_width() {
+    let (mut d, layout) = in_a_dock_column();
     let before = d.timeline();
     let (project, info) = (d.tab("Project").expect("Project is in the column at the window's edge"), d.tab("Info"));
     assert!(before[0] < project[0] && info.is_some(), "the Timeline's column is beside Project's, with Info below: {before:?} {project:?} {info:?}");
-    // the right end of the Timeline's first track: how far its frame reaches
-    let reach = |d: &mut Driver| {
-        let track = d.ok("ui.elements", json!({"prefix": "timeline.track.V1"}))[0]["rect"].clone();
-        track[0].as_f64().zip(track[2].as_f64()).map(|(left, width)| left + width).expect("the Timeline shows its tracks") as f32
-    };
     assert!(reach(&mut d) < project[0], "the Timeline ends before Project's column");
 
     d.toggle(COMMAND);
@@ -223,4 +232,51 @@ fn a_frame_in_a_dock_column_takes_the_whole_width() {
     d.toggle(COMMAND);
     assert_eq!((d.timeline(), d.tab("Project")), (before, Some(project)), "the same command restores the layout");
     assert_eq!(d.app().ui.dock, layout, "and the column keeps its own width");
+}
+
+/// The edge of a widened column has nothing to give the width to: dragging it leaves the column as wide as the window, and
+/// the width the column had comes back on restore.
+#[test]
+fn dragging_the_edge_of_a_widened_column_keeps_its_own_width() {
+    let (mut d, layout) = in_a_dock_column();
+    let before = d.timeline();
+    d.toggle(COMMAND);
+    let wide = d.timeline();
+    let [left, top, width, height] = d.element("dock.columnEdge.Timeline").expect("the column's edge");
+    pointer_drag_by(&mut d, egui::pos2(left + width / 2.0, top + height / 2.0), 200.0, 0.0, 5, 3);
+    assert_eq!(d.timeline(), wide, "the column stays as wide as the window");
+    assert_eq!(d.app().ui.dock, layout, "the layout keeps the column's own width");
+    d.toggle(COMMAND);
+    assert_eq!(d.timeline(), before, "which comes back on restore");
+    // the same drag resizes the column once it is not widened
+    let [left, top, width, height] = d.element("dock.columnEdge.Timeline").expect("the column's edge");
+    pointer_drag_by(&mut d, egui::pos2(left + width / 2.0, top + height / 2.0), -100.0, 0.0, 5, 3);
+    assert!(d.timeline()[0] < before[0] - 50.0, "{before:?} then {:?}", d.timeline());
+}
+
+/// A column collapsed to icons shows expanded while its frame is widened and is icons again after the restore.
+/// Collapsing a widened column ends the width maximize, so it never reports one over a strip of icons.
+#[test]
+fn a_collapsed_column_expands_while_widened_and_collapsing_it_ends_the_mode() {
+    let (mut d, _) = in_a_dock_column();
+    let edge = d.tab("Project").expect("Project's column")[0];
+    d.app().apply_dock(Action::set_iconic(PanelKind::Timeline, true)).unwrap();
+    d.frames(3);
+    let collapsed = d.app().ui.dock.clone();
+    assert!(d.ok("ui.elements", json!({"prefix": "timeline.track.V1"})).as_array().unwrap().is_empty(), "the column is icons");
+
+    d.app().ui.focused = PanelKind::Timeline;
+    d.toggle(COMMAND);
+    assert!(d.timeline()[0] < 40.0 && reach(&mut d) > edge, "the Timeline shows and takes the window's width");
+    d.toggle(COMMAND);
+    assert_eq!(d.app().ui.dock, collapsed, "restored, the column is icons again");
+    assert!(d.tab("Project").is_some(), "beside the other columns");
+
+    d.app().ui.focused = PanelKind::Timeline;
+    d.toggle(COMMAND);
+    d.harness.get_by_label("Collapse column to icons").click();
+    d.frames(3);
+    let state = d.ok("ui.docking", json!({}));
+    assert_eq!((&state["maximized"], &state["maximizedWidth"]), (&Value::Null, &json!(false)), "collapsing the column ends the mode");
+    assert!(d.tab("Project").is_some() && d.app().ui.dock == collapsed, "the other columns are back beside its icons");
 }

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use craft::behavior::DockSide;
-use craft::behavior::dock::{Action, Layout, Node, PanelPlace, Permissions};
+use craft::behavior::dock::{Action, Layout, Node, Permissions};
 use craft::host::target::WindowKind;
 use craft::ui::contract::{Bind, BodyCx, Tracked};
 use craft::ui::docking::{
@@ -265,6 +265,10 @@ impl FilmcraftApp {
     fn apply_dock_all(&mut self, actions: Vec<Action<PanelKind>>) -> Result<(), String> {
         let mut layout = self.ui.dock.clone();
         let mut relocating = false;
+        // Collapsing the column of a widened frame to icons ends the width maximize, which would show it expanded.
+        let widened = self.ui.keys.maximized.filter(|_| self.ui.keys.maximized_width);
+        let widened_column = widened.map(|panel| layout.dock_column_panels(panel)).unwrap_or_default();
+        let collapsing = actions.iter().any(|action| matches!(action, Action::SetIconic { panel, iconic: true, .. } if widened_column.contains(panel)));
         let mut closed_floating = self.ui.closed_floating.clone();
         for action in &actions {
             relocating |= matches!(action, Action::Move { .. } | Action::Float { .. } | Action::MoveGroup { .. } | Action::MoveWindow { .. });
@@ -295,7 +299,7 @@ impl FilmcraftApp {
         // The live workspace takes the same actions, so its floating windows keep their ids.
         let _ = Arc::make_mut(&mut self.dock_live).apply_all(actions, false, |_| Permissions::ALL);
         self.sync_live();
-        if relocating || self.ui.keys.maximized.is_some_and(|panel| !self.ui.dock.is_docked(panel)) {
+        if relocating || collapsing || self.ui.keys.maximized.is_some_and(|panel| !self.ui.dock.is_docked(panel)) {
             self.ui.keys.unmaximize();
         }
         Ok(())
@@ -361,11 +365,14 @@ impl FilmcraftApp {
         }
         let width_keep = std::mem::replace(&mut self.dock_width_keep, Tracked::new(BTreeSet::new()));
         let mut workspace = Arc::clone(&self.dock_live);
-        // A dock's column has a width of its own and leaves the rest empty: a widened one is shown as wide as the
-        // window, on a copy, so the layout keeps the width it had.
+        // A dock's column has a width of its own and leaves the rest empty: a widened one is shown expanded and as wide
+        // as the window, on a copy, so the layout keeps the width it had and whether it was collapsed to icons.
+        let widened_column = widened.map(|panel| self.ui.dock.dock_column_panels(panel)).unwrap_or_default();
         if let Some(panel) = widened
-            && matches!(self.ui.dock.place(&panel), Some(PanelPlace::Dock { .. }))
-            && let Err(error) = Arc::make_mut(&mut workspace).apply(Action::resize_column(panel, body.width()), false, |_| Permissions::ALL)
+            && !widened_column.is_empty()
+            && let Err(error) =
+                Arc::make_mut(&mut workspace)
+                    .apply_all(vec![Action::set_iconic(panel, false), Action::resize_column(panel, body.width())], false, |_| Permissions::ALL)
         {
             log::warn!("could not widen the column of the maximized frame: {error}");
         }
@@ -488,8 +495,12 @@ impl FilmcraftApp {
         // already in front: they ask for no new focus, or the request would repeat every pass.
         // A body's requests are the app's own and do.
         let focus = self.dock_focus;
-        let taken = output.actions.len();
-        for (index, action) in output.actions.into_iter().chain(output.requested).enumerate() {
+        let mut actions = output.actions;
+        // The edge of a widened column has nothing to give the width to: a drag of it would only change, unseen, the
+        // width the column has in the layout.
+        actions.retain(|action| !matches!(action, Action::ResizeColumn { panel, .. } if widened_column.contains(panel)));
+        let taken = actions.len();
+        for (index, action) in actions.into_iter().chain(output.requested).enumerate() {
             for action in self.close_keeping_timeline(action) {
                 if let Err(error) = self.dock_command(&ctx, action) {
                     self.ui.status = error;

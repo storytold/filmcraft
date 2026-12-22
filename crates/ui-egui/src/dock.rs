@@ -933,6 +933,8 @@ pub trait LayoutExt {
     /// the whole width of the window. Panels above and below it, floating windows and the tabs of its own frame are
     /// not among them. Empty when `panel` is not docked.
     fn panels_beside(&self, panel: PanelKind) -> Vec<PanelKind>;
+    /// The panels of the dock column that holds `panel`, itself included. Empty when it is not in one.
+    fn dock_column_panels(&self, panel: PanelKind) -> Vec<PanelKind>;
     /// Put the Timeline panel back where the workspaces keep it (left of the audio meters) after
     /// it was closed, so opening a sequence always has somewhere to show it.
     fn restore_timeline(&mut self);
@@ -947,6 +949,12 @@ impl LayoutExt for Layout {
 
     fn is_docked(&self, panel: PanelKind) -> bool {
         Layout::new(self.root.clone(), Vec::new()).contains(&panel)
+    }
+
+    fn dock_column_panels(&self, panel: PanelKind) -> Vec<PanelKind> {
+        use craft::behavior::dock::PanelPlace;
+        let place = self.place(&panel).filter(|place| matches!(place, PanelPlace::Dock { .. }));
+        place.and_then(|place| self.column(&place)).map(|column| column.panels().copied().collect()).unwrap_or_default()
     }
 
     fn panels_beside(&self, panel: PanelKind) -> Vec<PanelKind> {
