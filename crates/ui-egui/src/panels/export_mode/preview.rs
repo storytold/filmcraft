@@ -275,7 +275,7 @@ fn preview_details(
     picture.show(ui);
     preview_transport(app, ui);
 
-    // with Version Number on, the Summary names the file the export would write now
+    // with Version Number on, the Summary names the file the export would write now; none when the number is refused
     let versioned = super::version_preview(app);
     let ex = &mut app.ui.export;
     let entries: Vec<_> = RANGES
@@ -347,6 +347,11 @@ fn preview_details(
     let source =
         tlf!("Sequence, {w}x{h}, {fps} fps, {rate} Hz", w = q.settings.width, h = q.settings.height, fps = rate.label(), rate = q.settings.sample_rate);
     let range = format!("{} ({:.2} s)", crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")), (end - start).seconds());
+    let output = match versioned {
+        None => output_path(ex),
+        Some(Ok(version)) => version.path,
+        Some(Err(_)) => tl!("None").to_owned(),
+    };
     // A dark well with its title inside, as production's summary was (the field fill, no outline).
     Stack::new().label(tl!("Summary")).surface(SurfaceKind::Well).pad(Pad::Regular).fill_width().automation_key("export.summary").show(ui, |ui, _| {
         Text::new(tl!("Summary")).show(ui);
@@ -355,7 +360,7 @@ fn preview_details(
         // apart, the label an item's gap from its value.
         Grid::new(COLUMNS).cells(craft::ui::layout::CellAlign::Top).gap(craft::ui::contract::Gap::Item).fill_width().show(ui, |ui, _| {
             for (label, value, key) in [
-                (tl!("Output"), versioned.as_ref().map_or_else(|| output_path(ex), |version| version.path.clone()), "output"),
+                (tl!("Output"), output.clone(), "output"),
                 ("", sum.format.clone(), "format"),
                 ("", sum.video.clone(), "video"),
                 ("", sum.audio.clone(), "audio"),

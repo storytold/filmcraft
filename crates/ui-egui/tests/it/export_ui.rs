@@ -875,6 +875,64 @@ fn a_typed_version_number_is_used_for_one_send_to_queue() {
     assert!(numbers[1].is_some() && numbers[1] != numbers[0], "{numbers:?}");
 }
 
+/// Whether a polite live region of the frame says `text`.
+fn announced(d: &Driver, text: &str) -> bool {
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    let live = By::new().predicate(|node| node.live() == egui::accesskit::Live::Polite);
+    d.harness.query_all(live).any(|region| {
+        let mut nodes = vec![region];
+        while let Some(node) = nodes.pop() {
+            if node.accesskit_node().label().is_some_and(|label| label.contains(text)) {
+                return true;
+            }
+            nodes.extend(node.children());
+        }
+        false
+    })
+}
+
+/// A name that is too long with its version ending cannot be exported: the page gives the engine's reason under the
+/// box, says it to a screen reader once, and names no file as the output. Without the box the plain name is back.
+#[test]
+fn a_refused_version_number_is_said_on_the_page() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut d = Driver::on("version-refused", builder().with_step_dt(1.0 / 60.0));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    let name = "n".repeat(250);
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": name}}));
+    d.frames(2);
+    let output = |d: &mut Driver| d.find_element("export.summary.output").unwrap()["label"].as_str().unwrap().to_string();
+    assert!(output(&mut d).contains(&name) && !d.has("export.versionNumber.refused"), "premise: the plain name fits");
+    let button_x = |d: &mut Driver| d.find_element("export.button").and_then(|button| button["rect"][0].as_f64());
+    let plain_x = button_x(&mut d);
+    assert!(plain_x.is_some());
+    d.app().ui.export.version_number = Some(true);
+    d.frames(2);
+    let refused = d.find_element("export.versionNumber.refused").expect("the reason")["label"].as_str().unwrap().to_string();
+    assert!(refused.contains("too long") && !refused.contains("export.resolve"), "{refused}");
+    assert!(announced(&d, "too long"), "the reason is announced");
+    assert!(!output(&mut d).contains(&name), "no file is named: {}", output(&mut d));
+    assert_eq!(d.harness.query_all_by_label_contains("Will save as").count(), 0);
+    d.snapshot("export-version-number-refused");
+    assert_eq!(button_x(&mut d), plain_x, "the long name in the reason keeps the page's columns");
+    d.frames(60);
+    assert!(d.has("export.versionNumber.refused") && !announced(&d, "too long"), "it is announced once");
+    d.app().ui.export.version_number = Some(false);
+    d.frames(2);
+    assert!(output(&mut d).contains(&name) && !d.has("export.versionNumber.refused"));
+    // as do the name the export gets and the one it replaces, when they are long and fit
+    let name = "n".repeat(240);
+    std::fs::write(d.path(&format!("{name}_r7.wav")), b"earlier").unwrap();
+    let export = &mut d.app().ui.export;
+    (export.file_name, export.version_number, export.version_typed) = (name, Some(true), Some(7));
+    d.frames(2);
+    assert!(d.has("export.versionNumber.warning"));
+    d.snapshot("export-version-number-long");
+    assert_eq!(button_x(&mut d), plain_x, "the long name in the warning keeps the page's columns");
+}
+
 /// The page's warning under a typed version number names the file that is replaced: here only the caption file.
 #[test]
 fn a_typed_version_number_warns_of_the_caption_file_it_replaces() {
@@ -922,6 +980,7 @@ fn the_version_number_warning_follows_the_caption_file_setting_at_once() {
         d.app().ui.export.settings.caption_sidecar = Some("srt".into());
         d.frames(2);
         assert!(d.has("export.versionNumber.warning"), "the caption file clip_r{number}.srt is replaced");
+        assert!(announced(&d, &format!("clip_r{number}.srt")), "and a screen reader is told");
     }
 }
 

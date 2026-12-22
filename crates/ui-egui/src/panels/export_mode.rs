@@ -13,7 +13,8 @@
 //! `export.preview.seek` (integer `frame`), `export.preview.toggle|first|last|stepBack|stepForward`,
 //! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`,
 //! `export.versionNumber` (the check box), `export.versionNumber.number`, `export.versionNumber.reason`,
-//! `export.versionNumber.warning`; Quick Export: `quickExport.versionNumber`.
+//! `export.versionNumber.warning`, `export.versionNumber.refused`; Quick Export: `quickExport.versionNumber`.
+use filmcraft_engine::EngineError;
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
@@ -75,6 +76,10 @@ pub struct ExportUi {
     pub version_typed: Option<u32>,
     /// Quick Export's Version Number, for the next Quick Export only; `None` follows the setting.
     pub quick_version_number: Option<bool>,
+    /// The line under Version Number that was announced last (a file is replaced, the number is refused): said once, not
+    /// on every frame. Empty while there is none.
+    #[serde(skip)]
+    version_announced: String,
     /// The Export page's render queue selection.
     #[serde(skip)]
     pub queue_selection: craft::behavior::Selection<craft::timeline::ui::RenderItemId>,
@@ -107,11 +112,12 @@ impl craft::behavior::Codec for NonBlank {
 
 impl ExportUi {
     /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the preset
-    /// picker): a `ui.set` patch replaces the state through JSON, which leaves these out.
+    /// picker, the announced version line): a `ui.set` patch replaces the state through JSON, which leaves these out.
     pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
         self.picker = old.picker;
+        self.version_announced = old.version_announced;
     }
 }
 
@@ -135,6 +141,7 @@ impl Default for ExportUi {
             version_number: None,
             version_typed: None,
             quick_version_number: None,
+            version_announced: String::new(),
             queue_selection: Default::default(),
             manager_dialog: None,
             picker: Default::default(),
@@ -231,12 +238,14 @@ fn range_can_be_exported(app: &FilmcraftApp) -> bool {
     }
 }
 
-/// What Version Number makes of the page's file name, or `None` with it off. The engine is asked
+/// What Version Number makes of the page's file name, or `None` with it off. `Err` is the engine's reason when no name
+/// can have a version number here (too long, no free number, a folder that cannot be read); another error of the
+/// export's settings is not told as one, and gives `None`. The engine is asked
 /// (`export.resolve` with the parameters an export sends), for one name at most about once a
 /// second, so the output folder is not listed on every frame; the parameters are built only for
 /// that ask. While the page's range cannot be exported the engine is not asked: its answer would
 /// be an error, written to the session's log each time.
-pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<VersionPreview> {
+pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<Result<VersionPreview, String>> {
     if !has_version_number(app) || !range_can_be_exported(app) {
         return None;
     }
@@ -246,19 +255,30 @@ pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<VersionPreview> 
     let beside = (&settings.caption_sidecar, settings.caption_sidecar_every_frame, settings.format, settings.has_audio(), settings.audio.channels);
     let key = format!("export.version|{}|{:?}|{beside:?}", output_path(ex), ex.version_typed);
     let now = app.now();
-    if let Some(shown) = app.steady_texts.fresh::<Option<VersionPreview>>(&key, now) {
+    if let Some(shown) = app.steady_texts.fresh::<Option<Result<VersionPreview, String>>>(&key, now) {
         return shown;
     }
-    let params = export_params(app);
+    let mut params = export_params(app);
     let session = &mut app.session;
-    app.steady_texts.sample::<Option<VersionPreview>>(&key, now, || {
-        let resolved = session.execute("export.resolve", params).ok()?;
+    app.steady_texts.sample::<Option<Result<VersionPreview, String>>>(&key, now, || {
+        let resolved = match session.execute("export.resolve", params.clone()) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                // the version number is refused when the same export without one is not
+                params["versionNumber"] = json!(false);
+                session.execute("export.resolve", params).ok()?;
+                return Some(Err(match error {
+                    EngineError::BadParams { msg, .. } => msg,
+                    error => error.to_string(),
+                }));
+            }
+        };
         let path = resolved["path"].as_str()?.to_owned();
         let number = resolved["versionNumber"].as_u64().and_then(|number| u32::try_from(number).ok());
         let warnings = resolved["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
         let replaced: Vec<&str> = warnings.filter_map(|warning| warning.strip_prefix(filmcraft_engine::export_tools::REPLACES_WARNING)).collect();
         let replaces = (!replaced.is_empty()).then(|| replaced.join(", "));
-        Some(VersionPreview { path, number, replaces })
+        Some(Ok(VersionPreview { path, number, replaces }))
     })
 }
 

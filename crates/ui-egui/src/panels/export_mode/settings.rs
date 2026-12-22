@@ -7,8 +7,8 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, Link};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::clicked;
-use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, UncaptionedRows};
-use craft::ui::display::Text;
+use craft::ui::contract::{Bind, Entry, LabelKind, Politeness, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, UncaptionedRows, announce};
+use craft::ui::display::{Elide, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::PathRow;
@@ -221,6 +221,21 @@ fn preset_rows(inputs: &PresetInputs, _: &Env) -> Vec<PresetRow<PresetKey<Preset
     rows
 }
 
+/// `text` with the middle of each very long word (a file name without spaces) left out: a line cannot break in one, and
+/// the page would grow as wide as the name. The end stays, with the version number.
+fn short_words(text: &str) -> String {
+    const START: usize = 24;
+    const END: usize = 14;
+    let short = |word: &str| {
+        let letters: Vec<char> = word.chars().collect();
+        if letters.len() <= START + END + 1 {
+            return word.to_owned();
+        }
+        letters[..START].iter().chain(&['…']).chain(&letters[letters.len() - END..]).collect()
+    };
+    text.split(' ').map(short).collect::<Vec<_>>().join(" ")
+}
+
 pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut open_manager = false;
     let mut chosen_preset: Option<String> = None;
@@ -233,9 +248,30 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let inputs =
         PresetInputs { entries: all_presets.iter().map(|p| (p.name.clone(), p.category.clone(), app.session.export_presets.is_favorite(&p.name))).collect() };
     let source = PresetSource::new(inputs, PresetFns::new(preset_rows));
-    let version = super::version_preview(app);
+    let (version, refused) = match super::version_preview(app) {
+        Some(Ok(version)) => (Some(version), None),
+        Some(Err(reason)) => (None, Some(reason)),
+        None => (None, None),
+    };
+    let replaces = version.as_ref().and_then(|version| version.replaces.as_deref());
+    let is_refused = refused.is_some();
+    // The line under Version Number: why there is no file, or which file is written over.
+    let notice = match (refused, replaces) {
+        (Some(reason), _) => Some((short_words(&reason), "export.versionNumber.refused")),
+        (None, Some(name)) => Some((short_words(&tlf!("Replaces the existing file {name}", name)), "export.versionNumber.warning")),
+        (None, None) => None,
+    };
     let version_ticked = super::is_version_ticked(app);
     let ex = &mut app.ui.export;
+    // The focus is in the number or on the box: a new line is told to a screen reader, once. Here and not where the
+    // line is drawn, as a layout can run its content more than once in a frame.
+    let line = notice.as_ref().map_or("", |(text, _)| text.as_str());
+    if ex.version_announced != line {
+        ex.version_announced = line.to_owned();
+        if !line.is_empty() {
+            announce(ui.ctx(), line, Politeness::Polite);
+        }
+    }
     Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
     // One label column down the page, through every section, as production's settings grid had. Its check boxes and
     // uncaptioned rows (More presets…, Render at Maximum Depth, Export Audio) stand in the control column, under the
@@ -256,14 +292,14 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .automation_key("export.fileName")
                     .show(ui);
             });
-            // With Version Number on, the name is the one the export would write now.
+            // With Version Number on, the name is the one the export would write now: none while the number is refused.
             let name = version
                 .as_ref()
                 .and_then(|version| std::path::Path::new(&version.path).file_name().map(|name| name.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| super::output_file_name(ex));
-            if name.rsplit_once('.').is_some_and(|(stem, _)| stem != ex.file_name) {
+            if !is_refused && name.rsplit_once('.').is_some_and(|(stem, _)| stem != ex.file_name) {
                 unlabelled(tl!("Export filename")).show(ui, |ui, _| {
-                    Text::new(tlf!("Will save as {name}", name)).show(ui);
+                    Text::new(tlf!("Will save as {name}", name)).elide(Elide::Middle).show(ui);
                 });
             }
             // Version Number stands under the name it changes: the box, and while it is ticked the number. The next
@@ -296,12 +332,8 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if sequence && version_ticked {
                 Text::new(super::version_sequence_reason()).role(TypeRole::Caption).automation_key("export.versionNumber.reason").show(ui);
             }
-            if let Some(name) = version.as_ref().and_then(|version| version.replaces.as_deref()) {
-                Text::new(tlf!("Replaces the existing file {name}", name))
-                    .role(TypeRole::Caption)
-                    .tone(Tone::Bad)
-                    .automation_key("export.versionNumber.warning")
-                    .show(ui);
+            if let Some((text, key)) = &notice {
+                Text::new(text.clone()).role(TypeRole::Caption).tone(Tone::Bad).automation_key(*key).show(ui);
             }
             Field::new(tl!("Location")).show(ui, |ui, _| {
                 let result = PathRow::new(tl!("Location"), Bind::given(ex.location.clone()))
