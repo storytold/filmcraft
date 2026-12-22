@@ -57,6 +57,9 @@ image = { version = "0.25", default-features = false, features = ["png", "gif"] 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dirs = "7"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
 tempfile = "3"
