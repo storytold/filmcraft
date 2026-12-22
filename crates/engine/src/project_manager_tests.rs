@@ -123,6 +123,64 @@ fn consolidate_trims_to_used_ranges_with_handles() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A trimmed copy holds every frame that the copied project uses: also those a dissolve plays past the cut, those only a
+/// sequence that wasn't chosen plays, those of its subclips, and the ones that marks of a script are on.
+#[test]
+fn a_consolidated_file_covers_all_that_the_copy_uses() {
+    use filmcraft_project::{ItemKind, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+    let root = tmp_dir("pm-consolidate-kept");
+    let (mut s, items, path) = project(&root);
+    let (chosen, rate) = (s.state.active_sequence.unwrap(), FrameRate::FPS_24);
+    let subclip = |s: &mut Session, start: i64, end: i64| {
+        ItemId(s.execute("clip.makeSubclip", json!({"item": items[0].0, "startFrame": start, "endFrame": end})).unwrap()["item"].as_u64().unwrap())
+    };
+    let (early, late) = (subclip(&mut s, 8, 12), subclip(&mut s, 36, 47));
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    let other = p.new_sequence("Other", SequenceSettings { width: 160, height: 90, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let part = p.make_track_item(late, TrackKind::Video, Tick::ZERO, TimeRange::new(rate.tick_of(40), rate.tick_of(6)), rate).unwrap();
+    p.sequence_mut(other).unwrap().video_tracks[0].items.push(part);
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "One line"})).unwrap()["item"].clone();
+    let line = s.project.item(ItemId(script.as_u64().unwrap())).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = s.execute("script.addTake", json!({"item": script, "source": items[0].0, "startLine": line, "endLine": line})).unwrap()["take"].clone();
+    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": rate.tick_of(5).0})).unwrap();
+    // a dissolve that begins at the cut plays the first clip on for another 4 frames
+    s.state.active_sequence = Some(chosen);
+    let first = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("sequence.applyVideoTransition", json!({"clip": first, "edge": "out", "frames": 4, "align": "start"})).unwrap();
+    s.execute("file.save", json!({"path": path})).unwrap();
+    let mut consolidate = |name: &str, whole: bool| {
+        let p = json!({"destination": root.join(name).to_string_lossy(), "sequences": [chosen.0], "excludeUnused": !whole, "mode": "consolidate",
+            "handles": 0, "preset": "prores_hq", "wait": true});
+        s.execute("file.projectManager", p).unwrap()["project"].as_str().unwrap().to_string()
+    };
+    let (whole, used) = (consolidate("Whole", true), consolidate("Used", false));
+    // a frame of the other sequence, and one of a clip made from the subclip that none plays
+    let shown = |project: &str| {
+        let mut s = opened(project);
+        s.state.active_sequence = Some(other);
+        let part = frame_rgba(&mut s, 2, 1.0).2;
+        s.execute("file.newSequence", json!({"name": "Subclip", "width": 160, "height": 90, "fps": 24})).unwrap();
+        s.execute("timeline.place", json!({"item": early.0, "time": 0})).unwrap();
+        [part, frame_rgba(&mut s, 1, 1.0).2]
+    };
+    for (what, (after, before)) in ["the other sequence", "the subclip"].iter().zip(shown(&whole).iter().zip(&shown(&path))) {
+        let q = psnr(after, before);
+        assert!(q > 38.0, "{what}: {q:.1} dB");
+    }
+    // the file starts at the script's mark and still loses what nothing uses
+    for (project, length) in [(&whole, 42), (&used, 31)] {
+        let s = opened(project);
+        let end = s.project.item(items[0]).unwrap().duration();
+        assert_eq!(rate.frame_at(end), length, "{project}");
+        assert_eq!(s.project.items.values().find_map(|i| i.as_script()).unwrap().slates[0].takes[0].marks[0].source_time, Tick::ZERO, "{project}");
+        for range in s.project.items.values().filter_map(|i| if let ItemKind::Subclip { range, .. } = i.kind { Some(range) } else { None }) {
+            assert!(range.start >= Tick::ZERO && range.end() <= end, "{project}: a subclip with {range:?} of {end:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A project can describe a file otherwise than it now is: a read anew of a replaced file keeps the
 /// description of the one before. A trimmed copy is made of the file as it opens, and is named for
 /// what it holds: a movie the project describes as sound gets the preset's movie file, and a sound
@@ -184,7 +242,9 @@ fn nested_subclip_keeps_its_whole_parent_chain_used() {
             x.item = outer;
         }
     }
-    let (_, used) = super::project_manager::used_ranges(&p, &[seq]);
+    let (ranges, used) = super::project_manager::used_ranges(&p, &[seq]);
     assert!(used.contains(&outer) && used.contains(&inner) && used.contains(&items[0]), "{used:?}");
+    let played = p.sequence(seq).unwrap().all_tracks().flat_map(|t| &t.items).find(|i| i.item == outer).unwrap();
+    assert_eq!(ranges.get(&items[0]), Some(&(played.source_in, played.source_out())), "the frames are the file's: {ranges:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
