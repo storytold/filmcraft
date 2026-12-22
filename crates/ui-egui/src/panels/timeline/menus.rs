@@ -106,7 +106,7 @@ fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option
                     _ => "trim",
                 };
                 let edge = if edge == filmcraft_edit::Edge::In { "in" } else { "out" };
-                if let Err(e) = app.session.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": edge, "kind": kind})) {
+                if let Err(e) = app.session.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": edge, "kind": kind, "trimMode": false})) {
                     app.ui.status = e.to_string();
                 }
             }
@@ -415,7 +415,7 @@ fn edit_point_nodes(app: &FilmcraftApp, target: EditPointTarget) -> Vec<Node> {
             let clip = clip.filter(|_| kind != "roll" || (target.left.is_some() && target.right.is_some()));
             let out = edge == filmcraft_edit::Edge::Out;
             let current = selected.is_some_and(|ep| Some(ep.clip) == clip && ep.out == out && serde_json::to_value(ep.kind).ok() == Some(json!(kind)));
-            let params = clip.map_or_else(|| json!({}), |c| json!({"clip": c.0, "edge": if out { "out" } else { "in" }, "kind": kind}));
+            let params = clip.map_or_else(|| json!({}), |c| json!({"clip": c.0, "edge": if out { "out" } else { "in" }, "kind": kind, "trimMode": false}));
             Node::from(
                 Item::new(CommandRef::with_params("trim.selectEditPoint", params), I18N.t(lang(), label).to_string())
                     .enabled(clip.is_some())

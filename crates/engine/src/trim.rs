@@ -127,7 +127,14 @@ fn same_edge(seq: &Sequence, a: &EditPoint, b: &EditPoint) -> bool {
         || (a.kind == TrimKind::Roll && b.kind == TrimKind::Roll && roll_pair(seq, a).is_some_and(|p| Some(p) == roll_pair(seq, b)))
 }
 
-/// `trim.selectEditPoint {clip, edge: "in"|"out", kind, add?}`
+pub(crate) fn clear_selection(state: &mut crate::EditorState) {
+    state.edit_points.clear();
+    state.trim_mode = false;
+    state.trim_shift = TrimShift::default();
+}
+
+/// `trim.selectEditPoint {clip, edge: "in"|"out", kind, add?, trimMode?: true}`.
+/// Pass `trimMode: false` for a Timeline click that selects without opening the monitor.
 pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = p.get("clip").and_then(Value::as_u64).map(ClipId).ok_or_else(|| EngineError::Other("need `clip`".into()))?;
     let out = p.get("edge").and_then(Value::as_str) != Some("in");
@@ -135,6 +142,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     s.active_sequence().and_then(|q| q.find_item(clip)).ok_or_else(|| EngineError::Other(format!("no clip {}", clip.0)))?;
     let ep = EditPoint { clip, out, kind };
     let points = linked_points(s, ep);
+    s.state.trim_mode = s.trimming() || p.get("trimMode").and_then(Value::as_bool).unwrap_or(true);
     if p.get("add").and_then(Value::as_bool).unwrap_or(false) {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
         let remove = s.state.edit_points.iter().any(|e| same_edge(seq, e, &ep));
@@ -148,6 +156,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.state.selection.clear();
     s.state.gap_selection = None;
+    s.trim_play.around = None;
     reset_shift(s);
     Ok(json!({"editPoints": s.state.edit_points}))
 }
@@ -197,9 +206,11 @@ pub fn select_nearest(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    s.state.trim_mode = !points.is_empty();
     s.state.edit_points = points;
     s.state.selection.clear();
     s.state.gap_selection = None;
+    s.trim_play.around = None;
     reset_shift(s);
     Ok(json!({"editPoints": s.state.edit_points}))
 }
@@ -418,7 +429,7 @@ pub fn monitor_info(s: &Session) -> Value {
     let (out_c, in_c) = sides(seq, ep);
     let tp = &s.trim_play;
     json!({
-        "active": true,
+        "active": s.trimming(),
         "kind": ep.kind,
         "edge": if ep.out { "out" } else { "in" },
         "editTime": edit_time(seq, ep).map(|t| t.0),

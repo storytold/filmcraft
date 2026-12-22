@@ -418,7 +418,12 @@ pub fn escape_cancels_drag(ctx: &Context, resp: &egui::Response, id: Id, before:
 /// Takes this pass's Escape: egui's, while one of the app's widgets has focus, else the window's cancel that no
 /// framework component took. Whether there was one.
 pub fn take_window_cancel(ctx: &Context) -> bool {
-    ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) || with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel))
+    ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) || take_untaken_cancel(ctx)
+}
+
+/// Takes Escape if the framework's focused control or drag did not use it.
+pub fn take_untaken_cancel(ctx: &Context) -> bool {
+    with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel))
 }
 
 /// Whether a widget has the keyboard, so the app's shortcuts leave the keys to it: one of the app's own egui widgets

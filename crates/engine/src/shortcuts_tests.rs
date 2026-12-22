@@ -933,3 +933,17 @@ fn premiere_marker_shortcuts_leave_saved_windows_bindings_alone() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn trim_mode_shortcuts_keep_cmd_t_for_text_outside_the_macos_timeline() {
+    for platform in [Platform::Mac, Platform::Windows] {
+        let mut shortcuts = Shortcuts::for_platform(platform);
+        for preset in ["FilmCraft Default", "Premiere Pro Compatible"] {
+            shortcuts.load_preset(preset).unwrap();
+            assert_eq!(runs(&shortcuts, "Shift+T", Some("Program"), platform).as_deref(), Some("trim.edit"));
+            assert_eq!(runs(&shortcuts, "Cmd+T", None, platform).as_deref(), Some("graphics.newText"));
+            let timeline = if platform == Platform::Mac { "trim.edit" } else { "graphics.newText" };
+            assert_eq!(runs(&shortcuts, "Cmd+T", Some("Timeline"), platform).as_deref(), Some(timeline));
+        }
+    }
+}

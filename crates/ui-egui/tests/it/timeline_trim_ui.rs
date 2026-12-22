@@ -156,6 +156,7 @@ fn a_wobbly_click_on_an_edge_selects_the_edit_point() {
     let st = &d.app().session.state;
     assert!(st.edit_points.iter().any(|e| e.clip == ClipId(city) && e.out), "City_Night_Drive's Out edge is the edit point: {:?}", st.edit_points);
     assert!(!st.selection.contains(&ClipId(city)), "the clip is not selected");
+    assert!(!d.app().session.trimming(), "selection alone leaves the Program Monitor visible");
 }
 
 /// #3085: the timeline gesture and Trim Monitor button keep picture and sound synchronized: click
@@ -176,6 +177,7 @@ fn trim_monitor_button_rolls_linked_audio_once() {
     let points = &d.app().session.state.edit_points;
     assert_eq!(points.len(), 2, "both linked edges selected: {points:?}");
     assert!(points.iter().any(|e| e.clip == audio));
+    d.exec("trim.edit", json!({}));
     let before = d.app().session.project.clone();
     d.ok("ui.click", json!({"id": "trimMonitor.forward"}));
     d.frames(4);
@@ -675,15 +677,187 @@ fn alt_dragging_an_edge_trims_only_that_side_of_a_link() {
 }
 
 #[test]
-fn double_click_on_a_clip_edge_opens_its_source() {
+fn double_click_on_a_clip_body_still_opens_its_source() {
     let mut d = Driver::demo_snap_off();
     let clip = d.v1_clip(CITY);
     let source = d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.item;
     d.harness.state_mut().session.state.source_item = None;
-    let (_, x, y) = d.edges(clip);
-    let at = pos2(x - 2.0, y);
+    let (left, right, y) = d.edges(clip);
+    let at = pos2((left + right) / 2.0, y);
     d.drag(at, at, 1);
     assert_eq!(d.app().session.state.source_item, None);
     d.drag(at, at, 1);
     assert_eq!(d.app().session.state.source_item, Some(source));
+    assert!(!d.app().session.trimming());
+}
+
+#[test]
+fn selection_tool_rolls_the_center_grab_without_entering_trim_mode() {
+    let mut d = Driver::demo_snap_off();
+    d.harness.state_mut().session.prefs.trim.selection_tool_roll_ripple = true;
+    d.frames(2);
+    let left = d.v1_clip(CITY);
+    let right = d.v1_clip(DUNES);
+    let before_left = d.span(left);
+    let before_right = d.span(right);
+    let (cut, _, y) = d.edges(right);
+    assert_eq!(d.ok("ui.timeline.hit", json!({"x": cut, "y": y}))["kind"], "roll");
+    d.drag(pos2(cut, y), pos2(cut + 30.0, y), 20);
+    let after_left = d.span(left);
+    let after_right = d.span(right);
+    assert!(after_left.1 > before_left.1);
+    assert_eq!(after_left.1, after_right.0, "the clips still share the cut");
+    assert_eq!((after_left.0, after_right.1), (before_left.0, before_right.1), "the outer edges stay put");
+    assert!(!d.app().session.trimming());
+}
+
+#[test]
+fn trim_mode_toggles_and_leaves_space_for_normal_playback() {
+    let mut d = Driver::demo_snap_off();
+    let clip = d.v1_clip(CITY);
+    d.exec("trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "roll", "trimMode": false}));
+    assert!(!d.app().session.trimming());
+    d.click("timeline.toggle.trimMode");
+    assert!(d.app().session.trimming(), "the toolbar opens the selected cut");
+
+    // Move keyboard focus from the toggle button to the monitor, where Space is transport.
+    d.ok("ui.set", json!({"focused": "Program"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Space"}));
+    d.frames(3);
+    assert!(d.app().session.trim_play.around.is_some(), "Space loops around the cut");
+    d.ok("ui.key", json!({"key": "Shift+T"}));
+    assert!(!d.app().session.trimming(), "the shortcut toggles Trim Mode off");
+    assert!(d.app().session.trim_play.around.is_none(), "the trim loop ended");
+    let resume = d.app().session.playhead();
+    d.ok("ui.key", json!({"key": "Space"}));
+    d.frames(3);
+    assert!(d.app().playback.playing, "Space now starts ordinary playback");
+    assert!(d.app().session.playhead() >= resume, "ordinary playback does not jump back to trim preroll");
+}
+
+#[test]
+fn double_click_opens_trim_mode_and_timeline_background_leaves_it() {
+    let mut d = Driver::demo_snap_off();
+    let clip = d.v1_clip(CITY);
+    let (_, x, y) = d.edges(clip);
+    let at = pos2(x - 2.0, y);
+    d.harness.state_mut().session.state.source_item = None;
+    d.drag(at, at, 1);
+    assert!(!d.app().session.trimming(), "a single click only selects");
+    d.drag(at, at, 1);
+    assert!(d.app().session.trimming(), "a double-click opens the cut");
+    assert_eq!(d.app().session.state.source_item, None);
+
+    let selected = d.app().session.state.edit_points.clone();
+    let (other_cut, _, y) = d.edges(clip);
+    let other = pos2(other_cut + 2.0, y);
+    d.drag(other, other, 1);
+    assert!(d.app().session.trimming(), "a click on another cut keeps the Trim Monitor open");
+    assert_ne!(d.app().session.state.edit_points, selected, "the monitor follows the new cut");
+
+    let last_end = d.app().session.active_sequence().unwrap().video_tracks[0].items.last().unwrap().id;
+    let (_, end, y) = d.edges(last_end.0);
+    let blank = pos2(end + 18.0, y);
+    d.drag(blank, blank, 1);
+    assert!(!d.app().session.trimming(), "clicking the Timeline background exits");
+    #[cfg(target_os = "macos")]
+    {
+        d.ok("ui.key", json!({"key": "Cmd+T"}));
+        assert!(d.app().session.trimming(), "Cmd+T opens the nearest cut with the Timeline focused");
+        d.ok("ui.key", json!({"key": "Cmd+T"}));
+        assert!(!d.app().session.trimming(), "Cmd+T also exits");
+    }
+}
+
+#[test]
+fn explicit_trim_exit_commits_dynamic_trim() {
+    // Drive both exit commands with the same clock as the shuttle. The shortcut and
+    // toolbar routing are covered separately by trim_mode_toggles_and_leaves_space_for_normal_playback.
+    let execute = |d: &mut Driver, id, params| d.harness.state_mut().session.execute(id, params).expect("trim command");
+    for exit in ["trim.edit", "trim.clear"] {
+        let mut d = Driver::demo_snap_off();
+        let clip = d.v1_clip(CITY);
+        let before = d.span(clip);
+        let undo = d.undo_steps();
+        execute(&mut d, "trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "roll"}));
+        execute(&mut d, "trim.shuttle", json!({"direction": "forward", "clock": 0.0}));
+        execute(&mut d, "trim.tick", json!({"clock": 0.5}));
+        let trimmed = d.span(clip);
+        assert_ne!(trimmed, before);
+        execute(&mut d, exit, json!({}));
+        assert!(!d.app().session.trimming());
+        execute(&mut d, "trim.tick", json!({"clock": 0.75}));
+        assert_eq!(d.span(clip), trimmed, "{exit} must preserve the final cut on the next tick");
+        assert!(d.app().session.trim_play.dynamic.is_none());
+        assert_eq!(d.undo_steps(), undo + 1);
+        execute(&mut d, "edit.undo", json!({}));
+        assert_eq!(d.span(clip), before);
+    }
+}
+
+#[test]
+fn escape_first_cancels_dynamic_trim_then_closes_the_monitor() {
+    let mut d = Driver::demo_snap_off();
+    let clip = d.v1_clip(CITY);
+    let before = d.span(clip);
+    d.exec("trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "roll"}));
+    d.exec("trim.shuttle", json!({"direction": "forward", "clock": 0.0}));
+    d.exec("trim.tick", json!({"clock": 0.5}));
+    assert!(d.app().session.trim_play.dynamic.is_some());
+    d.ok("ui.key", json!({"key": "Escape"}));
+    assert_eq!(d.span(clip), before, "Escape restores the cut");
+    assert!(d.app().session.trim_play.dynamic.is_none());
+    assert!(d.app().session.trimming(), "cancelling a trim keeps the monitor");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    assert!(!d.app().session.trimming(), "Escape exits when there is no active trim");
+}
+
+#[test]
+fn single_click_on_a_rolling_cut_selects_both_sides_without_opening_trim_mode() {
+    let mut d = Driver::demo_snap_off();
+    d.harness.state_mut().session.prefs.trim.selection_tool_roll_ripple = true;
+    d.frames(2);
+    let left = d.v1_clip(CITY);
+    let right = d.v1_clip(DUNES);
+    let (cut, _, y) = d.edges(right);
+    let at = pos2(cut, y);
+    let (a, b) = (d.span(left), d.span(right));
+    d.drag(at, at, 1);
+    assert_eq!((d.span(left), d.span(right)), (a, b));
+    assert!(!d.app().session.trimming());
+    assert!(d.ok("ui.elements", json!({"prefix":"trimMonitor.forward"})).as_array().unwrap().is_empty());
+    let points = &d.app().session.state.edit_points;
+    assert!(
+        points.iter().any(|p| p.kind == filmcraft_engine::trim::TrimKind::Roll && ((p.clip == ClipId(left) && p.out) || (p.clip == ClipId(right) && !p.out))),
+        "{points:?}"
+    );
+    // A selected roll edits both sides even while the Program Monitor stays visible.
+    d.exec("trim.forward", json!({}));
+    let frame = d.app().session.sequence_rate().frame_duration().0;
+    assert_eq!(d.span(left), (a.0, a.1 + frame));
+    assert_eq!(d.span(right), (b.0 + frame, b.1));
+    assert!(!d.app().session.trimming());
+}
+
+#[test]
+fn double_click_caption_edges_and_body_open_captions_without_trim() {
+    for position in ["in", "body", "out"] {
+        let mut d = Driver::demo_snap_off();
+        let (_, _, sec) = dunes_cut(&d);
+        let id = add_caption(&mut d, sec, 3.0);
+        let [x, y, w, h] = caption_rect(&mut d, id);
+        d.harness.state_mut().ui.text_tab = "Transcript".into();
+        let offset = match position {
+            "in" => 2.0,
+            "out" => w - 2.0,
+            _ => w / 2.0,
+        };
+        let at = pos2(x + offset, y + h / 2.0);
+        d.drag(at, at, 1);
+        assert!(!d.app().session.trimming());
+        d.drag(at, at, 1);
+        assert_eq!(d.app().ui.text_tab, "Captions", "{position}");
+        assert!(!d.app().session.trimming());
+    }
 }
