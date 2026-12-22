@@ -119,6 +119,18 @@ pub struct Recorder {
     /// after playback crossed a clip boundary still commits to that clip, not the one now under
     /// the playhead.
     clip_holds: Vec<(TrackId, String, ClipId)>,
+    /// The fixed settings held now. They are no part of a pass, so they outlast it.
+    fixed_holds: Vec<FixedHold>,
+}
+
+/// A fixed setting ([`fixed_lane`]) that is held: the sequence it was grabbed in, where its release stores `value` even
+/// if another sequence is open by then.
+#[derive(Clone, Debug)]
+struct FixedHold {
+    seq: ItemId,
+    strip: TrackId,
+    lane: String,
+    value: f64,
 }
 
 impl Recorder {
@@ -127,6 +139,11 @@ impl Recorder {
     }
     fn find(&mut self, strip: TrackId, lane: &str) -> Option<&mut Gesture> {
         self.gestures.iter_mut().find(|g| g.strip == strip && g.lane == lane)
+    }
+    /// Takes the fixed setting held on `lane` of `strip` out of the held ones.
+    fn take_fixed(&mut self, strip: TrackId, lane: &str) -> Option<FixedHold> {
+        let at = self.fixed_holds.iter().position(|h| h.strip == strip && h.lane == lane)?;
+        Some(self.fixed_holds.remove(at))
     }
 }
 
@@ -284,12 +301,14 @@ pub fn record_start(s: &mut Session, t: Tick) -> Result<Value> {
             gestures.push(g);
         }
     }
-    s.previews.live.clear_all();
+    clear_recorded_holds(s);
     for g in &gestures {
         s.previews.live.hold(g.strip, &g.lane, g.value());
     }
     let n = gestures.len();
-    s.mixrec = Recorder { seq: Some(seq_id), start: t, gestures, clip_holds: std::mem::take(&mut s.mixrec.clip_holds) };
+    s.mixrec.seq = Some(seq_id);
+    s.mixrec.start = t;
+    s.mixrec.gestures = gestures;
     Ok(json!({"recording": true, "writing": n}))
 }
 
@@ -307,6 +326,10 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
     let (strip_mode, fixed) = (tr.mixer.mode, fixed_lane(&tr, lane));
     let mode = if is_clip_lane(lane) { clip_mode(s, strip) } else { strip_mode };
     s.previews.live.hold(strip, lane, v);
+    s.mixrec.take_fixed(strip, lane);
+    if fixed {
+        s.mixrec.fixed_holds.push(FixedHold { seq: seq_id, strip, lane: lane.to_string(), value: v });
+    }
     if is_clip_lane(lane) {
         let clip = seq_of(s, seq_id)?.mix_track(strip).and_then(|tr| tr.item_at(t)).map(|c| c.id);
         s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
@@ -359,6 +382,11 @@ fn reads_automation(s: &Session, strip: TrackId, lane: &str, t: Tick, clip: Opti
 
 /// A control let go at `t`.
 pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<Value> {
+    if let Some(held) = s.mixrec.take_fixed(strip, lane) {
+        s.previews.live.clear(strip, lane);
+        s.edit("Track Mixer Adjust", |p, _| set_strip_value(p.sequence_mut(held.seq).ok_or(EngineError::NoSequence)?, strip, lane, held.value, t))?;
+        return Ok(json!({"recording": false, "value": held.value}));
+    }
     let clip = s.mixrec.clip_holds.iter().position(|(h, l, _)| *h == strip && l == lane).map(|i| s.mixrec.clip_holds.remove(i).2);
     let automatch = Tick::from_seconds_f64(s.prefs.audio.automatch_time);
     if s.mixrec.active() {
@@ -377,8 +405,7 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
         // the fader is a plain control, so the new level is kept (#2857, as in Premiere Pro, where a
         // move over a track with no keyframes changes the whole track); an automated lane in Read
         // returns to its automation.
-        let fixed = s.mixrec.seq.or(s.state.active_sequence).and_then(|id| s.project.sequence(id)?.strip(strip)).is_some_and(|tr| fixed_lane(&tr, lane));
-        if !fixed && reads_automation(s, strip, lane, t, clip) {
+        if reads_automation(s, strip, lane, t, clip) {
             s.previews.live.clear(strip, lane);
             return Ok(json!({"recording": false}));
         }
@@ -404,6 +431,7 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
 /// the lane returns to what it played before the touch.
 pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
     s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
+    s.mixrec.take_fixed(strip, lane);
     let index = s.mixrec.gestures.iter().position(|g| g.strip == strip && g.lane == lane);
     let before = index.and_then(|i| s.mixrec.gestures.get_mut(i)).and_then(|g| g.before_touch.take());
     match (index, before) {
@@ -430,12 +458,14 @@ pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
     json!({"recording": s.mixrec.active(), "cancelled": true})
 }
 
-/// Let go of what the pass on `pass` held, at its end. A fixed setting ([`fixed_lane`]) still held is no part of the
-/// pass, so it stays held until its own release stores it or its cancel takes it back.
-fn clear_recorded_holds(s: &Session, pass: Option<ItemId>) {
-    let seq = s.active_sequence().filter(|_| pass.is_none() || pass == s.state.active_sequence);
+/// Let go of what plays as held where a pass starts or ends. A fixed setting ([`fixed_lane`]) still held is no part of
+/// the pass, so it stays held until its own release stores it or its cancel takes it back; it plays on only while its
+/// sequence is the open one.
+fn clear_recorded_holds(s: &Session) {
+    let plays_on =
+        |strip: TrackId, lane: &str| s.mixrec.fixed_holds.iter().any(|h| h.strip == strip && h.lane == lane && Some(h.seq) == s.state.active_sequence);
     for (strip, lane) in s.previews.live.overrides().into_keys() {
-        if !seq.and_then(|q| q.strip(strip)).is_some_and(|tr| fixed_lane(&tr, &lane)) {
+        if !plays_on(strip, &lane) {
             s.previews.live.clear(strip, &lane);
         }
     }
@@ -443,9 +473,10 @@ fn clear_recorded_holds(s: &Session, pass: Option<ItemId>) {
 
 /// End the pass at `t`: write every gesture as keyframes (one undo step).
 pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
-    let rec = std::mem::take(&mut s.mixrec);
+    let mut rec = std::mem::take(&mut s.mixrec);
+    s.mixrec.fixed_holds = std::mem::take(&mut rec.fixed_holds);
     let Some(seq_id) = rec.seq.filter(|_| !rec.gestures.is_empty()) else {
-        clear_recorded_holds(s, rec.seq);
+        clear_recorded_holds(s);
         return Ok(json!({"recording": false, "lanes": 0}));
     };
     let automatch = Tick::from_seconds_f64(s.prefs.audio.automatch_time);
@@ -515,7 +546,7 @@ pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
         }
         Ok(())
     });
-    clear_recorded_holds(s, Some(seq_id));
+    clear_recorded_holds(s);
     s.previews.live.publish_project(s.project.clone());
     result?;
     Ok(json!({"recording": false, "lanes": written.len(), "keyframes": keyframes, "written": written}))
@@ -635,6 +666,20 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     Ok(lane)
 }
 
+/// The strip and lane that `p` lets go of. A fixed setting that is held is looked up in the sequence it was grabbed in,
+/// which need not be the open one any more; anything else in the open one.
+fn held_p(s: &Session, p: &Value, cmd: &str) -> Result<(TrackId, String)> {
+    let named = |h: &&FixedHold| {
+        str_p(p, "lane") == Some(h.lane.as_str())
+            && p.get("strip").or_else(|| p.get("track")).zip(s.project.sequence(h.seq)).is_some_and(|(v, q)| strip_ref(q, v) == Some(h.strip))
+    };
+    if let Some(held) = s.mixrec.fixed_holds.iter().rev().find(named) {
+        return Ok((held.strip, held.lane.clone()));
+    }
+    let id = strip_p(s, p, cmd)?;
+    Ok((id, lane_p(s, p, id, cmd)?))
+}
+
 /// [`lane_p`] for a command that writes automation: a fixed setting (an insert's setting that takes no automation) is
 /// refused.
 fn automated_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
@@ -655,26 +700,28 @@ fn value_p(p: &Value, lane: &str, cmd: &str) -> Result<f64> {
 /// is automated and the strip reads automation. A fixed setting ([`fixed_lane`]) gets its one value: keyframes it
 /// still has from a file or an older build go, or they would play instead of it.
 pub fn set_value(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<()> {
-    let lane = lane.to_string();
-    let hold = lane_info(&lane).is_some_and(|i| i.hold);
-    s.edit_sequence("Track Mixer Adjust", move |q, _, _| {
-        q.with_strip_mut(strip, |tr| {
-            if fixed_lane(tr, &lane)
-                && let Some(p) = tr.lane_mut(&lane)
-            {
-                p.keyframes.clear();
+    s.edit_sequence("Track Mixer Adjust", |q, _, _| set_strip_value(q, strip, lane, v, t))
+}
+
+/// [`set_value`] on `q`.
+fn set_strip_value(q: &mut Sequence, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<()> {
+    let hold = lane_info(lane).is_some_and(|i| i.hold);
+    q.with_strip_mut(strip, |tr| {
+        if fixed_lane(tr, lane)
+            && let Some(p) = tr.lane_mut(lane)
+        {
+            p.keyframes.clear();
+        }
+        let animated = tr.lane(lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
+        if animated {
+            if let Some(p) = tr.lane_mut(lane) {
+                set_keyframe(p, t, v, hold);
             }
-            let animated = tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
-            if animated {
-                if let Some(p) = tr.lane_mut(&lane) {
-                    set_keyframe(p, t, v, hold);
-                }
-            } else {
-                tr.set_lane_static(&lane, v);
-            }
-        })
-        .ok_or_else(|| EngineError::Other("no such strip".into()))
+        } else {
+            tr.set_lane_static(lane, v);
+        }
     })
+    .ok_or_else(|| EngineError::Other("no such strip".into()))
 }
 
 fn set_keyframe(p: &mut Param, t: Tick, v: f64, hold: bool) {
@@ -1590,8 +1637,7 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
-                let id = strip_p(s, p, "mixer.release")?;
-                let lane = lane_p(s, p, id, "mixer.release")?;
+                let (id, lane) = held_p(s, p, "mixer.release")?;
                 if bool_p(p, "cancel").unwrap_or(false) {
                     return Ok(cancel(s, id, &lane));
                 }

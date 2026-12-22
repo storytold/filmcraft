@@ -1,5 +1,6 @@
 //! Audio Track Mixer commands and automation recording.
 
+use super::mixer::strip_ref;
 use super::*;
 use filmcraft_project::mixer::{LANE_VOLUME, MASTER_STRIP};
 use filmcraft_project::{AutomationMode, ParamValue};
@@ -1049,6 +1050,76 @@ fn a_fixed_setting_held_when_the_pass_stops_is_kept_on_release() {
             assert_eq!(attack(&s).value.as_f64(), Some(expected), "{mode}, cancel {cancel}");
             assert!(attack(&s).keyframes.is_empty(), "no automation written ({mode})");
             assert!(!s.previews.live.is_active(), "nothing stays held after the release ({mode})");
+        }
+    }
+}
+
+/// A pass that starts while a fixed setting is still held (playback stopped and started again during the drag) leaves it
+/// held: letting go keeps the new value as the setting's one value, and Escape takes it back.
+#[test]
+fn a_fixed_setting_held_when_the_next_pass_starts_is_kept_on_release() {
+    for cancel in [false, true] {
+        let mut s = demo();
+        let slot = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"]})).unwrap()["slot"].as_u64().unwrap();
+        let lane = format!("fx.{slot}.attack");
+        let attack = |s: &Session| duck_of(s, 1).unwrap().param("attack").unwrap().clone();
+        let before = attack(&s).value.as_f64().unwrap();
+        let moved = duck_range("attack").1;
+        assert!(moved > before, "the premise: the move changes it");
+        set_mode(&mut s, "A2", "Write");
+        s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+        s.execute("mixer.touch", json!({"strip": "A2", "lane": lane, "value": moved, "time": sec(1.0)})).unwrap();
+        s.execute("mixer.recordStop", json!({"time": sec(2.0)})).unwrap();
+        s.execute("mixer.recordStart", json!({"time": sec(2.0)})).unwrap();
+        s.execute("mixer.release", json!({"strip": "A2", "lane": lane, "time": sec(3.0), "cancel": cancel})).unwrap();
+        assert_eq!(attack(&s).value.as_f64(), Some(if cancel { before } else { moved }), "cancel {cancel}");
+        s.execute("mixer.recordStop", json!({"time": sec(4.0)})).unwrap();
+        assert_eq!(attack(&s).value.as_f64(), Some(if cancel { before } else { moved }), "cancel {cancel}: the pass changes nothing on it");
+        assert!(attack(&s).keyframes.is_empty(), "no automation written");
+        assert!(!s.previews.live.is_active(), "nothing stays held");
+    }
+}
+
+/// A fixed setting belongs to the sequence it was grabbed in: with another sequence opened before the pass stops, letting
+/// go stores it there, on a track and on the Mix, which every sequence has. The sequence now open keeps its own.
+#[test]
+fn a_fixed_setting_is_stored_in_the_sequence_it_was_grabbed_in() {
+    for strip in ["A2", "Mix"] {
+        for again in [false, true] {
+            for cancel in [false, true] {
+                let mut s = demo();
+                let first = s.state.active_sequence.unwrap();
+                s.execute("file.newSequence", json!({"name": "other", "audio": 2})).unwrap();
+                let other = s.state.active_sequence.unwrap();
+                assert_ne!(first, other, "the premise: a second sequence");
+                let mut id = Value::Null;
+                for seq in [other, first] {
+                    s.execute("sequence.open", json!({"item": seq.0})).unwrap();
+                    s.execute("mixer.addInsert", json!({"strip": strip, "effect": "phaser"})).unwrap();
+                    id = json!(strip_ref(s.active_sequence().unwrap(), &json!(strip)).unwrap().0);
+                }
+                let stages = |s: &Session, seq: ItemId| {
+                    let q = s.project.sequence(seq).unwrap();
+                    q.strip(strip_ref(q, &json!(strip)).unwrap()).unwrap().effects[0].param("stages").unwrap().clone()
+                };
+                let before = stages(&s, first);
+                assert_ne!(before.value.as_f64(), Some(8.0), "the premise: the move changes it");
+                s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+                s.execute("mixer.touch", json!({"strip": id, "lane": "fx.0.stages", "value": 8.0, "time": sec(1.0)})).unwrap();
+                s.execute("sequence.open", json!({"item": other.0})).unwrap();
+                s.execute("mixer.recordStop", json!({"time": sec(2.0)})).unwrap();
+                assert!(!s.previews.live.is_active(), "{strip}: the sequence now open does not play it");
+                if again {
+                    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+                }
+                let undo = s.history.undo.len();
+                s.execute("mixer.release", json!({"strip": id, "lane": "fx.0.stages", "time": sec(2.0), "cancel": cancel})).unwrap();
+                let expected = if cancel { before.value.as_f64() } else { Some(8.0) };
+                assert_eq!(stages(&s, first).value.as_f64(), expected, "{strip}, cancel {cancel}, another pass {again}");
+                assert!(stages(&s, first).keyframes.is_empty(), "{strip}: no automation written");
+                assert_eq!(stages(&s, other), before, "{strip}: the other sequence keeps its own");
+                assert_eq!(s.history.undo.len(), undo + usize::from(!cancel), "{strip}: one undo step");
+            }
         }
     }
 }
