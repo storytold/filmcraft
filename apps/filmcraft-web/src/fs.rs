@@ -49,7 +49,7 @@ struct Fs {
     on_data: Option<Rc<dyn Fn()>>,
     /// Called after a file was written (path, bytes, and how when it is the project): the app offers
     /// it as a download. Any other file is a `Copy`.
-    on_write: Option<Rc<dyn Fn(&str, &[u8], SaveKind)>>,
+    on_write: Option<Rc<dyn Fn(&str, &Arc<[u8]>, SaveKind)>>,
 }
 
 thread_local! {
@@ -62,7 +62,7 @@ pub fn set_on_data(f: impl Fn() + 'static) {
 }
 
 /// Hook for written files (downloads).
-pub fn set_on_write(f: impl Fn(&str, &[u8], SaveKind) + 'static) {
+pub fn set_on_write(f: impl Fn(&str, &Arc<[u8]>, SaveKind) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
@@ -92,16 +92,6 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
-}
-
-/// The in-memory bytes written at `path` (saved projects and exports are held here; host mode
-/// hands them to the host at the next frame instead of downloading them). Blob entries — opened
-/// media — are never written, only registered, so a written path is always in memory.
-pub fn mem_bytes(path: &str) -> Option<Arc<[u8]>> {
-    FS.with(|fs| match fs.borrow().entries.get(path) {
-        Some(Entry::Mem(b)) => Some(b.clone()),
-        _ => None,
-    })
 }
 
 /// (path, size, kind) of every file.
@@ -383,15 +373,16 @@ impl Services for WebServices {
         if let Some(rel) = path.strip_prefix("/opfs/") {
             crate::opfs::write(rel.to_string(), data.to_vec());
         }
+        let bytes: Arc<[u8]> = Arc::from(data);
         let hook = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
-            fs.entries.insert(path.to_string(), Entry::Mem(Arc::from(data)));
+            fs.entries.insert(path.to_string(), Entry::Mem(bytes.clone()));
             fs.on_write.clone()
         });
         if !path.starts_with("/opfs/")
             && let Some(h) = hook
         {
-            h(path, data, kind);
+            h(path, &bytes, kind);
         }
         Ok(())
     }

@@ -55,6 +55,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft::web_host::web::{FileData, Host, Message};
 use filmcraft_engine::{SaveKind, Session};
@@ -108,9 +109,9 @@ pub struct Bridge {
 /// Writes waiting for the file service and the document known to the hosting page.
 #[derive(Clone, Default)]
 pub struct Saves {
-    /// Files written since the last frame: their paths and how they were saved (the bytes stay in
-    /// the file table, [`crate::fs::mem_bytes`], so a large export is never copied a second time).
-    written: Rc<RefCell<Vec<(String, SaveKind)>>>,
+    /// Files written since the last frame: their paths, their bytes and how they were saved. The
+    /// bytes are shared with the file table, so a large export is never copied a second time.
+    written: Rc<RefCell<Vec<(String, Arc<[u8]>, SaveKind)>>>,
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
@@ -169,13 +170,14 @@ impl Saves {
     /// Queue writes for delivery after the session has finished its commands.
     pub fn install(&self) {
         let saves = self.clone();
-        crate::fs::set_on_write(move |path, _, kind| saves.wrote(path, kind));
+        crate::fs::set_on_write(move |path, bytes, kind| saves.wrote(path, bytes.clone(), kind));
     }
 
-    /// A file the app wrote (saved project, export, …): queued for [`Saves::flush`], and a
-    /// repaint in case the write happened outside a frame.
-    fn wrote(&self, path: &str, kind: SaveKind) {
-        self.written.borrow_mut().push((path.to_string(), kind));
+    /// A file the app wrote (saved project, export, …): queued for [`Saves::flush`] with the bytes it
+    /// has now, since another write can follow at the same path before that, and a repaint in case
+    /// the write happened outside a frame.
+    fn wrote(&self, path: &str, bytes: Arc<[u8]>, kind: SaveKind) {
+        self.written.borrow_mut().push((path.to_string(), bytes, kind));
         crate::repaint();
     }
 
@@ -189,11 +191,7 @@ impl Saves {
         if written.is_empty() {
             return;
         }
-        for (path, kind) in written {
-            let Some(bytes) = crate::fs::mem_bytes(&path) else {
-                log::warn!("host save {path}: the written bytes are gone");
-                continue;
-            };
+        for (path, bytes, kind) in written {
             let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
             // Each save is classified against the host's document as it is now, after the
             // previous hand-overs, and the borrow is dropped before sending: in page mode a host
