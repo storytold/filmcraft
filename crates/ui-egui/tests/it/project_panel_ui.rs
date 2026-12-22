@@ -501,6 +501,7 @@ fn metadata_display_dialog_and_view_presets() {
         "project.menu.closeProject",
         "project.menu.newBin",
         "project.menu.newSearchBin",
+        "project.menu.newItem",
         "project.menu.rename",
         "project.menu.automateToSequence",
         "project.menu.view.List",

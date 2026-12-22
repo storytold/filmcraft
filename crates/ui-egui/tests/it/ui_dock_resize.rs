@@ -302,7 +302,7 @@ fn a_project_panel_narrowed_beside_tools_keeps_its_footer_controls_apart() {
 /// from. Neither is left as an unsaved preview. A bin tab's slider does the same (#4820 review).
 #[test]
 fn a_zoom_drag_ends_when_the_panel_gets_too_narrow_for_the_slider() {
-    for bin_tab in [false, true] {
+    for (bin_tab, button) in [(false, PointerButton::Primary), (true, PointerButton::Primary), (true, PointerButton::Secondary)] {
         for escape in [false, true] {
             let mut session = Session::default();
             session.execute("file.openDemoProject", json!({})).unwrap();
@@ -327,7 +327,7 @@ fn a_zoom_drag_ends_when_the_panel_gets_too_narrow_for_the_slider() {
             let to = pos2(r[0] + r[2] * 0.9, r[1] + r[3] * 0.5);
             h.event(Event::PointerMoved(from));
             step(&mut h);
-            h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            h.event(Event::PointerButton { pos: from, button, pressed: true, modifiers: Modifiers::NONE });
             step(&mut h);
             for fraction in [0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
                 h.event(Event::PointerMoved(from.lerp(to, fraction)));
@@ -348,19 +348,74 @@ fn a_zoom_drag_ends_when_the_panel_gets_too_narrow_for_the_slider() {
             };
             frames(&mut h, 3);
             let width = h.state().auto.find("panel.Project").expect("the Project panel").rect[2];
-            assert!(h.state().auto.find(&slider).is_none(), "bin tab {bin_tab}: the {width}-wide footer still draws the Zoom slider");
+            assert!(h.state().auto.find(&slider).is_none(), "bin tab {bin_tab} {button:?}: the {width}-wide footer still draws the Zoom slider");
             if escape {
                 press(&mut h, Key::Escape);
             }
-            h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+            h.event(Event::PointerButton { pos: to, button, pressed: false, modifiers: Modifiers::NONE });
             frames(&mut h, 3);
             if !bin_tab {
                 assert!(h.state().ui.project_panel.icon_size_drag.is_none(), "escape {escape}: the drag is still previewed");
             }
             let expected = if escape { start } else { dragged };
-            assert!((size(&h) - expected).abs() < 0.5, "bin tab {bin_tab} escape {escape}: the size is {} not {expected}", size(&h));
+            assert!((size(&h) - expected).abs() < 0.5, "bin tab {bin_tab} {button:?} escape {escape}: the size is {} not {expected}", size(&h));
         }
     }
+}
+
+/// #4586: the size a bin tab's Zoom drag started from is not put back by a later Escape when that
+/// drag ended while the tab's footer was not drawn.
+#[test]
+fn a_leftover_zoom_start_size_is_not_restored_by_a_later_escape() {
+    let mut session = Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    session.execute("project.view.set", json!({"view": "icon"})).unwrap();
+    let mut app = FilmcraftApp::new(session);
+    let bin = app.session.project.root.id.0;
+    app.ui.project_panel.tabs.push(BinTab { bin, view: ViewMode::Icon, icon_size: 110.0, ..Default::default() });
+    app.ui.project_panel.active_tab = Some(0);
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(10_000).build_eframe(move |_| app);
+    frames(&mut h, 4);
+    let size = |h: &Harness<'_, FilmcraftApp>| h.state().ui.project_panel.tabs[0].icon_size;
+    let r = h.state().auto.find("projectBin.0.iconSize").expect("the Zoom slider").rect;
+    let from = pos2(r[0] + r[2] * 0.3, r[1] + r[3] * 0.5);
+    let to = pos2(r[0] + r[2] * 0.9, r[1] + r[3] * 0.5);
+    h.event(Event::PointerMoved(from));
+    step(&mut h);
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    step(&mut h);
+    for fraction in [0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
+        h.event(Event::PointerMoved(from.lerp(to, fraction)));
+        step(&mut h);
+    }
+    let dragged = size(&h);
+    assert_ne!(dragged, 110.0, "the drag did not change the thumbnail size");
+    // the tab is switched away from during the drag, and the button is released there
+    h.state_mut().ui.project_panel.active_tab = None;
+    frames(&mut h, 3);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    frames(&mut h, 3);
+    // a button held since before the panel narrows, then Escape
+    let blank = pos2(700.0, 450.0);
+    h.event(Event::PointerMoved(blank));
+    step(&mut h);
+    h.event(Event::PointerButton { pos: blank, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    step(&mut h);
+    h.state_mut().ui.project_panel.active_tab = Some(0);
+    h.state_mut().ui.dock = craft_ui::docking::Layout {
+        root: Some(craft_ui::docking::Node::Split {
+            axis: craft_ui::layout::SplitAxis::Horizontal,
+            size: craft_ui::layout::SplitSize::FixedFirst(160.0),
+            first: Box::new(craft_ui::docking::Node::Tabs { panels: vec![PanelKind::Project], active: 0 }),
+            second: Box::new(craft_ui::docking::Node::Tabs { panels: vec![PanelKind::Timeline], active: 0 }),
+        }),
+        floating: vec![],
+    };
+    frames(&mut h, 3);
+    assert!(h.state().auto.find("projectBin.0.iconSize").is_none(), "the footer still draws the Zoom slider");
+    press(&mut h, Key::Escape);
+    frames(&mut h, 2);
+    assert!((size(&h) - dragged).abs() < 0.5, "Escape put the tab's size back to {} from {dragged}", size(&h));
 }
 
 fn drag_with(h: &mut Harness<'_, FilmcraftApp>, button: PointerButton, from: egui::Pos2, to: egui::Pos2) {

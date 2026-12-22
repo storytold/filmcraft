@@ -698,13 +698,22 @@ fn zoom_slider(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, x: f32, sw:
     let resp = crate::widgets::accessible_name(sui.put(sr, egui::Slider::new(&mut sz, 48.0..=400.0).show_value(false)), tl!("Zoom"));
     app.auto.add(&format!("{pre}.iconSize"), resp.rect, "Zoom");
     // a drag ended by Escape goes back to the size it started from (#580)
+    // the starting size is kept with the frame that last saw the drag, so that [`end_zoom_drag`]
+    // can tell a drag in progress from an entry left behind while the footer was not drawn
     let orig_id = egui::Id::unique((pre, "icon-size-before-drag"));
+    let frame = ui.ctx().cumulative_frame_nr();
     if resp.drag_started() {
-        ui.data_mut(|d| d.insert_temp(orig_id, v.icon_size));
+        ui.data_mut(|d| d.insert_temp(orig_id, (v.icon_size, frame)));
+    } else if resp.dragged() {
+        ui.data_mut(|d| {
+            if let Some((before, _)) = d.get_temp::<(f32, u64)>(orig_id) {
+                d.insert_temp(orig_id, (before, frame));
+            }
+        });
     }
     let escaped = resp.drag_stopped() && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if resp.drag_stopped()
-        && let Some(before) = ui.data_mut(|d| d.remove_temp(orig_id))
+        && let Some((before, _)) = ui.data_mut(|d| d.remove_temp::<(f32, u64)>(orig_id))
         && escaped
     {
         sz = before;
@@ -726,14 +735,25 @@ fn zoom_slider(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, x: f32, sw:
 
 /// Ends a Zoom drag that [`zoom_slider`] is not drawn for, because the footer has no room for the
 /// slider (#4586): the size the drag reached is saved as a release does, or with Escape the drag
-/// keeps the size it started from. A drag still under the pointer is left alone until it ends.
+/// keeps the size it started from. A drag still under the pointer (the slider drags with any
+/// button) is left alone until it ends. Only a drag seen on the last frame or the one before
+/// counts: a starting size left from a drag that ended while this footer was not drawn is dropped,
+/// not put back into the panel.
 fn end_zoom_drag(app: &mut FilmcraftApp, ui: &egui::Ui, v: &View, actions: &mut Actions) {
     let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if ui.input(|i| i.pointer.primary_down()) && !escaped {
+    let orig_id = egui::Id::unique((&v.prefix, "icon-size-before-drag"));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let live = ui.data(|d| d.get_temp::<(f32, u64)>(orig_id)).filter(|(_, seen)| frame.saturating_sub(*seen) <= 1);
+    if ui.input(|i| i.pointer.any_down()) && !escaped {
+        if let Some((before, _)) = live {
+            ui.data_mut(|d| d.insert_temp(orig_id, (before, frame)));
+        } else {
+            ui.data_mut(|d| d.remove_temp::<(f32, u64)>(orig_id));
+        }
         return;
     }
-    let orig_id = egui::Id::unique((&v.prefix, "icon-size-before-drag"));
-    let before = ui.data_mut(|d| d.remove_temp::<f32>(orig_id));
+    ui.data_mut(|d| d.remove_temp::<(f32, u64)>(orig_id));
+    let before = live.map(|(before, _)| before);
     match v.inst {
         Inst::Main => {
             if let Some(sz) = app.ui.project_panel.icon_size_drag.take()
@@ -875,8 +895,12 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
         if item(ui, "find", tl!("Find…"), true, s_find.as_deref()) {
             actions.push(("edit.find".into(), json!({})));
         }
-        ui.separator();
     }
+    // the footer's New Item button is dropped in a narrow panel (#4586), so the menu has it too
+    let new_bin = (v.bin != app.session.project.root.id).then_some(v.bin.0);
+    let nr = ui.menu_button(tl!("New Item"), |ui| new_item_menu(app, ui, &v.prefix, new_bin, &mut actions));
+    app.auto.add("project.menu.newItem", nr.response.rect, "New Item");
+    ui.separator();
     for (mode, label, key) in
         [(ViewMode::List, tl!("List"), "Cmd+PageUp"), (ViewMode::Icon, tl!("Icon"), "Cmd+PageDown"), (ViewMode::Freeform, tl!("Freeform"), "")]
     {
