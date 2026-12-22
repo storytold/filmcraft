@@ -3,8 +3,8 @@
 //! `tests/it/hostmode.rs`.
 
 /// Whether a written file is a new file the document moves to (`filmcraft:save` with
-/// `saveAs: true`): a write the session adopted as its project path, by Save As (`saved_as`) or
-/// one the host did not already have as the document.
-pub fn is_save_as(write: &str, saved_as: bool, host_document: Option<&str>, project_path: Option<&str>) -> bool {
-    project_path == Some(write) && (saved_as || host_document != Some(write))
+/// `saveAs: true`): one that Save As wrote (`saved_as`), or the project's own file (`project_file`)
+/// when the host did not already have it as the document.
+pub fn is_save_as(write: &str, saved_as: bool, project_file: bool, host_document: Option<&str>) -> bool {
+    saved_as || (project_file && host_document != Some(write))
 }
