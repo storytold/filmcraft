@@ -1,6 +1,6 @@
 # UI and interaction parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-28 · **Change:** minor (RFC-0052 Headless section, all unknown; earlier major: new file: tools, handles, panels, keyboard and feel against Premiere Pro 26.5.2, with the open UI issues) · **Target:** Adobe Premiere Pro 2026 (26.5.2, macOS)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-22 · **Change:** minor (Effect Controls hides its keyframe area, #6548; previously minor: RFC-0052 Headless section, all unknown; earlier major: new file: tools, handles, panels, keyboard and feel against Premiere Pro 26.5.2, with the open UI issues) · **Target:** Adobe Premiere Pro 2026 (26.5.2, macOS)
 
 How FilmCraft looks, feels and responds compared with Premiere: tools, on-screen handles, snapping,
 nudging, modifier keys, shortcuts, drag behaviour, numeric entry, panels, context menus. Keyboard
@@ -20,7 +20,7 @@ open interaction reports (about 40 of the 188 open issues).
 | Keyboard | Premiere default keyboard + editor | Premiere-compatible preset (143 keyboard-only commands; 39 cloud / absent-panel keys skipped with reasons), FilmCraft / FCP / Avid presets, editor | 90% | Ctrl chords (#256 fixed), modifier hints on Windows (#270 fixed) | 5–10 h | unknown |
 | Timeline editing tools | Selection, Track Select, Ripple / Rolling / Rate Stretch, Razor, Slip / Slide, Pen, Hand, Zoom, Type | all present, trim modes, Trim Monitor, four-up Slip Monitor while slipping, dynamic trimming | 80% | deselect in empty space (#683), gap delete (#648, #668), clip stretch (#653), new tracks by dropping (#483), Escape cancels drag (#580 fixed), delete in timeline (#680, #404) | 30–50 h | unknown |
 | Program monitor on-screen controls | Motion / Transform handles, mask handles, safe margins, guides, transparency grid | playback status beside the timecode below the picture (compact mark with tooltip in narrow panels), guides, rulers, safe margins, transparency grid, snapping, mask drawing; **no transform handles** (#639); Button Editor (+) does nothing (#431) | 55% | #639, #431 | 15–25 h | unknown |
-| Effect Controls | property rows, keyframe area with zoom, divider, graphs, eyedroppers | rows, keyframes, keyframe zoom, value / velocity graphs, eyedropper (#518); missing draggable divider (#643), row lines (#640), Position curves (#448) | 60% | #412, #640–#645, #448 | 15–25 h | unknown |
+| Effect Controls | property rows, keyframe area with zoom, divider, graphs, eyedroppers | rows, keyframes, keyframe zoom, value / velocity graphs, eyedropper (#518), a button that hides and restores the keyframe area (#6548); missing draggable divider (#643), row lines (#640), Position curves (#448) | 60% | #412, #640–#645, #448 | 15–25 h | unknown |
 | Panels and docking | 17 workspaces, dock / undock / float, drop zones | 11 workspaces, docking; rearranging windows reported missing (#493); multi-monitor floating windows (#466) | 60% | #493, #466 | 20–35 h | unknown |
 | Project panel | List / Icon / Freeform, hover scrub, marquee | all three views, hover scrub, view presets, New Item and File > New land in the open bin (#4093); no marquee (#578), Freeform bins (#579), bins can't be left on Windows (#587), duplicate imports allowed (#356) | 75% | #578, #579, #587, #456 | 10–20 h | unknown |
 | Timeline display | filmstrip thumbnails, waveforms, track heights, renaming, duplicate frame markers | clip thumbnails, waveforms, heights, duplicate frame markers; no continuous filmstrip (#614), no track rename (#654), wheel scroll in audio area (#400) | 70% | #614, #654, #400 | 8–15 h | unknown |
@@ -41,5 +41,6 @@ The Areas table has a Headless column. Every area is `unknown` until it is check
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | Effect Controls: a button hides and restores the keyframe area (#6548); percentages not re-measured |
 | 2026-11-28 | minor | Headless (RFC-0052) column on the Areas table: 14 unknown, with marking rules |
 | 2026-10-10 | major | Created: UI areas against Premiere 26.5.2, menu label diff, keyboard parity from keyboard.md, open UI issues itemized |

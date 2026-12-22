@@ -8,7 +8,7 @@ use crate::FilmcraftApp;
 
 /// What the keyframe area hands its parts as the playhead while it is outside the clip: a time before any sequence,
 /// which draws no line and scrolls nothing. The real time would scroll the keyframes out of view to show it.
-const NO_PLAYHEAD: Tick = Tick(-TICKS_PER_SECOND);
+pub(super) const NO_PLAYHEAD: Tick = Tick(-TICKS_PER_SECOND);
 
 /// A zoom, kept for the clip it was set on: another clip starts on its whole length.
 #[derive(Clone, Copy, Debug, PartialEq)]

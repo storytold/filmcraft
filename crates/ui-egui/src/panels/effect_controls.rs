@@ -227,7 +227,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     use craft::ui::buttons::IconButton;
     use craft::ui::choice::Segmented;
     use craft::ui::contract::{Bind, Entry, Show as _};
-    use craft::ui::layout_components::Stack;
+    use craft::ui::layout_components::{Row, Stack};
     use craft::ui::runtime::env::Env;
     use craft::ui::sections::Panel;
     use craft::ui::style::{ScrollBarKind, StyleCx};
@@ -253,6 +253,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     let end = start + Tick(it.duration.0.max(1));
     let range = TimeRange::from_bounds(start, end);
     let list = list_width(if app.ui.effect_controls_split > 0.0 { app.ui.effect_controls_split } else { rect.width() * 0.58 }, rect.width());
+    let show_keyframes = app.ui.effect_controls_keyframes;
     let playhead = app.session.playhead();
     let seq_name = seq_name(app);
     let info = [craft::timeline::model::ClipInfo {
@@ -280,7 +281,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     for ((clip, _, kind), build) in clips.iter().zip(&builds) {
         let heading = if *kind == TrackKind::Video { tl!("Video") } else { tl!("Audio") };
         infos.push(PropertyRowInfo::new(heading_key(*clip, *kind), RowKind::Heading, heading));
-        infos.extend(build.infos.iter().zip(&build.lanes).map(|(row, lane)| with_keys(row, &lane.marks)));
+        infos.extend(build.infos.iter().zip(&build.lanes).map(|(row, lane)| with_keys(row, if show_keyframes { &lane.marks } else { &[] })));
     }
     let refs: Vec<_> = builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.refs.iter().cloned()).collect();
     // A scrub with Shift held snaps to the keyframes the lanes draw, as a keyframe dragged with Shift does (#2441).
@@ -314,8 +315,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             });
             // the keyframes' zoom bar, under their lanes and beside the timecode, where it takes no room from the rows
             let Some(Keyframes { area, shown, mut view, lanes, playhead }) = keyframes.get() else { return };
-            if !lanes.is_finite() {
-                return; // a pass that only measures has laid no lanes out
+            if !show_keyframes || !lanes.is_finite() {
+                return; // hidden, or a pass that only measures has laid no lanes out
             }
             let height = StyleCx::of_env(ui.ctx(), &Env::of(ui)).scroll_bar_of(ScrollBarKind::Docked).thickness;
             let bar = Rect::from_x_y_ranges(lanes.x_range(), egui::Rangef::point(row.output.rect.center().y).expand(height / 2.0));
@@ -329,10 +330,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             keyframes.set(Some(Keyframes { area, shown, view, lanes, playhead }));
         })
         .show_at(ui, rect, |ui, _| {
+            let list = if show_keyframes { list } else { ui.available_width() };
             let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list);
             let shown = area.view(app);
             let mut view = shown;
-            let lane_playhead = area.playhead(playhead);
+            let lane_playhead = if show_keyframes { area.playhead(playhead) } else { zoom::NO_PLAYHEAD };
             // the playhead's line crosses the ruler and the clip bar, as it runs on down the lanes
             let overlay = Overlay::default();
             let strip = TimelineView::new(tl!("Effect Controls"), Bind::bound(&mut view), format, end)
@@ -350,8 +352,22 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                             Entry::new(true, format!("{seq_name} · {}", it.name)),
                         ];
                         // one line across the list column, the two halves cut, as production's pair of pills
-                        Segmented::new(tl!("Source and sequence"), Bind::given(true), &entries).sizing(Sizing::FillWidth).show(ui);
+                        Row::new().fill_width().show(ui, |ui, _| {
+                            Segmented::new(tl!("Source and sequence"), Bind::given(true), &entries).sizing(Sizing::FillWidth).show(ui);
+                            let toggle = IconButton::new(IconId::new("panel_right"))
+                                .label(tl!("Show Keyframe Area"))
+                                .tooltip(tl!("Show Keyframe Area"))
+                                .selected(show_keyframes)
+                                .automation_key("effectControls.showKeyframes")
+                                .show(ui);
+                            if toggle.clicked() {
+                                app.ui.effect_controls_keyframes = !show_keyframes;
+                            }
+                        });
                     });
+                    if !show_keyframes {
+                        return;
+                    }
                     Stack::new().fill_width().show(ui, |ui, _| {
                         // production's lane header: a short ruler and a thin clip bar over the lanes
                         let mut ruler =
@@ -369,6 +385,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
                     });
                 });
+                if !show_keyframes {
+                    return;
+                }
                 // the lanes' side of the strip: the headers stand along the start edge
                 let mut lanes = top.output.rect;
                 if rtl {
@@ -383,9 +402,12 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             // zoom would leave the keyframe behind the pointer.
             let still = ui.input(|i| i.pointer.any_down());
             let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
+            // The rows' table keeps two control heights for its lane column whatever its list takes: hidden, the list
+            // leaves it that much, so that the rows do not scroll sideways.
+            let rows_width = if show_keyframes { list } else { list - StyleCx::of_env(ui.ctx(), &Env::of(ui)).control().height * 2.0 };
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
                 .playhead(lane_playhead)
-                .list_width(list)
+                .list_width(rows_width)
                 .divider_key("effectControls.divider")
                 .show(ui, |ui, key, cell| {
                     if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {
@@ -408,6 +430,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                             rows::RowContent::MaskGroup { .. } if matches!(cell, Cell::Trailing) => {
                                 crate::panels::masks::mask_cell(app, ui, *clip, content);
                             }
+                            _ if !show_keyframes && matches!(cell, Cell::DetailLane) => {}
                             rows::RowContent::Param { effect, mask, param } | rows::RowContent::Detail { effect, mask, param, .. } => {
                                 let Some(e) = item.effects.get(*effect) else { continue };
                                 let pd = if mask.is_some() {
@@ -438,7 +461,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                     }
                 });
             keyframes.set(Some(Keyframes { area, shown, view, lanes: lanes_rect, playhead: lane_playhead }));
-            if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
+            if show_keyframes && let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());
             }
             for ((clip, item, _), build) in clips.iter().zip(&builds) {
@@ -451,7 +474,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             if copy && output.keys.delta.is_some() && !app.ui.keyframe_selection.is_empty() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
             }
-            keys::apply(app, &output.keys, &refs, copy);
+            // Hidden, the empty lanes neither clear the selection nor delete keyframes nobody sees.
+            if show_keyframes {
+                keys::apply(app, &output.keys, &refs, copy);
+            }
             if let Some((id, opener)) = output.context_opener.as_ref()
                 && let Some(reference) = refs.iter().find(|r| keys::key_id(r) == *id)
                 && let Some((_, item, _)) = clips.iter().find(|(clip, _, _)| clip.0 == reference.clip)
@@ -467,7 +493,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             }
         });
     app.ui.key_drag = drag;
-    if let Some(Keyframes { area, shown, view, .. }) = keyframes.get() {
+    if show_keyframes && let Some(Keyframes { area, shown, view, .. }) = keyframes.get() {
         area.keep(app, shown, view);
     }
 }
