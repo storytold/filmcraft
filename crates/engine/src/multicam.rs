@@ -876,14 +876,14 @@ fn flatten(s: &mut Session, p: &Value) -> Result<Value> {
                         let angle = it.multicam.map(|m| m.angle as usize).unwrap_or(0);
                         if let Some(nt) = nested.angle_video_track_index(angle).and_then(|i| nested.video_tracks.get(i)) {
                             let dest = seq.video_tracks[*ti].id;
-                            pieces.extend(edit::multicam::flatten_items(it, nt, ctx, &mut links)?.into_iter().map(|x| (dest, x)));
+                            pieces.extend(edit::multicam::flatten_items(&project, (seq, it), (nested, nt), ctx, &mut links)?.into_iter().map(|x| (dest, x)));
                         }
                     }
                     TrackKind::Audio => {
                         for (k, at) in audible(nested, it).iter().enumerate() {
                             let Some(nt) = nested.audio_tracks.iter().find(|x| x.id == *at) else { continue };
                             let Some(dest) = seq.audio_tracks.get(ti + k).map(|t| t.id) else { continue };
-                            pieces.extend(edit::multicam::flatten_items(it, nt, ctx, &mut links)?.into_iter().map(|x| (dest, x)));
+                            pieces.extend(edit::multicam::flatten_items(&project, (seq, it), (nested, nt), ctx, &mut links)?.into_iter().map(|x| (dest, x)));
                         }
                     }
                 }
