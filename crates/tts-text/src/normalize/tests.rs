@@ -293,6 +293,21 @@ fn a_range_of_two_years_reads_as_two_years() {
     }
 }
 
+/// The same digits are a telephone number after a label or a country code, and two years elsewhere.
+#[test]
+fn a_labelled_phone_number_is_not_two_years() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        let (digits, years) = ("two zero two zero two zero two one", words("2020-2021", lang));
+        assert_ne!(years, digits);
+        for phone in ["Phone: 2020-2021", "Tel. 2020-2021", "fax number 2020-2021", "Phone: +36 2020-2021", "Phone: +1 (555) 2020-2021", "+36 2020-2021."] {
+            assert!(words(phone, lang).contains(digits), "{phone}: {}", words(phone, lang));
+        }
+        for range in ["the 2020-2021 season", "phone sales 2020-2021", "Headphone, 2020-2021", "A+ 2020-2021"] {
+            assert!(words(range, lang).contains(&years), "{range}: {}", words(range, lang));
+        }
+    }
+}
+
 #[test]
 fn times() {
     assert_eq!(words("3:30", Lang::EnUs), "three thirty");

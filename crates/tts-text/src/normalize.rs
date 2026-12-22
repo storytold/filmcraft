@@ -47,6 +47,8 @@ const MAX_INPUT: usize = 1_048_576;
 const MAX_PAUSE_MS: u32 = 10_000;
 /// Numbers with more than this many digits are read digit by digit (never overflow).
 const MAX_CARDINAL_DIGITS: usize = 12;
+/// How far before a number a word or code that makes it a telephone number is looked for.
+const MAX_PHONE_LABEL_CHARS: usize = 40;
 /// A malformed pause marker is only inspected within this bounded prefix.
 const MAX_PAUSE_MARKER_BYTES: usize = 64;
 
@@ -120,7 +122,7 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     None => out.push(Token::Punct(c)),
                 }
             }
-            _ if c.is_ascii_digit() => match parse_number_cluster(rest, lang) {
+            _ if c.is_ascii_digit() => match phone_groups(text.get(..pos).unwrap_or(""), rest).or_else(|| parse_number_cluster(rest, lang)) {
                 Some((tokens, used)) => {
                     pos += used;
                     out.extend(tokens);
@@ -865,6 +867,38 @@ fn year_range(rest: &str, used: usize, group: &str, lang: Lang) -> Option<(Vec<T
     words.push(Token::Word("to".into()));
     words.extend(year_words(to, lang));
     Some((words, end))
+}
+
+/// `2020-2021` after a word or a country code that says it is a telephone number: digit by digit,
+/// where it would read as two years otherwise ([`year_range`]).
+fn phone_groups(before: &str, rest: &str) -> Option<(Vec<Token>, usize)> {
+    let group = |s: &str| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit());
+    let (head, tail) = (rest.get(..4)?, rest.get(4..)?.strip_prefix('-')?.get(..4)?);
+    if !group(head) || !group(tail) || peek(rest, 9).is_some_and(|c| c.is_alphanumeric() || c == '-') || !names_phone_number(before) {
+        return None;
+    }
+    Some((head.chars().chain(tail.chars()).map(|c| Token::Word(english_digit_word(c).into())).collect(), 9))
+}
+
+/// Whether `before` ends in what introduces a telephone number: a label ("Phone:", "tel.", "fax
+/// number"), a country code ("+36"), or both, with area codes after it.
+fn names_phone_number(before: &str) -> bool {
+    // a label and the codes after it are short: look no further back
+    let start = before.char_indices().rev().nth(MAX_PHONE_LABEL_CHARS).map_or(0, |(i, _)| i);
+    let mut s = before.get(start..).unwrap_or("").trim_end();
+    let codes = s.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, ' ' | '(' | ')' | '-' | '.'));
+    if let Some(label) = codes.strip_suffix('+')
+        && s.get(codes.len()..).is_some_and(|code| code.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        if !label.ends_with(|c: char| c.is_alphanumeric()) {
+            return true;
+        }
+    } else {
+        s = codes;
+    }
+    let mut words = s.trim_end_matches([':', '.', ' ']).rsplit(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    let last = words.next().filter(|w| !w.eq_ignore_ascii_case("number") && !w.eq_ignore_ascii_case("no")).or_else(|| words.next());
+    last.is_some_and(|w| ["phone", "telephone", "tel", "fax"].iter().any(|label| w.eq_ignore_ascii_case(label)))
 }
 
 fn is_ordinal_suffix(suffix: &str) -> bool {
