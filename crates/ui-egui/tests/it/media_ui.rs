@@ -324,6 +324,50 @@ fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
     }
 }
 
+/// #2352: Link Media opened on a clip far down the missing list shows that clip's row: its table scrolls after six rows
+/// and does not scroll to a selection it is given, so the clip is listed first, and stays there while the list is kept
+/// current. The other clips keep their order.
+#[test]
+fn link_media_shows_the_row_it_starts_on_in_a_long_list() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let mut p = (*s.project).clone();
+    let template = p.items.values().find_map(|i| i.as_media()).unwrap().clone();
+    for n in 0..9 {
+        let mut media = template.clone();
+        media.media = MediaRef::File { path: format!("/missing/clip-{n}.mov") };
+        media.offline = true;
+        p.add_item(&format!("Missing clip {n}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+    }
+    s.project = Arc::new(p);
+    let mut d = Driver::new(s);
+    let shown = |d: &mut Driver| -> (Vec<u64>, usize) {
+        let inspect = d.ok("ui.inspect", json!({}));
+        let link = inspect["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == "linkMedia").expect("Link Media is open");
+        let rows = link["fields"]["rows"].as_array().unwrap().iter().map(|row| row["item"].as_u64().unwrap()).collect();
+        (rows, link["fields"]["row"].as_u64().expect("a row is selected") as usize)
+    };
+    d.exec("project.select", json!({"items": []}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    d.frames(3);
+    let (listed, row) = shown(&mut d);
+    assert_eq!((listed.len(), row), (9, 0), "with nothing selected it starts on the first row");
+    d.click("linkMedia.cancel");
+    let last = listed[8];
+    d.exec("project.select", json!({"items": [last]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    let expected: Vec<u64> = std::iter::once(last).chain(listed[..8].iter().copied()).collect();
+    for frames in [3, 20] {
+        d.frames(frames);
+        let (rows, row) = shown(&mut d);
+        assert_eq!(rows[row], last, "it starts on the selected clip");
+        assert!(row < 6, "row {row} is below the six rows shown");
+        assert_eq!(rows, expected, "the other clips keep their order");
+        // another selection in the Project panel does not reorder the open dialog
+        d.exec("project.select", json!({"items": [listed[4]]}));
+    }
+}
+
 #[test]
 fn link_media_dialog_relinks_moved_media() {
     let root = tmp_dir("link");
@@ -347,17 +391,18 @@ fn link_media_dialog_relinks_moved_media() {
     d.exec("project.select", json!({"items": [second]}));
     d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
     d.frames(3);
-    assert_eq!(fields(&mut d)["row"], 1);
+    let selected = |d: &mut Driver| {
+        let fields = fields(d);
+        fields["rows"][fields["row"].as_u64().expect("a row is selected") as usize]["item"].as_u64().unwrap()
+    };
+    assert_eq!(selected(&mut d), second);
     // the first selected item is not missing media, so not listed: the dialog starts on the first one that is
     d.click("linkMedia.cancel");
     let sequence = d.app().session.state.active_sequence.unwrap().0;
     d.exec("project.select", json!({"items": [sequence, second]}));
     d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
     d.frames(3);
-    assert_eq!(fields(&mut d)["row"], 1, "the selected clip that is listed, not the first row");
-    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
-    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "row", "value": 0}));
-    d.frames(2);
+    assert_eq!(selected(&mut d), second, "the selected clip that is listed");
     // search the moved folder for the selected clip
     let folder = root.join("Moved").to_string_lossy().into_owned();
     let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
