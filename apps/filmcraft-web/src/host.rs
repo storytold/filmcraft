@@ -41,7 +41,7 @@
 //! - Everything else — Save a Copy, exports, captions, interchange, extracted audio, the
 //!   schema backup: `export: true`. They are copies; the document's file stays the same. A host
 //!   that has not said it stores exports would take one for a Save of the document, so for it the
-//!   browser downloads them.
+//!   browser downloads them. Only a copy over the document's own file is a Save of it.
 //!
 //! "The document the host has" is what the host can know: the project it opened over this
 //! bridge, and every file it received with `saveAs: true`. A project opened inside the app
@@ -203,7 +203,7 @@ impl Saves {
             let intent = if save_as {
                 craft::host::WriteIntent::SaveAs
             } else if kind != SaveKind::Copy || before.as_deref() == Some(path.as_str()) {
-                // a copy over the page's document changes it, as a Save does
+                // a copy over the host's document changes it, as a Save does
                 craft::host::WriteIntent::Save
             } else {
                 craft::host::WriteIntent::Copy
