@@ -16,6 +16,7 @@ use super::preview::shift_track;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
+use crate::panels::timeline_volume::VolumesDrag;
 use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
@@ -130,6 +131,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 exec(app, "edit.deselectAll", json!({}));
             }
         }
+        TimelineEdit::Line { owner, edit, .. } if volumes(app, *owner, edit, ctx.input(|i| i.modifiers.shift)) => {}
         TimelineEdit::Line { owner, edit, .. } => line(app, *owner, edit),
         _ => {}
     }
@@ -426,6 +428,51 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     for other in others {
         exec(app, command, json!({"track": other, key: !value}));
     }
+}
+
+/// A drag of a clip's Volume line, or of one of its keyframes, that began with Shift held (`shift`) on one of several
+/// selected audio clips: their levels move together by the decibels the pointer moved, as one undo step. Whether `event`
+/// is of such a drag.
+fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>, shift: bool) -> bool {
+    use craft::behavior::Mixed;
+    let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
+    let position = |edit: &ValueLineEdit| match edit {
+        ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } => Some(*position),
+        _ => None,
+    };
+    if let (LineOwner::Clip(clip), true, EditEvent::Begin { id, before: Mixed::Same(edit), .. }) = (owner, shift, event)
+        && let Some(from) = position(edit)
+    {
+        app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from));
+    }
+    let Some(drag) = app.volumes_drag.clone().filter(|drag| event.id() == Some(drag.id)) else { return false };
+    match event {
+        EditEvent::Update { value, .. } => {
+            let Some(to) = position(value) else { return true };
+            let by = drag.change(db(to));
+            let levels: Vec<Value> = drag
+                .levels
+                .iter()
+                .map(|(clip, (time, level))| {
+                    let value = (level + by).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
+                    json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})
+                })
+                .collect();
+            // a key of its own for each gesture: the first update starts a new undo step
+            let key = format!("{:?}", drag.id);
+            if let Err(error) = crate::value_edit::run(app, event, "effects.setVolumes", json!({"levels": levels}), &key) {
+                app.ui.status = error;
+            }
+        }
+        // the others run no command: they open, forget or revert the undo mark
+        _ => {
+            crate::value_edit::track(app, event);
+            if !matches!(event, EditEvent::Begin { .. }) {
+                app.volumes_drag = None;
+            }
+        }
+    }
+    true
 }
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.

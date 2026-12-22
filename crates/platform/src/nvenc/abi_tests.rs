@@ -512,6 +512,10 @@ fn constants_match_the_header() {
     assert_eq!(NV_ENC_ERR_ENCODER_BUSY as i64, 18, "NV_ENC_ERR_ENCODER_BUSY");
     assert_eq!(NV_ENC_ERR_LOCK_BUSY as i64, 13, "NV_ENC_ERR_LOCK_BUSY");
     assert_eq!(NV_ENC_DEVICE_TYPE_DIRECTX as i64, 0, "NV_ENC_DEVICE_TYPE_DIRECTX");
+    // derived by hand from the header (the external-input enums)
+    assert_eq!(NV_ENC_DEVICE_TYPE_CUDA as i64, 1, "NV_ENC_DEVICE_TYPE_CUDA");
+    assert_eq!(NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR as i64, 1, "NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR");
+    assert_eq!(NV_ENC_INPUT_IMAGE as i64, 0, "NV_ENC_INPUT_IMAGE");
     assert_eq!(NV_ENC_MEMORY_HEAP_SYSMEM_CACHED as i64, 2, "NV_ENC_MEMORY_HEAP_SYSMEM_CACHED");
     assert_eq!(NV_ENC_BUFFER_FORMAT_NV12 as i64, 1, "NV_ENC_BUFFER_FORMAT_NV12");
     assert_eq!(NV_ENC_PARAMS_RC_VBR as i64, 1, "NV_ENC_PARAMS_RC_VBR");
@@ -558,6 +562,9 @@ fn versions_constants_match_the_header() {
     assert_eq!(NV_ENC_LOCK_BITSTREAM_VER as i64, 4043374604, "NV_ENC_LOCK_BITSTREAM_VER");
     assert_eq!(NV_ENC_LOCK_INPUT_BUFFER_VER as i64, 1895890956, "NV_ENC_LOCK_INPUT_BUFFER_VER");
     assert_eq!(NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER as i64, 1895890956, "NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER");
+    // derived by hand from the header: version 4 of the struct, `NVENCAPI_VERSION | 4 << 16 | 0x7 << 28`
+    assert_eq!(NV_ENC_MAP_INPUT_RESOURCE_VER as i64, 1896087564, "NV_ENC_MAP_INPUT_RESOURCE_VER");
+    assert_eq!(NV_ENC_REGISTER_RESOURCE_VER as i64, 1896087564, "NV_ENC_REGISTER_RESOURCE_VER");
 }
 
 #[test]
@@ -620,6 +627,23 @@ fn bit_field_masks_match_the_header() {
     assert_eq!(HEVC_OUTPUT_RECOVERY_POINT_SEI, 0x40000, "NV_ENC_CONFIG_HEVC.outputRecoveryPointSEI");
     assert_eq!(HEVC_CHROMA_FORMAT_MASK >> HEVC_CHROMA_FORMAT_SHIFT, 3, "chromaFormatIDC is 2 bits");
     assert_eq!(HEVC_PIXEL_BIT_DEPTH_MASK >> HEVC_PIXEL_BIT_DEPTH_SHIFT, 7, "pixelBitDepthMinus8 is 3 bits");
+}
+
+// The expected external-input (register and map resource) layouts below were derived by hand from
+// the NVIDIA nvEncodeAPI.h 12.1 definitions, not printed by the C program; so are the version words
+// and enum values of the same calls in `versions_constants_match_the_header` and
+// `constants_match_the_header`.
+#[test]
+fn nv_enc_external_input_structs_match_the_header() {
+    assert_eq!((size_of::<NV_ENC_REGISTER_RESOURCE>(), align_of::<NV_ENC_REGISTER_RESOURCE>()), (1536, 8));
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, resourceToRegister), 24);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, registeredResource), 32);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, bufferFormat), 40);
+    assert_eq!(offset_of!(NV_ENC_REGISTER_RESOURCE, reserved2), 1048);
+    assert_eq!((size_of::<NV_ENC_MAP_INPUT_RESOURCE>(), align_of::<NV_ENC_MAP_INPUT_RESOURCE>()), (1544, 8));
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, registeredResource), 16);
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, mappedResource), 24);
+    assert_eq!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, reserved2), 1040);
 }
 
 // The expected AV1 layout and depth/flags values below were derived by hand from the NVIDIA
