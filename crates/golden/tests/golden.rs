@@ -789,7 +789,11 @@ fn gpu_vs_cpu(c: &mut filmcraft_gpu::GpuCompositor, name: &str, s: &Scene) -> Op
     let t = RATE.tick_of(s.frame);
     let cpu = render_cpu(s);
     let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, t, RenderOptions::default(), c.caps(), &s.sources);
-    let kind = if matches!(plan, filmcraft_render::plan::FramePlan::Layers { .. }) { "layers" } else { "cpu image" };
+    let kind = match plan {
+        filmcraft_render::plan::FramePlan::Layers { .. } => "layers",
+        filmcraft_render::plan::FramePlan::Composite { .. } => "gpu steps",
+        filmcraft_render::plan::FramePlan::Image(_) => "cpu image",
+    };
     // the resolve pass runs the sequence's display transform, as the app sets it (an HDR
     // working space composites in working linear and is tone mapped there)
     c.set_display_transform(display_for(s, &plan));
@@ -909,6 +913,45 @@ fn gpu_shows_captions_over_hdr_sequences_as_rendered() {
         let after = plan_frame(&s.project, s.seq, RATE.tick_of(36), opts, c.caps(), &s.sources);
         assert!(matches!(after, FramePlan::Layers { .. }), "{working:?}: a frame without a caption is composited on the GPU");
     }
+}
+
+/// Color Grading in an HDR sequence, seen through the display transform: the GPU against the CPU at
+/// both ends of the HDR White slider, on a picture with saturated highlights. The grade is on an
+/// adjustment layer, which the compositor runs in the effect stage (the scene's RGB footage would
+/// have its own effects rendered on the CPU).
+#[test]
+fn gpu_matches_cpu_on_graded_hdr_sequences() {
+    use filmcraft_color::{ColorPipeline, HlgSdr, WorkingSpace};
+    use filmcraft_render::plan::{FramePlan, PlanStep};
+    let Some((dev, q)) = device("gpu hdr grading parity", true) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    let mut failures = Vec::new();
+    for (working, hlg_sdr) in [(WorkingSpace::Rec2100Hlg, HlgSdr::Ootf), (WorkingSpace::Rec2100Hlg, HlgSdr::Bt2446), (WorkingSpace::Rec2100Pq, HlgSdr::Ootf)] {
+        for white in [100.0, 10_000.0] {
+            let mut b = Builder::new(2);
+            b.p.sequence_mut(b.seq).unwrap().settings.color = ColorPipeline { working, hlg_sdr, ..ColorPipeline::REC709 };
+            let flag = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+            let src = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Pq, 6.0, Some(flag), None);
+            b.place(0, src, 0, 48);
+            let kind = ItemKind::AdjustmentLayer { width: 320, height: 180, rate: RATE, duration: RATE.tick_of(48) };
+            let item = b.p.add_item("Adjustment Layer", Label::Lavender, kind, None);
+            let look = b.place(1, item, 0, 48);
+            b.effect(look, "lumetri", &[("hdr_white", fl(white)), ("contrast", fl(-40.0)), ("hdr_specular", fl(30.0)), ("saturation", fl(150.0))]);
+            let s = b.at(12);
+            let t = RATE.tick_of(s.frame);
+            let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, t, RenderOptions::default(), c.caps(), &s.sources);
+            let on_gpu = matches!(&plan, FramePlan::Composite { steps, .. } if steps.iter().any(|s| matches!(s, PlanStep::Adjust { .. })));
+            assert!(on_gpu, "{working:?}: the grade is planned for the GPU");
+            // the picture before the grade, in working light (1.0 is the 203 cd/m² reference white)
+            let light = render_sequence(&s.project, s.seq, t, RenderOptions { working_output: true, effects: false, ..Default::default() }, &s.sources);
+            let saturated = |p: &[f32; 4]| p[0].max(p[1]).max(p[2]) * 203.0 > 200.0 && p[0].min(p[1]).min(p[2]) < 0.3 * p[0].max(p[1]).max(p[2]);
+            assert!(light.px.as_chunks::<4>().0.iter().any(saturated), "{working:?}: no saturated highlight in the picture");
+            failures.extend(gpu_vs_cpu(&mut c, &format!("graded_{working:?}_{hlg_sdr:?}_white_{white}"), &s));
+        }
+    }
+    assert!(failures.is_empty(), "GPU differs from the CPU reference:\n{}", failures.join("\n"));
 }
 
 /// The resolve pass's display transform for `plan` of scene `s`, chosen as the app chooses it

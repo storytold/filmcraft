@@ -765,8 +765,11 @@ fn hdr_lumetri_matches_cpu() {
     let (w, h) = (67u32, 41u32);
     let px = picture(w, h);
     let frame = VideoFrame::rgba_f32(w, h, px.clone());
-    let grades: [&[(&str, ParamValue)]; 4] = [
+    let grades: [&[(&str, ParamValue)]; 6] = [
         &[("exposure", fl(-0.5)), ("saturation", fl(150.0))],
+        // both ends of the HDR White slider, with saturated highlights above the lower one
+        &[("hdr_white", fl(100.0)), ("hdr_specular", fl(50.0)), ("contrast", fl(-40.0)), ("exposure", fl(1.5)), ("saturation", fl(150.0))],
+        &[("hdr_white", fl(10_000.0)), ("contrast", fl(40.0)), ("whites", fl(20.0)), ("exposure", fl(1.5)), ("saturation", fl(150.0))],
         &[("contrast", fl(40.0)), ("highlights", fl(-20.0)), ("shadows", fl(25.0)), ("hdr_specular", fl(-30.0)), ("temperature", fl(15.0))],
         &[("contrast", fl(-50.0)), ("whites", fl(20.0)), ("blacks", fl(-10.0)), ("hdr_white", fl(200.0)), ("hdr_specular", fl(60.0))],
         &[
