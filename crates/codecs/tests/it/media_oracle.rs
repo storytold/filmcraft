@@ -58,6 +58,7 @@ fn open_sequence(d: &Path, ext: &str) -> ImageSequenceSource {
 fn rgba(f: &filmcraft_frame::VideoFrame) -> Vec<u8> {
     match &f.data {
         filmcraft_frame::PixelData::Rgba8(p) => p.to_vec(),
+        filmcraft_frame::PixelData::Rgba16(_) => f.to_rgba8(),
         _ => panic!("still frames are RGBA"),
     }
 }
@@ -142,7 +143,9 @@ fn still_matches(ff: &Path, ext: &str, pix_fmt: &str, extra: &[&str], tol: u8) {
     assert_eq!(src.info().kind, MediaKind::Still, "{name}");
     let v = src.info().video.as_ref().unwrap();
     assert_eq!((v.width, v.height), (95, 63), "{name}");
-    let ours = rgba(&src.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).unwrap());
+    let frame = src.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).unwrap();
+    assert_eq!(matches!(frame.data, filmcraft_frame::PixelData::Rgba16(_)), tol != 0, "{name}: {}", frame.format_label());
+    let ours = rgba(&frame);
     // deeper than 8 bits: ffmpeg's 16-bit decode, rounded to 8 bits (its own 8-bit conversion dithers)
     let want: Vec<u8> = if tol == 0 {
         ffmpeg_out(ff, &["-i", f.to_str().unwrap(), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])

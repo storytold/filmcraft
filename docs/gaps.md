@@ -224,7 +224,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   luminance, decoded to linear float frames and bit-exact against ffmpeg; PXR24 (lossy 24-bit
   float, 16 lines per chunk) decodes too, bit-exact against OpenEXR (via OpenImageIO, #828). PSD stills and
   image sequences as their flattened composite (Premiere's Merge All Layers): Grayscale and RGB,
-  8 or 16 bits (kept at 8), uncompressed or PackBits, with the merged transparency unblended
+  8 or 16 bits, uncompressed or PackBits, with the merged transparency unblended
   from white.
 - **Missing:** free-format MPEG audio, E-AC-3 adaptive hybrid
   transform, enhanced coupling and the extra channels of 7.1 dependent substreams (played as the
@@ -235,7 +235,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   #1065); stills: PSD layers (Merged Layers, Individual Layers, layers as a sequence) and PSB / CMYK / Lab / indexed / 32-bit / ZIP-compressed documents, EXR beyond scan-line RLE / ZIP / PXR24 (PIZ, B44, DWA,
   tiled, multi-part, deep), HEIF / HEIC,
   AI / EPS, and the rarer DPX layout, run-length encoding (Targa and DPX stills and sequences import
-  since #821, packed 10/12-bit and Y'CbCr DPX since #841, deeper than 8 bits kept at 8); transparent
+  since #821, packed 10/12-bit and Y'CbCr DPX since #841); transparent
   video (#402); Sony start timecode in `rtmd` (#460); stereo 3D flag (#500); MKV multi-audio (#601);
   EXIF Orientation on DNG stills (the export image overlay, which may be a PNG, JPEG, WebP, TIFF,
   GIF or BMP, applies the one a PNG, JPEG, WebP or TIFF carries, except a WebP or PNG whose EXIF

@@ -1,11 +1,11 @@
 //! DPX (`.dpx`) stills: craft-dpx (SMPTE ST 268) reads the header and the code values; FilmCraft
-//! turns them into RGBA8 for the still pipeline.
+//! turns them into RGBA for the still pipeline: 16 bits per channel for elements of more than 8, else 8.
 //!
 //! The first image element is decoded: luma, RGB, RGBA, ABGR, or Y'CbCr (CbYCrY 4:2:2, CbYACrYA
 //! 4:2:2:4, CbYCr 4:4:4, CbYCrA 4:4:4:4), 8, 10, 12 or 16 bits per component, big-endian (`SDPX`) or
 //! little-endian (`XPDS`) files, every packing craft-dpx reads. Orientations 0–3 (either scan
-//! direction, either line order) are honoured. RGB and luma code values map linearly onto 8 bits
-//! (full range); a logarithmic (printing density) transfer is shown as stored, without a film-log
+//! direction, either line order) are honoured. RGB and luma code values map linearly onto the
+//! output's (full range); a logarithmic (printing density) transfer is shown as stored, without a film-log
 //! conversion. Y'CbCr is converted with the matrix the colorimetric field names (BT.709, or BT.601
 //! for the 601 and composite video codes; by picture size when unspecified), in video range unless
 //! the reference low / high data codes span the whole code range; 4:2:2 chroma is shared by the two
@@ -18,7 +18,11 @@ use craft_dpx::{Error, Layout, Limits};
 use filmcraft_color::{Matrix, Range, normalize_c, normalize_y, ycbcr_to_rgb};
 use image::metadata::Orientation;
 
-use crate::{MediaError, Result, still::Raster};
+use crate::{
+    MediaError, Result,
+    still::{Raster, StillFrame},
+};
+use filmcraft_frame::VideoFrame;
 
 fn err(name: &str, what: &str) -> MediaError {
     MediaError::Decode(format!("{name}: DPX: {what}"))
@@ -61,15 +65,16 @@ impl Components {
         }
     }
 
-    /// RGBA8 of pixel `x` from the component values of its scan line (`bits` per value).
-    fn pixel(self, line: &[u16], x: usize, bits: u32) -> [u8; 4] {
+    /// RGBA of pixel `x`, each 0..=`top`, from the component values of its scan line (`bits` per
+    /// value).
+    fn pixel(self, line: &[u16], x: usize, bits: u32, top: u16) -> [u16; 4] {
         let max = (1u32 << bits) - 1;
-        let to8 = |v: u32| ((v.min(max) * 255 + max / 2) / max) as u8;
+        let scale = |v: u32| ((v.min(max) * u32::from(top) + max / 2) / max) as u16;
         let get = |i: usize| line.get(i).map(|&v| u32::from(v));
         match self {
             Components::Rgb { n, map } => map.map(|slot| match slot {
-                Some(i) => get(x * n + i).map_or(0, to8),
-                None => 255,
+                Some(i) => get(x * n + i).map_or(0, scale),
+                None => top,
             }),
             Components::YCbCr { n, sub, alpha, matrix, range } => {
                 let base = x * n;
@@ -83,8 +88,8 @@ impl Components {
                 let mid = 1u32 << (bits - 1);
                 let y = normalize_y(get(base + 1).unwrap_or(0), bits, range);
                 let rgb = ycbcr_to_rgb(y, normalize_c(cb.unwrap_or(mid), bits, range), normalize_c(cr.unwrap_or(mid), bits, range), matrix);
-                let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                let a = if alpha { get(base + n - 1).map_or(0, to8) } else { 255 };
+                let c = |v: f32| (v.clamp(0.0, 1.0) * f32::from(top)).round() as u16;
+                let a = if alpha { get(base + n - 1).map_or(0, scale) } else { top };
                 [c(rgb[0]), c(rgb[1]), c(rgb[2]), a]
             }
         }
@@ -101,6 +106,13 @@ pub fn geometry(bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
 
 /// Decode the first image element of a DPX file to straight-alpha RGBA8, top row first.
 pub fn decode(name: &str, bytes: &[u8]) -> Result<Raster> {
+    let s = decode_frame(name, bytes, |_, _| false)?;
+    Ok(Raster { width: s.frame.width, height: s.frame.height, rgba: s.frame.to_rgba8(), has_alpha: s.has_alpha, orientation: s.orientation })
+}
+
+/// [`decode`], keeping 16 bits per channel when the element stores more than 8 and `deep` (given the
+/// picture's size) allows it.
+pub(crate) fn decode_frame(name: &str, bytes: &[u8], deep: impl Fn(u32, u32) -> bool) -> Result<StillFrame> {
     if !sniff(bytes) {
         return Err(err(name, "not a DPX file"));
     }
@@ -130,19 +142,27 @@ pub fn decode(name: &str, bytes: &[u8]) -> Result<Raster> {
     let per_line = w * info.layout.components();
     let bits = u32::from(info.bits);
     let pixels = w.checked_mul(h).ok_or_else(|| err(name, "picture too large"))?;
-    let mut rgba = vec![0u8; pixels * 4];
+    let deep = info.bits > 8 && deep(info.width, info.height);
+    let top = if deep { u16::MAX } else { 255 };
+    let mut rgba8 = vec![0u8; if deep { 0 } else { pixels * 4 }];
+    let mut rgba16 = vec![0u16; if deep { pixels * 4 } else { 0 }];
+    let mut has_alpha = false;
     for (y, line) in frame.codes.chunks_exact(per_line.max(1)).take(h).enumerate() {
         let dy = if flip_y { h - 1 - y } else { y };
         for x in 0..w {
             let dx = if flip_x { w - 1 - x } else { x };
             let o = (dy * w + dx) * 4;
-            if let Some(px) = rgba.get_mut(o..o + 4) {
-                px.copy_from_slice(&components.pixel(line, x, bits));
+            let c = components.pixel(line, x, bits, top);
+            has_alpha |= c[3] != top;
+            if let Some(px) = rgba16.get_mut(o..o + 4) {
+                px.copy_from_slice(&c);
+            } else if let Some(px) = rgba8.get_mut(o..o + 4) {
+                px.copy_from_slice(&c.map(|v| v as u8));
             }
         }
     }
-    let has_alpha = components.has_alpha() && rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
-    Ok(Raster { width: info.width, height: info.height, rgba, has_alpha, orientation: Orientation::NoTransforms })
+    let frame = if deep { VideoFrame::rgba16(info.width, info.height, rgba16) } else { VideoFrame::rgba8(info.width, info.height, rgba8) };
+    Ok(StillFrame { frame, has_alpha: components.has_alpha() && has_alpha, orientation: Orientation::NoTransforms })
 }
 
 #[cfg(test)]

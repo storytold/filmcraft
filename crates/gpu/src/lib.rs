@@ -287,6 +287,7 @@ pub struct Nv12Textures {
 pub fn prepare_frame(f: &VideoFrame) -> Option<Prepared> {
     match &f.data {
         PixelData::RgbaF32(d) => Some(Prepared { planes: vec![f32_to_f16_bytes(d)] }),
+        PixelData::Rgba16(_) => Some(Prepared { planes: vec![f32_to_f16_bytes(&f.to_linear_f32())] }),
         PixelData::Yuv16 { planes, bits, alpha, .. } => {
             Some(Prepared { planes: planes.iter().chain(alpha.as_ref()).map(|p| codes_to_f16_bytes(p, *bits)).collect() })
         }
@@ -640,6 +641,7 @@ impl GpuCompositor {
         let id = match &f.data {
             PixelData::Nv12(surface) => Arc::as_ptr(surface).cast::<()>() as usize,
             PixelData::Rgba8(d) => Arc::as_ptr(d) as *const u8 as usize,
+            PixelData::Rgba16(d) => Arc::as_ptr(d) as *const u8 as usize,
             PixelData::RgbaF32(d) => Arc::as_ptr(d) as *const u8 as usize,
             PixelData::Yuv8 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
             PixelData::Yuv16 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
@@ -686,12 +688,16 @@ impl GpuCompositor {
                     _pixels: f.data.clone(),
                 }
             }
-            PixelData::RgbaF32(d) => {
+            // there is no 16-bit sRGB texture format to sample, so `Rgba16` goes up as linear light too
+            PixelData::RgbaF32(_) | PixelData::Rgba16(_) => {
                 let owned;
-                let half = match prep {
-                    Some(p) => &p.planes[0],
+                let half = match prep.and_then(|p| p.planes.first()) {
+                    Some(plane) => plane,
                     None => {
-                        owned = f32_to_f16_bytes(d);
+                        owned = match &f.data {
+                            PixelData::RgbaF32(d) => f32_to_f16_bytes(d),
+                            _ => f32_to_f16_bytes(&f.to_linear_f32()),
+                        };
                         &owned
                     }
                 };
