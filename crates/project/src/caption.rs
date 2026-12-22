@@ -236,13 +236,33 @@ impl CaptionTrack {
     }
 }
 
+/// Whether the text after a `<` starts a tag: a name (`i>`, `v Bob>`), `/`, `!`, or a WebVTT
+/// timestamp (`00:01.000>`). Anything else is a literal `<`, as in "5 < 6 and 7 > 2" or "<3".
+fn starts_tag(mut rest: std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    match rest.peek() {
+        Some('0'..='9') => {
+            // the longest one that makes sense, so that a long line of digits is not rescanned
+            let stamp: String = rest.take(24).take_while(|c| *c != '<').collect();
+            stamp.split_once('>').is_some_and(|(stamp, _)| is_cue_timestamp(stamp))
+        }
+        Some(c) => c.is_ascii_alphabetic() || matches!(c, '/' | '!'),
+        None => false,
+    }
+}
+
+/// `mm:ss.mmm` or `hh:mm:ss.mmm`.
+fn is_cue_timestamp(s: &str) -> bool {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    s.split_once('.').is_some_and(|(clock, ms)| ms.len() == 3 && digits(ms) && matches!(clock.split(':').count(), 2 | 3) && clock.split(':').all(digits))
+}
+
 /// Strip `<…>` tags and decode the common HTML/WebVTT entities.
 pub fn plain_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '<' => {
+            '<' if starts_tag(chars.clone()) => {
                 // A tag runs to the next '>'.  Scan forward once; preserving an unterminated
                 // tag as literal text must not rescan every later opening bracket.
                 let mut literal = String::new();
@@ -322,6 +342,15 @@ mod tests {
         assert_eq!(plain_text("{\\an8}Top"), "Top");
         assert_eq!(plain_text("a < b"), "a < b");
         assert_eq!(plain_text("<v Bob>Hi</v>"), "Hi");
+    }
+
+    #[test]
+    fn comparison_signs_are_text_and_webvtt_timestamps_are_tags() {
+        for literal in ["5 < 6 and 7 > 2", "I <3 you -> always", "1<2>3", "<00:01>", "< i >", "<"] {
+            assert_eq!(plain_text(literal), literal);
+        }
+        assert_eq!(plain_text("5 < 6 and <i>7</i> &gt; 2"), "5 < 6 and 7 > 2");
+        assert_eq!(plain_text("Hello <00:01.000>big <01:02:03.000><c.loud>world</c>"), "Hello big world");
     }
 
     #[test]
