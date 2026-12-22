@@ -56,7 +56,7 @@ use rayon::prelude::*;
 
 use crate::SourceProvider;
 use crate::audio::{pan_gains, track_input_at};
-use crate::audio_fx::{Mapping, duck_number, mapping};
+use crate::audio_fx::{Mapping, SAVED_STATES, duck_number, mapping};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
@@ -467,7 +467,7 @@ impl<'a> Plan<'a> {
                     .filter_map(|id| seq.audio_tracks.iter().position(|t| t.id == id))
                     .filter(|&ti| ti != si && !muted[ti])
                     .collect();
-                ins.key = Some(KeyTap { tracks, attack_ms: duck_number(&ins.effect, "attack", None) });
+                ins.key = Some(KeyTap { tracks, attack_ms: duck_number(&ins.effect, "attack") });
             }
         }
         // routes
@@ -559,6 +559,11 @@ impl<'a> Plan<'a> {
         }
         self.routes.hash(&mut h);
         h.finish()
+    }
+
+    /// Whether a Ducking has a track to listen to.
+    fn ducks(&self) -> bool {
+        self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).any(|i| i.key.as_ref().is_some_and(|k| !k.tracks.is_empty()))
     }
 
     /// Longest pre-roll the inserts need for a fresh graph (samples).
@@ -1011,7 +1016,7 @@ pub(crate) fn mix_graph_at(
     let key = plan.structure_hash(sr);
     let taken = {
         let mut c = lock(cache());
-        c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
+        c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.remove(i)))
     };
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
@@ -1030,8 +1035,12 @@ pub(crate) fn mix_graph_at(
                 r.insert(key);
                 return refused();
             };
-            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
-            (st, pre)
+            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr);
+            // The graph starts `skip` samples before its first output, and an insert with little latency before it is
+            // warmed up for the graph's latency less than that. A ducker is only right after its whole pre-roll, so
+            // with one the latency comes on top.
+            let skip = if plan.ducks() { pre + st.latency } else { pre.max(st.latency) };
+            (st, skip)
         }
     };
     let lat = st.latency as i64;
@@ -1159,7 +1168,7 @@ pub(crate) fn mix_graph_at(
         let mut c = lock(cache());
         let v = c.entry(key).or_default();
         v.push(st);
-        if v.len() > 4 {
+        if v.len() > SAVED_STATES {
             v.remove(0);
         }
         if c.len() > 64 {
