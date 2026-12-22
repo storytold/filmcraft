@@ -892,6 +892,47 @@ fn caption_style_preset_save_requires_a_persistence_directory() {
     assert!(session.caption_style_presets.all().is_empty());
 }
 
+/// A command that ends with captions selected leaves nothing else selected, so Delete takes these captions and not the
+/// clip or the transition that was selected before.
+#[test]
+fn delete_after_a_caption_command_takes_only_its_captions() {
+    let mut s = demo();
+    for (sec, text) in [(1.0, "one two"), (3.0, "three four")] {
+        s.execute("captions.add", json!({"text": text, "seconds": sec, "durationSeconds": 1.0})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    let captions: Vec<u64> = q.caption_tracks[0].captions.iter().map(|c| c.id.0).collect();
+    let clip = q.video_tracks[0].items[0].id.0;
+    let transition = q.all_tracks().find_map(|t| t.transitions.first()).unwrap().id.0;
+    let the_rest = |s: &Session| -> Vec<u64> {
+        s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0).chain(t.transitions.iter().map(|x| x.id.0))).collect()
+    };
+    let (before, steps) = (the_rest(&s), s.history.undo.len());
+    let shift_click = json!({"captions": captions, "add": true, "toggle": true});
+    for (selected, cmd, p) in [
+        (json!({"clips": [clip]}), "captions.next", json!({})),
+        (json!({"clips": [clip]}), "captions.previous", json!({})),
+        (json!({"clips": [clip]}), "captions.merge", json!({"captions": captions})),
+        (json!({"clips": [clip]}), "captions.split", json!({"caption": captions[0], "seconds": 1.5})),
+        (json!({"transitions": [transition]}), "captions.next", json!({})),
+        (json!({"transitions": [transition]}), "captions.goTo", json!({"caption": captions[0]})),
+        (json!({"transitions": [transition]}), "captions.select", json!({"captions": captions})),
+        (json!({"transitions": [transition]}), "captions.select", shift_click),
+    ] {
+        s.execute("timeline.select", selected.clone()).unwrap();
+        s.execute("playhead.set", json!({"seconds": 2.5})).unwrap();
+        s.execute(cmd, p).unwrap();
+        let taken = s.state.caption_selection.clone();
+        s.execute("edit.clear", json!({})).unwrap();
+        assert_eq!(the_rest(&s), before, "{selected} selected, {cmd}, Delete: clips and transitions stay");
+        let q = s.active_sequence().unwrap();
+        assert!(!taken.is_empty() && taken.iter().all(|c| q.find_caption(*c).is_none()), "{selected} selected, {cmd}, Delete: the captions go");
+        while s.history.undo.len() > steps {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
 /// `toggle` takes a selected caption out of the selection and puts another in, leaving the other
 /// captions and the clip selection as they are.
 #[test]
