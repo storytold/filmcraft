@@ -1004,16 +1004,12 @@ fn menu_commands() -> Vec<CommandSpec> {
             |s, p| {
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.resetDuration", "no graphic clip"))?;
                 let seconds = f64_p(p, "seconds").unwrap_or(5.0).max(0.01);
-                let d = s.edit_sequence("Reset Duration", |q, _, _| {
+                let d = s.edit_sequence("Reset Duration", |q, ctx, _| {
                     let rate = q.settings.frame_rate;
                     let want = rate.snap_nearest(Tick::from_seconds_f64(seconds)).max(rate.frame_duration());
-                    let tr = q.video_tracks.iter_mut().find(|tr| tr.items.iter().any(|i| i.id == clip)).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-                    let i = tr.items.iter().position(|i| i.id == clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-                    let start = tr.items[i].start;
-                    let limit = tr.items.get(i + 1).map_or(want, |n| n.start - start);
-                    let d = want.min(limit).max(rate.frame_duration());
-                    tr.items[i].duration = d;
-                    Ok(d)
+                    let now = q.find_item(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?.1.duration;
+                    // a trim of the end stops at the next clip, and keeps a fade-out on the end
+                    Ok(now + filmcraft_edit::trim(q, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, want - now, ctx)?)
                 })?;
                 Ok(json!({"clip": clip.0, "duration": d.0}))
             },
