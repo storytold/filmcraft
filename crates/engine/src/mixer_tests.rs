@@ -1080,6 +1080,26 @@ fn a_fixed_setting_held_when_the_next_pass_starts_is_kept_on_release() {
     }
 }
 
+/// Two sequences with a phaser in the first insert of `strip`; the first of them is open.
+fn two_sequences_with_a_phaser(strip: &str) -> (Session, ItemId, ItemId) {
+    let mut s = demo();
+    let first = s.state.active_sequence.unwrap();
+    s.execute("file.newSequence", json!({"name": "other", "audio": 2})).unwrap();
+    let other = s.state.active_sequence.unwrap();
+    assert_ne!(first, other, "the premise: a second sequence");
+    for seq in [other, first] {
+        s.execute("sequence.open", json!({"item": seq.0})).unwrap();
+        s.execute("mixer.addInsert", json!({"strip": strip, "effect": "phaser"})).unwrap();
+    }
+    (s, first, other)
+}
+
+/// The phaser's Stages, a setting that takes no automation, on `strip` of `seq`.
+fn stages_of(s: &Session, seq: ItemId, strip: &str) -> filmcraft_project::Param {
+    let q = s.project.sequence(seq).unwrap();
+    q.strip(strip_ref(q, &json!(strip)).unwrap()).unwrap().effects[0].param("stages").unwrap().clone()
+}
+
 /// A fixed setting belongs to the sequence it was grabbed in: with another sequence opened before the pass stops, letting
 /// go stores it there, on a track and on the Mix, which every sequence has. The sequence now open keeps its own.
 #[test]
@@ -1087,21 +1107,9 @@ fn a_fixed_setting_is_stored_in_the_sequence_it_was_grabbed_in() {
     for strip in ["A2", "Mix"] {
         for again in [false, true] {
             for cancel in [false, true] {
-                let mut s = demo();
-                let first = s.state.active_sequence.unwrap();
-                s.execute("file.newSequence", json!({"name": "other", "audio": 2})).unwrap();
-                let other = s.state.active_sequence.unwrap();
-                assert_ne!(first, other, "the premise: a second sequence");
-                let mut id = Value::Null;
-                for seq in [other, first] {
-                    s.execute("sequence.open", json!({"item": seq.0})).unwrap();
-                    s.execute("mixer.addInsert", json!({"strip": strip, "effect": "phaser"})).unwrap();
-                    id = json!(strip_ref(s.active_sequence().unwrap(), &json!(strip)).unwrap().0);
-                }
-                let stages = |s: &Session, seq: ItemId| {
-                    let q = s.project.sequence(seq).unwrap();
-                    q.strip(strip_ref(q, &json!(strip)).unwrap()).unwrap().effects[0].param("stages").unwrap().clone()
-                };
+                let (mut s, first, other) = two_sequences_with_a_phaser(strip);
+                let id = json!(strip_ref(s.active_sequence().unwrap(), &json!(strip)).unwrap().0);
+                let stages = |s: &Session, seq: ItemId| stages_of(s, seq, strip);
                 let before = stages(&s, first);
                 assert_ne!(before.value.as_f64(), Some(8.0), "the premise: the move changes it");
                 s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
@@ -1120,6 +1128,61 @@ fn a_fixed_setting_is_stored_in_the_sequence_it_was_grabbed_in() {
                 assert_eq!(stages(&s, other), before, "{strip}: the other sequence keeps its own");
                 assert_eq!(s.history.undo.len(), undo + usize::from(!cancel), "{strip}: one undo step");
             }
+        }
+    }
+}
+
+/// A fixed setting changed while the pass of another sequence still runs goes to the sequence that is open, where the
+/// control is, not to the one being recorded: with a drag let go during the pass or after it, and set at once.
+#[test]
+fn a_fixed_setting_changed_during_the_pass_of_another_sequence_stays_in_the_open_one() {
+    for strip in ["Mix", "A2"] {
+        for way in ["release", "stop, release", "set"] {
+            let (mut s, first, other) = two_sequences_with_a_phaser(strip);
+            let before = stages_of(&s, first, strip);
+            assert_ne!(stages_of(&s, other, strip).value.as_f64(), Some(8.0), "the premise: the move changes it");
+            s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+            s.execute("sequence.open", json!({"item": other.0})).unwrap();
+            let control = json!({"strip": strip, "lane": "fx.0.stages", "value": 8.0, "time": sec(1.0)});
+            if way == "set" {
+                s.execute("mixer.setValue", control).unwrap();
+            } else {
+                s.execute("mixer.touch", control).unwrap();
+                if way == "stop, release" {
+                    s.execute("mixer.recordStop", json!({"time": sec(2.0)})).unwrap();
+                }
+                s.execute("mixer.release", json!({"strip": strip, "lane": "fx.0.stages", "time": sec(2.0)})).unwrap();
+            }
+            assert_eq!(stages_of(&s, other, strip).value.as_f64(), Some(8.0), "{strip}, {way}: the open sequence has it");
+            assert_eq!(stages_of(&s, first, strip), before, "{strip}, {way}: the recorded one keeps its own");
+            assert!(!s.previews.live.is_active(), "{strip}, {way}: nothing stays held");
+        }
+    }
+}
+
+/// A drag that goes on after another sequence was opened is still the drag of the sequence it began in, on the Mix, which
+/// both have. A touch with `begin` is a new drag, of the sequence that is open.
+#[test]
+fn a_fixed_setting_dragged_on_after_a_switch_keeps_its_sequence_until_a_new_drag() {
+    for stop in [true, false] {
+        for begin in [false, true] {
+            let (mut s, first, other) = two_sequences_with_a_phaser("Mix");
+            let before = [first, other].map(|seq| stages_of(&s, seq, "Mix"));
+            let control = |value: f64, begin: bool| json!({"strip": "Mix", "lane": "fx.0.stages", "value": value, "time": sec(1.0), "begin": begin});
+            s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+            s.execute("mixer.touch", control(6.0, true)).unwrap();
+            s.execute("sequence.open", json!({"item": other.0})).unwrap();
+            if stop {
+                s.execute("mixer.recordStop", json!({"time": sec(2.0)})).unwrap();
+            }
+            s.execute("mixer.touch", control(8.0, begin)).unwrap();
+            let plays = s.previews.live.is_active();
+            s.execute("mixer.release", json!({"strip": "Mix", "lane": "fx.0.stages", "time": sec(2.0)})).unwrap();
+            let (changed, kept, was) = if begin { (other, first, &before[0]) } else { (first, other, &before[1]) };
+            assert_eq!(stages_of(&s, changed, "Mix").value.as_f64(), Some(8.0), "stopped {stop}, begin {begin}");
+            assert_eq!(&stages_of(&s, kept, "Mix"), was, "stopped {stop}, begin {begin}: the other one keeps its own");
+            assert_eq!(plays, begin || !stop, "stopped {stop}, begin {begin}: it is heard only while its sequence is open or recorded");
+            assert!(!s.previews.live.is_active(), "nothing stays held");
         }
     }
 }

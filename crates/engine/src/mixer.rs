@@ -123,8 +123,8 @@ pub struct Recorder {
     fixed_holds: Vec<FixedHold>,
 }
 
-/// A fixed setting ([`fixed_lane`]) that is held: the sequence it was grabbed in, where its release stores `value` even
-/// if another sequence is open by then.
+/// A fixed setting ([`fixed_lane`]) that is held: the sequence it was grabbed in (the open one then, whichever a pass
+/// records), where its release stores `value` even if another sequence is open by then.
 #[derive(Clone, Debug)]
 struct FixedHold {
     seq: ItemId,
@@ -318,18 +318,31 @@ fn fixed_lane(tr: &Track, lane: &str) -> bool {
     parse_fx_lane(lane).and_then(|(slot, p)| tr.effects.get(slot)?.def()?.param(p)).is_some_and(|d| !d.animatable)
 }
 
+/// [`fixed_lane`] on `strip` of the sequence `seq`.
+fn fixed_in(s: &Session, seq: ItemId, strip: TrackId, lane: &str) -> bool {
+    s.project.sequence(seq).and_then(|q| q.strip(strip)).is_some_and(|tr| fixed_lane(&tr, lane))
+}
+
 /// A control moved to `v` at `t`.
 pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<Value> {
     let v = clamp_lane(lane, v);
+    // A fixed setting is no part of the pass, so the sequence being recorded has no say: a move that goes on belongs to
+    // the sequence it began in, a new one to the open sequence.
+    let begun = s.mixrec.take_fixed(strip, lane).map(|held| held.seq);
+    if let Some(seq) = begun.into_iter().chain(s.state.active_sequence).find(|seq| fixed_in(s, *seq, strip, lane)) {
+        if [s.state.active_sequence, s.mixrec.seq].contains(&Some(seq)) {
+            s.previews.live.hold(strip, lane, v);
+        } else {
+            s.previews.live.clear(strip, lane);
+        }
+        s.mixrec.fixed_holds.push(FixedHold { seq, strip, lane: lane.to_string(), value: v });
+        return Ok(json!({"recording": false, "value": v}));
+    }
     let seq_id = s.mixrec.seq.or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
     let tr = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?;
     let (strip_mode, fixed) = (tr.mixer.mode, fixed_lane(&tr, lane));
     let mode = if is_clip_lane(lane) { clip_mode(s, strip) } else { strip_mode };
     s.previews.live.hold(strip, lane, v);
-    s.mixrec.take_fixed(strip, lane);
-    if fixed {
-        s.mixrec.fixed_holds.push(FixedHold { seq: seq_id, strip, lane: lane.to_string(), value: v });
-    }
     if is_clip_lane(lane) {
         let clip = seq_of(s, seq_id)?.mix_track(strip).and_then(|tr| tr.item_at(t)).map(|c| c.id);
         s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
@@ -684,7 +697,7 @@ fn held_p(s: &Session, p: &Value, cmd: &str) -> Result<(TrackId, String)> {
 /// refused.
 fn automated_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let lane = lane_p(s, p, strip, cmd)?;
-    if active_seq(s)?.strip(strip).is_some_and(|tr| fixed_lane(&tr, &lane)) {
+    if s.state.active_sequence.is_some_and(|seq| fixed_in(s, seq, strip, &lane)) {
         return Err(bad(cmd, format!("`{lane}` is a fixed setting and takes no automation: set it with mixer.setInsert")));
     }
     Ok(lane)
@@ -1604,7 +1617,8 @@ pub fn commands() -> Vec<CommandSpec> {
                 let lane = lane_p(s, p, id, "mixer.setValue")?;
                 let v = value_p(p, &lane, "mixer.setValue")?;
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
-                if s.mixrec.active() {
+                // a fixed setting is no part of the pass, which may record another sequence than the open one
+                if s.mixrec.active() && !s.state.active_sequence.is_some_and(|seq| fixed_in(s, seq, id, &lane)) {
                     touch(s, id, &lane, v, t)?;
                     return release(s, id, &lane, t);
                 }
@@ -1618,13 +1632,17 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Touch Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time":ticks?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time":ticks?,"begin":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.touch")?;
                 let lane = lane_p(s, p, id, "mixer.touch")?;
                 let v = value_p(p, &lane, "mixer.touch")?;
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
+                if bool_p(p, "begin").unwrap_or(false) {
+                    // a new drag: a hold left over from one that was never let go does not lead it to its sequence
+                    s.mixrec.take_fixed(id, &lane);
+                }
                 touch(s, id, &lane, v, t)
             },
             journal: false,

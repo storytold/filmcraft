@@ -133,8 +133,9 @@ An insert's setting whose `animatable` is false in `effects.list {"detail": true
 except the Mute effect's, some numbers, all of Ducking) takes no automation: `setKeyframe` and
 `writeAutomation` refuse it, a pass does not record it, a `mixer.touch` of it is held live and `mixer.release`
 stores it as the plain value, also during a pass, after it stopped or once the next one started, in the sequence
-it was touched in even if another one is open by then; `setValue`, `release` and `setInsert` remove keyframes it
-still has from an older file.
+that was open at the first touch even if another one is open by then or is being recorded (`touch` with
+`begin: true` starts a new gesture, in the open sequence, where one was never released); `setValue` always sets it
+in the open sequence; `setValue`, `release` and `setInsert` remove keyframes it still has from an older file.
 `clipMixer.set`; `clip.audioGain {clips?, mode: set|adjust|normalizeMax|normalizeAll, db}`, `clip.audioPeak`;
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
