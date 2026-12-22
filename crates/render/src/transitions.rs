@@ -828,6 +828,39 @@ pub(crate) fn sample_times(p: f32, shutter: f32, n: usize) -> Vec<f32> {
     }
     (0..n).map(|i| (p + (i as f32 / (n - 1) as f32 - 0.5) * shutter).clamp(0.0, 1.0)).collect()
 }
+/// The mean of `n` capped motion-blur samples, `sample(i, x, y)`, of a picture in a `w` × `h` frame. They can land over a
+/// pixel apart, so each few are drawn on their own and spread ([`smear`]) over the way the picture goes from one to the
+/// next at their time: `moved(first, last, x, y)` is how far what lies at a pixel goes from sample `first` to `last`.
+pub(crate) fn spread_samples(
+    (w, h): (usize, usize),
+    n: usize,
+    sample: impl Fn(usize, f32, f32) -> [f32; 4] + Sync,
+    moved: impl Fn(usize, usize, f32, f32) -> (f32, f32) + Sync,
+) -> Image {
+    /// Few enough that a move keeps its speed over them.
+    const FEW: usize = 8;
+    let mut sum = Image::new(w, h);
+    for first in (0..n).step_by(FEW) {
+        let last = (first + FEW).min(n) - 1;
+        let few = paint(w, h, |x, y| {
+            let mut acc = [0.0; 4];
+            for i in first..=last {
+                let c = sample(i, x, y);
+                for k in 0..4 {
+                    acc[k] += c[k];
+                }
+            }
+            scale4(acc, 1.0 / n as f32)
+        });
+        let steps = (last - first).max(1) as f32;
+        let few = smear(&few, |x, y| {
+            let (mx, my) = moved(first, last, x, y);
+            (mx / steps, my / steps)
+        });
+        sum.px.par_iter_mut().zip(few.px.par_iter()).for_each(|(s, v)| *s += *v);
+    }
+    sum
+}
 /// Motion-blur settings from the `motion_blur` param: (shutter in progress units, samples).
 ///
 /// With the transition's length known the shutter is real time: 100 % is one frame (360°). The

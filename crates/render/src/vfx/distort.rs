@@ -333,7 +333,7 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let n = transform_samples(img, e, cx);
-    motion_blurred(img, n, true, |im, k| {
+    motion_blurred(img, n, |im, k| {
         let Placed { m, opacity, .. } = transform_at(im, e, cx, k);
         (m, opacity)
     });
@@ -348,16 +348,16 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     place(img, c, Vec2::ZERO, s.max(1e-4), 0.0);
 }
 
-/// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (motion blur). The renders are made
+/// The mean of `n` renders of `img` for k in −0.5..0.5 (motion blur). The renders are made
 /// a few at a time and summed in order, so many samples do not hold many pictures.
 ///
 /// `placed` gives where the picture is at a time and how opaque. Each sample is warped straight from the one source
 /// picture: nothing is copied only to be replaced, and a sample that stays in place is the source itself.
 ///
-/// Capped samples can land over a pixel apart. With `spread` each few are then spread over the way the picture goes
-/// from one to the next at their time, so a fast move is one smear and a fine pattern averages out. Each few on its
-/// own: a move that lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the few around it.
-fn motion_blurred(img: &mut Image, n: usize, spread: bool, placed: impl Fn(&Image, f64) -> (Affine, f32) + Sync) {
+/// Capped samples can land over a pixel apart. Each few are then spread over the way the picture goes from one to the
+/// next at their time, so a fast move is one smear and a fine pattern averages out. Each few on its own: a move that
+/// lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the few around it.
+fn motion_blurred(img: &mut Image, n: usize, placed: impl Fn(&Image, f64) -> (Affine, f32) + Sync) {
     /// Pictures alive at once.
     const BATCH: usize = 8;
     let dimmed = |opacity: f32| opacity < 1.0 - 1e-5;
@@ -372,7 +372,7 @@ fn motion_blurred(img: &mut Image, n: usize, spread: bool, placed: impl Fn(&Imag
     let mut sum = vec![0.0f32; img.px.len()];
     let at = |i: usize| i as f64 / (n - 1) as f64 - 0.5;
     let half = 0.5 / (n - 1) as f64;
-    let capped = spread && n >= crate::transitions::MAX_BLUR_SAMPLES;
+    let capped = n >= crate::transitions::MAX_BLUR_SAMPLES;
     {
         let src = &*img;
         // the way from one sample to the next at the time `k`
@@ -459,7 +459,7 @@ pub(crate) fn move_samples(im: &Image, e: &EffectInstance, cx: &FxCtx, clip: (f6
 pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let clip = (clip_progress(cx), cx.env.map_or(0.0, |env| env.frame_rate() * env.clip_seconds()));
     let n = move_samples(img, e, cx, clip);
-    motion_blurred(img, n, false, |im, k| (move_at(im.w, im.h, e, cx, clip, k), 1.0));
+    motion_blurred(img, n, |im, k| (move_at(im.w, im.h, e, cx, clip, k), 1.0));
 }
 
 /// Spin: rotates by Rotation Amount across the clip.
@@ -526,7 +526,7 @@ pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     // an adjustment layer has no env: its shutter follows the sequence's frame rate
     let fps = cx.env.map_or(cx.frame_rate.max(1.0), |env| env.frame_rate());
     let n = camera_shake_samples(img, e, cx, fps);
-    motion_blurred(img, n, false, |im, k| (camera_shake_at(im.w, im.h, e, cx, fps, k), 1.0));
+    motion_blurred(img, n, |im, k| (camera_shake_at(im.w, im.h, e, cx, fps, k), 1.0));
 }
 
 /// Spacer: insets the layer inside margins (scaled to fit), with rounded corners and an optional

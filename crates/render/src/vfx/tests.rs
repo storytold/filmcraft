@@ -2699,3 +2699,58 @@ fn camera_shake_blur_draws_one_smear() {
     }
     assert!(longest >= 12, "the shake never went far in one shutter: {longest} px at most");
 }
+
+/// The dark pixels of row `y` with lit ones close by on both sides: the gaps between copies of a picture.
+fn gaps(out: &Image, y: usize) -> Vec<usize> {
+    let v: Vec<f32> = (0..out.w).map(|x| out.get(x, y)[0]).collect();
+    let peak = |r: std::ops::Range<usize>| v[r].iter().copied().fold(0.0f32, f32::max);
+    (12..v.len().saturating_sub(12)).filter(|&i| v[i] < 0.05 * peak(i - 12..i).min(peak(i + 1..i + 13))).collect()
+}
+
+/// Move further in one shutter than a frame takes samples: they land two pixels apart, all on the same phase of a
+/// pattern of black and white columns one pixel wide.
+#[test]
+fn a_move_faster_than_its_samples_averages_a_fine_pattern() {
+    let (w, h) = (1920usize, 8usize);
+    let mut img = Image::new(w, h);
+    for (i, p) in img.px.chunks_mut(4).enumerate() {
+        let v = (i % w % 2) as f32;
+        p.copy_from_slice(&[v, v, v, 1.0]);
+    }
+    // 764 px a frame, 382 px while the shutter is open for half of it
+    let mut e = inst("move");
+    set(&mut e, "from", ParamValue::Vec2(filmcraft_geom::Vec2::new(-382.0 * 24.0, 0.0)));
+    set(&mut e, "to", ParamValue::Vec2(filmcraft_geom::Vec2::new(382.0 * 24.0, 0.0)));
+    set(&mut e, "easing", ParamValue::Choice(0));
+    setf(&mut e, "motion_blur", 50.0);
+    let env = ClipEnv { w, h, fps: 24.0, secs: 1.0, now: 0.5, key: 1, seq: (1920, 8), pic: |_, _, _| [0.0; 3] };
+    let cx = FxCtx { seconds: 0.5, env: Some(&env), ..cx() };
+    assert_eq!(distort::move_samples(&img, &e, &cx, (0.5, 24.0)), crate::transitions::MAX_BLUR_SAMPLES);
+    let out = run("move", &e, &img, &cx);
+    for x in [960, 961] {
+        let v = out.get(x, 4)[0];
+        assert!((v - 0.5).abs() < 0.02, "x {x}: {v}, the mean of black and white is 0.5");
+    }
+}
+
+/// A shake that goes further in one shutter than a frame takes samples is a streak too, not a row of copies.
+#[test]
+fn a_camera_shake_faster_than_its_samples_leaves_no_gaps() {
+    let mut e = inst("camera_shake");
+    for (id, v) in [("amount", 300.0), ("rotation", 0.0), ("zoom", 0.0), ("complexity", 1.0), ("frequency", 40.0), ("motion_blur", 100.0)] {
+        setf(&mut e, id, v);
+    }
+    let img = column(1100, 1100, 550);
+    let mut capped = 0;
+    for frame in 0..12 {
+        let seconds = f64::from(frame) / 24.0;
+        let cx = FxCtx { t: Tick::from_seconds_f64(seconds), seconds, ..cx() };
+        if distort::camera_shake_samples(&img, &e, &cx, cx.frame_rate) < crate::transitions::MAX_BLUR_SAMPLES {
+            continue;
+        }
+        capped += 1;
+        let dark = gaps(&run("camera_shake", &e, &img, &cx), 550);
+        assert!(dark.is_empty(), "frame {frame}: {} dark pixels inside the streak, the first at {}", dark.len(), dark[0]);
+    }
+    assert!(capped > 0, "no frame shakes further than its samples");
+}

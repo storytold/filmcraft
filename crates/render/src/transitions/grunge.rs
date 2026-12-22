@@ -4,7 +4,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::wipe::{WipeStyle, field_wipe};
-use super::{Tx, add_light, bell, fbm, hash, mid_mix, mix, paint, sample_times, scale4, shutter_along, smoothstep, vnoise};
+use super::{MAX_BLUR_SAMPLES, Tx, add_light, bell, fbm, hash, mid_mix, mix, paint, sample_times, scale4, shutter_along, smoothstep, spread_samples, vnoise};
 use crate::image::Image;
 
 /// Per-pixel A/B mix at weight `k`, both sampled (clamped) at (sx, sy).
@@ -106,6 +106,18 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             let (sh, n) = earthquake_blur(t);
             // the shake and the mix of each blur sample's time, found once and not again for every pixel
             let times: Vec<(Quake, f32)> = sample_times(p, sh, n).into_iter().map(|q| (Quake::at(w, s, shake, strength, q), dissolve(q))).collect();
+            if times.len() >= MAX_BLUR_SAMPLES {
+                let sample = |i: usize, x: f32, y: f32| {
+                    let (quake, k) = &times[i];
+                    let (sx, sy) = quake.reads((w, h), (x, y));
+                    ab(t, sx, sy, *k)
+                };
+                // the picture goes the other way than the point a pixel is read from (the zoom and the turn are small)
+                return Some(spread_samples((t.w, t.h), times.len(), sample, |first, last, x, y| {
+                    let [(ax, ay), (bx, by)] = [first, last].map(|i| times[i].0.reads((w, h), (x, y)));
+                    (ax - bx, ay - by)
+                }));
+            }
             let share = 1.0 / times.len().max(1) as f32;
             paint(t.w, t.h, |x, y| {
                 let mut sum = [0.0; 4];

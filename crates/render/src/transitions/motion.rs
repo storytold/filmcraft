@@ -4,8 +4,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_gap, push_shutter, sample_times, samples_for,
-    scale4, shutter, shutter_along, smear, smoothstep, temporal, zoom_frame,
+    MAX_BLUR_SAMPLES, Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_gap, push_shutter,
+    sample_times, samples_for, scale4, shutter, shutter_along, smear, smoothstep, spread_samples, temporal, zoom_frame,
 };
 use crate::image::Image;
 
@@ -494,39 +494,62 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 }
             }
             let cell_len = g.len_al / g.cells as f32;
-            paint(t.w, t.h, |x, y| {
+            let place = |x: f32, y: f32| {
                 let (along, across) = if g.horiz { (x, y) } else { (y, x) };
-                let lane = (across / g.len_ac * g.lanes as f32).floor().clamp(0.0, g.lanes as f32 - 1.0) as usize;
-                let at = |sample: usize| {
-                    let mut col = [0.0f32; 4];
-                    let mut got_a = false;
-                    let mut got_b = [0.0f32; 4];
-                    let mut has_b = false;
-                    for (ci, &e) in eased[(sample * g.lanes + lane) * g.cells..][..g.cells].iter().enumerate() {
-                        let off_a = g.sgn * g.len_al * e;
-                        let off_b = g.sgn * g.len_al * (e - 1.0);
-                        let (lo, hi) = (ci as f32 * cell_len, (ci + 1) as f32 * cell_len);
-                        let pa = along - off_a;
-                        if !got_a && pa >= lo && pa < hi {
-                            let (sx, sy) = if g.horiz { (pa, y) } else { (x, pa) };
-                            col = t.sac(sx, sy);
-                            got_a = true;
-                        }
-                        let pb = along - off_b;
-                        if !has_b && pb >= lo && pb < hi {
-                            let (sx, sy) = if g.horiz { (pb, y) } else { (x, pb) };
-                            got_b = t.sbc(sx, sy);
-                            has_b = true;
-                        }
+                (along, (across / g.len_ac * g.lanes as f32).floor().clamp(0.0, g.lanes as f32 - 1.0) as usize)
+            };
+            // where the blocks of a lane are at a sample
+            let of_lane = |sample: usize, lane: usize| &eased[(sample * g.lanes + lane) * g.cells..][..g.cells];
+            let at = |sample: usize, x: f32, y: f32| {
+                let (along, lane) = place(x, y);
+                let mut col = [0.0f32; 4];
+                let mut got_a = false;
+                let mut got_b = [0.0f32; 4];
+                let mut has_b = false;
+                for (ci, &e) in of_lane(sample, lane).iter().enumerate() {
+                    let off_a = g.sgn * g.len_al * e;
+                    let off_b = g.sgn * g.len_al * (e - 1.0);
+                    let (lo, hi) = (ci as f32 * cell_len, (ci + 1) as f32 * cell_len);
+                    let pa = along - off_a;
+                    if !got_a && pa >= lo && pa < hi {
+                        let (sx, sy) = if g.horiz { (pa, y) } else { (x, pa) };
+                        col = t.sac(sx, sy);
+                        got_a = true;
                     }
-                    if got_a { over(got_b, col) } else { got_b }
-                };
+                    let pb = along - off_b;
+                    if !has_b && pb >= lo && pb < hi {
+                        let (sx, sy) = if g.horiz { (pb, y) } else { (x, pb) };
+                        got_b = t.sbc(sx, sy);
+                        has_b = true;
+                    }
+                }
+                if got_a { over(got_b, col) } else { got_b }
+            };
+            if times.len() >= MAX_BLUR_SAMPLES {
+                return Some(spread_samples((t.w, t.h), times.len(), at, |first, last, x, y| {
+                    // the fastest block seen here in that time: at its edge the one it uncovers can be at rest, and one
+                    // that goes past below another is not seen
+                    let (along, lane) = place(x, y);
+                    let (from, to) = (of_lane(first, lane), of_lane(last, lane));
+                    let seen = |i: usize| {
+                        let on = |back: f32| {
+                            let lies = |(ci, e): (usize, &f32)| ((along - g.sgn * g.len_al * (e - back)) / cell_len).floor() == ci as f32;
+                            of_lane(i, lane).iter().enumerate().position(lies)
+                        };
+                        on(0.0).or_else(|| on(1.0))
+                    };
+                    let steps = [first, (first + last) / 2, last].map(|i| seen(i).map_or(0.0, |ci| (to[ci] - from[ci]).abs()));
+                    let most = g.len_al * steps.into_iter().fold(0.0, f32::max);
+                    if g.horiz { (most, 0.0) } else { (0.0, most) }
+                }));
+            }
+            paint(t.w, t.h, |x, y| {
                 if times.len() == 1 {
-                    return at(0);
+                    return at(0, x, y);
                 }
                 let mut acc = [0.0; 4];
                 for sample in 0..times.len() {
-                    let c = at(sample);
+                    let c = at(sample, x, y);
                     for k in 0..4 {
                         acc[k] += c[k];
                     }
@@ -820,6 +843,30 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             if n > 1 {
                 // a real shutter: the push and the turn as they are at each sample, and no blur of its own
                 let cameras: Vec<_> = sample_times(p, sh, n).into_iter().map(|q| (motion_camera_at(zoom, rot, q).map(turned), dissolve(q))).collect();
+                if n >= MAX_BLUR_SAMPLES {
+                    // each picture on its own, as they go different ways, and weighed as they mix
+                    let one = |img: &Image, which: usize| {
+                        let sample = |i: usize, x: f32, y: f32| {
+                            let (at, k) = cameras[i];
+                            let weight = if which == 0 { 1.0 - k } else { k };
+                            if weight > 0.0 { scale4(pushed(img, at[which], x, y), weight) } else { [0.0; 4] }
+                        };
+                        spread_samples((t.w, t.h), n, sample, |first, last, x, y| {
+                            // the point of the picture that lies here in the middle, and where it is at the first and the last
+                            let (z, s, co) = cameras[(first + last) / 2].0[which];
+                            let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);
+                            let (px, py) = (ux * co - uy * s, ux * s + uy * co);
+                            let [from, to] = [first, last].map(|i| {
+                                let (z, s, co) = cameras[i].0[which];
+                                (z * (px * co + py * s), z * (py * co - px * s))
+                            });
+                            (to.0 - from.0, to.1 - from.1)
+                        })
+                    };
+                    let (mut out, b) = (one(t.a, 0), one(t.b, 1));
+                    out.px.iter_mut().zip(&b.px).for_each(|(a, b)| *a += *b);
+                    return Some(out);
+                }
                 paint(t.w, t.h, |x, y| {
                     let mut acc = [0.0; 4];
                     for &([a, b], k) in &cameras {
