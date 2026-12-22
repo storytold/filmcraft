@@ -1542,7 +1542,7 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
     let mut at = sequence_time_p(s, p, "", "timeline.place")?.unwrap_or(s.playhead());
     s.edit_group("Place Clips", |s| {
         let mut placed = Vec::new();
-        // "new" adds a track for the first item only; the rest follow it on that track
+        // "new" adds a track for the first item that has the stream; the rest follow it on that track
         let mut base = p.clone();
         for (item, video, audio) in ids {
             let mut one = base.clone();
@@ -1558,6 +1558,15 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
                 }
                 o.insert("item".into(), json!(item.0));
                 o.insert("time".into(), json!(at.0));
+                // an item with no use for a "new" track of one kind leaves it to a later one
+                let (has_video, has_audio) = s.project.source_streams(item);
+                let on = |key: &str| o.get(key).and_then(Value::as_bool).unwrap_or(true);
+                let (with_video, with_audio) = (has_video && on("video"), has_audio && on("audio"));
+                for (key, used, other) in [("track", with_video, with_audio), ("audioTrack", with_audio, with_video)] {
+                    if !used && other && o.get(key).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("new")) {
+                        o.remove(key);
+                    }
+                }
             }
             let r = place_one(s, &one)?;
             let clips: Vec<ClipId> = r["clips"].as_array().map(|a| a.iter().filter_map(|c| c.as_u64().map(ClipId)).collect()).unwrap_or_default();

@@ -146,6 +146,27 @@ fn items_on_a_new_track_share_that_one_track() {
     assert_eq!(s.active_sequence().unwrap().video_tracks.len(), tracks, "undo removes the track too");
 }
 
+/// #4916: entries that leave their sound out share the one new video track and add no audio track; a
+/// later entry that keeps its sound still gets the new audio track.
+#[test]
+fn entries_without_sound_leave_the_new_audio_track_to_a_later_one() {
+    let (mut s, items) = three();
+    let (video, audio) = s.active_sequence().map(|q| (q.video_tracks.len(), q.audio_tracks.len())).unwrap();
+    let silent = |i: usize| json!({"item": items[i].0, "audio": false});
+    s.execute("timeline.place", json!({"items": [silent(0), silent(1)], "track": "new", "audioTrack": "new", "time": 0})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!((q.video_tracks.len(), q.audio_tracks.len()), (video + 1, audio), "one new video track, no audio track");
+    assert_eq!(q.video_tracks[video].items.len(), 2);
+    assert!(q.audio_tracks.iter().all(|t| t.items.is_empty()));
+    s.undo();
+    s.execute("timeline.place", json!({"items": [silent(0), items[1].0], "track": "new", "audioTrack": "new", "time": 0})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks.len(), video + 1);
+    assert_eq!(q.video_tracks[video].items.len(), 2);
+    assert!(q.audio_tracks.len() > audio, "the entry with sound adds the audio track");
+    assert!(q.audio_tracks[..audio].iter().all(|t| t.items.is_empty()), "its sound is on the new track");
+}
+
 /// A panic inside a group leaves the project, the history and its limit as they were.
 #[test]
 fn a_panic_in_a_group_rolls_back_and_keeps_the_history_limit() {
