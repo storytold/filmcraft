@@ -75,6 +75,35 @@ fn metadata_edits_are_undoable_and_saved_in_the_project() {
     assert_eq!(back.item(id).unwrap().metadata["Scene"], "12");
 }
 
+/// What FilmCraft keeps for itself in an item's metadata, such as the file's own start that Modify
+/// Timecode's reset goes back to, is not the user's to edit.
+#[test]
+fn internal_metadata_is_not_shown_or_written_by_hand() {
+    let mut s = demo();
+    let id = first_media(&s);
+    let start = |s: &Session| s.project.item(id).unwrap().as_media().unwrap().info.start_timecode;
+    let own = start(&s);
+    s.execute("clip.modifyTimecode", json!({"item": id.0, "timecode": "02:00:00:00"})).unwrap();
+    let kept = s.project.item(id).unwrap().metadata.clone();
+    let key = crate::clip_ops::FILE_TC;
+    assert!(kept.contains_key(key), "the file's own start is kept");
+
+    let g = s.execute("metadata.get", json!({"item": id.0})).unwrap();
+    assert!(g["fields"].as_array().unwrap().iter().all(|f| f["name"] != key), "no row for it: {g}");
+    assert!(!crate::project_panel::all_columns(&s.project).iter().any(|c| c == key), "no column for it");
+
+    for field in [key.to_string(), format!("metadata:{key}"), "Freeform Position".into(), "metadata:Freeform Position".into()] {
+        let r = s.execute("metadata.set", json!({"item": id.0, "field": field, "value": "01:00:00:00"}));
+        assert!(r.is_err(), "`{field}` was written: {r:?}");
+    }
+    // a refused field refuses the whole call
+    assert!(s.execute("metadata.set", json!({"item": id.0, "fields": {"Scene": "7", key: "0"}})).is_err());
+    assert_eq!(s.project.item(id).unwrap().metadata, kept);
+
+    s.execute("clip.modifyTimecode", json!({"item": id.0, "reset": true})).unwrap();
+    assert_eq!(start(&s), own, "the reset still finds the file's own start");
+}
+
 /// The Out Point is the last frame the marks keep, the frame a Source edit places last and the
 /// Project panel's Video Out Point. It read one frame earlier.
 #[test]
