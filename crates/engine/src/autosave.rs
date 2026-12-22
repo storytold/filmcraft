@@ -700,6 +700,18 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
+/// The `Auto-Save` folder beside a project is named by the project, so anyone who can write in the
+/// project's folder can put a link there, and the copies, and the rotation that deletes the old
+/// ones, would land where the link leads. A link there is refused: the folder of a scratch disk
+/// (Project Settings ▸ Scratch Disks) is approved by where it resolves, and is the way to keep
+/// auto-saves elsewhere.
+pub(crate) fn refuse_linked_auto_save_dir(dir: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{} is a link: auto-saves are not written through it; remove it, or choose a folder in Project Settings ▸ Scratch Disks", dir.display()));
+    }
+    Ok(())
+}
+
 /// Is the session directory's lock free (owner gone)?
 fn lock_is_stale(dir: &Path) -> bool {
     let Ok(f) = File::options().read(true).write(true).open(dir.join(LOCK)) else { return true };
@@ -1330,6 +1342,7 @@ impl Worker {
     fn auto_save(&mut self) -> Result<PathBuf, String> {
         let Some(s) = &self.latest else { return Err("nothing to save".into()) };
         let scratch = crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &self.prefs.scratch_folders);
+        let beside = s.path.is_some() && scratch.is_none();
         let (dir, name) = match (&s.path, scratch) {
             // Project Settings ▸ Scratch Disks ▸ Project Auto Save
             (Some(p), Some(scratch)) => {
@@ -1342,6 +1355,9 @@ impl Worker {
             }
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
+        if beside {
+            refuse_linked_auto_save_dir(&dir)?;
+        }
         let unix = unix_now();
         let t0 = Instant::now();
         // Stored paths are relative to the file holding them: the timestamped copy in the
@@ -1540,6 +1556,22 @@ mod worker_failure_tests {
     #[test]
     fn worker_disconnect_request_reports_once() {
         disconnected_handoff("request");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_auto_save_folder_that_is_a_link_is_refused() {
+        let dir = std::env::temp_dir().join(format!("fc-linked-autosave-{}", std::process::id()));
+        let (real, elsewhere) = (dir.join("Auto-Save"), dir.join("elsewhere"));
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        assert!(refuse_linked_auto_save_dir(&real).is_ok(), "a folder of its own");
+        assert!(refuse_linked_auto_save_dir(&dir.join("missing")).is_ok(), "one still to be made");
+        let link = dir.join("Linked");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let e = refuse_linked_auto_save_dir(&link).unwrap_err();
+        assert!(e.contains("Scratch Disks"), "{e}");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
