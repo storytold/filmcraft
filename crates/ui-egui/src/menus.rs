@@ -516,6 +516,32 @@ pub(crate) fn copy_selected_keyframes(app: &mut FilmcraftApp) {
     app.ui.keyframe_clipboard_identity = app.ui.keyframe_clipboard.iter().map(identity_of).collect();
 }
 
+/// The selected mask's clip when the panel is actually showing it: the mask still resolves in
+/// the active sequence, and its clip is selected or nothing else is (a mask-only selection).
+/// A mask retained from another clip is not shown.
+fn active_mask_clip(app: &FilmcraftApp) -> Option<u64> {
+    let sel = app.session.state.selected_mask?;
+    let seq = app.session.active_sequence()?;
+    let (_, it) = seq.find_item(ClipId(sel.clip))?;
+    it.effects.get(sel.effect)?.masks.get(sel.mask)?;
+    let st = &app.session.state;
+    let clip = ClipId(sel.clip);
+    (st.selection.contains(&clip) || (st.selection.is_empty() && st.caption_selection.is_empty())).then_some(sel.clip)
+}
+
+/// Whether Effect Controls is currently displaying the clip the keyframe clipboard came from:
+/// the timeline selection (a video clip and its linked audio), the selected effect's clip, or
+/// the active selected mask's clip. Paste refuses when it is not, so copied keys never land on
+/// a clip the panel does not show (#6443 review).
+fn keyframe_clip_shown(app: &FilmcraftApp) -> bool {
+    let Some(source) = app.ui.keyframe_clipboard.first().map(|k| k.clip) else {
+        return false;
+    };
+    crate::panels::effect_controls::selected_clips(app).iter().any(|(id, _, _)| id.0 == source)
+        || app.session.state.selected_effect.as_ref().is_some_and(|e| e.clip.0 == source)
+        || active_mask_clip(app) == Some(source)
+}
+
 /// The timeline delta that lands the earliest copied keyframe on `playhead`: keyframe
 /// times are source-media times, so each is converted to its timeline position first
 /// and the earliest of those (not the smallest media time — a reversed clip displays
@@ -539,10 +565,9 @@ pub(crate) fn paste_copied_keyframes(app: &mut FilmcraftApp) -> Result<Value, St
     if app.ui.keyframe_clipboard_epoch != Some(app.session.document_epoch) {
         return Err("the copied keyframes are from another project — copy them again".into());
     }
-    // The panel can show several clips at once (a linked video clip and its audio):
-    // the copied clip is pasteable when any displayed clip is its clip, not only the first.
-    let shown = crate::panels::effect_controls::selected_clips(app);
-    if !shown.is_empty() && !shown.iter().any(|(id, _, _)| id.0 == source) {
+    // The source clip must be what the panel displays (timeline selection, selected effect or
+    // active mask): pasting onto a clip it does not show would land the copies out of sight.
+    if !keyframe_clip_shown(app) {
         return Err("the copied keyframes belong to another clip — select that clip to paste them".into());
     }
     if app.ui.keyframe_clipboard_identity.len() != clipboard.len() {
@@ -621,7 +646,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // declined before it ever reached the panel's paste (#6443).
         "edit.copy" if app.ui.focused == PanelKind::EffectControls => !app.ui.keyframe_selection.is_empty(),
         "edit.paste" | "edit.pasteInsert" if app.ui.focused == PanelKind::EffectControls => {
-            !app.ui.keyframe_clipboard.is_empty() && app.ui.keyframe_clipboard_epoch == Some(app.session.document_epoch)
+            !app.ui.keyframe_clipboard.is_empty() && app.ui.keyframe_clipboard_epoch == Some(app.session.document_epoch) && keyframe_clip_shown(app)
         }
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {

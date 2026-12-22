@@ -602,6 +602,37 @@ mod tests {
         assert!(err.contains("another project"), "status: {err}");
     }
 
+    /// With no clip, effect or mask selected, Effect Controls shows nothing: Paste is
+    /// disabled and refuses instead of duplicating keys on an undisplayed clip
+    /// (#6443 review).
+    #[test]
+    fn keyframe_paste_refuses_when_no_clip_is_displayed() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        let clip = app.session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let it = app.session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let t = it.start + filmcraft_time::Tick((it.duration.0 as f64 * 0.5) as i64);
+        app.session.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "scale", "time": t.0})).unwrap();
+        app.session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let ei = {
+            let (_, it) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+            it.effects.iter().position(|e| e.effect == "motion").unwrap()
+        };
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        app.ui.keyframe_selection = vec![crate::state::KeyframeRef { clip: clip.0, effect: ei, param: "scale".into(), mask: None, time: t }];
+        press(&mut app, &ctx, "edit.copy", FirePhase::Press);
+
+        // Nothing displayed: no timeline selection, no effect, no mask.
+        app.session.state.selection.clear();
+        app.session.state.selected_effect = None;
+        app.session.state.selected_mask = None;
+        assert!(!crate::menus::state_of(&app, "edit.paste").0, "Paste is disabled with nothing displayed");
+        let err = crate::menus::paste_copied_keyframes(&mut app).unwrap_err();
+        assert!(err.contains("another clip"), "status: {err}");
+        let (_, it) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+        assert_eq!(it.effects[ei].params["scale"].keyframes.len(), 1, "nothing was pasted");
+    }
+
     /// Structural change to the copied clip's effects since the copy (here: another
     /// effect applied) invalidates the clipboard fingerprint, so Paste refuses instead
     /// of resolving the copied indices against a changed effect stack (#6443 review).
