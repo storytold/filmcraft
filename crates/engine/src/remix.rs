@@ -127,7 +127,11 @@ fn analysis(s: &Session, item: ItemId, source_in: Tick, dur: Tick) -> Result<Arc
 fn make_plan(s: &Session, c: ClipId, target: Tick, segments: f64, variations: f64) -> Result<(Tick, Remix, Arc<Analysis>)> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let sr = seq.settings.sample_rate.max(1) as i64;
-    let (_, it) = seq.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
+    let (tid, it) = seq.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
+    // `apply` refuses it too, but only after the clip's sound was read and analysed
+    if seq.track(tid).is_some_and(|t| t.locked) {
+        return Err(filmcraft_edit::EditError::Locked.into());
+    }
     let old = filmcraft_render::remix::Remix::of(it);
     let original = old.as_ref().map(|r| r.original).unwrap_or(it.duration);
     let a = analysis(s, it.item, it.source_in, original)?;
