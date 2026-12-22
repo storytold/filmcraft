@@ -43,7 +43,9 @@ crates' tests.
 
 ## Effects (`effects`)
 
-All implement `AudioEffect` (`id`, `params`, `set_param`, `param`, `reset`, `process`, `latency`).
+All implement `AudioEffect` (`id`, `params`, `set_param`, `param`, `reset`, `process`,
+`process_keyed`, `latency`). `process_keyed` also hands an effect the level of another signal, one value per
+sample; only the `ducker` uses it, the others process as with `process`.
 `effects()` lists `EffectInfo { id, name, category, params, create }`; each `ParamSpec` has
 id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be generated.
 
@@ -53,6 +55,7 @@ id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be
 | `simple_eq` | low shelf, mid peak, high shelf |
 | `compressor` | peak/RMS detector, soft knee, attack/release, make-up; stereo-linked |
 | `gate` | downward expander / gate with range and hold |
+| `ducker` | gain rider: goes down by an amount while its key is over a threshold, with attack, hold and release. The key comes through `process_keyed`, read one attack early, so it adds no latency; plain `process` is a silent key and never ducks |
 | `limiter` | 5 ms look-ahead, true-peak-aware, ceiling guaranteed (latency reported) |
 | `delay` | feedback delay, ms or tempo-synced divisions, mix |
 | `reverb` | 8×8 Householder FDN, pre-delay, RT60 decay, HF damping, size, mix |
@@ -118,7 +121,15 @@ Measured on synthetic signals (`effects::essential::tests`, 48 kHz):
 
 ## Ducking analysis (`ducking`)
 
-Pure functions for Essential Sound auto-ducking:
+Pure functions for the live `ducker` and for Essential Sound auto-ducking. For the `ducker`:
+
+- `lookahead_samples(attack_ms, sample_rate)`: how many samples ahead the caller reads the key; the
+  effect counts its attack with the same number.
+- `settle_seconds(attack_ms, hold_ms, release_ms)`: the pre-roll after which its output no longer
+  depends on the state it started in. The ranges `ATTACK_MS`, `HOLD_MS` and `RELEASE_MS` keep it under
+  3 s, the mixer's longest pre-roll: do not widen them without that sum.
+
+For Essential Sound:
 
 - `envelope_db(channels, sample_rate, hop_s, window_s)`: centred-window RMS level per hop (dBFS,
   channel-averaged power, floor −120).
