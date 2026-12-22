@@ -2298,6 +2298,37 @@ fn a_typed_version_number_names_the_caption_file_it_replaces() {
     }
 }
 
+/// A file another program makes at the automatic name after the export looked for a free one is not written over by an
+/// export started at once.
+#[test]
+fn an_automatic_version_started_at_once_is_created_only_where_no_file_is() {
+    /// The disk, where `late` is made by someone else just after it was seen to be free.
+    struct LateFile(String);
+    impl crate::Services for LateFile {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            crate::FsServices.read_file(path)
+        }
+        fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            crate::FsServices.write_file(path, data)
+        }
+        fn file_size(&self, path: &str) -> std::io::Result<u64> {
+            let size = crate::FsServices.file_size(path);
+            if size.is_err() && path == self.0 {
+                std::fs::write(path, b"made meanwhile")?;
+            }
+            size
+        }
+    }
+    let dir = Scratch::new("version-direct-late-file");
+    for (command, name) in [("file.exportMedia", "direct"), ("export.quick", "quick")] {
+        let late = dir.path(&format!("{name}_r1.wav"));
+        let mut s = Session::new(std::sync::Arc::new(LateFile(late.clone())));
+        s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
+        let out = s.execute(command, wav(dir.path(&format!("{name}.wav")), json!({"versionNumber": true, "wait": true})));
+        assert_eq!(std::fs::read(&late).unwrap(), b"made meanwhile", "{command}: {out:?}");
+    }
+}
+
 /// A queued export with an automatic version number is made only where no file is, which the browser cannot do in its
 /// project storage. Named by the app beside a project kept there, it goes to the downloads folder instead, as a bin
 /// export does, and is made there only where no file is.

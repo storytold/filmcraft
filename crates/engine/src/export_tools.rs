@@ -803,6 +803,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
     let held = version_files(&settings, &version);
+    make_only_new(s, &mut settings, &version);
     let (id, sidecar) = spawn_export(s, project, seq, settings, format!("Export {}", file_name(&path)), crate::JobKind::Export, wait)?;
     keep_version_name(s, held);
     let mut out = json!({"job": id, "warnings": with_version_warning(warnings, &version)});
@@ -1013,6 +1014,14 @@ fn version_single(s: &mut Session, p: &Value, cmd: &str, seq: ItemId, settings: 
         settings.path.clone_from(&version.path);
     }
     Ok(version)
+}
+
+/// An export started at once with an automatic number makes its files only where none is
+/// ([`ExportSettings::exclusive_output`]), so a file another program makes at that name after the look for a free one
+/// fails the export instead of being replaced. Only on disk: a host that holds the exports gives its names out in this
+/// session alone ([`ExportQueue::given`]).
+fn make_only_new(s: &Session, settings: &mut ExportSettings, version: &Option<Versioned>) {
+    settings.exclusive_output |= version.as_ref().is_some_and(|version| version.automatic) && !s.services.export_in_memory();
 }
 
 /// The export of `version` has started: an automatic name is kept for the session, as its file may not be written
@@ -1761,6 +1770,7 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
     let held = version_files(&settings, &version);
+    make_only_new(s, &mut settings, &version);
     let (id, _) = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
     keep_version_name(s, held);
     let used = preset.map(|x| x.name).unwrap_or(name);
