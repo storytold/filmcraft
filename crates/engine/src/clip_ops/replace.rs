@@ -1,3 +1,4 @@
+use super::common::retime_effect;
 use super::enabled::is_clip_item;
 use super::file::item_range;
 use super::{ClipId, EngineError, ItemKind, Result, Session, Tick, TrackKind, Value, bad, bool_p, json, source_range, with_links};
@@ -77,7 +78,12 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             it.name = pi.name.clone();
             it.label = pi.label;
             it.custom_label_color = pi.custom_label_color;
+            // keyframes are in media time: they stay where they are in the clip
+            let before = it.clone();
             it.source_in = src_in;
+            let mut effects = std::mem::take(&mut it.effects);
+            effects.iter_mut().for_each(|e| retime_effect(e, &before, it, false));
+            it.effects = effects;
             it.frame_hold = None;
             it.multicam = None;
             if kind == TrackKind::Audio {
