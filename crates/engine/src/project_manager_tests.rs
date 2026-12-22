@@ -72,6 +72,52 @@ fn collect_files_copies_used_media_and_opens() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An image sequence is as many files as it has pictures. Two sequences can have pictures of the same names, as the
+/// shots of one camera or render do, and each still plays its own.
+#[test]
+fn a_copy_has_every_picture_of_an_image_sequence() {
+    use filmcraft_project::{SequenceSettings, TrackKind};
+    use filmcraft_time::{Tick, TimeRange};
+    let root = tmp_dir("pm-image-sequence");
+    let shots: Vec<Vec<String>> = (0..2u8)
+        .map(|shot| {
+            let dir = root.join(format!("Shot {shot}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let picture = |n: u8| {
+                let path = dir.join(format!("f{n:04}.png"));
+                image::RgbaImage::from_pixel(32, 18, image::Rgba([100 * shot + 20 * n, 99, 7, 255])).save(&path).unwrap();
+                path.to_string_lossy().into_owned()
+            };
+            (0..4).map(picture).collect()
+        })
+        .collect();
+    let mut s = Session::default();
+    let ids: Vec<ItemId> = shots
+        .iter()
+        .map(|shot| s.execute("file.import", json!({"paths": [shot[0]], "imageSequence": true})).unwrap()["items"][0].as_u64().map(ItemId).unwrap())
+        .collect();
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    let rate = p.item(ids[0]).unwrap().frame_rate();
+    let seq = p.new_sequence("S", SequenceSettings { width: 32, height: 18, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    for (at, id) in [0, 4].into_iter().zip(&ids) {
+        let clip = p.make_track_item(*id, TrackKind::Video, rate.tick_of(at), TimeRange::new(Tick::ZERO, rate.tick_of(4)), rate).unwrap();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+    }
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    s.execute("file.save", json!({"path": root.join("p.fcproj").to_string_lossy()})).unwrap();
+    let play = |s: &mut Session| (0..8).map(|f| frame_rgba(s, f, 1.0).2).collect::<Vec<_>>();
+    let before = play(&mut s);
+    let size: u64 = shots.iter().flatten().map(|f| std::fs::metadata(f).unwrap().len()).sum();
+    for mode in ["collect", "consolidate"] {
+        let dest = root.join(mode);
+        let r = s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "mode": mode, "wait": true})).unwrap();
+        assert_eq!((r["originalBytes"].as_u64(), r["resultBytes"].as_u64()), (Some(size), Some(size)), "{mode}: {r}");
+        assert!(play(&mut opened(r["project"].as_str().unwrap())) == before, "{mode}: the copy plays the same pictures: {r}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn project_manager_keeps_media_used_only_by_script_takes() {
     let root = tmp_dir("pm-script-only-media");

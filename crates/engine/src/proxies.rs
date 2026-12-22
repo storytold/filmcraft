@@ -323,11 +323,12 @@ pub fn frame_count(clip: &MediaClip, range: Option<TimeRange>) -> u64 {
     if clip.info.video.is_none() { 1 } else { rate.frame_at(d).max(1) as u64 }
 }
 
-/// `<dir>/<stem><suffix>.<ext>`, numbered when the name is taken.
+/// `<dir>/<stem><suffix>.<ext>`, or without the dot when `ext` is empty; numbered when the name is taken.
 pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> PathBuf {
+    let ext = if ext.is_empty() { String::new() } else { format!(".{ext}") };
     let mut n = 1;
     loop {
-        let name = if n == 1 { format!("{stem}{suffix}.{ext}") } else { format!("{stem}{suffix} {n}.{ext}") };
+        let name = if n == 1 { format!("{stem}{suffix}{ext}") } else { format!("{stem}{suffix} {n}{ext}") };
         let p = dir.join(name);
         // a dangling symbolic link is taken too: writing through it would create the file where it points
         if std::fs::symlink_metadata(&p).is_err() && !taken.contains(&p.to_string_lossy().into_owned()) {

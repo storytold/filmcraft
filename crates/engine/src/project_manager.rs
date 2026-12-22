@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use filmcraft_media::MediaKind;
+use filmcraft_media::{MediaError, MediaKind};
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
@@ -75,6 +75,8 @@ struct Work {
     item: ItemId,
     src_path: String,
     out: String,
+    /// The other pictures of an image sequence, which `src_path` starts, and their copies.
+    rest: Vec<(String, String)>,
     /// Consolidate: the media range to write; None = copy the file.
     range: Option<TimeRange>,
     proxy: Option<(String, String)>,
@@ -119,6 +121,16 @@ fn left_behind(pre: &FileRecord, post: Option<&FileRecord>, copy: Option<&FileRe
         return Some(why);
     }
     if pre.describes(post) && copy.is_some_and(|copy| copy.identity == pre.identity) { None } else { changed }
+}
+
+/// Every picture of the image sequence that starts with `first`. Where that one is missing it is the only one: the job
+/// then says which file it can't copy.
+fn pictures(first: &str, services: &dyn crate::Services) -> Result<Vec<String>> {
+    match crate::media_pool::image_sequence_frames(first, services) {
+        Ok(frames) => Ok(frames.into_iter().flatten().collect()),
+        Err(MediaError::Offline(_)) => Ok(vec![first.to_string()]),
+        Err(e) => Err(EngineError::Other(e.to_string())),
+    }
 }
 
 /// Plan, estimate and (unless `dryRun`) run the Project Manager.
@@ -187,7 +199,9 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // Project files carry stored paths; use only the media pool's resolved, policy-approved
         // pathname for filesystem I/O. Keep the stored path in the project itself.
         let source_path = s.media.follow(path).map_err(|why| EngineError::Other(format!("{path} is not opened: {why}")))?;
-        let size = s.services.file_size(&source_path).unwrap_or(0);
+        let numbered = m.info.kind == MediaKind::ImageSequence;
+        let originals = if numbered { pictures(&source_path, &*s.services)? } else { vec![source_path.clone()] };
+        let size: u64 = originals.iter().map(|f| s.services.file_size(f).unwrap_or(0)).sum();
         original_bytes += size;
         let file = Path::new(path);
         let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("media-{}", id.0));
@@ -204,11 +218,19 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
             result_bytes += estimate_bytes(&m, b - a, pr);
             (out, Some(TimeRange::from_bounds(a, b)))
+        } else if numbered {
+            result_bytes += size;
+            // the pictures keep their names, which number them, in a folder where no other numbered ones are
+            let folder = unique_path(&dest_dir, &stem, "", "", &taken);
+            taken.push(folder.to_string_lossy().into_owned());
+            (folder.join(Path::new(&source_path).file_name().unwrap_or_default()).to_string_lossy().into_owned(), None)
         } else {
             result_bytes += size;
             (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
         };
         taken.push(out.clone());
+        let beside_first = |from: &String| Path::new(&out).with_file_name(Path::new(from).file_name().unwrap_or_default()).to_string_lossy().into_owned();
+        let rest = originals.iter().skip(1).map(|from| (from.clone(), beside_first(from))).collect();
         // Only a proxy the job can take along is listed and counted: with an original copied
         // whole, one made from the original as it is on disk now, whatever the project last read
         // of it. The job checks again as it copies, since the file can change after this read.
@@ -232,7 +254,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             },
             _ => (None, None, None),
         };
-        work.push(Work { item: id, src_path: source_path, out, range, proxy, pre, unlisted });
+        work.push(Work { item: id, src_path: source_path, out, rest, range, proxy, pre, unlisted });
     }
     let previews = s.path.as_deref().map(crate::previews::dir_for_project).filter(|d| include_previews && d.is_dir());
     if let Some(d) = &previews {
@@ -364,7 +386,12 @@ fn execute(
         }
         match w.range {
             None => {
-                bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
+                for (from, to) in std::iter::once((&w.src_path, &w.out)).chain(w.rest.iter().map(|(from, to)| (from, to))) {
+                    if prog.cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".into());
+                    }
+                    bytes += std::fs::copy(from, to).map_err(|e| format!("copying {from}: {e}"))?;
+                }
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
