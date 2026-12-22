@@ -534,20 +534,34 @@ mod tests {
         assert_eq!(spans(&seq, tid).len(), 60);
     }
 
+    /// The ripple before the one-pass version: each deleted caption's gap closed from the last.
+    fn gap_by_gap(layout: &[(i64, i64, &str)], doomed: &[ClipId]) -> Vec<(i64, i64, String)> {
+        let (mut seq, tid) = seq_with(layout);
+        let tr = seq.caption_track_mut(tid).unwrap();
+        let mut removed: Vec<TimeRange> = tr.captions.iter().filter(|c| doomed.contains(&c.id)).map(Caption::range).collect();
+        tr.captions.retain(|c| !doomed.contains(&c.id));
+        removed.sort_by_key(|r| std::cmp::Reverse(r.start));
+        for r in removed {
+            shift_from(tr, r.end(), -r.duration);
+        }
+        spans(&seq, tid)
+    }
+
+    proptest::proptest! {
+        /// One pass gives what closing the gaps one by one gives, whatever the captions look like.
+        #[test]
+        fn ripple_delete_equals_closing_gap_by_gap(captions in proptest::collection::vec((-15i64..40, -3i64..30, proptest::bool::ANY), 1..12)) {
+            let mut at = 0;
+            let layout: Vec<(i64, i64, &str)> = captions.iter().map(|&(gap, len, _)| { at += gap; let c = (at, len, "x"); at += len; c }).collect();
+            let doomed: Vec<ClipId> = captions.iter().zip(1000..).filter(|(c, _)| c.2).map(|(_, id)| ClipId(id)).collect();
+            let (mut seq, tid) = seq_with(&layout);
+            proptest::prop_assert_eq!(delete_captions(&mut seq, &doomed, true), Ok(doomed.len()));
+            proptest::prop_assert_eq!(spans(&seq, tid), gap_by_gap(&layout, &doomed));
+        }
+    }
+
     #[test]
     fn ripple_delete_on_a_malformed_caption_track_moves_what_it_always_did() {
-        // The ripple before the one-pass version: each deleted caption's gap closed from the last.
-        fn gap_by_gap(layout: &[(i64, i64, &str)], doomed: &[ClipId]) -> Vec<(i64, i64, String)> {
-            let (mut seq, tid) = seq_with(layout);
-            let tr = seq.caption_track_mut(tid).unwrap();
-            let mut removed: Vec<TimeRange> = tr.captions.iter().filter(|c| doomed.contains(&c.id)).map(Caption::range).collect();
-            tr.captions.retain(|c| !doomed.contains(&c.id));
-            removed.sort_by_key(|r| std::cmp::Reverse(r.start));
-            for r in removed {
-                shift_from(tr, r.end(), -r.duration);
-            }
-            spans(&seq, tid)
-        }
         // Overlapping captions and non-positive lengths don't pass `check`, but older files can
         // hold them.
         for (layout, doomed) in [
