@@ -95,6 +95,8 @@ fn internal_metadata_is_not_shown_or_written_by_hand() {
     for field in [key.to_string(), format!("metadata:{key}"), "Freeform Position".into(), "metadata:Freeform Position".into()] {
         let r = s.execute("metadata.set", json!({"item": id.0, "field": field, "value": "01:00:00:00"}));
         assert!(r.is_err(), "`{field}` was written: {r:?}");
+        let r = s.execute("project.columns.set", json!({"columns": ["Name", field]}));
+        assert!(r.is_err(), "`{field}` became a column: {r:?}");
     }
     // a refused field refuses the whole call
     assert!(s.execute("metadata.set", json!({"item": id.0, "fields": {"Scene": "7", key: "0"}})).is_err());

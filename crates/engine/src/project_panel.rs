@@ -1020,7 +1020,8 @@ fn columns_set(s: &mut Session, p: &Value) -> Result<Value> {
         // custom fields may be added before any item has them
         let name = canonical_column(&s.project, &s.prefs.project_panel.view.columns, &name)
             .unwrap_or_else(|| if filmcraft_project::find::metadata_key(&name).is_some() { name.clone() } else { name.trim().to_string() });
-        if name.is_empty() || filmcraft_project::find::metadata_key(&name).is_some_and(|k| k.trim().is_empty() || is_internal_key(k)) {
+        let key = filmcraft_project::find::metadata_key(&name).unwrap_or(&name);
+        if key.trim().is_empty() || is_internal_key(key) {
             return Err(bad("project.columns.set", "empty or internal column name"));
         }
         if cols.iter().any(|c| c.name == name) {
