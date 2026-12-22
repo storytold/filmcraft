@@ -173,7 +173,11 @@ pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
 pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, String> {
     on_ui(move |w, _| {
         fs::put(&path, bytes);
-        w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())
+        let opened = w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())?;
+        if let Some(host) = &w.host {
+            host.opened_here(&path);
+        }
+        Ok(opened)
     })
     .await
 }

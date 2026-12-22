@@ -47,6 +47,20 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
       report.gates[`${key}Bytes`] = seen.saves.length === 1 && save.name === `${project}.fcproj` && save.saved && !save.incoming;
       report.gates[`${key}SaveAs`] = save.saveAs === true;
     }
+    // The page's document is Trailer now. The user opens a project of their own under that name: the page never sent
+    // it, so its first save is new to the page (`saveAs: true`).
+    const own = await evaluate(`(async () => {
+      window.__saves.length = 0;
+      await filmcraft.execute("file.save");
+      await filmcraft.openProject(new File([window.__incoming], "Trailer.fcproj"));
+      await filmcraft.execute("file.save");
+      await filmcraft.execute("file.save");
+      const deadline = performance.now() + 30000;
+      while (window.__saves.length < 3 && performance.now() < deadline) await new Promise(requestAnimationFrame);
+      return window.__saves.map((s) => [s.name, s.saveAs]);
+    })()`);
+    report.cases.push({ key: "ownFile", saves: own });
+    report.gates.ownFileUnderTheDocumentsName = JSON.stringify(own) === JSON.stringify([false, true, false].map((saveAs) => ["Trailer.fcproj", saveAs]));
   } finally {
     await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   }

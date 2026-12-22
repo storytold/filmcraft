@@ -41,7 +41,8 @@
 //!
 //! "The document the host has" is what the host can know: the project it opened over this
 //! bridge, and every file it received with `saveAs: true`. A project opened inside the app
-//! (File › Open) is new to the host, so its first Save goes out with `true`.
+//! (File › Open) is new to the host, under the document's own name too, so its first Save goes
+//! out with `true`.
 //!
 //! In host mode the host sends the document to edit, so no demo project opens and nothing from
 //! an earlier visit is recovered (no OPFS snapshot, no restored media), saves are handed to the
@@ -143,6 +144,12 @@ impl Bridge {
     /// out under its own name (`saveAs: false`).
     fn opened_document(&self, path: &str) {
         *self.saves.host_document.borrow_mut() = Some(path.to_string());
+    }
+
+    /// A project was opened at `path`, which can be the name of the host's document: until
+    /// [`Bridge::opened_document`] says otherwise, it is one the host does not have.
+    pub fn opened_here(&self, path: &str) {
+        self.saves.host_document.borrow_mut().take_if(|document| document == path);
     }
 
     /// The save queue shared with the web app.
