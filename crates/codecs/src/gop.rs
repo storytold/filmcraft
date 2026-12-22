@@ -1215,6 +1215,7 @@ impl GopCache {
             *next += 1;
             found |= pics.iter().any(|p| p.pts == want_pts);
             out.extend(pics);
+            shed_unwanted(&mut out, want_pts, FRAME_CACHE_CEILING);
             if found {
                 break;
             }
@@ -1280,6 +1281,53 @@ impl GopCache {
             (None, Some(m)) => Ok(m),
             (None, None) => Err(CodecError::Decode("frame not produced".into())),
         }
+    }
+}
+
+/// Newest decoded pictures kept when a private decode runs past the cache ceiling (a reorder depth is far smaller).
+const KEEP_NEWEST: usize = 16;
+
+/// A private decode from a distant sync sample holds the pictures it passes through; past
+/// [`FRAME_CACHE_CEILING`] only the best one at or before `want_pts` and the newest few stay, so sparse sync
+/// metadata cannot make one request hold hundreds of expanded pictures.
+fn shed_unwanted(out: &mut Vec<crate::video::DecodedFrame>, want_pts: i64, ceiling: usize) {
+    let bytes = |out: &[crate::video::DecodedFrame]| out.iter().fold(0usize, |n, p| n.saturating_add(p.frame.byte_size()));
+    if out.len() <= KEEP_NEWEST || bytes(out) <= ceiling {
+        return;
+    }
+    let best = out.iter().filter(|p| p.pts <= want_pts).map(|p| p.pts).max();
+    let first_kept = out.len() - KEEP_NEWEST;
+    let mut i = 0;
+    out.retain(|p| {
+        i += 1;
+        i > first_kept || Some(p.pts) == best
+    });
+}
+
+#[cfg(test)]
+mod shed_tests {
+    use super::*;
+    use crate::video::DecodedFrame;
+
+    fn pic(pts: i64) -> DecodedFrame {
+        DecodedFrame { pts, frame: filmcraft_frame::VideoFrame::rgba8(2, 2, vec![0; 16]), draft: false }
+    }
+
+    #[test]
+    fn a_long_private_decode_keeps_the_wanted_picture_and_the_newest_few() {
+        let mut out: Vec<DecodedFrame> = (0..100).map(pic).collect();
+        shed_unwanted(&mut out, 40, 16 * 40);
+        let kept: Vec<i64> = out.iter().map(|p| p.pts).collect();
+        assert!(kept.contains(&40), "the picture asked for is kept");
+        assert_eq!(kept.len(), KEEP_NEWEST + 1);
+        assert_eq!(&kept[1..], &(100 - KEEP_NEWEST as i64..100).collect::<Vec<_>>()[..]);
+    }
+
+    #[test]
+    fn under_the_ceiling_nothing_is_shed() {
+        let mut out: Vec<DecodedFrame> = (0..100).map(pic).collect();
+        shed_unwanted(&mut out, 40, usize::MAX);
+        assert_eq!(out.len(), 100);
     }
 }
 

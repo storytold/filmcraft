@@ -35,6 +35,10 @@ pub struct Surface {
 /// A frame_num gap frame not given a surface yet.
 const UNASSIGNED: usize = usize::MAX;
 
+/// Most bytes of decoded pictures one sample may hand back (a real sample holds one picture, or a few
+/// after a reorder, of at most a few hundred MiB at 16K).
+const MAX_SAMPLE_OUTPUT_BYTES: usize = 1 << 30;
+
 /// The picture whose slices are being collected.
 struct Pending {
     target: usize,
@@ -140,8 +144,13 @@ impl<A: Accel> Front<A> {
     /// Read back the pictures the DPB output, right away: a surface leaving the DPB is reused by
     /// the next picture.
     fn read_out(&mut self, outs: Vec<Output<Surface>>, frames: &mut Vec<DecodedFrame>) -> Result<()> {
+        let mut bytes = frames.iter().fold(0usize, |n, f| n.saturating_add(f.frame.byte_size()));
         for o in outs {
             let frame = self.accel.read(o.frame.index).map_err(decode_err)?;
+            bytes = bytes.saturating_add(frame.byte_size());
+            if bytes > MAX_SAMPLE_OUTPUT_BYTES {
+                return Err(decode_err("one sample decoded to more pictures than the output limit allows"));
+            }
             frames.push(DecodedFrame { pts: o.meta.pts, frame, draft: false });
         }
         Ok(())
