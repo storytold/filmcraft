@@ -343,6 +343,8 @@ pub struct FilmcraftApp {
     /// The panels the dock area keeps while a frame is maximized across the window's width: all but the ones beside
     /// it (`dock::LayoutExt::panels_beside`). Written only when the set changes.
     pub(crate) dock_width_keep: craft::ui::contract::Tracked<std::collections::BTreeSet<craft::ui::docking::PanelKey>>,
+    /// The dock area's copy of `dock_live` while the widened frame is in a dock's column. None otherwise.
+    pub(crate) dock_widened: Option<dock_ui::WidenedColumn>,
     /// The OS windows the floating windows showed in last pass, by a panel of each.
     pub(crate) dock_windows: Vec<(PanelKind, egui::ViewportId)>,
     pub(crate) dock_id: Option<egui::Id>,

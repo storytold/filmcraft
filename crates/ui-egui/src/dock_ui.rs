@@ -12,7 +12,7 @@ use std::sync::Arc;
 use craft::behavior::DockSide;
 use craft::behavior::dock::{Action, Layout, Node, Permissions};
 use craft::host::target::WindowKind;
-use craft::ui::contract::{Bind, BodyCx, Tracked};
+use craft::ui::contract::{Bind, BodyCx, Revision, Tracked};
 use craft::ui::docking::{
     DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, HidePanels, PanelKey,
     PanelSpec, PanelSpecs, SourceKind, actions, move_actions,
@@ -48,6 +48,16 @@ const PANEL_COMMANDS: [&str; 9] = [
     "window.panel.minimize",
     "window.panel.layout",
 ];
+
+/// The workspace the dock area shows while the frame of `panel`, in a dock's column, is maximized across the width: a
+/// copy of `dock_live` at revision `of` with that column expanded and `width` wide. It is kept from pass to pass,
+/// because the dock area reads every spec again for a workspace it has not seen.
+pub(crate) struct WidenedColumn {
+    of: Revision,
+    panel: PanelKind,
+    width: f32,
+    pub(crate) workspace: Arc<dock::Workspace>,
+}
 
 /// The panels' specs the dock area reads: each panel's tab title and the kind of OS window it
 /// floats in. While no sequence is open the Timeline's tab says so.
@@ -321,6 +331,37 @@ impl FilmcraftApp {
             .collect()
     }
 
+    /// The workspace the dock area shows: the live one, or with the frame of `widened`, in a dock's column, maximized
+    /// across the width, a copy. A column has a width of its own and leaves the rest empty: the copy shows it expanded
+    /// and `width` wide, so the layout keeps the width it had and whether it was collapsed to icons.
+    fn shown_workspace(&mut self, widened: Option<PanelKind>, width: f32) -> Arc<dock::Workspace> {
+        let Some(panel) = widened else {
+            self.dock_widened = None;
+            return Arc::clone(&self.dock_live);
+        };
+        let of = self.dock_live.revision();
+        if let Some(kept) = self.dock_widened.as_ref().filter(|kept| kept.of == of && kept.panel == panel && kept.width == width) {
+            return Arc::clone(&kept.workspace);
+        }
+        let mut copy = (*self.dock_live).clone();
+        if let Err(error) = copy.apply_all(vec![Action::set_iconic(panel, false), Action::resize_column(panel, width)], false, |_| Permissions::ALL) {
+            log::warn!("could not widen the column of the maximized frame: {error}");
+        }
+        let workspace = Arc::new(copy);
+        self.dock_widened = Some(WidenedColumn { of, panel, width, workspace: Arc::clone(&workspace) });
+        workspace
+    }
+
+    /// Whether `panel` is in front in the layout, or in a column collapsed to icons that a width maximize shows expanded.
+    pub(crate) fn is_in_front(&self, panel: PanelKind) -> bool {
+        let keys = &self.ui.keys;
+        self.ui.dock.is_visible(panel)
+            || self
+                .dock_widened
+                .as_ref()
+                .is_some_and(|widened| keys.maximized_width && keys.maximized == Some(widened.panel) && widened.workspace.layout().is_visible(panel))
+    }
+
     pub(crate) fn dock_area(&mut self, ui: &mut egui::Ui, body: Rect) {
         let ctx = ui.ctx().clone();
         let open = self.open_sequences();
@@ -364,18 +405,8 @@ impl FilmcraftApp {
             }
         }
         let width_keep = std::mem::replace(&mut self.dock_width_keep, Tracked::new(BTreeSet::new()));
-        let mut workspace = Arc::clone(&self.dock_live);
-        // A dock's column has a width of its own and leaves the rest empty: a widened one is shown expanded and as wide
-        // as the window, on a copy, so the layout keeps the width it had and whether it was collapsed to icons.
         let widened_column = widened.map(|panel| self.ui.dock.dock_column_panels(panel)).unwrap_or_default();
-        if let Some(panel) = widened
-            && !widened_column.is_empty()
-            && let Err(error) =
-                Arc::make_mut(&mut workspace)
-                    .apply_all(vec![Action::set_iconic(panel, false), Action::resize_column(panel, body.width())], false, |_| Permissions::ALL)
-        {
-            log::warn!("could not widen the column of the maximized frame: {error}");
-        }
+        let workspace = self.shown_workspace(widened.filter(|_| !widened_column.is_empty()), body.width());
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
         // a release over no target cancels, and a floating window's title bar only moves it. The
