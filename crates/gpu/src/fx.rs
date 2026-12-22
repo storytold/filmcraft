@@ -586,7 +586,6 @@ impl FxStage {
 #[cfg(test)]
 mod box_reach_tests {
     use super::*;
-    use filmcraft_render::gpufx::FxOp;
 
     /// An op built with a radius far past its image runs with one the image bounds (no adapter needed).
     #[test]
