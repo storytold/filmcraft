@@ -817,9 +817,9 @@ pub(crate) const ANY_NAME_WHOLE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// `named`, the files checked because they have the item's name, and the files of any other name that pass every check as
 /// the new file of `item`. A renamed or moved file keeps its size, so the files of the recorded size are opened first and,
-/// where one passes, no others are; only otherwise are the other media files. The error says how many
-/// files were left to open, because they were more than [`ANY_NAME_LIMIT`] or because [`ANY_NAME_WHOLE_BYTES`] were read:
-/// they were not opened, and what was found until then is given with it.
+/// where one passes, no others are; only otherwise are the other media files. The error says that files
+/// were left unopened, because there were more than [`ANY_NAME_LIMIT`] or because [`ANY_NAME_WHOLE_BYTES`] were read; what
+/// was found until then is given with it.
 fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Vec<Candidate>, o: &MatchOptions) -> (Vec<Candidate>, Option<EngineError>) {
     let mut found = named;
     let Some(m) = s.project.item(item).and_then(|i| i.as_media()) else { return (found, None) };
@@ -827,7 +827,7 @@ fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Ve
     let extension = split_ext(file_name(path)).1;
     let listed: BTreeSet<String> = found.iter().map(|c| c.path.clone()).collect();
     let fits = |f: &&FolderFile| (!o.extension || split_ext(file_name(&f.path)).1.eq_ignore_ascii_case(extension)) && !listed.contains(&f.path);
-    let left = |n: usize| bad("media.search", format!("{n} files to open without the file name; choose a smaller folder"));
+    let left = || bad("media.search", "too many files to open without the file name; choose a smaller folder");
     let mut read_whole = 0u64;
     let mut passing = |files: &[&FolderFile]| -> (Vec<Candidate>, Option<EngineError>) {
         // Nobody chose these files. A video file is known by its start, and a name that is not media's says nothing about
@@ -837,7 +837,7 @@ fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Ve
             if filmcraft_media::is_importable(f) && !video { u64::MAX } else { crate::media_pool::PROBE_WHOLE_FILE_MAX }
         };
         let mut passed = Vec::new();
-        for (n, f) in files.iter().enumerate() {
+        for f in files {
             let max = max_whole(Path::new(&f.path));
             let mut used_up = false;
             let checked = check_candidate_whole_if(s, item, &f.path, o, &mut |len| {
@@ -851,14 +851,14 @@ fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Ve
                 !used_up
             });
             if used_up {
-                return (passed, Some(left(files.len() - n)));
+                return (passed, Some(left()));
             }
             // results are listed, not played: the decoder is opened again for the file chosen
             passed.extend(checked.ok().filter(|c| c.ok).map(|c| Candidate { source: None, ..c }));
         }
         (passed, None)
     };
-    let too_many = |n: usize| (n > ANY_NAME_LIMIT).then(|| left(n));
+    let too_many = |n: usize| (n > ANY_NAME_LIMIT).then(left);
     let size = m.identity.map(|i| i.size);
     let same = size.into_iter().flat_map(|size| files.of_size(size)).filter(fits);
     let (own, other): (Vec<&FolderFile>, Vec<&FolderFile>) = same.partition(|f| f.identity(&*s.services) == m.identity);

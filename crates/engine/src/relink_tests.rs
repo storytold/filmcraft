@@ -437,6 +437,13 @@ fn searched(s: &mut Session, folder: &std::path::Path, item: ItemId, matching: &
     (found, r)
 }
 
+/// The error of a search that left files unopened asks for a smaller folder and gives no number of files: where the search
+/// stops, it does not know how many it would still have opened.
+fn assert_no_count(r: &serde_json::Value) {
+    let error = r["results"][0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("choose a smaller folder") && !error.contains(|c: char| c.is_ascii_digit()), "{r}");
+}
+
 /// With File Name unticked the file that still has the clip's name is listed as before: with its problem when it fails a
 /// check, beside another file that has the original's size, and in a folder with too many other files to open.
 #[test]
@@ -485,7 +492,7 @@ fn files_of_the_originals_size_count_toward_the_limit_but_a_fingerprint_is_found
     let loose = json!({"fileName": false, "clipId": false});
     let (found, r) = searched(&mut s, &media, items[1], &loose);
     assert_eq!(found, [("two.mov".to_string(), true)]);
-    assert!(r["results"][0]["error"].is_string());
+    assert_no_count(&r);
     std::fs::remove_file(media.join("two.mov")).unwrap();
     assert!(s.execute("media.search", json!({"folder": media.to_string_lossy(), "item": items[1].0, "match": loose})).is_err());
     let _ = std::fs::remove_dir_all(&root);
@@ -525,7 +532,7 @@ fn a_search_for_any_name_reads_only_so_many_bytes_of_files_whole() {
     of_size(media.join("other 3.bmp"), b"");
     let (found, r) = searched(&mut s, &media, item, &loose);
     assert_eq!(found, own);
-    assert!(r["results"][0]["error"].as_str().is_some_and(|e| e.contains("choose a smaller folder")), "{r}");
+    assert_no_count(&r);
     std::fs::remove_file(media.join("renamed.bmp")).unwrap();
     assert!(s.execute("media.search", json!({"folder": media.to_string_lossy(), "item": item.0, "match": loose})).is_err());
 
