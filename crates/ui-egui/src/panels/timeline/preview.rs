@@ -23,6 +23,9 @@ pub struct Preview {
     line: Option<LineGesture>,
     /// The sequence the gestures run on.
     sequence: Option<ItemId>,
+    /// What the last Rate Stretch showed, kept past the end of the gesture for its release: the dragged clip, and the
+    /// clips of the block, if it showed one.
+    stretched: Option<(ClipId, Option<Vec<ClipId>>)>,
 }
 
 /// What a running clip drag shows.
@@ -41,8 +44,8 @@ struct ClipGesture {
     tip: Option<String>,
     /// The clips of a move past the outer row, each as it would stand on the track it adds: kind, start, duration.
     new_tracks: Vec<(ClipId, TrackKind, Tick, Tick)>,
-    /// A running Rate Stretch: its last update, the dragged clip, and whether it shows the selection as a block.
-    stretch: Option<(ClipEdit, ClipId, bool)>,
+    /// A running Rate Stretch: its last update, the dragged clip, and the clips it shows stretched as a block, if any.
+    stretch: Option<(ClipEdit, ClipId, Option<Vec<ClipId>>)>,
 }
 
 /// What a running value-line drag shows: its tip. The drag runs its command live, so the line
@@ -114,7 +117,11 @@ impl Preview {
             match edit {
                 TimelineEdit::Clip(event) => match event {
                     EditEvent::Update { value, .. } => next.clip = ClipGesture::of(app, value),
-                    EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. } => next.clip = ClipGesture::default(),
+                    EditEvent::Commit { .. } => {
+                        next.stretched = next.clip.stretch.take().map(|(_, clip, block)| (clip, block));
+                        next.clip = ClipGesture::default();
+                    }
+                    EditEvent::Cancel { .. } | EditEvent::Set { .. } => (next.clip, next.stretched) = (ClipGesture::default(), None),
                     _ => {}
                 },
                 TimelineEdit::Line { owner, edit, .. } => match edit {
@@ -131,7 +138,7 @@ impl Preview {
         let updated = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Update { .. })));
         if !updated
             && let Some((edit, clip, block)) = next.clip.stretch.clone()
-            && stretch_group(app, clip).is_some() != block
+            && stretch_group(app, clip).is_some() != block.is_some()
         {
             next.clip = ClipGesture::of(app, &edit);
         }
@@ -140,7 +147,15 @@ impl Preview {
 
     /// Whether a running Rate Stretch shows the selection as a block: `None` when none runs.
     pub(crate) fn stretch_block(&self) -> Option<bool> {
-        self.clip.stretch.as_ref().map(|(_, _, block)| *block)
+        self.clip.stretch.as_ref().map(|(_, _, block)| block.is_some())
+    }
+
+    /// The clips the release of a Rate Stretch drag of `clip` stretches as a block: those the drag showed, even if the
+    /// selection changed while the pointer rested. A drag that showed nothing takes the selection as it is.
+    pub(crate) fn stretch_release(&self, app: &FilmcraftApp, clip: ClipId) -> Option<Vec<ClipId>> {
+        let Some((_, block)) = self.stretched.as_ref().filter(|(shown, _)| *shown == clip) else { return stretch_group(app, clip) };
+        let seq = app.session.active_sequence()?;
+        block.as_ref().map(|block| block.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect())
     }
 
     /// The clips of a running move past the outer row: each with the kind of track it adds, its start and duration.
@@ -285,6 +300,7 @@ impl ClipGesture {
                 let clip = app_clip(*clip);
                 // Shift: the selection stretches as a block, every clip where the release puts it
                 let group = stretch_group(app, clip).unwrap_or_default();
+                g.stretch = Some((edit.clone(), clip, Some(group.clone())));
                 let stretched = filmcraft_engine::commands::rate_stretch_group_preview(&app.session, &group, clip, engine_edge(*edge), *delta, *linked);
                 if let Ok(after) = stretched {
                     let moved = if *linked { filmcraft_engine::commands::with_links(&app.session, &group) } else { group };
@@ -312,11 +328,10 @@ impl ClipGesture {
                     }
                 }
                 g.deltas.push((clip, *delta));
-                g.stretch = Some((edit.clone(), clip, true));
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {
                 let clip = &app_clip(*clip);
-                g.stretch = Some((edit.clone(), *clip, false));
+                g.stretch = Some((edit.clone(), *clip, None));
                 // a rate stretch keeps the same media in a new length: that one squeezes
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {

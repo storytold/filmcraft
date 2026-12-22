@@ -236,7 +236,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
                 TrimKind::Stretch => {
                     // Shift on a selection: every selected clip by the dragged clip's factor, as a block
-                    let group = super::preview::stretch_group(app, ClipId(clip.0));
+                    let group = app.tl.preview.stretch_release(app, ClipId(clip.0));
                     let mut params = json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked});
                     if let Some(group) = group {
                         params["clips"] = json!(group.iter().map(|c| c.0).collect::<Vec<_>>());

@@ -17,6 +17,11 @@ impl Driver {
 
     /// Press at `at`, move right by `dx` a few pixels a frame, release; Shift held through it when `shift`.
     fn edge_drag(&mut self, at: egui::Pos2, dx: f32, shift: bool) {
+        self.edge_drag_with(at, dx, shift, |_| {});
+    }
+
+    /// [`Self::edge_drag`] with `meanwhile` run while the pointer rests at the end of the drag, before the release.
+    fn edge_drag_with(&mut self, at: egui::Pos2, dx: f32, shift: bool, meanwhile: impl FnOnce(&mut Self)) {
         let mods = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
         let push = |d: &mut Self, e: egui::Event| d.harness.input_mut().events.push(e);
         push(self, egui::Event::ModifiersChanged(mods));
@@ -31,6 +36,7 @@ impl Driver {
             push(self, egui::Event::PointerMoved(p));
             self.frames(1);
         }
+        meanwhile(self);
         push(self, egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
         self.frames(2);
         push(self, egui::Event::ModifiersChanged(egui::Modifiers::NONE));
@@ -80,4 +86,22 @@ fn without_shift_only_the_dragged_clip_stretches() {
     d.edge_drag(at, 60.0, false);
     assert!(d.state(second).1 > second_before.1, "the dragged clip stretched");
     assert_eq!(d.state(first), before, "the other selected clip stays as it was");
+}
+
+/// A script that selects another clip in place of one of the block while the pointer rests: the release stretches the
+/// clips the drag showed, and leaves the one it did not show alone.
+#[test]
+fn a_shift_drag_releases_on_the_block_it_showed() {
+    let (mut d, first, second) = two_selected();
+    let other = d.app().session.active_sequence().unwrap().video_tracks[0].items[2].id.0;
+    let before = (d.state(first), d.state(second), d.state(other));
+    let edge = d.ok("ui.timeline.locate", json!({"clip": second, "edge": "out"}));
+    let at = egui::pos2(edge["x"].as_f64().unwrap() as f32 - 1.0, edge["y"].as_f64().unwrap() as f32);
+    d.edge_drag_with(at, 60.0, true, |d| {
+        d.exec("timeline.select", json!({"clips": [second, other]}));
+        assert_eq!(d.state(second), before.1, "the drag still runs");
+    });
+    assert!(d.state(second).1 > before.1.1, "the dragged clip got longer");
+    assert!(d.state(first).1 > before.0.1, "and so did the clip shown with it");
+    assert_eq!(d.state(other), before.2, "the clip selected meanwhile was never shown stretched: it stays");
 }
