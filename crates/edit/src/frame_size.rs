@@ -196,6 +196,23 @@ mod tests {
         assert_eq!(ks, vec![ParamValue::Float(200.0), ParamValue::Float(400.0)]);
     }
 
+    /// A quarter of the way across is that in the other frame too, also in a keyframe and in a frame of another shape.
+    #[test]
+    fn a_clip_brought_into_another_frame_keeps_its_place_and_its_scale() {
+        let mut c = clip(1, (480.0, 810.0), 50.0);
+        c.effect_mut("motion").unwrap().param_mut("position").unwrap().keyframes =
+            vec![Keyframe::new(Tick::ZERO, ParamValue::Vec2(filmcraft_geom::Vec2::new(1920.0, 0.0)))];
+        let mut seq = seq_with(vec![c, clip(2, (f64::NAN, f64::NAN), 50.0)]);
+        for item in &mut seq.video_tracks[0].items {
+            keep_place(item, (1920, 1080), (1080, 1920));
+        }
+        assert!(close(pos(&seq, 0), (270.0, 1440.0)), "{:?}", pos(&seq, 0));
+        let position = seq.video_tracks[0].items[0].effect("motion").unwrap().param("position").unwrap();
+        assert_eq!(position.keyframes[0].value, ParamValue::Vec2(filmcraft_geom::Vec2::new(1080.0, 0.0)));
+        assert!(pos(&seq, 1).0.is_nan(), "automatic stays automatic");
+        assert_eq!((scale(&seq, 0), scale(&seq, 1)), (50.0, 50.0));
+    }
+
     #[test]
     fn automatic_position_stays_automatic() {
         let mut seq = seq_with(vec![clip(1, (f64::NAN, f64::NAN), 100.0)]);
