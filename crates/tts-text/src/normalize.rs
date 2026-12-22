@@ -120,7 +120,7 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     None => out.push(Token::Punct(c)),
                 }
             }
-            _ if c.is_ascii_digit() => match parse_number_cluster(rest, lang) {
+            _ if c.is_ascii_digit() => match chained_number(text.get(..pos).unwrap_or(""), rest).or_else(|| parse_number_cluster(rest, lang)) {
                 Some((tokens, used)) => {
                     pos += used;
                     out.extend(tokens);
@@ -750,9 +750,6 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
     let head = rest.get(..used)?;
     let head_digits: String = head.chars().filter(char::is_ascii_digit).collect();
-    if let Some(chain) = grouped_chain(rest) {
-        return Some(chain);
-    }
     // A number with thousands marks on either side is a quantity, never a phone-number or code
     // group: the hyphen starts a range, "1,000-2,000" → "one thousand to two thousand",
     // "900-1,100" → "nine hundred to one thousand one hundred". A zero-led number, and a right
@@ -866,26 +863,32 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     None
 }
 
-/// `1,000-2,000-3,000`: three or more numbers in a row, one after the first with thousands marks, are
-/// a chain and no range. Every number but the last with its hyphen, so that what follows a hyphen in
-/// the chain isn't taken for the start of a range; the last is read on its own.
-fn grouped_chain(rest: &str) -> Option<(Vec<Token>, usize)> {
-    let (mut tokens, mut end, mut numbers, mut marks) = (Vec::new(), 0usize, 0usize, false);
-    loop {
-        let (value, digits, used) = grouped_integer(rest.get(end..)?)?;
+/// The number at the start of `rest` when it is one of a chain with thousands marks, read alone:
+/// in `1,000-2,000-3,000` no two neighbours are a range. `before` is the text up to it, which tells
+/// the last pair of a chain from a range. Looks two numbers ahead at most, so that a long chain
+/// isn't gone through again for each of its numbers.
+fn chained_number(before: &str, rest: &str) -> Option<(Vec<Token>, usize)> {
+    let digit = |c: char| c.is_ascii_digit();
+    let previous = before.strip_suffix('-').filter(|b| b.ends_with(digit));
+    let mut marks = previous.is_some_and(|b| b.trim_end_matches(digit).ends_with(','));
+    let (mut at, mut first) = (0usize, None);
+    // the last pair of a chain is two numbers, any other place in it has three
+    for n in 0..if previous.is_some() { 2 } else { 3 } {
+        if n > 0 {
+            rest.get(at..)?.strip_prefix('-')?;
+            at += 1;
+        }
+        let (value, digits, used) = grouped_integer(rest.get(at..)?)?;
         if has_leading_zero_str(&digits) {
             return None;
         }
-        marks |= numbers > 0 && used > digits.len();
-        numbers += 1;
-        let after = rest.get(end + used..)?;
-        if !(after.starts_with('-') && peek(after, 1).is_some_and(|c| c.is_ascii_digit())) {
-            return (numbers > 2 && marks).then_some((tokens, end));
-        }
-        tokens.extend(english_cardinal(value).into_iter().map(Token::Word));
-        tokens.push(Token::Punct('-'));
-        end += used + 1;
+        // thousands marks on the first number alone leave the chain to the digit groups
+        marks |= used > digits.len() && (previous.is_some() || n > 0);
+        at += used;
+        first.get_or_insert((value, used));
     }
+    let (value, used) = first.filter(|_| marks)?;
+    Some((english_cardinal(value).into_iter().map(Token::Word).collect(), used))
 }
 
 /// Whether `s` (what follows a number) carries the number on: a digit, or a `,` `.` `/` `:`
