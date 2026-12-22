@@ -96,6 +96,11 @@ forward without making it key (macOS `orderFrontRegardless`), so the user's typi
 the app they are in. Only an explicit `ui.focus {}` activates FilmCraft. Injected keys work on
 focused widgets even when the native window is in the background.
 
+On macOS, while Preferences is open, `ui.elements` includes the controls in that window.
+Their rectangles and pointer coordinates are local to Preferences. Keyboard, text and
+pointer input go there until it closes. Use `ui.screenshot` with an element ID such as
+`settings.cancel` to capture a control in that window.
+
 `ui.focus {id}` targets an enabled, visible widget registered with a real egui response. It rejects
 unknown IDs, non-widget regions and hidden tool aliases. The reply acknowledges the request;
 `ui.inspect.keyboardFocus` reports the actual widget ID, matching element IDs, label and active

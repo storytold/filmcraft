@@ -116,10 +116,16 @@ fn modifier_fields(p: &Value) -> Map<String, Value> {
     ["modifiers", "shift", "alt", "command", "ctrl"].into_iter().filter_map(|k| p.get(k).map(|v| (k.to_owned(), v.clone()))).collect()
 }
 
+/// While Preferences is modal, its own window receives the interaction. The next request after dismissal
+/// goes back to the editor, even if the native window is still being torn down.
+fn input_window(app: &FilmcraftApp) -> ViewportId {
+    app.ui.settings.as_ref().map_or(ViewportId::ROOT, |draft| draft.viewport)
+}
+
 /// The screen rect of the one node the window's access tree (of the last presented frame) reports
 /// with automation key `key`.
-fn keyed_rect(ctx: &egui::Context, key: &str) -> Result<egui::Rect, String> {
-    let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+fn keyed_rect(ctx: &egui::Context, window: ViewportId, key: &str) -> Result<egui::Rect, String> {
+    let tree = WindowHost::of(ctx).access_tree_view(window).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
     rect_in(&tree, key)
 }
 
@@ -136,18 +142,18 @@ fn rect_in(tree: &craft::ui::runtime::egui::access::AccessTree, key: &str) -> Re
 }
 
 /// The window that shows the one node keyed `key`, and its rect in that window's coordinates: the main window's,
-/// else a floating panel's own OS window (as `ui.elements` reports it with `window`).
+/// Preferences or a floating panel in its own OS window.
 fn keyed_place(app: &FilmcraftApp, ctx: &egui::Context, key: &str) -> Result<(ViewportId, egui::Rect), String> {
     let host = WindowHost::of(ctx);
     let main = host.access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
     if !main.find_key(key).is_empty() {
         return rect_in(&main, key).map(|rect| (ViewportId::ROOT, rect));
     }
-    for (_, viewport) in &app.dock_windows {
-        if let Some(tree) = host.access_tree_view(*viewport)
+    for viewport in std::iter::once(input_window(app)).filter(|&v| v != ViewportId::ROOT).chain(app.dock_windows.iter().map(|(_, v)| *v)) {
+        if let Some(tree) = host.access_tree_view(viewport)
             && !tree.find_key(key).is_empty()
         {
-            return rect_in(&tree, key).map(|rect| (*viewport, rect));
+            return rect_in(&tree, key).map(|rect| (viewport, rect));
         }
     }
     Err(format!("no element `{key}` (see ui.elements)"))
@@ -155,9 +161,9 @@ fn keyed_place(app: &FilmcraftApp, ctx: &egui::Context, key: &str) -> Result<(Vi
 
 /// Resolve a point from `{id, fx?, fy?}` (a fraction of the keyed element's rect, its centre by
 /// default) or `{x, y}`.
-fn point(ctx: &egui::Context, p: &Value) -> Result<egui::Pos2, String> {
+fn point(ctx: &egui::Context, window: ViewportId, p: &Value) -> Result<egui::Pos2, String> {
     if let Some(id) = p.get("id").and_then(Value::as_str) {
-        let rect = keyed_rect(ctx, id)?;
+        let rect = keyed_rect(ctx, window, id)?;
         let fraction = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.5) as f32;
         return Ok(egui::pos2(rect.min.x + rect.width() * fraction("fx"), rect.min.y + rect.height() * fraction("fy")));
     }
@@ -184,7 +190,8 @@ fn drag(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), St
         return Err("a ui.drag is already running".into());
     }
     let (Some(from), Some(to)) = (p.get("from"), p.get("to")) else { return Err("need `from` and `to`".into()) };
-    let (a, b) = (point(ctx, from)?, point(ctx, to)?);
+    let window = input_window(app);
+    let (a, b) = (point(ctx, window, from)?, point(ctx, window, to)?);
     let steps = bounded_repetitions(p, "steps", 12, 2, MAX_DRAG_STEPS)?;
     let mods = modifier_fields(p);
     let at = |pos: egui::Pos2, extra: &[(&str, Value)]| {
@@ -214,10 +221,11 @@ fn drag(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), St
         Move::from_params(&json!({"x": b.x, "y": b.y}))?;
     }
     ensure_drag_observer(ctx);
-    take_drag_commands(ctx);
+    take_drag_commands(ctx, window);
     let host = WindowHost::of(ctx);
-    press.inject(&host, ViewportId::ROOT, &no_document)?;
+    press.inject(&host, window, &no_document)?;
     app.control_drag = Some(ControlDrag {
+        window,
         from: a,
         to: b,
         steps,
@@ -259,6 +267,7 @@ enum DragPhase {
 /// A running `ui.drag`: the hand and the system pointer it moves, obeying the pointer-hold
 /// commands each frame issues before queueing the next step (see [`drag`]).
 pub(crate) struct ControlDrag {
+    window: ViewportId,
     from: egui::Pos2,
     to: egui::Pos2,
     steps: u64,
@@ -324,7 +333,11 @@ impl ControlDrag {
             return true;
         }
         let host = WindowHost::of(ctx);
-        self.obey(&take_drag_commands(ctx));
+        if self.window != ViewportId::ROOT && !host.is_open(self.window) {
+            self.withdrawn = true;
+            return false;
+        }
+        self.obey(&take_drag_commands(ctx, self.window));
         self.queued_frame = ctx.cumulative_frame_nr();
         if host.take_injected_withdrawn() {
             // The target changed under the queued step: end the drag where it is,
@@ -407,6 +420,7 @@ impl ControlDrag {
                 // reached, as the system reports a locked pointer's release.
                 queue_raw_drag_events(
                     ctx,
+                    self.window,
                     vec![egui::Event::PointerButton { pos: self.to, button: egui::PointerButton::Primary, pressed: false, modifiers: self.egui_mods }],
                 );
             } else {
@@ -422,7 +436,7 @@ impl ControlDrag {
             // tell it from the hand's motion; the move itself follows next cycle.
             self.phase = DragPhase::Arrival;
             if let Ok(step) = Move::from_params(&self.move_params(arrival)) {
-                let _ = step.inject(host, ViewportId::ROOT, &no_document);
+                let _ = step.inject(host, self.window, &no_document);
             }
             return true;
         }
@@ -434,11 +448,11 @@ impl ControlDrag {
             // A locked pointer reports raw motion only; the endless pointer's place is
             // the hand's, as the hold's rewrite reports it for a real mouse.
             let zoom = ctx.zoom_factor().max(f32::EPSILON);
-            queue_raw_drag_events(ctx, vec![egui::Event::MouseMoved(increment * zoom), egui::Event::PointerMoved(self.reached(self.done))]);
+            queue_raw_drag_events(ctx, self.window, vec![egui::Event::MouseMoved(increment * zoom), egui::Event::PointerMoved(self.reached(self.done))]);
         } else {
             self.system_pos += increment;
             if let Ok(step) = Move::from_params(&self.move_params(self.system_pos)) {
-                let _ = step.inject(host, ViewportId::ROOT, &no_document);
+                let _ = step.inject(host, self.window, &no_document);
             }
         }
         true
@@ -448,7 +462,7 @@ impl ControlDrag {
     /// read where the endless pointer reached, and without one that is `to`.
     fn queue_release(&mut self, host: &WindowHost) {
         if let Ok(release) = Release::from_params(&json!({"button": "left", "x": self.system_pos.x, "y": self.system_pos.y})) {
-            let _ = release.inject(host, ViewportId::ROOT, &no_document);
+            let _ = release.inject(host, self.window, &no_document);
         }
     }
 
@@ -459,7 +473,7 @@ impl ControlDrag {
         }
         self.phase = DragPhase::LetGo;
         if let Ok(step) = Move::from_params(&json!({"x": self.system_pos.x, "y": self.system_pos.y})) {
-            let _ = step.inject(host, ViewportId::ROOT, &no_document);
+            let _ = step.inject(host, self.window, &no_document);
         }
         true
     }
@@ -476,15 +490,15 @@ fn drag_raw_id() -> egui::Id {
 }
 
 /// Take the pointer commands recorded since the last take.
-fn take_drag_commands(ctx: &egui::Context) -> Vec<egui::ViewportCommand> {
-    ctx.data_mut(|data| data.remove_temp::<Vec<egui::ViewportCommand>>(drag_commands_id()).unwrap_or_default())
+fn take_drag_commands(ctx: &egui::Context, window: ViewportId) -> Vec<egui::ViewportCommand> {
+    ctx.data_mut(|data| data.remove_temp::<Vec<egui::ViewportCommand>>(drag_commands_id().with(window)).unwrap_or_default())
 }
 
 /// Leave `events` for [`DragObserver`]'s input hook to add to the next frame's input, after
 /// the runtime's hook has dropped the window system's input and rewritten the hold's: a
 /// locked pointer's raw motion and release, which no injected step can carry.
-fn queue_raw_drag_events(ctx: &egui::Context, events: Vec<egui::Event>) {
-    ctx.data_mut(|data| data.insert_temp(drag_raw_id(), events));
+fn queue_raw_drag_events(ctx: &egui::Context, window: ViewportId, events: Vec<egui::Event>) {
+    ctx.data_mut(|data| data.insert_temp(drag_raw_id().with(window), events));
 }
 
 /// Records each frame's `CursorPosition`/`CursorGrab` commands for a running drag, and
@@ -500,10 +514,7 @@ impl egui::Plugin for DragObserver {
     }
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        if input.viewport_id != ViewportId::ROOT {
-            return;
-        }
-        let events = ctx.data_mut(|data| data.remove_temp::<Vec<egui::Event>>(drag_raw_id()).unwrap_or_default());
+        let events = ctx.data_mut(|data| data.remove_temp::<Vec<egui::Event>>(drag_raw_id().with(input.viewport_id)).unwrap_or_default());
         input.events.extend(events);
     }
 
@@ -511,9 +522,10 @@ impl egui::Plugin for DragObserver {
         if ctx.will_discard() {
             return;
         }
+        let window = ctx.viewport_id();
         let commands: Vec<egui::ViewportCommand> = output
             .viewport_output
-            .get(&ViewportId::ROOT)
+            .get(&window)
             .map(|viewport| {
                 viewport
                     .commands
@@ -527,7 +539,7 @@ impl egui::Plugin for DragObserver {
             return;
         }
         ctx.data_mut(|data| {
-            let recorded = data.get_temp_mut_or_default::<Vec<egui::ViewportCommand>>(drag_commands_id());
+            let recorded = data.get_temp_mut_or_default::<Vec<egui::ViewportCommand>>(drag_commands_id().with(window));
             recorded.extend(commands);
             // A drag takes the commands every other frame; without one they are dropped
             // in the control step. Cap the record so a window that never runs it again
@@ -548,8 +560,8 @@ fn ensure_drag_observer(ctx: &egui::Context) {
 
 /// `ui.scroll`: `ui.wheel` at the point `{id}` or `{x, y}` names, with `dx`, `dy` and the
 /// request's modifiers.
-fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
-    let pos = point(ctx, p)?;
+fn scroll(ctx: &egui::Context, window: ViewportId, p: &Value) -> Result<(), String> {
+    let pos = point(ctx, window, p)?;
     let mut fields = modifier_fields(p);
     fields.insert("x".into(), json!(pos.x));
     fields.insert("y".into(), json!(pos.y));
@@ -559,8 +571,7 @@ fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
         }
     }
     let host = WindowHost::of(ctx);
-    craft::automation::synthetic::input_method("ui.wheel", &Value::Object(fields), &host, ViewportId::ROOT, &no_document)
-        .unwrap_or_else(|| Err("no wheel input".into()))
+    craft::automation::synthetic::input_method("ui.wheel", &Value::Object(fields), &host, window, &no_document).unwrap_or_else(|| Err("no wheel input".into()))
 }
 
 /// `ui.elements {prefix?}`: every node the access trees report whose automation key starts with
@@ -599,6 +610,12 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
         }
     };
     add(&main, None);
+    let settings = input_window(app);
+    if settings != ViewportId::ROOT
+        && let Some(tree) = host.access_tree_view(settings)
+    {
+        add(&tree, None);
+    }
     for (panel, viewport) in &app.dock_windows {
         let window = app.ui.dock.floating.iter().position(|window| window.contains(panel));
         if let Some(tree) = host.access_tree_view(*viewport) {
@@ -948,11 +965,11 @@ fn chord_request(p: &Value) -> Option<Value> {
 
 /// The framework's own methods: injected input, access-tree lookups, hosted dialogs and the
 /// window; `None` for a method none of them has.
-fn framework_method(ctx: &egui::Context, method: &str, p: &Value) -> Option<Reply> {
+fn framework_method(ctx: &egui::Context, window: ViewportId, method: &str, p: &Value) -> Option<Reply> {
     let host = WindowHost::of(ctx);
     let chord = if method == "ui.key" { chord_request(p) } else { None };
     let p = chord.as_ref().unwrap_or(p);
-    if let Some(queued) = craft::automation::synthetic::input_method(method, p, &host, ViewportId::ROOT, &no_document) {
+    if let Some(queued) = craft::automation::synthetic::input_method(method, p, &host, window, &no_document) {
         return Some(match queued {
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),
@@ -961,7 +978,7 @@ fn framework_method(ctx: &egui::Context, method: &str, p: &Value) -> Option<Repl
     if method == craft::automation::protocol::ACCESS_TREE_METHOD {
         return Some(Reply::access_tree());
     }
-    if let Some(result) = craft::automation::access::access_method(method, p, &host, ViewportId::ROOT) {
+    if let Some(result) = craft::automation::access::access_method(method, p, &host, window) {
         return Some(Reply::from_result(result));
     }
     if let Some(result) = crate::panels::dialogs::host(ctx).with(|dialogs| craft::automation::dialogs::dialog_method(dialogs, ctx, method, p)) {
@@ -1018,11 +1035,11 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),
         },
-        "ui.scroll" => match scroll(ctx, p) {
+        "ui.scroll" => match scroll(ctx, input_window(app), p) {
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),
         },
-        "ui.timeline.hit" => match point(ctx, p) {
+        "ui.timeline.hit" => match point(ctx, ViewportId::ROOT, p) {
             Ok(pos) => ok(crate::panels::timeline::hit_json(app, ctx, pos, modifiers(p))),
             Err(e) => err(e),
         },
@@ -1066,7 +1083,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)
         }
-        m => framework_method(ctx, m, p).unwrap_or_else(|| err(format!("unknown method `{m}`"))),
+        m => framework_method(ctx, input_window(app), m, p).unwrap_or_else(|| err(format!("unknown method `{m}`"))),
     }
 }
 
@@ -1091,8 +1108,8 @@ pub(crate) fn merge(v: &mut Value, patch: &Value) {
 /// node's id as `ui.inspect` and `ui.focus` name it (decimal), `elementIds` its automation key
 /// (none when it has no key), `label` its name and `active` is true while a node has focus; `null`
 /// when nothing has focus.
-fn keyboard_focus(ctx: &egui::Context) -> Value {
-    let Some(tree) = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT) else { return Value::Null };
+fn keyboard_focus(ctx: &egui::Context, window: ViewportId) -> Value {
+    let Some(tree) = WindowHost::of(ctx).access_tree_view(window) else { return Value::Null };
     let focus = tree.focused_key();
     if tree.root_key() == Some(focus) || !tree.keys().contains(&focus) {
         return Value::Null;
@@ -1137,7 +1154,7 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "fps": app.fps,
         "frameNumber": ctx.cumulative_frame_nr(),
         "passNumber": ctx.cumulative_pass_nr(),
-        "keyboardFocus": keyboard_focus(ctx),
+        "keyboardFocus": keyboard_focus(ctx, input_window(app)),
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
         "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
@@ -1178,8 +1195,23 @@ mod listener_tests {
 mod drag_tests {
     use super::*;
 
+    #[test]
+    fn a_preferences_drag_stays_in_its_window_after_the_draft_closes() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        crate::panels::settings::open(&mut app, "general").unwrap();
+        let child = ViewportId::from_hash_of("preferences");
+        app.ui.settings.as_mut().unwrap().viewport = child;
+        let params = json!({"from": {"x":10, "y":20}, "to":{"x":50,"y":20}});
+        super::drag(&mut app, &ctx, &params).unwrap();
+        app.ui.settings = None;
+        assert_eq!(input_window(&app), ViewportId::ROOT);
+        assert_eq!(app.control_drag.unwrap().window, child);
+    }
+
     fn drag() -> ControlDrag {
         ControlDrag {
+            window: ViewportId::ROOT,
             from: egui::pos2(100.0, 50.0),
             to: egui::pos2(220.0, 50.0),
             steps: 12,

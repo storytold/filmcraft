@@ -78,6 +78,9 @@ pub struct SettingsDraft {
     /// The Appearance page's edit of the suite selection; `apply` hands it to the suite client.
     #[serde(skip)]
     pub selection: SelectionChange,
+    /// The window that drew the controls. An embedded dialog uses the editor's viewport.
+    #[serde(skip)]
+    pub(crate) viewport: egui::ViewportId,
     /// What the window keeps between passes (search text, page scroll, the footer error).
     #[serde(skip)]
     pub window: PreferencesState,
@@ -301,6 +304,11 @@ impl<'a> SettingsModel<'a> {
             .map(|l| (l.name().to_string(), app.session.prefs.labels.name(*l), crate::panels::labels::rgba(&drafted, *l, None).into()))
             .collect();
         Self { app, ctx, draft, label_options }
+    }
+
+    // Input injected into a native Preferences window never passes through the editor.
+    fn control_input(&self) -> bool {
+        self.app.synthetic_pass || craft::ui::runtime::windows::WindowHost::of(&self.ctx).injected_pass()
     }
 
     fn push_row<'s>(&'s self, row: &'static Row, out: &mut Vec<RowSpec<'s>>) {
@@ -871,12 +879,13 @@ impl PreferencesModel for SettingsModel<'_> {
         if page == "appearance" {
             self.draft.selection = appearance::default_selection();
         }
-        if page == AGENTS && self.app.synthetic_pass {
+        if page == AGENTS && self.control_input() {
             self.draft.agents_by_control = true;
         }
     }
 
     fn nested(&mut self, ui: &mut Ui) {
+        self.draft.viewport = ui.ctx().viewport_id();
         if let Some((key, color)) = show_color_dialog(ui, &mut self.draft.picking) {
             self.set_color(&key, color);
         }
@@ -900,6 +909,7 @@ impl PreferencesDraft for SettingsModel<'_> {
         if let Some(error) = self.app.holds.prefs_set_error.clone() {
             return Err(error);
         }
+        self.draft.agents_by_control |= self.control_input();
         if let Err(error) = save(self.app, &mut self.draft) {
             self.draft.message = error.clone();
             return Err(error);
@@ -980,7 +990,7 @@ impl SettingsModel<'_> {
             changed = true;
         }
         // Typed, picked or reset by control input (`ui.click`, `ui.type`, `ui.key`): an agent's change.
-        if changed && self.app.synthetic_pass {
+        if changed && self.control_input() {
             self.draft.agents_by_control = true;
         }
         changed
