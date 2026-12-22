@@ -1143,6 +1143,33 @@ fn replace_with_clip_from_source_match_frame_and_bin() {
     assert!(s.execute("clip.replaceFromBin", json!({"item": music.0})).is_err());
 }
 
+/// A subclip has the picture and sound of its media, so it replaces the clips its media would.
+#[test]
+fn a_subclip_replaces_the_picture_and_sound_its_media_replaces() {
+    use crate::media_test_util::{make_movie, session_with, tmp_dir, write_wav};
+    let root = tmp_dir("replace-with-subclip");
+    let (movie, sound) = (root.join("b.mov"), root.join("c.wav"));
+    for file in [&root.join("a.mov"), &movie] {
+        make_movie(file, filmcraft_media::DemoScene::Aurora, 64, 36, 24);
+    }
+    write_wav(&sound, 2.0);
+    let (mut s, _, _) = session_with(&[&root.join("a.mov")]);
+    let files = json!({"paths": [movie.to_string_lossy(), sound.to_string_lossy()]});
+    let media: Vec<u64> = s.execute("file.import", files).unwrap()["items"].as_array().unwrap().iter().filter_map(|i| i.as_u64()).collect();
+    let q = s.active_sequence().unwrap();
+    let (picture, linked) = (q.video_tracks[0].items[0].clone(), q.audio_tracks[0].items[0].clone());
+    for (media, has_picture) in media.into_iter().zip([true, false]) {
+        let sub = s.execute("clip.makeSubclip", json!({"item": media, "startFrame": 2, "endFrame": 20})).unwrap()["item"].as_u64().unwrap();
+        for with in [media, sub] {
+            s.execute("clip.replaceFromBin", json!({"item": with, "clips": [picture.id.0, linked.id.0]})).unwrap();
+            assert_eq!(clip(&s, picture.id.0).item.0, if has_picture { with } else { picture.item.0 }, "the picture");
+            assert_eq!(clip(&s, linked.id.0).item.0, with, "the sound");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Match Frame on a reversed clip maps the Source monitor frame through reverse playback, not as
 /// if the clip still ran forward (source 50 at sequence 20 used to become source 69).
 #[test]
