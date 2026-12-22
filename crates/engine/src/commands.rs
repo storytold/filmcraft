@@ -1066,21 +1066,32 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
                 own = Tick(own.0 / frame.0 * frame.0);
             }
         }
-        // Tried on a copy first: the trim may grow a clip shorter than a frame to one frame, and that growth must not
-        // go over another clip of the set. Where it would for any side of the link, the whole link is left as it is.
+        // Tried on a copy first: the trim may grow a clip shorter than a frame to one frame. That growth must not go over
+        // another clip of the set, of this link or not, nor move one side of the link further than the other. Where it
+        // would, the whole link is left as it is.
         let mut trial = q.clone();
         let mut got = None;
+        let mut common = None;
+        let mut whole = true;
         for (c, ..) in &group {
-            match edit::trim(&mut trial, *c, edge, TrimMode::Overwrite, own, ctx) {
-                Err(edit::EditError::Locked) => {}
+            let others = |seq: &filmcraft_project::Sequence| -> Vec<_> {
+                clips.iter().filter(|o| *o != c).map(|o| seq.find_item(*o).map(|(_, i)| (i.start, i.duration, i.source_in))).collect()
+            };
+            let before = others(&trial);
+            let moved = match edit::trim(&mut trial, *c, edge, TrimMode::Overwrite, own, ctx) {
+                Err(edit::EditError::Locked) => continue,
                 Err(e) => return Err(e.into()),
-                Ok(moved) if *c == lead => got = Some(moved),
-                Ok(_) => {}
+                Ok(moved) => moved,
+            };
+            if *c == lead {
+                got = Some(moved);
+            }
+            whole = *common.get_or_insert(moved) == moved && others(&trial) == before;
+            if !whole {
+                break;
             }
         }
-        let span = |seq: &filmcraft_project::Sequence, c: ClipId| seq.find_item(c).map(|(_, i)| (i.start, i.duration, i.source_in));
-        let cuts = clips.iter().filter(|c| !group.iter().any(|o| o.0 == **c)).any(|c| span(q, *c) != span(&trial, *c));
-        if cuts {
+        if !whole {
             if group.iter().any(|o| o.0 == lead) {
                 applied = Tick::ZERO;
             }

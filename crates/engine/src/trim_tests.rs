@@ -666,3 +666,68 @@ fn an_overwrite_trim_answers_with_the_growth_it_made() {
     assert!(grown > filmcraft_time::Tick::ZERO, "premise: the clip grew");
     assert_eq!(d, grown, "the answer is the growth made");
 }
+
+/// A session with two ten-frame pictures on V1 that share a cut at frame 10, the first cut down to its last half frame
+/// (as a change of frame rate can leave it), and the second as long as `second` ticks: the ids and one frame.
+fn half_frame_before_a_cut(second: impl Fn(i64) -> i64) -> (Session, ClipId, ClipId, i64) {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Half a frame"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let items = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[0].items;
+    items[0].start = filmcraft_time::Tick(frame * 10 - frame / 2);
+    items[0].duration = filmcraft_time::Tick(frame / 2);
+    items[1].duration = filmcraft_time::Tick(second(frame));
+    let (a, b) = (items[0].id, items[1].id);
+    (s, a, b, frame)
+}
+
+/// Linked partners move by the same amount or not at all: a picture that alone would grow to a whole frame, into room
+/// that is free, does not leave its sound behind.
+#[test]
+fn an_overwrite_trim_leaves_a_link_whose_sides_would_move_apart() {
+    let (mut s, a, b, frame) = half_frame_before_a_cut(|frame| frame * 10);
+    let seq_id = s.state.active_sequence.unwrap();
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+    // half a frame of room after the picture; its sound is a whole number of frames long and has room for more
+    let picture = &mut q.video_tracks[0].items[0];
+    picture.start = filmcraft_time::Tick(frame * 9);
+    picture.link = Some(7);
+    let mut sound = picture.clone();
+    sound.id = ClipId(9_000_001);
+    sound.start = filmcraft_time::Tick(frame * 5);
+    sound.duration = filmcraft_time::Tick(frame * 4 + frame / 2);
+    q.audio_tracks[0].items.push(sound.clone());
+    let before = s.active_sequence().unwrap().clone();
+    let (d, q) = commands::overwrite_trim_preview(&s, &[a, sound.id, b], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+    let moved = |id: ClipId| q.find_item(id).unwrap().1.end() - before.find_item(id).unwrap().1.end();
+    assert_eq!(moved(a), moved(sound.id), "the picture and its sound move together");
+    assert_eq!(d, moved(a), "and the reply is what the picture did");
+}
+
+/// Two clips of one link on the same track: neither is cut or removed to make room for the other.
+#[test]
+fn an_overwrite_trim_never_cuts_one_clip_of_a_link_for_another() {
+    // the second clip long, and so short that the first one's growth to a frame would take it whole
+    for second in [10.0, 0.5] {
+        let (mut s, a, b, frame) = half_frame_before_a_cut(|frame| (frame as f64 * second) as i64);
+        let seq_id = s.state.active_sequence.unwrap();
+        for i in &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[0].items {
+            i.link = Some(7);
+        }
+        let before = s.active_sequence().unwrap().clone();
+        for lead in [a, b] {
+            let set = [lead, if lead == a { b } else { a }];
+            let (d, q) = commands::overwrite_trim_preview(&s, &set, lead, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+            let span = |q: &filmcraft_project::Sequence, id: ClipId| q.find_item(id).map(|(_, i)| (i.start, i.duration, i.source_in));
+            assert_eq!((span(&q, a), span(&q, b)), (span(&before, a), span(&before, b)), "{second} frames, lead {lead:?}: the link stays as it was");
+            assert_eq!(d, filmcraft_time::Tick::ZERO, "{second} frames, lead {lead:?}");
+        }
+    }
+}
