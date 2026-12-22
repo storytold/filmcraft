@@ -142,6 +142,22 @@ fn the_width_key_three_times_widens_the_timeline_again() {
     assert!(d.tab("Project").is_none(), "and not the panel beside it: {now}");
 }
 
+/// `panel` names the frame to widen; one that names no panel is an error that changes nothing, not the frame in focus.
+#[test]
+fn the_width_command_takes_a_panel_and_refuses_an_unknown_one() {
+    let mut d = Driver::demo();
+    let before = d.ok("ui.docking", json!({}));
+    for panel in [json!("Timelin"), json!(5)] {
+        let reply = d.call("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": panel}}));
+        assert_eq!(reply["ok"], false, "{panel}: {reply}");
+        d.frames(3);
+        assert_eq!(d.ok("ui.docking", json!({})), before, "{panel} changes nothing");
+    }
+    d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": "Program"}}));
+    d.frames(3);
+    assert_eq!(d.state(), json!(["Program", "Program", true]), "the named frame, not the Timeline in focus");
+}
+
 /// Opening a clip in Source ends a width maximize only when it hides Source: the monitors above a widened Timeline
 /// stay on screen, the ones beside a widened Program monitor do not.
 #[test]

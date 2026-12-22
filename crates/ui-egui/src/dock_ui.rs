@@ -114,7 +114,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
 }
 
 /// The panel named by `params[key]`, if given.
-fn panel_param(params: &Value, key: &str) -> Result<Option<PanelKind>, String> {
+pub(crate) fn panel_param(params: &Value, key: &str) -> Result<Option<PanelKind>, String> {
     match params.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_str().and_then(PanelKind::from_name).map(Some).ok_or_else(|| format!("unknown {key} panel")),

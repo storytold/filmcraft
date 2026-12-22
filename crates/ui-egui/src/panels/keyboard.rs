@@ -6,6 +6,7 @@
 //! | Id | Premiere command | Default key (scope) |
 //! |---|---|---|
 //! | `window.maximizeFrame` / `window.maximizeFrameUnderCursor` | Maximize or Restore Active Frame / Frame Under Cursor | Shift+` / ` |
+//! | `window.maximizeFrameWidth` | Maximize or Restore Active Frame Width (the window's width, the frame's own height) | Alt+Shift+` |
 //! | `window.toggleFullScreen` | Toggle Full Screen (the whole window) | |
 //! | `view.monitorFullScreen` | Full Screen on a Monitor (asks which connected display) | |
 //! | `view.restoreProgramMonitor` | Restore Program Monitor to its docked position | |
@@ -170,11 +171,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let reply = toggle_maximize(app, app.ui.focused);
             Ok(layout_moved(app, ctx, reply))
         }
-        "window.maximizeFrameWidth" => {
-            let p = params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).unwrap_or(app.ui.focused);
-            let reply = set_maximized(app, p, true);
-            Ok(layout_moved(app, ctx, reply))
-        }
+        "window.maximizeFrameWidth" => crate::dock_ui::panel_param(params, "panel").map(|panel| {
+            let reply = set_maximized(app, panel.unwrap_or(app.ui.focused), true);
+            layout_moved(app, ctx, reply)
+        }),
         "window.maximizeFrameUnderCursor" => {
             let p =
                 params.get("panel").and_then(Value::as_str).and_then(PanelKind::from_name).or_else(|| panel_under_pointer(app, ctx)).unwrap_or(app.ui.focused);
