@@ -31,9 +31,11 @@ focused monitor (Program by default). Code: `crates/ui-egui/src/panels/monitor.r
 | `view.guideTemplates.save`, `.manage`, `.apply`, `.delete` | Guide Templates ▸ Save Guides as Template… / Manage Guides… | templates are stored in the user preferences (`guides.templates`) |
 
 The safe zone switches, the chosen layout and the strength are preferences, not `MonitorView` state, so they are
-kept after a restart: `guides.safeZone.program`, `.source`, `.layout`, `.strength`. Without the window,
-`prefs.set {"key": "guides.safeZone.program", "value": true}` switches the Program overlay on for the next start
-and `prefs.get` reads it. Layout files, their limits and the built-in layout: [safe-zones.md](safe-zones.md).
+kept after a restart: `guides.safeZone.program`, `.source`, `.layout`, `.strength`.
+`prefs.set {"key": "guides.safeZone.program", "value": true}` in the running app, for example through
+`filmcraft-cli --bridge`, switches the Program overlay on and keeps it; `prefs.get` reads it. A session without the
+window saves no preferences: what is set there lasts only for that session. Layout files, their limits and the
+built-in layout: [safe-zones.md](safe-zones.md).
 Every safe zone command says what it did in the status bar, or to a screen reader when the status bar is hidden.
 
 Guides are in frame pixels. Drag out of the top ruler for a horizontal guide or the left ruler for
