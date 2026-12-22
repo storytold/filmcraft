@@ -1317,8 +1317,8 @@ impl Session {
     /// Every edit passes through here too: a transition whose clip the edit removed, or whose two
     /// clips it moved apart, goes away (`filmcraft_edit::remove_orphan_transitions`), whichever
     /// command made the edit; two that it left crossing on one clip share that clip
-    /// (`filmcraft_edit::transitions::keep_apart_since`), unless its track is locked or the edit changed neither the
-    /// clip nor the two. Sequences the edit
+    /// (`filmcraft_edit::transitions::keep_apart_since`), unless its track is locked, or the edit changed neither
+    /// the clip's place or length nor the two and did not make it a plain clip out of a multicamera one. Sequences the edit
     /// did not touch are left as they are (the edit cloned only what it changed, so this costs
     /// nothing for them).
     fn tidy_transitions(&self, edited: &mut Project) {

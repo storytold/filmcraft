@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use filmcraft_project::{ClipId, Sequence, Track, Transition, TransitionAlign, TransitionId};
+use filmcraft_project::{ClipId, Sequence, Track, TrackItem, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::Tick;
 
 use crate::{Edge, EditError, Result};
@@ -131,8 +131,9 @@ pub fn keep_apart(track: &mut Track, frame: Tick) {
 }
 
 /// [`keep_apart`] after an edit, where `before` is the track as it was: a clip that kept its place and its two
-/// transitions is left alone. Fades that crossed before the edit (a project made before they shared their clip can
-/// hold them) are so not rewritten by an edit elsewhere on the track.
+/// transitions is left alone, unless the edit made a multicamera clip into a plain one. Fades that crossed before the
+/// edit (a project made before they shared their clip can hold them) are so not rewritten by an edit elsewhere on the
+/// track.
 pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) {
     if track.transitions.len() < 2 {
         return;
@@ -155,7 +156,9 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
         let (first, last) = (&track.transitions[head], &track.transitions[tail]);
         if let Some(old) = before {
             let same = |x: &Transition| old.transitions.iter().find(|o| o.id == x.id) == Some(x);
-            if old.item(item.id).is_some_and(|o| (o.start, o.duration) == (item.start, item.duration)) && same(first) && same(last) {
+            // (`item` is not a multicamera clip; one that was, and could so hold crossing fades, is looked at)
+            let kept = |o: &TrackItem| (o.start, o.duration) == (item.start, item.duration) && o.multicam.is_none();
+            if old.item(item.id).is_some_and(kept) && same(first) && same(last) {
                 continue;
             }
         }
@@ -587,6 +590,13 @@ mod tests {
         // one of its transitions got longer
         let mut q = old.clone();
         q.video_tracks[0].transitions[0].duration = f(9);
+        keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
+        assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
+        // it stopped being a multicamera clip, whose fades may cross
+        let mut old = old;
+        old.video_tracks[0].items[1].multicam = Some(filmcraft_project::multicam::MulticamSel { enabled: true, angle: 0 });
+        let mut q = old.clone();
+        q.video_tracks[0].items[1].multicam = None;
         keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
         assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
     }
