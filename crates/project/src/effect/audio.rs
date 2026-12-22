@@ -92,7 +92,7 @@ fn multiband() -> Vec<ParamDef> {
             name,
             vec![
                 db(i[0], "Threshold", 0.0, -60.0, 0.0),
-                num(i[1], "Ratio", 3.0, 1.0, 30.0, ":1", 1),
+                num(i[1], "Ratio", 2.0, 1.0, 30.0, ":1", 1),
                 ms(i[2], "Attack", 10.0, 0.0, 500.0),
                 ms(i[3], "Release", 100.0, 0.0, 5000.0),
                 db(i[4], "Gain", 0.0, -18.0, 18.0),

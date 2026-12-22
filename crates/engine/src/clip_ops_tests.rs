@@ -1814,11 +1814,25 @@ fn document_epoch_changes_with_the_project_not_with_edits() {
 
 #[test]
 fn enabling_compressor_animation_preserves_missing_saved_levels() {
+    // #6404: new Multiband bands start at the reference's 2:1
+    let new = filmcraft_project::find_effect("multiband_compressor").unwrap().instance();
+    for name in ["b1_ratio", "b2_ratio", "b3_ratio", "b4_ratio"] {
+        assert_eq!(new.param(name).unwrap().f64_at(Tick::ZERO), 2.0, "{name}");
+    }
     let mut s = demo();
     let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
     for id in ["single_band_compressor", "tube_compressor", "dynamics", "multiband_compressor"] {
         let fields: &[(&str, f64)] = if id == "multiband_compressor" {
-            &[("b1_threshold", -18.0), ("b2_threshold", -18.0), ("b3_threshold", -18.0), ("b4_threshold", -18.0)]
+            &[
+                ("b1_threshold", -18.0),
+                ("b2_threshold", -18.0),
+                ("b3_threshold", -18.0),
+                ("b4_threshold", -18.0),
+                ("b1_ratio", 3.0),
+                ("b2_ratio", 3.0),
+                ("b3_ratio", 3.0),
+                ("b4_ratio", 3.0),
+            ]
         } else {
             &[("threshold", -20.0), ("ratio", 4.0)]
         };

@@ -283,7 +283,7 @@ macro_rules! mb_band {
     ($n:literal) => {
         [
             ParamSpec::new(concat!("b", $n, "_threshold"), concat!("Band ", $n, " Threshold"), -60.0, 0.0, 0.0, Unit::Decibels),
-            ParamSpec::new(concat!("b", $n, "_ratio"), concat!("Band ", $n, " Ratio"), 1.0, 30.0, 3.0, Unit::Ratio),
+            ParamSpec::new(concat!("b", $n, "_ratio"), concat!("Band ", $n, " Ratio"), 1.0, 30.0, 2.0, Unit::Ratio),
             ParamSpec::new(concat!("b", $n, "_attack"), concat!("Band ", $n, " Attack"), 0.0, 500.0, 10.0, Unit::Milliseconds),
             ParamSpec::new(concat!("b", $n, "_release"), concat!("Band ", $n, " Release"), 0.0, 5000.0, 100.0, Unit::Milliseconds),
             ParamSpec::new(concat!("b", $n, "_gain"), concat!("Band ", $n, " Gain"), -18.0, 18.0, 0.0, Unit::Decibels),
