@@ -116,7 +116,7 @@ fn detects_cuts_in_our_own_render_and_applies_cuts_markers_and_subclips() {
     assert!(s.execute("clip.sceneEditDetection", json!({"applyCuts": false})).is_err());
 }
 
-/// A clip that plays backwards shows the same shots, so it gives the markers and subclips the clip gives forwards.
+/// A clip that plays backwards shows the same shots, so its markers and subclips begin with the same pictures.
 #[test]
 fn a_reversed_clip_has_the_shots_of_the_clip_played_forwards() {
     let dir = tmp_dir("scene-reversed");
@@ -135,8 +135,17 @@ fn a_reversed_clip_has_the_shots_of_the_clip_played_forwards() {
         });
         (markers, subclips.collect::<Vec<_>>())
     };
-    for speed in [100.0, 200.0] {
-        assert_eq!(shots(speed, true), shots(speed, false), "at {speed} %");
+    // at 200 % every other picture is shown, and a shot begins with the first one that is
+    for (speed, step) in [(80.0, 1), (100.0, 1), (200.0, 2)] {
+        for reverse in [false, true] {
+            let (markers, subclips) = shots(speed, reverse);
+            let picture = |t: Tick| FrameRate::FPS_24.frame_at(t);
+            let begins = |shot: i64, at: usize| markers.get(at).is_some_and(|t| (shot..shot + step).contains(&picture(*t)));
+            assert!(markers.len() == 2 && begins(20, 0) && begins(36, 1), "at {speed} %, reverse {reverse}: {markers:?}");
+            assert_eq!(subclips.iter().map(|r| r.start).collect::<Vec<_>>(), [Tick::ZERO, markers[0], markers[1]], "at {speed} %, reverse {reverse}");
+            assert_eq!(subclips[..2].iter().map(|r| r.end()).collect::<Vec<_>>(), markers, "at {speed} %, reverse {reverse}");
+            assert_eq!(picture(subclips[2].end() - Tick(1)), 49, "at {speed} %, reverse {reverse}: up to the last picture");
+        }
     }
 }
 

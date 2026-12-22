@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_project::{ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, TrackKind};
 use filmcraft_render::scene::{SceneDetector, SceneOptions};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, clips_p, f64_p, has_seq, u64_p};
@@ -117,8 +117,8 @@ struct Work {
     scale: f32,
     /// (timeline time, media time) of every sequence frame of the clip.
     frames: Vec<(Tick, Tick)>,
-    /// The clip plays backwards: the media time of a frame is its last tick, not its first.
-    reverse: bool,
+    /// Of a clip that plays backwards: its source in point, which it ends at, and the rate of the media's pictures.
+    backwards: Option<(Tick, FrameRate)>,
     /// Media time at the clip's end when the schedule was capped short of it.
     tail: Option<Tick>,
 }
@@ -184,7 +184,8 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect();
         let scale = (ANALYSIS_WIDTH / v.width.max(1) as f64).min(1.0) as f32;
-        work.push(Work { clip: c, name: it.name.clone(), media_item, src, scale, frames, reverse: it.reverse, tail });
+        let backwards = (it.reverse && it.frame_hold.is_none()).then_some((it.source_in, v.frame_rate));
+        work.push(Work { clip: c, name: it.name.clone(), media_item, src, scale, frames, backwards, tail });
     }
     if work.is_empty() {
         return Err(EngineError::Other("none of the selected clips is a video clip with media to analyse".into()));
@@ -222,20 +223,19 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
                 prog.done.store(done, Ordering::Relaxed);
                 *lock(&prog.status) = format!("{}: frame {} of {}", w.name, k + 1, w.frames.len());
             }
+            let cuts = det.cuts(&opts).into_iter();
+            let (a, b) = (w.frames.first().map(|f| f.1).unwrap_or_default(), w.frames.last().map(|f| f.1).unwrap_or_default());
             let fdm = w.frames.get(1).map(|f| (f.1 - w.frames[0].1).abs()).unwrap_or(Tick(1)).max(Tick(1));
-            // from a frame's media time to its first tick, and to where the two shots of a cut at it meet
-            let (first, cut) = if w.reverse { (Tick(1) - fdm, Tick(1)) } else { (Tick::ZERO, Tick::ZERO) };
-            let cuts: Vec<(Tick, Tick)> = det.cuts(&opts).into_iter().map(|i| w.frames[i]).map(|(t, mt)| (t, mt + cut)).collect();
-            let at = |f: Option<&(Tick, Tick)>| f.map(|f| f.1 + first).unwrap_or_default();
-            let (a, b) = (at(w.frames.first()), at(w.frames.last()));
-            found.push(ClipScenes {
-                clip: w.clip,
-                name: w.name.clone(),
-                media_item: w.media_item,
-                media_range: analysed_range(a, b, fdm, w.tail),
-                unanalysed: w.tail.is_some(),
-                cuts,
-            });
+            let (cuts, media_range) = match w.backwards {
+                None => (cuts.map(|i| w.frames[i]).collect(), analysed_range(a, b, fdm, w.tail)),
+                // The media time of a frame is the last tick it shows, and the shot that begins at a cut in the
+                // media is the one the clip shows before it.
+                Some((source_in, rate)) => {
+                    let first_picture = |i: usize| rate.snap(w.frames[i.saturating_sub(1)].1);
+                    (cuts.map(|i| (w.frames[i].0, first_picture(i))).collect(), TimeRange::from_bounds(source_in, a + Tick(1)))
+                }
+            };
+            found.push(ClipScenes { clip: w.clip, name: w.name.clone(), media_item: w.media_item, media_range, unanalysed: w.tail.is_some(), cuts });
         }
         let secs = t0.elapsed().as_secs_f64();
         let n_cuts: usize = found.iter().map(|c| c.cuts.len()).sum();
