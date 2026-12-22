@@ -569,6 +569,15 @@ async fn cli_export(a: &Args) {
         p["versionNumber"] = a.opt("--version-number").map_or(json!(true), parse_value);
     }
     let mut b = Backend::open(a);
+    // a running app from before version numbers ignores the parameter and would replace the file: ask it for the name
+    // first, which writes nothing
+    if a.flag("--version-number") && matches!(b, Backend::Bridge(_)) {
+        match b.exec("export.resolve", p.clone()).await {
+            Ok(v) if v.get("versionNumber").is_some() => {}
+            Ok(_) => fail("export: the running FilmCraft does not know --version-number; nothing was exported. Update it, or export without a version number"),
+            Err(e) => fail(format!("export: {e}")),
+        }
+    }
     let t0 = std::time::Instant::now();
     let r = if a.flag("--queue") {
         let mut q = p.clone();

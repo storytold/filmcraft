@@ -660,15 +660,25 @@ fn single_frame_in_out_export_warns_in_json_and_stderr() {
 
 /// A stand-in for the desktop app's control channel: every request gets `reply` as its result.
 fn fake_app(reply: Value) -> String {
+    recording_app(reply).0
+}
+
+/// [`fake_app`], and the engine commands it was sent.
+fn recording_app(reply: Value) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = sent.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            let reply = reply.clone();
+            let (reply, log) = (reply.clone(), log.clone());
             std::thread::spawn(move || {
                 let mut w = conn.try_clone().unwrap();
                 for line in std::io::BufReader::new(conn).lines().map_while(Result::ok) {
                     let req: Value = serde_json::from_str(&line).unwrap();
+                    if let Some(command) = req["params"]["command"].as_str() {
+                        log.lock().unwrap().push(command.to_string());
+                    }
                     if writeln!(w, "{}", json!({"id": req["id"], "ok": true, "result": reply})).is_err() {
                         return;
                     }
@@ -676,7 +686,33 @@ fn fake_app(reply: Value) -> String {
             });
         }
     });
-    addr
+    (addr, sent)
+}
+
+/// `export --version-number` over the bridge starts nothing in an app that does not know version numbers: such an app
+/// ignores the option and would replace the file under the plain name.
+#[test]
+fn a_version_number_is_not_sent_to_an_app_that_ignores_it() {
+    let item = json!({"id": 2, "status": "done", "path": "new.wav", "offlineMedia": []});
+    let reply = json!({"job": null, "path": "new.wav", "added": [2], "items": [item], "warnings": []});
+    let mut numbered = reply.clone();
+    numbered["versionNumber"] = json!(1);
+    for (queue, command) in [(None, "file.exportMedia"), (Some("--queue"), "export.queue.add")] {
+        let export = |addr: &str| {
+            let mut args = vec!["--bridge", addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number"];
+            args.extend(queue);
+            cli(&args)
+        };
+        let (addr, sent) = recording_app(reply.clone());
+        let o = export(&addr);
+        let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(!o.status.success() && stderr.contains("version number"), "{command}: {stderr}");
+        assert!(!sent.lock().unwrap().iter().any(|sent| sent == command), "{command} was sent: {sent:?}");
+        let (addr, sent) = recording_app(numbered.clone());
+        let o = export(&addr);
+        assert!(o.status.success(), "{command}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(sent.lock().unwrap().iter().any(|sent| sent == command), "{command} was not sent: {sent:?}");
+    }
 }
 
 /// `export --queue` judges only the items it queued. `export.queue.add` answers with the whole queue,
