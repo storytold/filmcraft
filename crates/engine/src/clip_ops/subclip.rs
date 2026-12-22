@@ -218,8 +218,9 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The metadata field in which Modify Timecode keeps the file's own start while the item has the one
-/// the user set ("none": the file has none). A project saved by an older version can still hold it
-/// after a read anew or a relink, so what it says may be of a file the item no longer uses.
+/// the user set ("none": the file has none); setting a start reads it from the file where it can. A
+/// project saved by an older version can still hold it after a read anew or a relink, so what it
+/// says may be of a file the item no longer uses until a start is set again.
 pub(crate) const FILE_TC: &str = "File Timecode";
 
 /// Gives `it` what a file says that was read anew or linked. Its start is then that file's own, so
@@ -284,8 +285,13 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("clip.modifyTimecode", "timecode must not be negative"));
     }
     // The file says its own start; what was kept of it is for one that can't be read here. A reset
-    // waits for one the host is still fetching: what was kept may be another file's.
-    let file_start = if reset { file_own_start(s, item, &m.info)? } else { None };
+    // waits for one the host is still fetching: what was kept may be another file's. A start set by
+    // hand needn't, and keeps what was kept meanwhile.
+    let file_start = match (reset, frame) {
+        (true, _) => file_own_start(s, item, &m.info)?,
+        (false, Some(_)) => file_own_start(s, item, &m.info).unwrap_or_default(),
+        (false, None) => None,
+    };
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);
@@ -297,7 +303,11 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
                 m.info.start_timecode = own;
             }
         } else if let Some(f) = frame {
-            it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| cur.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
+            // beside it, the own start of the file the item has: one an older version kept can be
+            // of a file a relink replaced, and the start set may be that one's
+            let kept = it.metadata.get(FILE_TC).map(|own| own.parse().ok());
+            let own = file_start.or(kept).unwrap_or(cur);
+            it.metadata.insert(FILE_TC.into(), own.map_or_else(|| "none".into(), |c| c.to_string()));
             if let Some(m) = it.as_media_mut() {
                 m.info.start_timecode = Some(f);
             }

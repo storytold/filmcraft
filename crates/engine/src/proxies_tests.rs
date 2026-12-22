@@ -3203,9 +3203,30 @@ fn a_modify_timecode_reset_never_brings_back_the_start_of_a_file_since_replaced(
     }
 }
 
+/// A project of an older version keeps the start of a file a relink has replaced since. A start set
+/// by hand to exactly that one is still one set by hand, which a proxy carries, and beside it is the
+/// own start of the file the clip has now: a reset with that file gone brings that one back.
+#[test]
+fn a_start_set_to_one_an_older_version_kept_of_another_file_is_still_set_by_hand() {
+    use filmcraft_time::FrameRate;
+    let (replaced, own) = (100, 300);
+    let root = temp_root("set-to-older-note");
+    let a = root.join("a.mxf");
+    make_mxf(&a, FrameRate::FPS_25, own, false, 1);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    keep_an_older_note(&mut s, item, replaced);
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": replaced})).unwrap();
+    assert_eq!(made_proxys_start(&mut s, item), Some(replaced), "the start the user set");
+    std::fs::remove_file(&a).unwrap();
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(own), "the own start of the file the clip has");
+}
+
 /// A reset while the host is still fetching the file's bytes (the browser) changes nothing and says
 /// so: what was kept may be another file's start, and the file is there to ask in a moment. It
-/// leaves no mark for the next read to be taken for one still loading, and keeps another's.
+/// leaves no mark for the next read to be taken for one still loading, and keeps another's. A start
+/// set by hand meanwhile doesn't wait, and leaves no mark either.
 #[test]
 fn a_modify_timecode_reset_waits_for_a_file_still_being_fetched() {
     use filmcraft_media::pending;
@@ -3232,6 +3253,11 @@ fn a_modify_timecode_reset_waits_for_a_file_still_being_fetched() {
         s.execute("clip.modifyTimecode", reset.clone()).unwrap();
         assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(1234), "the file's own start, once it is there");
     }
+
+    s.services = std::sync::Arc::new(FetchingFirst(std::fs::read(&a).unwrap().into(), Default::default()));
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 500})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(500), "a start set while the file is fetched");
+    assert!(!pending::take(), "no mark is left of the set's read");
 }
 
 /// A file put at a clip's path that is not read anew yet: a reset takes its start where it counts its
