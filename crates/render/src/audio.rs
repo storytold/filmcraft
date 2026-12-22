@@ -172,7 +172,7 @@ pub(crate) fn track_input_at(
 
 /// `item` lengthened to cover `[t0, t1)` with its media timing unchanged: the part before its in
 /// point and after its out point plays the source's handles (silent where the source has none).
-fn with_handles(item: &TrackItem, t0: Tick, t1: Tick) -> TrackItem {
+pub(crate) fn with_handles(item: &TrackItem, t0: Tick, t1: Tick) -> TrackItem {
     let mut ext = item.clone();
     let head = (item.start - t0).max(Tick::ZERO);
     let tail = (t1 - item.end()).max(Tick::ZERO);
@@ -181,8 +181,10 @@ fn with_handles(item: &TrackItem, t0: Tick, t1: Tick) -> TrackItem {
     // forward media time is source_in + (t - start)·speed; reversed it counts down from the out
     // point, so the extra head (forward) or tail (reverse) moves source_in back
     let shift = if item.reverse { tail } else { head };
-    // the speed the clip's audio is read at, so the handles line up with it above the speed cap
-    ext.source_in = item.source_in - Tick((shift.0 as f64 * read_speed(item)).round() as i64);
+    // the speed the clip's audio is read at, so the handles line up with it above the speed cap; a remix is found by
+    // the clip's own speed
+    let speed = if crate::remix::is_remixed(item) { item.speed.abs() } else { read_speed(item) };
+    ext.source_in = item.source_in - Tick((shift.0 as f64 * speed).round() as i64);
     ext
 }
 

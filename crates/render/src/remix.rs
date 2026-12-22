@@ -235,6 +235,19 @@ mod tests {
         assert!(Remix::of(&it).is_some_and(|r| r.pieces.is_empty()));
     }
 
+    /// A transition lengthens the clip by its handles. The remix stays where it is on the timeline.
+    #[test]
+    fn handles_leave_a_remix_at_its_place_at_any_speed() {
+        let s = Tick::from_seconds_f64;
+        for (speed, reverse) in [(1.0, false), (0.5, true), (1000.0, false)] {
+            let mut it = TrackItem { start: s(2.0), speed, reverse, ..item() };
+            remix().store(&mut it);
+            let longer = crate::audio::with_handles(&it, s(1.5), s(3.5));
+            let (alone, within) = (read(&it, &source, 0, 48_000, 48_000).unwrap(), read(&longer, &source, 24_000, 48_000, 48_000).unwrap());
+            assert!(alone.channels == within.channels && alone.channels[0].iter().any(|v| *v != 0.0), "at speed {speed}, reversed: {reverse}");
+        }
+    }
+
     #[test]
     fn plays_the_pieces_and_ignores_request_cuts() {
         let mut it = item();
