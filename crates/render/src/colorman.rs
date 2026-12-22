@@ -62,7 +62,7 @@ pub fn input_transform(cs: ColorSpace, range: Range, pipe: &ColorPipeline, peak_
 /// finish it, the whole frame stays on the CPU. None for RGB frames and for a transform with no
 /// shader form, which [`decode`] converts on the CPU.
 pub fn gpu_input(project: &Project, item: ItemId, pipe: &ColorPipeline, cs: ColorSpace, frame: &VideoFrame) -> Option<Arc<InputTransform>> {
-    if !matches!(frame.data, filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. }) {
+    if !matches!(frame.data, filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. } | filmcraft_frame::PixelData::Nv12(_)) {
         return None;
     }
     // The compositor's resolve pass finishes the frame with the sequence's display transform:
@@ -151,7 +151,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             };
             let id = p.add_item("hdr", Label::Iris, ItemKind::Media(Box::new(clip)), None);
             (p, id)
