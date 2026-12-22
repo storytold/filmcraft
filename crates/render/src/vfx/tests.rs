@@ -2514,3 +2514,21 @@ fn a_larger_twirl_radius_twists_a_wider_area() {
     assert!(large > 0.30 * 72.0 + 2.0, "{large}");
     assert!(large <= 0.30 * 128.0 + 1.0, "twist beyond Twirl Radius per cent of the width: {large}");
 }
+
+/// #6375: an off-centre Twirl leaves the frame transparent where it pulls from outside the picture.
+#[test]
+fn twirl_is_transparent_where_it_samples_beyond_the_frame() {
+    let img = solid(128, 72, [0.5, 0.5, 0.5]);
+    let mut e = inst("twirl");
+    setf(&mut e, "angle", 180.0);
+    setf(&mut e, "radius", 60.0);
+    // centred on the left edge, so part of the turned disc comes from outside the frame
+    set(&mut e, "center", ParamValue::Vec2(Vec2::new(0.0, 36.0)));
+    let o = run("twirl", &e, &img, &cx());
+    // just right of the centre the near half turn reads left of the frame
+    assert!(o.get(10, 36)[3] < 0.01, "{:?}", o.get(10, 36));
+    // just below the centre the same turn reads inside it
+    assert!(o.get(0, 46)[3] > 0.99, "{:?}", o.get(0, 46));
+    // beyond the radius (60 % of the width) nothing moves
+    assert_eq!(o.get(100, 36), img.get(100, 36));
+}
