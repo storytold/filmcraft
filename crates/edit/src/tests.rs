@@ -264,7 +264,7 @@ fn ripple_delete_of_clips_apart_carries_captions_and_transitions() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);
     let clips: Vec<ClipId> = [0, 10, 20, 30, 40].iter().map(|s| fx.put(v1, *s, 10, 0)).collect();
-    fx.seq.track_mut(v1).unwrap().transitions = vec![Transition {
+    let mut fade = Transition {
         id: TransitionId(990),
         effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
         start: f(40),
@@ -273,7 +273,8 @@ fn ripple_delete_of_clips_apart_carries_captions_and_transitions() {
         to: Some(clips[4]),
         align: TransitionAlign::StartAtCut,
         reverse: false,
-    }];
+    };
+    fx.seq.track_mut(v1).unwrap().transitions = vec![fade.clone()];
     let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
     fx.add_caption(c1, 5, 30, "over both");
     fx.add_caption(c1, 36, 8, "from the second");
@@ -282,6 +283,17 @@ fn ripple_delete_of_clips_apart_carries_captions_and_transitions() {
     assert_eq!(fx.spans(v1), vec![(0, 10), (10, 10), (20, 10)]);
     assert_eq!(fx.seq.track(v1).unwrap().transitions[0].start, f(20), "the fade stays on its clip");
     assert_eq!(fx.caption_spans(c1), vec![(5, 15, "over both".into()), (20, 4, "from the second".into()), (26, 2, "after".into())]);
+
+    // a fade in that starts before the gap its clip follows (older files hold them) moves with the clip
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let clips: Vec<ClipId> = [0, 10, 20].iter().map(|s| fx.put(v1, *s, 10, 0)).collect();
+    fade.start = f(18);
+    fade.to = Some(clips[2]);
+    fx.seq.track_mut(v1).unwrap().transitions = vec![fade];
+    ripple_delete_items(&mut fx.seq, &[clips[1]]).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 10), (10, 10)]);
+    assert_eq!(fx.seq.track(v1).unwrap().transitions[0].start, f(8));
 }
 
 #[test]
