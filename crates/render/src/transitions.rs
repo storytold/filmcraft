@@ -21,6 +21,8 @@
 //! Morph Cut morphs with dense optical flow ([`crate::flow`]) but has no face tracking, and the
 //! Smart Tools / Text transitions are procedural stand-ins (no content analysis, no typed text).
 
+use std::ops::RangeInclusive;
+
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
@@ -828,38 +830,54 @@ pub(crate) fn sample_times(p: f32, shutter: f32, n: usize) -> Vec<f32> {
     }
     (0..n).map(|i| (p + (i as f32 / (n - 1) as f32 - 0.5) * shutter).clamp(0.0, 1.0)).collect()
 }
-/// The mean of `n` capped motion-blur samples, `sample(i, x, y)`, of a picture in a `w` × `h` frame. They can land over a
-/// pixel apart, so each few are drawn on their own and spread ([`smear`]) over the way the picture goes from one to the
-/// next at their time: `moved(first, last, x, y)` is how far what lies at a pixel goes from sample `first` to `last`.
+/// The mean of `n` capped motion-blur samples, `sample(i, x, y)`, of a picture in a `w` × `h` frame, each few of them
+/// spread over the way the picture goes ([`spread_few`]).
 pub(crate) fn spread_samples(
-    (w, h): (usize, usize),
+    size: (usize, usize),
     n: usize,
     sample: impl Fn(usize, f32, f32) -> [f32; 4] + Sync,
     moved: impl Fn(usize, usize, f32, f32) -> (f32, f32) + Sync,
 ) -> Image {
-    /// Few enough that a move keeps its speed over them.
+    mean_of_few(size, n, |few| spread_few(size, few, &sample, &moved))
+}
+/// The mean of `n` samples in a `w` × `h` frame, where `few(first..=last)` draws the mean of a few that follow each
+/// other: few enough that a move keeps its speed over them.
+pub(crate) fn mean_of_few((w, h): (usize, usize), n: usize, few: impl Fn(RangeInclusive<usize>) -> Image) -> Image {
     const FEW: usize = 8;
-    let mut sum = Image::new(w, h);
+    let mut mean = Image::new(w, h);
     for first in (0..n).step_by(FEW) {
-        let last = (first + FEW).min(n) - 1;
-        let few = paint(w, h, |x, y| {
-            let mut acc = [0.0; 4];
-            for i in first..=last {
-                let c = sample(i, x, y);
-                for k in 0..4 {
-                    acc[k] += c[k];
-                }
-            }
-            scale4(acc, 1.0 / n as f32)
-        });
-        let steps = (last - first).max(1) as f32;
-        let few = smear(&few, |x, y| {
-            let (mx, my) = moved(first, last, x, y);
-            (mx / steps, my / steps)
-        });
-        sum.px.par_iter_mut().zip(few.px.par_iter()).for_each(|(s, v)| *s += *v);
+        let end = (first + FEW).min(n);
+        let share = (end - first) as f32 / n as f32;
+        let drawn = few(first..=end - 1);
+        mean.px.par_iter_mut().zip(drawn.px.par_iter()).for_each(|(m, v)| *m += *v * share);
     }
-    sum
+    mean
+}
+/// The mean of the samples `few` of one picture. They can land over a pixel apart, so they are spread ([`smear`]) over
+/// the way the picture goes from one to the next: `moved(first, last, x, y)` is how far what lies at a pixel goes from
+/// sample `first` to `last`.
+pub(crate) fn spread_few(
+    (w, h): (usize, usize),
+    few: RangeInclusive<usize>,
+    sample: impl Fn(usize, f32, f32) -> [f32; 4] + Sync,
+    moved: impl Fn(usize, usize, f32, f32) -> (f32, f32) + Sync,
+) -> Image {
+    let (first, last) = (*few.start(), *few.end());
+    let mean = paint(w, h, |x, y| {
+        let mut acc = [0.0; 4];
+        for i in first..=last {
+            let c = sample(i, x, y);
+            for k in 0..4 {
+                acc[k] += c[k];
+            }
+        }
+        scale4(acc, 1.0 / (last - first + 1) as f32)
+    });
+    let steps = (last - first).max(1) as f32;
+    smear(&mean, |x, y| {
+        let (mx, my) = moved(first, last, x, y);
+        (mx / steps, my / steps)
+    })
 }
 /// Motion-blur settings from the `motion_blur` param: (shutter in progress units, samples).
 ///

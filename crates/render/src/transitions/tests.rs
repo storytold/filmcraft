@@ -1731,6 +1731,54 @@ fn a_block_motion_faster_than_its_samples_leaves_no_gaps() {
     assert_capped_streak("block_motion", &[("motion_blur", 50.0)], (1920, 8, 480), 4.0, &[0.3, 0.4]);
 }
 
+/// Where the outgoing picture is transparent (none at the start of a clip, or a small one) the blocks of the incoming one
+/// are seen through its blocks: they leave no gaps either, whether the block above them moves or not.
+#[test]
+fn a_block_motion_from_a_transparent_picture_leaves_no_gaps() {
+    let (column, _) = column_frames(1920, 8, 480);
+    let none = Image::new(1920, 8);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    for p in [0.3, 0.4] {
+        let (_, n) = blur_at(&Tx::new(&e, &none, &column, p, 1.0, Some(4.0)));
+        assert_eq!(n, MAX_BLUR_SAMPLES, "at {p}: the samples are not capped");
+        let out = apply_framed(&e, &none, &column, p, 1.0, Some(4.0));
+        assert!((0..1920).any(|x| out.get(x, 4)[0] > 0.0), "at {p}: the column is not in the frame");
+        let dark = gaps(&out, 4);
+        assert!(dark.is_empty(), "at {p}: {} dark pixels inside the streak, the first at {}", dark.len(), dark[0]);
+    }
+}
+
+/// A block at rest hides all of what goes past below it, up to its edge, and the two never add up to more than white.
+#[test]
+fn a_block_at_rest_covers_the_blocks_below_it_up_to_its_edge() {
+    let black = paint(1920, 8, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    let white = paint(1920, 8, |_, _| [1.0; 4]);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let mut sharp = e.clone();
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    let mut at_rest = 0;
+    for p in (4..20).map(|i| i as f32 * 0.025) {
+        if blur_at(&Tx::new(&e, &black, &white, p, 1.0, Some(4.0))).1 != MAX_BLUR_SAMPLES {
+            continue;
+        }
+        let out = apply_framed(&e, &black, &white, p, 1.0, Some(4.0));
+        let times: Vec<Image> = (-17..=17).map(|k| apply_framed(&sharp, &black, &white, p + k as f32 / 256.0, 1.0, Some(4.0))).collect();
+        for x in 0..1920 {
+            if times.iter().all(|t| t.get(x, 4) == [0.0, 0.0, 0.0, 1.0]) {
+                at_rest += 1;
+                assert!(out.get(x, 4)[0] < 1e-4, "at {p}: {} of the white blocks shows at {x}", out.get(x, 4)[0]);
+            }
+        }
+        let bright = apply_framed(&e, &white, &white, p, 1.0, Some(4.0));
+        assert!(bright.px.iter().all(|v| *v < 1.0 + 1e-4), "at {p}: brighter than white");
+    }
+    assert!(at_rest > 0, "no block is at rest while others move");
+}
+
 /// A block at rest stays as sharp as it is while blocks of the other picture go past below it.
 #[test]
 fn a_block_at_rest_stays_sharp_under_capped_samples() {

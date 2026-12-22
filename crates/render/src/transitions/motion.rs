@@ -1,11 +1,14 @@
 //! Moving-frame transitions: Animation, Slide, Transformers and the camera-style Smart Tools.
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::ops::RangeInclusive;
+
+use rayon::prelude::*;
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    MAX_BLUR_SAMPLES, Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_gap, push_shutter,
-    sample_times, samples_for, scale4, shutter, shutter_along, smear, smoothstep, spread_samples, temporal, zoom_frame,
+    MAX_BLUR_SAMPLES, Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mean_of_few, mix, mix_frames, over, paint, peak_travel, push_gap,
+    push_shutter, sample_times, samples_for, scale4, shutter, shutter_along, smear, smoothstep, spread_few, spread_samples, temporal, zoom_frame,
 };
 use crate::image::Image;
 
@@ -500,47 +503,47 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             };
             // where the blocks of a lane are at a sample
             let of_lane = |sample: usize, lane: usize| &eased[(sample * g.lanes + lane) * g.cells..][..g.cells];
-            let at = |sample: usize, x: f32, y: f32| {
+            // the block of A (0) or B (1) that lies at a point at a sample, and the way it is moved then
+            let lying = |picture: usize, sample: usize, x: f32, y: f32| {
                 let (along, lane) = place(x, y);
-                let mut col = [0.0f32; 4];
-                let mut got_a = false;
-                let mut got_b = [0.0f32; 4];
-                let mut has_b = false;
-                for (ci, &e) in of_lane(sample, lane).iter().enumerate() {
-                    let off_a = g.sgn * g.len_al * e;
-                    let off_b = g.sgn * g.len_al * (e - 1.0);
+                of_lane(sample, lane).iter().enumerate().find_map(|(ci, &e)| {
+                    let off = g.sgn * g.len_al * (e - picture as f32);
                     let (lo, hi) = (ci as f32 * cell_len, (ci + 1) as f32 * cell_len);
-                    let pa = along - off_a;
-                    if !got_a && pa >= lo && pa < hi {
-                        let (sx, sy) = if g.horiz { (pa, y) } else { (x, pa) };
-                        col = t.sac(sx, sy);
-                        got_a = true;
-                    }
-                    let pb = along - off_b;
-                    if !has_b && pb >= lo && pb < hi {
-                        let (sx, sy) = if g.horiz { (pb, y) } else { (x, pb) };
-                        got_b = t.sbc(sx, sy);
-                        has_b = true;
-                    }
-                }
-                if got_a { over(got_b, col) } else { got_b }
+                    let from = along - off;
+                    (from >= lo && from < hi).then_some((ci, from))
+                })
             };
+            // what a picture shows there: nothing where none of its blocks lies
+            let shown = |picture: usize, sample: usize, x: f32, y: f32| {
+                let Some((_, from)) = lying(picture, sample, x, y) else { return [0.0; 4] };
+                let (sx, sy) = if g.horiz { (from, y) } else { (x, from) };
+                if picture == 0 { t.sac(sx, sy) } else { t.sbc(sx, sy) }
+            };
+            let at = |sample: usize, x: f32, y: f32| over(shown(1, sample, x, y), shown(0, sample, x, y));
             if times.len() >= MAX_BLUR_SAMPLES {
-                return Some(spread_samples((t.w, t.h), times.len(), at, |first, last, x, y| {
-                    // the fastest block seen here in that time: at its edge the one it uncovers can be at rest, and one
-                    // that goes past below another is not seen
-                    let (along, lane) = place(x, y);
-                    let (from, to) = (of_lane(first, lane), of_lane(last, lane));
-                    let seen = |i: usize| {
-                        let on = |back: f32| {
-                            let lies = |(ci, e): (usize, &f32)| ((along - g.sgn * g.len_al * (e - back)) / cell_len).floor() == ci as f32;
-                            of_lane(i, lane).iter().enumerate().position(lies)
-                        };
-                        on(0.0).or_else(|| on(1.0))
-                    };
-                    let steps = [first, (first + last) / 2, last].map(|i| seen(i).map_or(0.0, |ci| (to[ci] - from[ci]).abs()));
-                    let most = g.len_al * steps.into_iter().fold(0.0, f32::max);
-                    if g.horiz { (most, 0.0) } else { (0.0, most) }
+                // Each picture is spread by how its own blocks move, then A goes over B: a block at rest stays sharp, and
+                // B is seen wherever A does not cover it (a clip with no picture before it, a small or see-through one).
+                let spread = |picture: usize, few: RangeInclusive<usize>| {
+                    spread_few(
+                        (t.w, t.h),
+                        few,
+                        |sample, x, y| shown(picture, sample, x, y),
+                        |first, last, x, y| {
+                            // the fastest block that lies here in that time: at its edge the one it uncovers can be at rest
+                            let (_, lane) = place(x, y);
+                            let (from, to) = (of_lane(first, lane), of_lane(last, lane));
+                            let ways = (first..=last).filter_map(|i| lying(picture, i, x, y)).map(|(ci, _)| (to[ci] - from[ci]).abs());
+                            let most = g.len_al * ways.fold(0.0, f32::max);
+                            if g.horiz { (most, 0.0) } else { (0.0, most) }
+                        },
+                    )
+                };
+                return Some(mean_of_few((t.w, t.h), times.len(), |few| {
+                    let (mut out, a) = (spread(1, few.clone()), spread(0, few));
+                    out.px.par_chunks_exact_mut(4).zip(a.px.par_chunks_exact(4)).for_each(|(b, a)| {
+                        b.copy_from_slice(&over([b[0], b[1], b[2], b[3]], [a[0], a[1], a[2], a[3]]));
+                    });
+                    out
                 }));
             }
             paint(t.w, t.h, |x, y| {
