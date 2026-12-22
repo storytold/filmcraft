@@ -240,7 +240,11 @@ pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<VersionPreview> 
     if !has_version_number(app) || !range_can_be_exported(app) {
         return None;
     }
-    let key = format!("export.version|{}|{:?}", output_path(&app.ui.export), app.ui.export.version_typed);
+    // with the name, the settings that decide which other files are written: the caption file, OP-Atom channel files
+    let ex = &app.ui.export;
+    let settings = &ex.settings;
+    let beside = (&settings.caption_sidecar, settings.caption_sidecar_every_frame, settings.format, settings.has_audio(), settings.audio.channels);
+    let key = format!("export.version|{}|{:?}|{beside:?}", output_path(ex), ex.version_typed);
     let now = app.now();
     if let Some(shown) = app.steady_texts.fresh::<Option<VersionPreview>>(&key, now) {
         return shown;

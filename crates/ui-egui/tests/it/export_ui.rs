@@ -27,6 +27,11 @@ driver! {
 
 impl Driver {
     fn new(name: &str) -> Self {
+        Self::on(name, builder())
+    }
+
+    /// [`Driver::new`] in a harness with settings of its own.
+    fn on(name: &str, harness: egui_kittest::HarnessBuilder<FilmcraftApp>) -> Self {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/export-tests").join(format!("ui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
@@ -36,7 +41,7 @@ impl Driver {
         let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         let files = Arc::new(ScriptedFiles::held());
         let host_files = files.clone();
-        let harness = with_snapshots(builder()).build_eframe(move |cc| {
+        let harness = with_snapshots(harness).build_eframe(move |cc| {
             framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
             app
         });
@@ -851,6 +856,25 @@ fn version_number_toggle_names_the_export() {
     assert!(output(&mut d).ends_with("clip.png"), "{:?}", output(&mut d));
 }
 
+/// A typed version number is used for one Send to Queue: a second one takes the next free number, as the queue refuses
+/// a number it holds.
+#[test]
+fn a_typed_version_number_is_used_for_one_send_to_queue() {
+    let mut d = Driver::new("version-typed-queue");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip"}}));
+    d.click("export.versionNumber");
+    d.app().ui.export.version_typed = Some(5);
+    d.frames(2);
+    d.click("export.sendToQueue");
+    assert_eq!(d.app().ui.export.version_typed, None);
+    d.click("export.sendToQueue");
+    let numbers: Vec<Option<u64>> = d.queue().iter().map(|item| item["versionNumber"].as_u64()).collect();
+    assert_eq!((numbers.len(), numbers[0]), (2, Some(5)), "{numbers:?}");
+    assert!(numbers[1].is_some() && numbers[1] != numbers[0], "{numbers:?}");
+}
+
 /// The page's warning under a typed version number names the file that is replaced: here only the caption file.
 #[test]
 fn a_typed_version_number_warns_of_the_caption_file_it_replaces() {
@@ -870,6 +894,35 @@ fn a_typed_version_number_warns_of_the_caption_file_it_replaces() {
     d.wait_until("the warning", |d| d.has("export.versionNumber.warning"));
     let warning = d.find_element("export.versionNumber.warning").unwrap()["label"].as_str().unwrap().to_string();
     assert!(warning.contains("clip_r7.srt") && !warning.contains("clip_r7.wav"), "{warning}");
+}
+
+/// The warning follows the settings that decide which files are written, although the file's own name stays the same:
+/// it is there as soon as the caption file is asked for, not when the folder is looked at again.
+#[test]
+fn the_version_number_warning_follows_the_caption_file_setting_at_once() {
+    let mut d = Driver::on("version-caption-setting", builder().with_step_dt(1.0 / 60.0));
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    for number in [7, 8] {
+        std::fs::write(d.path(&format!("clip_r{number}.srt")), b"earlier").unwrap();
+    }
+    d.click("export.versionNumber");
+    // a number not asked about before, so the page has a new answer: the frames below are far less than the second it
+    // keeps one
+    for number in [7, 8] {
+        d.app().ui.export.settings.caption_sidecar = None;
+        d.app().ui.export.version_typed = Some(number);
+        d.frames(2);
+        assert!(!d.has("export.versionNumber.warning"), "premise: no caption file is written");
+        d.app().ui.export.settings.caption_sidecar = Some("srt".into());
+        d.frames(2);
+        assert!(d.has("export.versionNumber.warning"), "the caption file clip_r{number}.srt is replaced");
+    }
 }
 
 /// Quick Export follows the Media setting: its Version Number box starts ticked and the export
