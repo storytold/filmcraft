@@ -23,6 +23,16 @@ pub struct Preview {
     line: Option<LineGesture>,
     /// The sequence the gestures run on.
     sequence: Option<ItemId>,
+    /// The last edge drag shown, kept past the end of the gesture for its release.
+    edge: Option<EdgeSet>,
+}
+
+/// The clips an edge drag showed trimmed: the clip grabbed, whether its linked partners went along, and all of them.
+#[derive(Clone)]
+struct EdgeSet {
+    clip: ClipId,
+    linked: bool,
+    clips: Vec<ClipId>,
 }
 
 /// What a running clip drag shows.
@@ -95,6 +105,12 @@ pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta:
         // the other side of the grabbed clip's link stays, even on the same kind of track and selected
         clips.retain(|c| kind(*c) == own && (*c == clip || own_link.is_none() || link(*c) != own_link));
     }
+    let delta = stuck(app, seq, &clips, edge, delta);
+    (clips, delta)
+}
+
+/// `delta` of an edge drag of `clips`, held at the clip outside the set that the edge has reached and not yet passed.
+fn stuck(app: &FilmcraftApp, seq: &Sequence, clips: &[ClipId], edge: ClipEdge, delta: Tick) -> Tick {
     let stick = Tick::from_seconds_f64(STICK / app.ui.timeline.time.points_per_second);
     let grow = if edge == ClipEdge::Out { delta } else { -delta };
     // the distance to every clip outside the set that the edge would reach, on any of the set's tracks; a clip on a
@@ -110,7 +126,7 @@ pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta:
     // the nearest clip still holding the edge: one passed for good no longer holds it
     let held = reached.filter(|room| grow > *room && grow - *room < stick).min();
     let grow = held.unwrap_or(grow);
-    (clips, if edge == ClipEdge::Out { grow } else { -grow })
+    if edge == ClipEdge::Out { grow } else { -grow }
 }
 
 impl Preview {
@@ -127,6 +143,16 @@ impl Preview {
         self.sequence == sequence
     }
 
+    /// What the release of an edge drag of `clip` trims, and by how much: the clips the drag showed, even if the selection
+    /// changed while the pointer rested. A drag that showed nothing takes the selection as it is.
+    pub(crate) fn edge_release(&self, app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (Vec<ClipId>, Tick) {
+        let shown = self.edge.as_ref().filter(|shown| shown.clip == clip && shown.linked == linked);
+        let (Some(shown), Some(seq)) = (shown, app.session.active_sequence()) else { return edge_drag(app, clip, edge, delta, linked) };
+        let clips: Vec<ClipId> = shown.clips.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect();
+        let delta = stuck(app, seq, &clips, edge, delta);
+        (clips, delta)
+    }
+
     /// The preview after folding this frame's `edits` into it: an `Update` sets the preview of its
     /// gesture, a `Commit`, `Cancel` or one-step `Set` ends it. A pass without gesture edits
     /// leaves it as it was. The caller assigns `app.tl.preview = app.tl.preview.next(app, &edits)`.
@@ -135,8 +161,19 @@ impl Preview {
         for edit in edits {
             match edit {
                 TimelineEdit::Clip(event) => match event {
-                    EditEvent::Update { value, .. } => next.clip = ClipGesture::of(app, value),
-                    EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. } => next.clip = ClipGesture::default(),
+                    EditEvent::Update { value, .. } => {
+                        next.clip = ClipGesture::of(app, value);
+                        next.edge = match value {
+                            ClipEdit::Trim { clip, edge, kind: TrimKind::Trim, delta, linked } => {
+                                let clip = app_clip(*clip);
+                                Some(EdgeSet { clip, linked: *linked, clips: edge_drag(app, clip, *edge, *delta, *linked).0 })
+                            }
+                            _ => None,
+                        };
+                    }
+                    EditEvent::Commit { .. } => next.clip = ClipGesture::default(),
+                    EditEvent::Cancel { .. } | EditEvent::Set { .. } => (next.clip, next.edge) = (ClipGesture::default(), None),
+                    EditEvent::Begin { .. } => next.edge = None,
                     _ => {}
                 },
                 TimelineEdit::Line { owner, edit, .. } => match edit {
@@ -528,6 +565,25 @@ mod tests {
                 None => assert!(p.transition(id).is_some_and(|(s, e, _)| e <= s), "gone with the clip covered whole"),
             }
         }
+    }
+
+    /// The release trims the clips the drag showed: a clip selected while the pointer rests, by a key or over the control
+    /// channel, is not trimmed unseen.
+    #[test]
+    fn an_edge_drag_releases_on_the_clips_it_showed() {
+        let (mut app, seq) = demo();
+        let items = &seq.video_tracks[0].items;
+        let (grabbed, late) = (items[0].clone(), items.last().unwrap().clone());
+        app.session.state.selection = vec![grabbed.id];
+        let edit = ClipEdit::Trim { clip: fw_clip(grabbed.id), edge: ClipEdge::Out, kind: TrimKind::Trim, delta: Tick(-TICKS_PER_SECOND / 5), linked: false };
+        let ctx = egui::Context::default();
+        let id = GestureId::new(1);
+        super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(EditEvent::update(id, edit.clone()))]);
+        app.session.state.selection.push(late.id);
+        super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(EditEvent::commit(id, craft::behavior::Mixed::Same(edit.clone()), edit))]);
+        let end = |id: ClipId| app.session.active_sequence().unwrap().find_item(id).unwrap().1.end();
+        assert!(end(grabbed.id) < grabbed.end(), "premise: the release trimmed the grabbed clip");
+        assert_eq!(end(late.id), late.end(), "a clip the drag never showed changing");
     }
 
     /// With Option held only the side grabbed is trimmed: another clip of its own link stays, even selected and on the
