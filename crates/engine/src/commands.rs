@@ -4981,17 +4981,16 @@ fn copy_selection(s: &mut Session) {
             }
         }
     }
-    set_clipboard(&mut s.state, (clip, markers));
-    s.state.clipboard_transitions = transitions;
+    set_clipboard(&mut s.state, (clip, markers, transitions));
 }
 
-/// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
-type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>);
+/// Timeline clips (track kind, track index, item) with the sequence markers and transitions that go with them.
+type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>, Vec<(TrackKind, usize, Transition)>);
 
-fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
+fn set_clipboard(st: &mut crate::EditorState, (clips, markers, transitions): Clipboard) {
     st.clipboard = clips;
     st.clipboard_markers = markers;
-    st.clipboard_transitions.clear();
+    st.clipboard_transitions = transitions;
     st.caption_clipboard.clear();
     st.clipboard_copies += 1;
     st.attribute_choice = None;
@@ -5026,16 +5025,21 @@ fn add_edit(q: &mut filmcraft_project::Sequence, t: Tick, ctx: &mut edit::EditCt
 /// What Lift and Extract put on the clipboard, as in Premiere (#3019): the clips of the unlocked
 /// `tracks` (the targeted ones) in `range`, cut at its edges and held the way Copy holds them.
 /// Extract also cuts sync-locked tracks only to keep them in sync; that material is not copied.
+/// The transitions of those clips go along when they lie in the range.
 /// Reads the sequence before the edit; None when the range has no clips on those tracks.
 fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut edit::EditCtx, with_markers: bool) -> Option<Clipboard> {
     let mut links = std::collections::HashMap::new();
     let mut clips = Vec::new();
+    let mut transitions = Vec::new();
     for (kind, list) in [(TrackKind::Video, &q.video_tracks), (TrackKind::Audio, &q.audio_tracks)] {
         for (ti, t) in list.iter().enumerate().filter(|(_, t)| !t.locked && tracks.contains(&t.id)) {
             let mut t = t.clone();
             edit::split_track_at(&mut t, range.start, ctx, &mut links);
             edit::split_track_at(&mut t, range.end(), ctx, &mut links);
-            clips.extend(t.items.into_iter().filter(|i| i.start >= range.start && i.end() <= range.end()).map(|i| (kind, ti, i)));
+            t.items.retain(|i| i.start >= range.start && i.end() <= range.end());
+            edit::remove_orphan_transitions(&mut t);
+            transitions.extend(t.transitions.into_iter().filter(|x| x.start >= range.start && x.end() <= range.end()).map(|x| (kind, ti, x)));
+            clips.extend(t.items.into_iter().map(|i| (kind, ti, i)));
         }
     }
     let min = clips.iter().map(|c| c.2.start).min()?;
@@ -5043,12 +5047,15 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
     for c in &mut clips {
         c.2.start -= min;
     }
+    for x in &mut transitions {
+        x.2.start -= min;
+    }
     let markers = if with_markers {
         q.markers.iter().filter(|m| m.start >= min && m.start < max).map(|m| Marker { start: m.start - min, ..m.clone() }).collect()
     } else {
         Vec::new()
     };
-    Some((clips, markers))
+    Some((clips, markers, transitions))
 }
 
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of
