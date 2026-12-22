@@ -785,7 +785,8 @@ mod tests {
         ];
         let render = |e: &EffectInstance| {
             let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
-            let mut l: Vec<f32> = (0..48000).map(|i| if i % 12000 < 200 { 0.5 } else { 0.1 * (((i * 7919) % 1000) as f32 / 1000.0 - 0.5) }).collect();
+            // 1.5 s: the old fourth tap (1000 ms) starts echoing at sample 48000
+            let mut l: Vec<f32> = (0..72_000).map(|i| if i % 12000 < 200 { 0.5 } else { 0.1 * (((i * 7919) % 1000) as f32 / 1000.0 - 0.5) }).collect();
             let mut r = l.clone();
             fx.process(&mut [&mut l, &mut r]);
             l
