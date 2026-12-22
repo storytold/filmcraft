@@ -67,6 +67,19 @@ fn legacy_project_opens_and_first_save_keeps_a_backup() {
     assert_eq!(v["schema_version"], filmcraft_format::SCHEMA_VERSION);
     // Second save: no new backup.
     assert!(s.execute("file.save", json!({})).unwrap()["backup"].is_null());
+    // Opened through a link, the backup is beside the file it is a copy of, where its media paths start.
+    #[cfg(unix)]
+    {
+        let (real, link) = (d.join("linked.fcproj"), d.join("links/latest.fcproj"));
+        std::fs::copy(&fixture, &real).unwrap();
+        std::fs::create_dir_all(d.join("links")).unwrap();
+        std::os::unix::fs::symlink("../linked.fcproj", &link).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": link.to_string_lossy()})).unwrap();
+        let backup = s.execute("file.save", json!({})).unwrap()["backup"].as_str().unwrap().to_string();
+        assert_eq!(std::path::Path::new(&backup).parent(), real.parent(), "{backup}");
+        assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(&fixture).unwrap());
+    }
     // A file from the future is refused clearly.
     let mut v = v;
     v["schema_version"] = json!(filmcraft_format::SCHEMA_VERSION + 1);

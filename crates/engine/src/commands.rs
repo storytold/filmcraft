@@ -5886,9 +5886,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let mut backup = None;
     let written = (|| -> Result<()> {
         if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
-            let b = schema_backup_path(path, s.loaded_schema);
+            // beside the file it is a copy of: its media paths start there
+            let b = schema_backup_path(&document, s.loaded_schema);
             if s.services.read_file(&b).is_err()
-                && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
+                && let Ok(old) = s.services.read_file_bounded(&document, filmcraft_format::MAX_PROJECT_BYTES)
             {
                 s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
                 backup = Some(b);

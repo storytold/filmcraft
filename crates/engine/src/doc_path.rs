@@ -94,7 +94,9 @@ pub(crate) fn document_of(path: &str) -> String {
     let mut followed = 0;
     while let Ok(target) = std::fs::read_link(&file) {
         followed += 1;
-        match target.to_str().and_then(|target| resolve(target, Some(Path::new(&file))).ok()) {
+        // (a target that reads as a URL is still a file name to the system)
+        let beside = || Path::new(&file).with_file_name(&target).into_os_string().into_string().ok();
+        match target.to_str().and_then(|target| resolve(target, Some(Path::new(&file))).ok()).or_else(beside) {
             // (the limit Linux has; a loop never ends)
             Some(next) if followed <= 40 => file = next,
             _ => return spelled_out(path),
