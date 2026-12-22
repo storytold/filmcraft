@@ -67,7 +67,7 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
 /// The clip's media time the panel shows its values at: the playhead's, held on one of the clip's
 /// frames, where the stopwatch and the keyframe buttons key (#4840). Falls back to the clip's
 /// start when the clip contains no sequence-frame start.
-fn effect_time_now(it: &TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Tick {
     it.effect_time_at(it.playhead_frame_in(ph, rate).unwrap_or(it.start))
 }
 
@@ -1033,7 +1033,7 @@ pub fn lumetri_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let e = it.effects[idx].clone();
     let Some(def) = e.def() else { return };
     let ph = app.session.playhead();
-    let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let mt = effect_time_now(&it, ph, app.session.sequence_rate());
     let mut actions = Vec::new();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut bui, |ui| {
         let mut groups: Vec<&str> = Vec::new();
@@ -1259,7 +1259,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             && section(bui, app, "Audio", it.effects.iter().position(|e| e.effect == "volume").map(|i| (i, clip.0)), &mut actions)
         {
             let clip = *clip;
-            let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+            let mt = effect_time_now(it, ph, app.session.sequence_rate());
             let val = |eid: &str, p: &str| it.effect(eid).and_then(|e| e.param(p)).map(|p| p.value_at(mt));
             let r = row(bui, tl!("Level"));
             let mut vui = bui.new_child(

@@ -3795,7 +3795,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, held on a sequence frame of the clip (past the out point, its last frame); with no `time`, keying or editing an animated parameter is refused on a clip that has no sequence-frame start; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -3804,7 +3804,7 @@ fn build() -> Vec<CommandSpec> {
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
                 // an explicit `time` outside the clip keeps its keyframe there, before the start as after
-                // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
+                // the end, so a ramp across a cut keeps its slope (#1055); the playhead is held on a sequence frame of the clip
                 let at = time_p(s, p, "");
                 let ph = s.playhead();
                 let pq = p.clone();
@@ -3927,7 +3927,12 @@ fn build() -> Vec<CommandSpec> {
                 let mt = if prm.is_animated() {
                     mt.unwrap_or(fallback)
                 } else {
-                    mt.ok_or_else(|| bad("effects.toggleAnimation", "clip has no reachable sequence frame"))?
+                    mt.ok_or_else(|| {
+                        bad(
+                            "effects.toggleAnimation",
+                            "clip has no reachable sequence frame; key it with effects.setParam (`keyframe`:true) and an explicit `time`",
+                        )
+                    })?
                 };
                 prm.toggle_animation(mt);
                 Ok(())
@@ -4264,7 +4269,9 @@ fn implicit_effect_time(it: &filmcraft_project::TrackItem, ph: Tick, rate: filmc
 /// Put `e`'s parameters (all of them, or only `only`) back to their defaults, as Premiere's reset
 /// buttons do: a parameter that is not animated gets its default as its static value, and an
 /// animated one keeps its keyframes and gets the default as a keyframe at media time `mt`.
-/// Masks are left alone. Returns whether any parameter was reset. "Auto" points are centred as
+/// Masks are left alone. Returns whether any parameter was reset; fails with `BadParams` when an
+/// animated parameter needs `mt` and it is `None` (the clip has no sequence-frame start, so the
+/// playhead cannot key anything), leaving the caller's edit to be rolled back. "Auto" points are centred as
 /// when the effect was added: a standard effect's in the clip's `source` picture it runs on.
 fn reset_params(
     e: &mut filmcraft_project::EffectInstance,
@@ -4285,7 +4292,9 @@ fn reset_params(
         any = true;
         match e.params.get_mut(&id) {
             Some(old) if old.is_animated() => {
-                let mt = mt.ok_or_else(|| bad(cmd, "clip has no reachable sequence frame"))?;
+                let mt = mt.ok_or_else(|| {
+                    bad(cmd, "clip has no reachable sequence frame to key the default at; set the value with effects.setParam and an explicit `time`")
+                })?;
                 old.set_at(mt, prm.value);
             }
             _ => {
@@ -4311,7 +4320,9 @@ pub(crate) fn interpolation_p(p: &Value) -> filmcraft_project::Interpolation {
 
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
-/// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
+/// the playhead fallback is held on a sequence frame of the clip (past the out point, its last
+/// frame); a clip with no sequence-frame start has none, so `add` (without `time`) and
+/// `setKeyframeInterpolation` (without `mediaTime` or `time`) refuse with `BadParams`. `add` replies `{added, mediaTime}`:
 /// whether it added the keyframe or (it is a toggle) removed the one there, and the media time of
 /// that keyframe. `delete` replies `{removed}`: whether a keyframe sat exactly at `mediaTime`.
 fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
