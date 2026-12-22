@@ -245,9 +245,9 @@ progress and stop it:
   with `jobs.cancel` (`export.queue.list` lists the Export Queue only, not direct exports, #1544). Other exports (`file.exportFrame`, interchange formats, …) finish quickly and
   ignore the token.
 - An image sequence (PNG, TIFF, DPX, ... stills) never writes the path it is given: `a.png` becomes
-  `a000.png`, `a001.png` and so on. `file.exportMedia`, `export.quick` and the job's `result` then
-  name the first still as `path`, the name `file.import` takes for the sequence, and the two commands
-  add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
+  `a000.png`, `a001.png` and so on. `file.exportMedia`, `export.quick`, `export.resolve` and the job's
+  `result` then name the first still as `path`, the name `file.import` takes for the sequence, and the
+  three commands add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
   long export's clean-up removes only the stills numbered from `basePath` with the digits of
   `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
 - Version Number: `file.exportMedia`, `export.quick`, `export.queue.add` and `export.resolve` take

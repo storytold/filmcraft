@@ -1931,7 +1931,6 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let summary = settings.summary(w, h, rate, sr, range.duration);
     let mut out = json!({
         "preset": preset.map(|x| x.name),
-        "path": settings.path,
         "settings": settings,
         "range": {"start": range.start.0, "duration": range.duration.0, "seconds": range.duration.seconds()},
         "frames": f1 - f0,
@@ -1941,6 +1940,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
         "summary": summary,
         "source": format!("Sequence, {}x{}, {} fps, {} Hz", w, h, rate.label(), sr),
     });
+    output_json(&mut out, &settings.path, sequence_files(&project, seq, &settings));
     version_json(&mut out, &version);
     Ok(out)
 }

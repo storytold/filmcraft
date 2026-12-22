@@ -520,15 +520,19 @@ fn files_in(dir: &Path) -> Vec<String> {
 
 /// An image sequence writes numbered stills, never the path it is given: `file.exportMedia`, its
 /// job's result and `export.quick` name the first still as `path`, and the last as `lastPath`, and
-/// both exist (#4009). A single file keeps its path and has no `lastPath`.
+/// both exist (#4009). `export.resolve` answers the same names. A single file keeps its path and has no `lastPath`.
 #[test]
 fn an_image_sequence_reports_the_stills_it_wrote() {
     let mut s = demo();
     let dir = Scratch::new("sequence-path");
     let asked = dir.0.join("a.png");
     let p = json!({"path": asked.to_string_lossy(), "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "scale": 0.125, "wait": true});
-    let frames = s.execute("export.resolve", p.clone()).unwrap()["frames"].as_u64().unwrap();
+    let resolved = s.execute("export.resolve", p.clone()).unwrap();
+    let frames = resolved["frames"].as_u64().unwrap();
     let v = s.execute("file.exportMedia", p).unwrap();
+    for key in ["path", "lastPath", "basePath"] {
+        assert_eq!(resolved[key], v[key], "export.resolve names the same {key}: {resolved}");
+    }
     let (first, last) = (v["path"].as_str().unwrap(), v["lastPath"].as_str().unwrap());
     assert!(first.ends_with("a000.png") && last.ends_with(&format!("a{:03}.png", frames - 1)), "{v}");
     assert!(Path::new(first).exists() && Path::new(last).exists() && !asked.exists(), "{v}");
