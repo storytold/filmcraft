@@ -556,9 +556,9 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
 }
 
 // `GradeSpace::encode` / `decode` (filmcraft-color): the signal Lumetri grades, by u.i1.z
-// (0 sRGB, 1 PQ normalised by u.p3.w, 2 HLG of a u.p3.w cd/m² display with system gamma u.p4.w).
+// (0 sRGB, 1 PQ normalised by u.p3.w, 2 HLG of a u.p3.w cd/m² display with OOTF exponent γ − 1 in u.p4.w).
 const REFERENCE_WHITE: f32 = 203.0;
-const LUMA2020: vec3<f32> = vec3(0.26270021, 0.67799807, 0.05930172);
+const LUMA2020: vec3<f32> = vec3(0.2627, 0.6780, 0.0593);
 
 fn pq_eotf1(e: f32) -> f32 {
     let m1 = 0.15930176; let m2 = 78.84375; let c1 = 0.8359375; let c2 = 18.851563; let c3 = 18.6875;
@@ -598,13 +598,13 @@ fn grade_enc(c: vec3<f32>) -> vec3<f32> {
     }
     if mode == 2u {
         let white = u.p3.w;
-        let gamma = u.p4.w;
+        let e = u.p4.w;
         let fd = max(c, vec3(0.0)) * (REFERENCE_WHITE / white);
         let yd = dot(LUMA2020, fd);
         if yd <= 0.0 {
             return vec3(0.0);
         }
-        let k = powf(yd, (1.0 - gamma) / gamma);
+        let k = powf(yd, -e / (1.0 + e));
         return vec3(hlg_oetf1(fd.x * k), hlg_oetf1(fd.y * k), hlg_oetf1(fd.z * k));
     }
     return enc(c);
@@ -619,14 +619,14 @@ fn grade_dec(v: vec3<f32>) -> vec3<f32> {
     }
     if mode == 2u {
         let white = u.p3.w;
-        let gamma = u.p4.w;
+        let e = u.p4.w;
         let q = clamp(v, vec3(0.0), vec3(1.5));
         let es = vec3(hlg_inverse_oetf1(q.x), hlg_inverse_oetf1(q.y), hlg_inverse_oetf1(q.z));
         let ys = dot(LUMA2020, es);
         if ys <= 0.0 {
             return vec3(0.0);
         }
-        let k = powf(ys, gamma - 1.0);
+        let k = powf(ys, e);
         return es * (k * white / REFERENCE_WHITE);
     }
     return dec(v);
@@ -667,9 +667,10 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     v = v * k + vec3(add);
 
     // contrast: smooth S-curve around mid grey (HDR: over 0 … HDR White; speculars above it
-    // keep their distance from white)
+    // keep their distance from the graded white)
     let contrast = u.p1.w;
     let hdr = u.i1.z != 0u;
+    var white = 1.0;
     if abs(contrast) > 1e-4 {
         let k = 1.0 + contrast;
         let q = clamp(v, vec3(0.0), vec3(1.0));
@@ -680,13 +681,18 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
         } else {
             o = vec3(0.5) + (q - vec3(0.5)) * k;
         }
-        v = select(o, v, vec3(hdr) & (v > vec3(1.0)));
+        if hdr {
+            // the curve at 1: HDR White after the contrast
+            if k < 1.0 { white = 0.5 + 0.5 * k; }
+            o = select(o, vec3(white) + (v - vec3(1.0)), v > vec3(1.0));
+        }
+        v = o;
     }
 
-    // HDR Specular: brightness of the highlights above HDR White
+    // HDR Specular: brightness of the highlights above (the graded) HDR White
     let specular = u.p5.w;
     if abs(specular) > 1e-4 {
-        v = select(v, vec3(1.0) + (v - vec3(1.0)) * max(1.0 + specular, 0.0), v > vec3(1.0));
+        v = select(v, vec3(white) + (v - vec3(white)) * max(1.0 + specular, 0.0), v > vec3(white));
     }
 
     // faded film: lift blacks and compress

@@ -75,6 +75,10 @@ pub(crate) struct FxStage {
     source: wgpu::RenderPipeline,
     pool: HashMap<(u32, u32), Vec<Target>>,
     used: HashSet<(u32, u32)>,
+    /// Open [`begin_frame`](Self::begin_frame)s.
+    frames: u32,
+    /// Working textures created so far (a steady stream of frames creates none).
+    created: u64,
     /// LUT tables by the address of their `Arc<Lut>`, which the entry keeps alive (so a new LUT
     /// can't take a freed one's address and be drawn with its table).
     luts: HashMap<usize, (Arc<Lut>, wgpu::Buffer)>,
@@ -159,12 +163,12 @@ fn kernel_texture(device: &wgpu::Device, queue: &wgpu::Queue, kernel: &[(i32, i3
 }
 
 /// The grading signal as `fx.wgsl`'s `grade_enc` / `grade_dec` read it: mode (0 sRGB, 1 PQ, 2
-/// HLG) and its two numbers (PQ: norm; HLG: white, gamma).
+/// HLG) and its two numbers (PQ: norm; HLG: white, OOTF exponent).
 fn grade_mode(g: GradeSpace) -> (u32, f32, f32) {
     match g {
         GradeSpace::Sdr => (0, 0.0, 0.0),
         GradeSpace::Pq { norm, .. } => (1, norm, 0.0),
-        GradeSpace::Hlg { white, gamma } => (2, white, gamma),
+        GradeSpace::Hlg { white, ootf } => (2, white, ootf.exponent()),
     }
 }
 
@@ -356,7 +360,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             look_lut,
             ..
         } => {
-            // the grading signal: mode 0 sRGB, 1 PQ (p3.w = norm), 2 HLG (p3.w = white, p4.w = gamma)
+            // the grading signal: mode 0 sRGB, 1 PQ (p3.w = norm), 2 HLG (p3.w = white, p4.w = OOTF exponent)
             let (mode, g0, g1) = grade_mode(*grade);
             if let Some(l) = input_lut {
                 out.push(lut_step(l));
@@ -418,11 +422,8 @@ impl FxStage {
             && l.max_compute_workgroups_per_dimension >= 1
     }
 
-    pub(crate) fn new(device: &wgpu::Device, composite: &wgpu::ShaderModule, layer_bgl: &wgpu::BindGroupLayout) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("filmcraft-fx"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fx.wgsl").into()),
-        });
+    pub(crate) fn new(device: &wgpu::Device, wgsl: &str, composite: &wgpu::ShaderModule, layer_bgl: &wgpu::BindGroupLayout) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("filmcraft-fx"), source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -510,21 +511,35 @@ impl FxStage {
             luts: HashMap::new(),
             luts_used: HashSet::new(),
             no_lut,
+            frames: 0,
+            created: 0,
         }
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
-    /// are released then.
+    /// are released then. Frames nest (a composite of several steps is one frame around the
+    /// layers of each step): the pool is trimmed when the outermost one ends.
     pub(crate) fn begin_frame(&mut self) {
-        self.used.clear();
-        self.luts_used.clear();
+        if self.frames == 0 {
+            self.used.clear();
+            self.luts_used.clear();
+        }
+        self.frames = self.frames.saturating_add(1);
     }
 
     pub(crate) fn end_frame(&mut self) {
-        let used = &self.used;
-        self.pool.retain(|k, _| used.contains(k));
-        let used = &self.luts_used;
-        self.luts.retain(|k, _| used.contains(k));
+        self.frames = self.frames.saturating_sub(1);
+        if self.frames == 0 {
+            let used = &self.used;
+            self.pool.retain(|k, _| used.contains(k));
+            let used = &self.luts_used;
+            self.luts.retain(|k, _| used.contains(k));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn created(&self) -> u64 {
+        self.created
     }
 
     /// No working textures (or LUT tables) held.
@@ -579,6 +594,7 @@ impl FxStage {
             });
             let view = t.create_view(&Default::default());
             v.push((t, view));
+            self.created = self.created.saturating_add(1);
         }
         v.iter().take(n).cloned().collect()
     }
