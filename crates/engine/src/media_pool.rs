@@ -35,7 +35,7 @@
 //! - Paths that came from a document (the project file, a template, an interchange file) are
 //!   opened through [`crate::doc_path`] ([`MediaPool::follow`]); a refused one renders as missing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -47,6 +47,7 @@ use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
 use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
+use filmcraft_render::FrameErrorReporter;
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
@@ -1123,6 +1124,8 @@ struct MediaReport {
     wrappers: HashMap<ItemId, (SharedSource, SharedSource)>,
     used: BTreeMap<ItemId, Option<OfflineStatus>>,
     frame_errors: BTreeMap<ItemId, Arc<OnceLock<String>>>,
+    /// Items this render read from a proxy, for good: a failed frame of theirs may be the proxy's.
+    proxied: BTreeSet<ItemId>,
 }
 
 impl PoolProvider {
@@ -1171,9 +1174,9 @@ impl PoolProvider {
     /// the first frame failure, whether it came from a substituted picture or a decoder error.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
         let Some(report) = &self.report else { return Vec::new() };
-        let (used, frame_errors) = {
+        let (used, frame_errors, proxied) = {
             let report = report.lock().unwrap_or_else(PoisonError::into_inner);
-            (report.used.clone(), report.frame_errors.clone())
+            (report.used.clone(), report.frame_errors.clone(), report.proxied.clone())
         };
         let own = self.own.as_ref().map(|own| own.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default();
         used.into_iter()
@@ -1188,10 +1191,9 @@ impl PoolProvider {
                     .or_else(|| {
                         let error = frame_errors.get(&id)?.get()?.clone();
                         let media = self.project.item(id)?.as_media()?;
-                        // A proxy-aware render may have read the proxy or fallen back to the original.
-                        let proxy_possible = !self.full_res && self.pool.use_proxies() && media.proxy.is_some();
+                        // Decided by what this render read, not by the proxy toggle as it is now.
                         let path = match &media.media {
-                            MediaRef::File { path } if !proxy_possible => path.clone(),
+                            MediaRef::File { path } if !proxied.contains(&id) => path.clone(),
                             _ => String::new(),
                         };
                         Some(OfflineStatus { reason: OfflineReason::Unreadable, path, error })
@@ -1219,8 +1221,11 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         };
         if let (Some(report), Some(media)) = (&self.report, media) {
             let mut report = report.lock().unwrap_or_else(PoisonError::into_inner);
-            let MediaReport { used, frame_errors, wrappers } = &mut *report;
+            let MediaReport { used, frame_errors, wrappers, proxied } = &mut *report;
             let seen = used.entry(media).or_default();
+            if proxy {
+                proxied.insert(media);
+            }
             // Audio effects track continuity by allocation identity. Reuse this render's
             // wrapper across blocks until a relink or proxy switch changes the source.
             if let Some((original, local)) = wrappers.get(&media)
@@ -1244,13 +1249,20 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     }
 
     fn report_video_frame_error(&self, item: ItemId, error: &MediaError) {
-        if let Some(report) = &self.report
-            && matches!(error, MediaError::Decode(_) | MediaError::Io(_) | MediaError::Unsupported(_))
-            && !filmcraft_media::pending::is_set()
-            && let Some((id, _, _)) = self.project.resolve_media(item)
-        {
-            report.lock().unwrap_or_else(PoisonError::into_inner).frame_errors.entry(id).or_default().get_or_init(|| error.to_string());
+        if let Some(report) = self.video_frame_error_reporter(item) {
+            report(error);
         }
+    }
+
+    fn video_frame_error_reporter(&self, item: ItemId) -> Option<FrameErrorReporter> {
+        let report = self.report.as_ref()?;
+        let (id, _, _) = self.project.resolve_media(item)?;
+        let first = report.lock().unwrap_or_else(PoisonError::into_inner).frame_errors.entry(id).or_default().clone();
+        Some(Box::new(move |error: &MediaError| {
+            if matches!(error, MediaError::Decode(_) | MediaError::Io(_) | MediaError::Unsupported(_)) && !filmcraft_media::pending::is_set() {
+                first.get_or_init(|| error.to_string());
+            }
+        }))
     }
 }
 
@@ -1852,6 +1864,37 @@ mod tests {
         let fallback = s.media.provider(s.project.clone(), s.services.clone()).recording();
         assert!(fallback.source(item).unwrap().is_offline_slate());
         assert_eq!(fallback.offline_used()[0].error, diagnostic.error);
+    }
+
+    /// A failed frame names the original's path only when the render read the original: turning
+    /// proxies on or off afterwards changes nothing.
+    #[test]
+    fn a_frame_failure_keeps_the_source_it_was_read_from() {
+        use filmcraft_render::SourceProvider;
+        use filmcraft_time::Tick;
+        let dir = crate::media_test_util::tmp_dir("failed-frame-source");
+        let original = dir.join("original.png");
+        image::RgbaImage::from_pixel(16, 8, image::Rgba([255, 0, 0, 255])).save(&original).unwrap();
+        let mut s = crate::Session::default();
+        let imported = s.execute("file.import", serde_json::json!({"paths": [original]})).unwrap();
+        let item = ItemId(imported["items"][0].as_u64().unwrap());
+        let info = s.media.full_res_source(&s.project, item, &*s.services).unwrap().info().clone();
+        let proxy = dir.join("proxy.png").to_string_lossy().into_owned();
+        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        media.proxy = Some(MediaRef::File { path: proxy.clone() });
+        let MediaRef::File { path: original } = media.media.clone() else { panic!("file media") };
+        let failing: SharedSource = Arc::new(PartlyDecodable(info));
+        s.media.proxies.write().unwrap().insert(item, (format!("proxy:{proxy}"), failing.clone(), proxy));
+        s.media.insert_file(item, &original, failing);
+
+        for (proxies, path) in [(true, String::new()), (false, original)] {
+            s.media.set_use_proxies(proxies);
+            let job = s.media.provider(s.project.clone(), s.services.clone()).recording();
+            let error = job.source(item).unwrap().video_frame(FrameRequest::full(Tick(1))).unwrap_err();
+            job.report_video_frame_error(item, &error);
+            s.media.set_use_proxies(!proxies);
+            assert_eq!(job.offline_used()[0].path, path, "proxies {proxies}");
+        }
     }
 
     /// #626: frames the decoder does not support show the unreadable slate (not nothing) and the

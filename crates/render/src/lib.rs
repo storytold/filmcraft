@@ -55,7 +55,17 @@ pub trait SourceProvider: Sync {
 
     /// A frame required to draw this item failed. Preview providers can leave this unreported.
     fn report_video_frame_error(&self, _item: ItemId, _error: &MediaError) {}
+
+    /// [`Self::report_video_frame_error`] for a frame that can fail after this provider's borrow
+    /// ends: a device picture is decoded again on the CPU only when something reads it back. None
+    /// when nothing records it.
+    fn video_frame_error_reporter(&self, _item: ItemId) -> Option<FrameErrorReporter> {
+        None
+    }
 }
+
+/// Records a failed video frame of one item ([`SourceProvider::video_frame_error_reporter`]).
+pub type FrameErrorReporter = Box<dyn Fn(&MediaError) + Send + Sync>;
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
