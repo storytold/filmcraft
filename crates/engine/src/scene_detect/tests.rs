@@ -116,6 +116,30 @@ fn detects_cuts_in_our_own_render_and_applies_cuts_markers_and_subclips() {
     assert!(s.execute("clip.sceneEditDetection", json!({"applyCuts": false})).is_err());
 }
 
+/// A clip that plays backwards shows the same shots, so it gives the markers and subclips the clip gives forwards.
+#[test]
+fn a_reversed_clip_has_the_shots_of_the_clip_played_forwards() {
+    let dir = tmp_dir("scene-reversed");
+    let path = dir.join("cuts.mov");
+    make_cut_movie(&path, &[(DemoScene::OceanSunset, 20), (DemoScene::CityNight, 16), (DemoScene::Forest, 14)], 160, 90);
+    let shots = |speed: f64, reverse: bool| {
+        let (mut s, items, _) = session_with(&[&path]);
+        let c = select_v1(&mut s);
+        s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": speed, "reverse": reverse, "ripple": false})).unwrap();
+        select_v1(&mut s);
+        s.execute("clip.sceneEditDetection", json!({"wait": true, "applyCuts": false, "generateMarkers": true, "createSubclips": true})).unwrap();
+        let markers: Vec<Tick> = s.project.item(items[0]).unwrap().as_media().unwrap().markers.iter().map(|m| m.start).collect();
+        let subclips = s.project.items.values().filter_map(|i| match &i.kind {
+            ItemKind::Subclip { range, .. } => Some(*range),
+            _ => None,
+        });
+        (markers, subclips.collect::<Vec<_>>())
+    };
+    for speed in [100.0, 200.0] {
+        assert_eq!(shots(speed, true), shots(speed, false), "at {speed} %");
+    }
+}
+
 #[test]
 fn background_job_reports_progress_and_cancel_changes_nothing() {
     let dir = tmp_dir("scene-job");
