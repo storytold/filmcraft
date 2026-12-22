@@ -412,6 +412,9 @@ struct PlanCache {
     displayed: Option<FrameKey>,
     /// An oversized picture the compositor can reuse without requesting another plan.
     presented: Option<FrameKey>,
+    /// The oversized picture in the compositor's texture. It outlives a stay on a CPU view, which
+    /// leaves the texture alone, so a return to the same picture does not prepare it again.
+    held: Option<FrameKey>,
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
@@ -426,6 +429,10 @@ impl PlanCache {
     }
 
     fn show(&mut self, key: FrameKey, playing: Option<Playing>) {
+        if self.held == Some(key) {
+            self.presented = Some(key);
+            self.displayed = Some(key);
+        }
         self.requested_this_pass = true;
         self.shown = Some(key);
         self.playing = playing;
@@ -450,7 +457,8 @@ impl PlanCache {
         }
         self.displayed = displayed;
         let selected = self.selected_oversized.take();
-        self.presented = displayed.filter(|k| self.presented == Some(*k) || selected == Some(*k));
+        self.presented = displayed.filter(|k| self.presented == Some(*k) || self.held == Some(*k) || selected == Some(*k));
+        self.held = self.presented;
         // The texture left from a seek can be a future preroll picture. Its newly
         // prefetched plan must survive the presentation of the current frame.
         if !self.playing.is_some_and(|p| p.preroll.is_some() && Some(p.at) != displayed) {
@@ -970,6 +978,17 @@ impl FrameServer {
         }
     }
 
+    /// Wakes the UI from another thread; nothing before [`Self::set_context`] has run.
+    pub(crate) fn waker(&self) -> impl Fn() + Send + Sync + use<> {
+        let repaint = self.repaint.clone();
+        move || {
+            let ctx = repaint.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        }
+    }
+
     /// Whether finished jobs wake the UI ([`Self::set_context`] has run).
     pub fn wakes_ui(&self) -> bool {
         self.repaint.lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -1029,7 +1048,9 @@ impl FrameServer {
 
     /// Disabling the compositor invalidates even a request made earlier in this pass.
     pub(crate) fn clear_plan_handoff(&self) {
-        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).clear_handoff();
+        let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        plans.clear_handoff();
+        plans.held = None; // the texture goes with the compositor
     }
 
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
@@ -1046,6 +1067,7 @@ impl FrameServer {
 
     /// Nearest cached plan at or before `frame`.
     /// The plan of `key`'s frame, else of the nearest frame within `back` (see [`Lookback`]).
+    /// Like the monitor's own lookup, it stops at the picture the Program Monitor shows.
     pub fn nearest_plan(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, Arc<GpuPlan>)> {
         self.monitor_plan(key, back, &[], None)
     }
@@ -1884,6 +1906,25 @@ mod tests {
 
     fn program_plan(frame: i64) -> FrameKey {
         FrameKey { target: Target::SequencePlan(ItemId(1), filmcraft_render::plan::DeviceCaps::NONE), frame, size: 1000, revision: 1, draft: false }
+    }
+
+    /// The Transparency Grid (or a channel view) composites on the CPU for a while and leaves the
+    /// GPU texture as it was, so coming back to the same picture asks for nothing.
+    #[test]
+    fn a_return_from_a_cpu_view_reuses_the_oversized_texture() {
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes() - 1;
+        let shown = program_plan(10);
+        let request = || fs.request(shown, filmcraft_time::Tick::ZERO, 1.0, &s.project, 0);
+        request();
+        fs.shared.queue.lock().unwrap().clear();
+        fs.shared.plans.lock().unwrap().insert(shown, tiny_plan(1));
+        assert_eq!(fs.monitor_plan(shown, Lookback::backward(0), &[], None).unwrap().0, shown);
+        fs.finish_plan_pass(Some(shown));
+        fs.finish_plan_pass(Some(shown)); // on the CPU view no plan is asked for
+        request();
+        assert_eq!(fs.pending_jobs(), 0, "the texture still holds the picture");
     }
 
     #[test]
