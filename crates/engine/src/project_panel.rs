@@ -209,6 +209,21 @@ impl Default for ProjectPanelPrefs {
     }
 }
 
+impl ProjectPanelPrefs {
+    /// Leave the columns of [`INTERNAL_KEYS`] out of the view and the presets. Saved ones may have a key that was
+    /// offered as a column before.
+    pub(crate) fn drop_internal_columns(&mut self) {
+        let internal = |c: &str| is_internal_key(filmcraft_project::find::metadata_key(c).unwrap_or(c));
+        let presets = self.presets.iter_mut().flatten().map(|p| &mut p.settings);
+        for view in std::iter::once(&mut self.view).chain(presets) {
+            view.columns.retain(|c| !internal(&c.name));
+            if internal(&view.sort.column) {
+                view.sort = ViewSettings::default().sort;
+            }
+        }
+    }
+}
+
 pub const PRESET_SLOTS: usize = 10;
 
 // ------------------------------------------------------------------------------------ columns

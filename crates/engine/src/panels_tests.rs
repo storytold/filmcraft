@@ -106,6 +106,26 @@ fn internal_metadata_is_not_shown_or_written_by_hand() {
     assert_eq!(start(&s), own, "the reset still finds the file's own start");
 }
 
+/// A view that was saved with such a column opens without it. The command refuses the column, so with it the other ones
+/// could not be chosen, moved or reset any more.
+#[test]
+fn a_view_saved_with_an_internal_column_opens_without_it() {
+    use crate::project_panel::{Column, ViewPreset};
+    let mut s = demo();
+    let shown = s.prefs.project_panel.view.clone();
+    for name in [crate::clip_ops::FILE_TC.to_string(), format!("metadata:{}", crate::clip_ops::FILE_TC)] {
+        let mut saved = s.prefs.clone();
+        let panel = &mut saved.project_panel;
+        panel.view.columns.push(Column { name: name.clone(), width: 110.0 });
+        panel.view.sort.column = name.clone();
+        panel.presets[0] = Some(ViewPreset { name: "Mine".into(), settings: panel.view.clone() });
+        s.prefs = crate::autosave::Preferences::from_value(saved.to_value());
+        assert_eq!(s.prefs.project_panel.view, shown, "{name}: the view");
+        s.execute("project.viewPreset.restore", json!({"slot": 1})).unwrap();
+        assert_eq!(s.prefs.project_panel.view, shown, "{name}: the preset");
+    }
+}
+
 /// The Out Point is the last frame the marks keep, the frame a Source edit places last and the
 /// Project panel's Video Out Point. It read one frame earlier.
 #[test]
