@@ -1023,8 +1023,17 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
 
 /// Trims `edge` of `clips` as one edit, each going over the clips outside the set that it reaches; returns the delta of
 /// `lead`. All stop where the first of them runs out of media. A clip never grows over another of the set: it and its
-/// linked partners stop where that one begins, and the others go on.
-fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, ctx: &mut edit::EditCtx) -> Result<Tick> {
+/// linked partners stop where that one begins, and the others go on. The clips of `keep` are not trimmed, and stop an
+/// edge in the same way.
+fn over_trim(
+    q: &mut filmcraft_project::Sequence,
+    clips: &[ClipId],
+    keep: &[ClipId],
+    lead: ClipId,
+    edge: Edge,
+    delta: Tick,
+    ctx: &mut edit::EditCtx,
+) -> Result<Tick> {
     let d = clamp_trim_linked(q, clips, edge, TrimMode::Overwrite, delta, ctx)?;
     // the room up to the next clip of the set on the same track, per clip
     let room = |id: ClipId| -> Option<(Tick, Option<u64>, bool)> {
@@ -1034,7 +1043,7 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
         if track.locked {
             return None;
         }
-        let others = track.items.iter().filter(|o| o.id != id && clips.contains(&o.id));
+        let others = track.items.iter().filter(|o| o.id != id && (clips.contains(&o.id) || keep.contains(&o.id)));
         let room = match edge {
             Edge::Out => others.filter(|o| o.start >= it.end()).map(|o| o.start - it.end()).min(),
             Edge::In => others.filter(|o| o.end() <= it.start).map(|o| it.start - o.end()).min(),
@@ -1067,15 +1076,15 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
             }
         }
         // Tried on a copy first: the trim may grow a clip shorter than a frame to one frame. That growth must not go over
-        // another clip of the set, of this link or not, nor move one side of the link further than the other. Where it
-        // would, the whole link is left as it is.
+        // another clip of the set, of this link or not, nor over one of `keep`, nor move one side of the link further than
+        // the other. Where it would, the whole link is left as it is.
         let mut trial = q.clone();
         let mut got = None;
         let mut common = None;
         let mut whole = true;
         for (c, ..) in &group {
             let others = |seq: &filmcraft_project::Sequence| -> Vec<_> {
-                clips.iter().filter(|o| *o != c).map(|o| seq.find_item(*o).map(|(_, i)| (i.start, i.duration, i.source_in))).collect()
+                clips.iter().chain(keep).filter(|o| *o != c).map(|o| seq.find_item(*o).map(|(_, i)| (i.start, i.duration, i.source_in))).collect()
             };
             let before = others(&trial);
             let moved = match edit::trim(&mut trial, *c, edge, TrimMode::Overwrite, own, ctx) {
@@ -1107,15 +1116,22 @@ fn over_trim(q: &mut filmcraft_project::Sequence, clips: &[ClipId], lead: ClipId
 }
 
 /// The sequence as `timeline.trim` with `overwrite` leaves it, without editing anything, and the delta of `lead`: the
-/// Timeline's edge drag shows the clips beside giving way, as on release.
-pub fn overwrite_trim_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick) -> Result<(Tick, filmcraft_project::Sequence)> {
+/// Timeline's edge drag shows the clips beside giving way, as on release. `keep` names clips that never give way.
+pub fn overwrite_trim_preview(
+    s: &Session,
+    clips: &[ClipId],
+    keep: &[ClipId],
+    lead: ClipId,
+    edge: Edge,
+    delta: Tick,
+) -> Result<(Tick, filmcraft_project::Sequence)> {
     let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
     let min_duration = q.settings.frame_rate.frame_duration();
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
-    let d = over_trim(&mut q, clips, lead, edge, delta, &mut ctx)?;
+    let d = over_trim(&mut q, clips, keep, lead, edge, delta, &mut ctx)?;
     // an edit drops the transitions of clips it moved apart (`Session::edit`), as a shorter clip leaves its cut
     q.all_tracks_mut().for_each(edit::remove_orphan_transitions);
     Ok((d, q))
@@ -3682,7 +3698,7 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?,"keep":[id]?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
@@ -3707,6 +3723,8 @@ fn build() -> Vec<CommandSpec> {
                 if !clips.contains(&c) {
                     clips.push(c);
                 }
+                // clips an overwrite trim stops at instead of going over them
+                let keep: Vec<ClipId> = p.get("keep").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(ClipId).collect();
                 // a clip named twice is trimmed once
                 let mut seen = std::collections::HashSet::new();
                 clips.retain(|id| seen.insert(*id));
@@ -3742,7 +3760,7 @@ fn build() -> Vec<CommandSpec> {
                             crate::sequence_tools::ripple_markers(&mut q.markers, from, shift);
                         }
                     } else if mode == TrimMode::Overwrite {
-                        dd = over_trim(q, &clips, c, edge, d, ctx)?;
+                        dd = over_trim(q, &clips, &keep, c, edge, d, ctx)?;
                     } else {
                         for c in &clips {
                             match edit::trim(q, *c, edge, mode, dd, ctx) {

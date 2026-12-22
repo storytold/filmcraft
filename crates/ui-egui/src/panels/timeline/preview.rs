@@ -27,12 +27,21 @@ pub struct Preview {
     edge: Option<EdgeSet>,
 }
 
-/// The clips an edge drag showed trimmed: the clip grabbed, whether its linked partners went along, and all of them.
+/// The clips an edge drag showed: the clip grabbed, whether its linked partners went along, those trimmed and those kept.
 #[derive(Clone)]
 struct EdgeSet {
     clip: ClipId,
     linked: bool,
-    clips: Vec<ClipId>,
+    clips: EdgeClips,
+}
+
+/// What an edge drag does with the selection.
+#[derive(Clone)]
+pub(crate) struct EdgeClips {
+    /// The clips it trims.
+    pub(crate) trimmed: Vec<ClipId>,
+    /// Selected clips it does not trim, and never goes over: with Option held, all the others of the selection.
+    pub(crate) kept: Vec<ClipId>,
 }
 
 /// What a running clip drag shows.
@@ -91,11 +100,12 @@ const STICK: f64 = 20.0;
 
 /// What a drag of one edge of `clip` trims, and by how much: the whole selection when `clip` is one of several selected
 /// clips, else `clip`. With `linked` the partners go along; without (Option held) only the clips on the same kind of
-/// track as `clip`, and none of `clip`'s own partners. The edge sticks at each clip it reaches before going over it.
-pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (Vec<ClipId>, Tick) {
+/// track as `clip`, and none of `clip`'s own partners. The edge sticks at each clip it reaches before going over it, and
+/// with Option held stops at a selected one.
+pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (EdgeClips, Tick) {
     let selection = &app.session.state.selection;
     let mut clips = if selection.contains(&clip) { selection.clone() } else { vec![clip] };
-    let Some(seq) = app.session.active_sequence() else { return (clips, delta) };
+    let Some(seq) = app.session.active_sequence() else { return (EdgeClips { trimmed: clips, kept: Vec::new() }, delta) };
     if linked {
         clips = filmcraft_engine::commands::with_links(&app.session, &clips);
     } else {
@@ -105,24 +115,27 @@ pub(crate) fn edge_drag(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta:
         // the other side of the grabbed clip's link stays, even on the same kind of track and selected
         clips.retain(|c| kind(*c) == own && (*c == clip || own_link.is_none() || link(*c) != own_link));
     }
+    let kept = if linked { Vec::new() } else { selection.iter().copied().filter(|c| !clips.contains(c)).collect() };
+    let clips = EdgeClips { trimmed: clips, kept };
     let delta = stuck(app, seq, &clips, edge, delta);
     (clips, delta)
 }
 
-/// `delta` of an edge drag of `clips`, held at the clip outside the set that the edge has reached and not yet passed.
-fn stuck(app: &FilmcraftApp, seq: &Sequence, clips: &[ClipId], edge: ClipEdge, delta: Tick) -> Tick {
+/// `delta` of an edge drag of `clips`, held at the clip outside the selection that the edge has reached and not yet passed.
+fn stuck(app: &FilmcraftApp, seq: &Sequence, clips: &EdgeClips, edge: ClipEdge, delta: Tick) -> Tick {
     let stick = Tick::from_seconds_f64(STICK / app.ui.timeline.time.points_per_second);
     let grow = if edge == ClipEdge::Out { delta } else { -delta };
     // the distance to every clip outside the set that the edge would reach, on any of the set's tracks; a clip on a
     // locked track is not trimmed, so its edge reaches nothing
-    let reached = clips.iter().filter_map(|c| seq.find_item(*c).and_then(|(t, it)| Some((seq.track(t)?, it)))).filter(|(track, _)| !track.locked).flat_map(
-        |(track, it)| {
-            track.items.iter().filter(|o| !clips.contains(&o.id)).filter_map(move |o| match edge {
-                ClipEdge::Out => (o.start >= it.end()).then(|| o.start - it.end()),
-                ClipEdge::In => (o.end() <= it.start).then(|| it.start - o.end()),
-            })
-        },
-    );
+    let reached =
+        clips.trimmed.iter().filter_map(|c| seq.find_item(*c).and_then(|(t, it)| Some((seq.track(t)?, it)))).filter(|(track, _)| !track.locked).flat_map(
+            |(track, it)| {
+                track.items.iter().filter(|o| !clips.trimmed.contains(&o.id) && !clips.kept.contains(&o.id)).filter_map(move |o| match edge {
+                    ClipEdge::Out => (o.start >= it.end()).then(|| o.start - it.end()),
+                    ClipEdge::In => (o.end() <= it.start).then(|| it.start - o.end()),
+                })
+            },
+        );
     // the nearest clip still holding the edge: one passed for good no longer holds it
     let held = reached.filter(|room| grow > *room && grow - *room < stick).min();
     let grow = held.unwrap_or(grow);
@@ -145,10 +158,11 @@ impl Preview {
 
     /// What the release of an edge drag of `clip` trims, and by how much: the clips the drag showed, even if the selection
     /// changed while the pointer rested. A drag that showed nothing takes the selection as it is.
-    pub(crate) fn edge_release(&self, app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (Vec<ClipId>, Tick) {
+    pub(crate) fn edge_release(&self, app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (EdgeClips, Tick) {
         let shown = self.edge.as_ref().filter(|shown| shown.clip == clip && shown.linked == linked);
         let (Some(shown), Some(seq)) = (shown, app.session.active_sequence()) else { return edge_drag(app, clip, edge, delta, linked) };
-        let clips: Vec<ClipId> = shown.clips.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect();
+        let there = |set: &[ClipId]| set.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect();
+        let clips = EdgeClips { trimmed: there(&shown.clips.trimmed), kept: there(&shown.clips.kept) };
         let delta = stuck(app, seq, &clips, edge, delta);
         (clips, delta)
     }
@@ -400,7 +414,8 @@ impl ClipGesture {
     /// What an edge drag of `clip` shows: every clip of the drag as the release trims it, and those it goes over.
     fn edge_dragged(&mut self, app: &FilmcraftApp, seq: &Sequence, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) {
         let (clips, asked) = edge_drag(app, clip, edge, delta, linked);
-        let (delta, over) = match filmcraft_engine::commands::overwrite_trim_preview(&app.session, &clips, clip, engine_edge(edge), asked) {
+        let (delta, over) = match filmcraft_engine::commands::overwrite_trim_preview(&app.session, &clips.trimmed, &clips.kept, clip, engine_edge(edge), asked)
+        {
             Ok(shown) => shown,
             Err(e) => {
                 self.tip = Some(e.to_string());
@@ -410,7 +425,7 @@ impl ClipGesture {
         for was in seq.all_tracks().flat_map(|t| &t.items) {
             match over.find_item(was.id) {
                 // a clip of the drag is drawn from its edited item even where it cannot move
-                Some((_, it)) if clips.contains(&was.id) || (was.start, was.duration, was.source_in) != (it.start, it.duration, it.source_in) => {
+                Some((_, it)) if clips.trimmed.contains(&was.id) || (was.start, was.duration, was.source_in) != (it.start, it.duration, it.source_in) => {
                     self.spans.insert(it.id, (it.start, it.duration, None));
                     self.items.insert(it.id, it.clone());
                 }
@@ -552,7 +567,8 @@ mod tests {
         // a clip whose Out edge, pulled well past the next clip, changes a transition on release
         let found = seq.all_tracks().flat_map(|t| t.items.windows(2)).filter(|w| w[0].end() == w[1].start).find_map(|w| {
             let delta = w[1].duration + Tick(TICKS_PER_SECOND);
-            let (_, over) = filmcraft_engine::commands::overwrite_trim_preview(&app.session, &[w[0].id], w[0].id, filmcraft_edit::Edge::Out, delta).ok()?;
+            let (_, over) =
+                filmcraft_engine::commands::overwrite_trim_preview(&app.session, &[w[0].id], &[], w[0].id, filmcraft_edit::Edge::Out, delta).ok()?;
             (spans(&over) != spans(&seq)).then(|| (w[0].id, delta, over))
         });
         let Some((clip, delta, over)) = found else { panic!("the demo has a cut with a transition") };
@@ -599,7 +615,41 @@ mod tests {
         q.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).find(|i| i.id == other).unwrap().link = grabbed.link;
         app.session.state.selection = vec![grabbed.id, other];
         let (clips, _) = edge_drag(&app, grabbed.id, ClipEdge::Out, Tick(TICKS_PER_SECOND / 10), false);
-        assert_eq!(clips, vec![grabbed.id]);
+        assert_eq!((clips.trimmed, clips.kept), (vec![grabbed.id], vec![other]));
+    }
+
+    /// Another selected clip of the grabbed clip's link is not trimmed with Option held, and never gives way either: the
+    /// edge stops where it begins, while the drag shows it and on release, even if it was deselected in between.
+    #[test]
+    fn an_option_drag_never_goes_over_a_selected_clip_of_the_same_link() {
+        for (grabbed_selected, deselected) in [(true, false), (true, true), (false, false)] {
+            let (mut app, _) = demo();
+            let seq_id = app.session.state.active_sequence.unwrap();
+            let room = Tick(app.session.sequence_rate().frame_duration().0 * 5);
+            let items = &mut std::sync::Arc::make_mut(&mut app.session.project).sequence_mut(seq_id).unwrap().video_tracks[0].items;
+            // room for the edge after the first clip, whose media goes on, up to the second clip of its link
+            items[0].duration = Tick(items[0].duration.0 / 4);
+            items[1].start = items[0].end() + room;
+            items[0].link = Some(9_000_001);
+            items[1].link = items[0].link;
+            let (grabbed, beside) = (items[0].clone(), items[1].clone());
+            app.session.state.selection = if grabbed_selected { vec![grabbed.id, beside.id] } else { vec![beside.id] };
+            let pull = beside.start - grabbed.end() + Tick(TICKS_PER_SECOND / 2);
+            let edit = ClipEdit::Trim { clip: fw_clip(grabbed.id), edge: ClipEdge::Out, kind: TrimKind::Trim, delta: pull, linked: false };
+            let ctx = egui::Context::default();
+            let id = GestureId::new(1);
+            super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(EditEvent::update(id, edit.clone()))]);
+            assert_eq!(app.tl.preview.span(grabbed.id).map(|(start, len, _)| start + len), Some(beside.start), "the drag shows the edge stopped");
+            assert!(app.tl.preview.span(beside.id).is_none(), "and the clip beside it whole");
+            if deselected {
+                app.session.state.selection = vec![grabbed.id];
+            }
+            super::super::edits::apply(&mut app, &ctx, vec![TimelineEdit::Clip(EditEvent::commit(id, craft::behavior::Mixed::Same(edit.clone()), edit))]);
+            let q = app.session.active_sequence().unwrap();
+            assert_eq!(q.find_item(grabbed.id).unwrap().1.end(), beside.start, "deselected {deselected}");
+            let now = q.find_item(beside.id).unwrap().1;
+            assert_eq!((now.start, now.duration, now.source_in), (beside.start, beside.duration, beside.source_in), "deselected {deselected}");
+        }
     }
 
     /// A clip of the set on a locked track is not trimmed, so the clip after it holds no edge.

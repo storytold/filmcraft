@@ -229,9 +229,13 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 TrimKind::Trim => {
                     let at = if edge == "in" { craft::timeline::ClipEdge::In } else { craft::timeline::ClipEdge::Out };
                     let (clips, delta) = app.tl.preview.edge_release(app, ClipId(clip.0), at, *delta, *linked);
-                    let clips: Vec<u64> = clips.iter().map(|c| c.0).collect();
-                    let params =
-                        json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked, "overwrite": true, "clips": clips});
+                    let ids = |set: &[ClipId]| set.iter().map(|c| c.0).collect::<Vec<u64>>();
+                    let (trimmed, kept) = (ids(&clips.trimmed), ids(&clips.kept));
+                    let mut params =
+                        json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked, "overwrite": true, "clips": trimmed});
+                    if !kept.is_empty() {
+                        params["keep"] = json!(kept);
+                    }
                     exec(app, "timeline.trim", params);
                 }
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
