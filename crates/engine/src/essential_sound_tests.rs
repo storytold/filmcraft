@@ -426,6 +426,16 @@ fn clip_volume_on_then_off_gives_back_the_level_near_the_ceiling() {
     let on_static = level_state(&s, c[0]).0;
     assert!(added.is_some_and(|a| a < 15.0), "the ceiling leaves less room than asked: {added:?}");
     assert_eq!(on_static.zip(before[0].0).map(|(on, b)| on - b), added, "the setting shows the offset really added");
+    // and what every keyframe of the other clip gained
+    let added = item(&s, c[1]).essential.map(|e| e.volume.level_db).unwrap();
+    assert!(added > 0.0 && added < 15.0, "the highest keyframe leaves less room than asked: {added}");
+    let on_keys = level_state(&s, c[1]).1;
+    assert_eq!(on_keys.len(), before[1].1.len());
+    for (on, was) in on_keys.iter().zip(&before[1].1) {
+        assert_eq!(on["mediaTime"], was["mediaTime"], "the keyframe keeps its time");
+        let gained = on["levelDb"].as_f64().unwrap() - was["levelDb"].as_f64().unwrap();
+        assert!((gained - added).abs() < 1e-9, "the keyframe went up by the offset shown: {gained} dB, not {added} dB");
+    }
     s.execute("essentialSound.set", json!({"clips": [c[0].0, c[1].0], "key": "volume.on", "value": false})).unwrap();
     assert_eq!(level_state(&s, c[0]), before[0], "the static level comes back");
     assert_eq!(level_state(&s, c[1]), before[1], "every keyframe comes back");
