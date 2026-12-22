@@ -856,11 +856,17 @@ fn f_runs_the_apps_command_and_leaves_the_window_as_it_is() {
     d.harness.state_mut().session.state.source_item = None;
     press(&mut d, "F");
     assert!(d.app().session.state.source_item.is_some(), "F matches the frame at the playhead");
-    press(&mut d, "Shift+F");
 
     d.exec("shortcuts.set", json!({"command": "markers.add", "keys": "F"}));
     d.focus("Timeline");
     let markers = d.app().session.active_sequence().unwrap().markers.len();
     press(&mut d, "F");
     assert_eq!(d.app().session.active_sequence().unwrap().markers.len(), markers + 1, "a command the user binds to F runs");
+
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.focus("Effects");
+    press(&mut d, "Shift+F");
+    d.frames(3);
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "effects.search")), "Shift+F goes to the search field: {focus}");
 }
