@@ -351,8 +351,9 @@ fn notch_centre_angle(centre_hz: f64, sample_rate: f64) -> f64 {
     std::f64::consts::TAU * centre_hz.clamp(1.0, sample_rate * 0.49) / sample_rate
 }
 
-/// Time for eight decay constants of a reference notch. For the cut biquad
-/// the pole radius is sqrt((1 - alpha) / (1 + alpha)).
+/// Time for eight decay constants of a reference notch, by its slowest pole. The cut biquad's
+/// complex poles have radius sqrt((1 - alpha) / (1 + alpha)). Near Nyquist the widest cut has two
+/// real poles instead, and the one of larger magnitude decays more slowly.
 pub fn reference_notch_preroll(centre_hz: f64, width: f32, sample_rate: u32) -> f64 {
     if sample_rate < 3 {
         return 0.0;
@@ -361,7 +362,9 @@ pub fn reference_notch_preroll(centre_hz: f64, width: f32, sample_rate: u32) -> 
     let angle = notch_centre_angle(centre_hz, sample_rate);
     let width = NOTCH_WIDTH.sanitize(width) as usize;
     let alpha = angle / (2.0 * REFERENCE_NOTCH_Q[width]);
-    8.0 / (sample_rate * alpha.atanh())
+    let (sin, cos) = angle.sin_cos();
+    let decay = if alpha > sin { -((cos.abs() + (alpha * alpha - sin * sin).sqrt()) / (1.0 + alpha)).ln() } else { alpha.atanh() };
+    8.0 / (sample_rate * decay)
 }
 
 macro_rules! notch {
