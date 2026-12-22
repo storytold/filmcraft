@@ -491,6 +491,54 @@ fn files_of_the_originals_size_count_toward_the_limit_but_a_fingerprint_is_found
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Files that have to be read whole, like stills, count by their bytes, and a search stops when it has read enough of them.
+/// The clip's own file does not count and is found anyway, and files read in place do not count either.
+#[test]
+fn a_search_for_any_name_reads_only_so_many_bytes_of_files_whole() {
+    let root = tmp_dir("relink-whole-bytes");
+    let (media, sounds) = (root.join("Media"), root.join("Sounds"));
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::create_dir_all(&sounds).unwrap();
+    // three of these use up the limit
+    let size = crate::relink::ANY_NAME_WHOLE_BYTES / 3 + 1;
+    let of_size = |file: std::path::PathBuf, start: &[u8]| {
+        std::fs::write(&file, start).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(size).unwrap();
+    };
+    // a picture of one pixel, with zeros after it
+    let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bmp.resize(58, 0);
+    of_size(media.join("photo.bmp"), &bmp);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [media.join("photo.bmp").to_string_lossy()]})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap());
+    std::fs::rename(media.join("photo.bmp"), media.join("renamed.bmp")).unwrap();
+    for n in 0..3 {
+        of_size(media.join(format!("other {n}.bmp")), b"");
+    }
+    let loose = json!({"fileName": false, "clipId": false, "extension": false});
+    let own = [("renamed.bmp".to_string(), true)];
+    let (found, r) = searched(&mut s, &media, item, &loose);
+    assert_eq!(found, own);
+    assert!(r["results"][0].get("error").is_none(), "the clip's own file does not count: {r}");
+
+    of_size(media.join("other 3.bmp"), b"");
+    let (found, r) = searched(&mut s, &media, item, &loose);
+    assert_eq!(found, own);
+    assert!(r["results"][0]["error"].as_str().is_some_and(|e| e.contains("choose a smaller folder")), "{r}");
+    std::fs::remove_file(media.join("renamed.bmp")).unwrap();
+    assert!(s.execute("media.search", json!({"folder": media.to_string_lossy(), "item": item.0, "match": loose})).is_err());
+
+    let wav = crate::voiceover::write_wav_f32(&[0.0; 480], 48_000);
+    for n in 0..5 {
+        of_size(sounds.join(format!("sound {n}.wav")), &wav);
+    }
+    let (found, r) = searched(&mut s, &sounds, item, &loose);
+    assert_eq!(found, []);
+    assert!(r["results"][0].get("error").is_none(), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A file imported by its content under an extension FilmCraft does not list is found after a rename that keeps it.
 #[test]
 fn a_renamed_file_with_an_unlisted_extension_is_found() {

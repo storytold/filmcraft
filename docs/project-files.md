@@ -652,8 +652,10 @@ name that pass every other check: first those of the original's size, and only w
 passes, media files of other sizes. Every file of the original's size (and extension, when that is
 checked) is read briefly for its fingerprint (at most 2 MiB of each), however many there are. Of the
 files without the clip's name or fingerprint, at most 2,000 per clip are then opened as media to be
-checked. When there are more, `error` says so, and a search for one `item` that found nothing fails
-with it; choose a smaller folder.
+checked. Those that must be read whole for that (stills, and other formats without a streaming
+reader) also count by their bytes: once 256 MiB of them have been read for a clip, the search for it
+stops at the next one. When files are left unopened for either reason, `error` says so, and a search
+for one `item` that found nothing fails with it; choose a smaller folder.
 
 A file of another frame size (the original of a proxy) links with `force`, or with `metadata` off
 and every other check that fails off too (`clipId` when the proxy has a recorded identity, since the

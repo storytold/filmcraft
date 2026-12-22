@@ -246,12 +246,12 @@ impl Candidate {
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
 /// timecode and metadata) is skipped when a cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
-    check_candidate_within(s, item, path, o, u64::MAX)
+    check_candidate_whole_if(s, item, path, o, &mut |_| true)
 }
 
-/// [`check_candidate`] for a file nobody chose: past `max_whole` bytes it is read whole to be identified only when it is
-/// known to be the item's own, by its fingerprint.
-fn check_candidate_within(s: &Session, item: ItemId, path: &str, o: &MatchOptions, max_whole: u64) -> Result<Candidate> {
+/// [`check_candidate`] for a file nobody chose: unless it is known to be the item's own, by its fingerprint, `whole` is
+/// asked, with its length in bytes, before it is read whole to be opened.
+fn check_candidate_whole_if(s: &Session, item: ItemId, path: &str, o: &MatchOptions, whole: &mut dyn FnMut(u64) -> bool) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
     let old = match &m.media {
@@ -294,8 +294,8 @@ fn check_candidate_within(s: &Session, item: ItemId, path: &str, o: &MatchOption
         }
     };
     if c.problems.is_empty() {
-        let max_whole = if c.identity_match == Some(true) { u64::MAX } else { max_whole };
-        match s.media.open_input_within(path, input, max_whole).and_then(crate::dolby_vision::showable) {
+        let own = c.identity_match == Some(true);
+        match s.media.open_input_whole_if(path, input, &mut |len| own || whole(len)).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -810,10 +810,16 @@ impl FolderFiles {
 /// name or its fingerprint.
 pub(crate) const ANY_NAME_LIMIT: usize = 2000;
 
+/// How many bytes such a search reads of files that have to be read whole to be opened (stills, and other formats without
+/// a streaming reader), per item: past them it opens no other such file. The item's own file, known by its fingerprint,
+/// does not count.
+pub(crate) const ANY_NAME_WHOLE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// `named`, the files checked because they have the item's name, and the files of any other name that pass every check as
 /// the new file of `item`. A renamed or moved file keeps its size, so the files of the recorded size are opened first and,
-/// where one passes, no others are; only otherwise are the other media files. The error says that more than
-/// [`ANY_NAME_LIMIT`] files were left to open: they were not, and what was found until then is given with it.
+/// where one passes, no others are; only otherwise are the other media files. The error says how many
+/// files were left to open, because they were more than [`ANY_NAME_LIMIT`] or because [`ANY_NAME_WHOLE_BYTES`] were read:
+/// they were not opened, and what was found until then is given with it.
 fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Vec<Candidate>, o: &MatchOptions) -> (Vec<Candidate>, Option<EngineError>) {
     let mut found = named;
     let Some(m) = s.project.item(item).and_then(|i| i.as_media()) else { return (found, None) };
@@ -821,22 +827,42 @@ fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Ve
     let extension = split_ext(file_name(path)).1;
     let listed: BTreeSet<String> = found.iter().map(|c| c.path.clone()).collect();
     let fits = |f: &&FolderFile| (!o.extension || split_ext(file_name(&f.path)).1.eq_ignore_ascii_case(extension)) && !listed.contains(&f.path);
-    let passing = |files: &[&FolderFile]| -> Vec<Candidate> {
+    let left = |n: usize| bad("media.search", format!("{n} files to open without the file name; choose a smaller folder"));
+    let mut read_whole = 0u64;
+    let mut passing = |files: &[&FolderFile]| -> (Vec<Candidate>, Option<EngineError>) {
         // Nobody chose these files. A video file is known by its start, and a name that is not media's says nothing about
         // what is in the file: neither is read whole to find out when it is large.
         let max_whole = |f: &Path| {
             let video = f.extension().and_then(|e| e.to_str()).is_some_and(|e| filmcraft_media::VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(e)));
             if filmcraft_media::is_importable(f) && !video { u64::MAX } else { crate::media_pool::PROBE_WHOLE_FILE_MAX }
         };
-        let checked = files.iter().filter_map(|f| check_candidate_within(s, item, &f.path, o, max_whole(Path::new(&f.path))).ok());
-        // results are listed, not played: the decoder is opened again for the file chosen
-        checked.filter(|c| c.ok).map(|c| Candidate { source: None, ..c }).collect()
+        let mut passed = Vec::new();
+        for (n, f) in files.iter().enumerate() {
+            let max = max_whole(Path::new(&f.path));
+            let mut used_up = false;
+            let checked = check_candidate_whole_if(s, item, &f.path, o, &mut |len| {
+                if len > max {
+                    return false;
+                }
+                used_up = read_whole >= ANY_NAME_WHOLE_BYTES;
+                if !used_up {
+                    read_whole = read_whole.saturating_add(len);
+                }
+                !used_up
+            });
+            if used_up {
+                return (passed, Some(left(files.len() - n)));
+            }
+            // results are listed, not played: the decoder is opened again for the file chosen
+            passed.extend(checked.ok().filter(|c| c.ok).map(|c| Candidate { source: None, ..c }));
+        }
+        (passed, None)
     };
-    let too_many = |n: usize| (n > ANY_NAME_LIMIT).then(|| bad("media.search", format!("{n} files to open without the file name; choose a smaller folder")));
+    let too_many = |n: usize| (n > ANY_NAME_LIMIT).then(|| left(n));
     let size = m.identity.map(|i| i.size);
     let same = size.into_iter().flat_map(|size| files.of_size(size)).filter(fits);
     let (own, other): (Vec<&FolderFile>, Vec<&FolderFile>) = same.partition(|f| f.identity(&*s.services) == m.identity);
-    found.extend(passing(&own));
+    found.extend(passing(&own).0);
     // no other file can pass the fingerprint check
     if o.clip_id && size.is_some() {
         return (found, None);
@@ -844,7 +870,11 @@ fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Ve
     if let Some(e) = too_many(other.len()) {
         return (found, Some(e));
     }
-    found.extend(passing(&other));
+    let (passed, error) = passing(&other);
+    found.extend(passed);
+    if error.is_some() {
+        return (found, error);
+    }
     if size.is_some() && found.iter().any(|c| c.ok && c.identity().map(|i| i.size) == size) {
         return (found, None);
     }
@@ -854,8 +884,9 @@ fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Ve
     if let Some(e) = too_many(other.len() + rest.len()) {
         return (found, Some(e));
     }
-    found.extend(passing(&rest));
-    (found, None)
+    let (passed, error) = passing(&rest);
+    found.extend(passed);
+    (found, error)
 }
 
 /// `media.search {folder, item?, exactName?, match?}`: candidate files for one missing item (or all): those with its name,
