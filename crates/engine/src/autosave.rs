@@ -322,9 +322,10 @@ pub struct MediaPrefs {
     /// "Find media": which saved path of a media file a project tries first when it opens,
     /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
     pub find_media: String,
-    /// "Add version number to export file names": an export whose file the app names itself takes
-    /// the next free version ending (`G08_r2.mov`), as `versionNumber: true` does
-    /// ([`crate::export_tools`]).
+    /// "Add version number to export file names": `file.exportMedia`, `export.quick`,
+    /// `export.queue.add` and `export.resolve`, where the app names the file itself, take the next
+    /// free version ending (`G08_r2.mov`), as with `versionNumber: true` ([`crate::export_tools`]).
+    /// `export.queue.addBin` does not follow it: a bin export has its own rule for a free name.
     pub export_version_number: bool,
 }
 

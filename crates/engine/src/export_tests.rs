@@ -1981,9 +1981,9 @@ fn export_with_a_version_number_never_writes_over_a_file() {
     assert_eq!(files_in(&dir.0).len(), 6, "{:?}", files_in(&dir.0));
 }
 
-/// Rule 7: the count can miss a name (here one written in another Unicode form, which some file
-/// systems take for the same file). Every name is still checked before it is used, so the file
-/// under that name is not written over.
+/// The count can miss a name (here one written in another Unicode form, which some file systems
+/// take for the same file). Every name is still checked before it is used, so the file under that
+/// name is not written over.
 #[test]
 fn a_version_the_count_misses_is_not_written_over() {
     let mut s = demo();

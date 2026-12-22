@@ -271,12 +271,16 @@ progress and stop it:
   look at the queue for such a number. For each file the
   export writes that is there (the file, its caption file, an OP-Atom channel file) the result's
   `warnings` say `replaces the existing file <name>`. A name that already ends in a
-  version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. The result names the
+  version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. For `true` such a name counts as
+  that version even when its file is not there (`G08_r2.mov` becomes `G08_r3.mov`), and then only files
+  with the same letter count: beside `G08_r7.mov`, `G08_v2.mov` becomes `G08_v3.mov`. For a plain name both
+  letters count. Files with another extension are never counted. The result names the
   final `path` and its `versionNumber`; `export.resolve` answers both without writing or taking
   the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version
   number to export file names" (`media.exportVersionNumber`) switches the automatic number on
   where the app names the file itself (no `path`, or a `path` that is only a folder);
-  `versionNumber: false` always wins. The setting is the open app's: a headless `filmcraft-cli` reads no
+  `versionNumber: false` always wins. `export.queue.addBin` does not follow the setting: it keeps its own
+  rule for a free name. The setting is the open app's: a headless `filmcraft-cli` reads no
   Settings, so there the parameter asks for a version, or `filmcraft-cli export --version-number` (the next
   free one) and `--version-number=N`.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of

@@ -97,8 +97,9 @@ pub(crate) struct MxfSetup<'a> {
 }
 
 /// The OP-Atom channel files an exclusive export made on disk. They are removed when it stops with its picture file
-/// still empty: the caller takes an empty picture file back, and a retry makes every file only where none is. With
-/// picture written they stay beside it.
+/// still empty, as a retry makes every file only where none is. The export queue takes back the empty picture file of a
+/// queued automatic version; that of another exclusive export stays. With picture written the channel files stay beside
+/// it.
 struct ChannelFiles {
     /// The picture file.
     picture: String,

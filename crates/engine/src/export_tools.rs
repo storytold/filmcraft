@@ -1310,7 +1310,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             {
                 it.started = false;
             }
-            // Only successful bin exports offer the previously reserved sidecar for download.
+            // Only successful bin exports and automatic versions offer the previously reserved sidecar for download.
             // Failed and cancelled jobs release the file so a retry can use the same name.
             if (it.settings.exclusive_output || it.exclusive_run)
                 && let Some(sidecar) = caption_sidecar(&it.project, it.sequence, &it.settings, &it.settings.path)
