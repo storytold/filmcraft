@@ -3767,7 +3767,7 @@ fn build() -> Vec<CommandSpec> {
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
                 let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-                // a regular trim asked to overwrite goes over the clip beside it (Option held on the edge)
+                // a regular trim asked to overwrite goes over the clip beside it (an edge drag in the Timeline)
                 let mode = match (str_p(p, "mode"), p.get("overwrite").and_then(Value::as_bool)) {
                     (Some("ripple"), _) => TrimMode::Ripple,
                     (_, Some(true)) => TrimMode::Overwrite,

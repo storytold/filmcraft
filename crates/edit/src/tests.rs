@@ -1828,7 +1828,7 @@ fn an_overwrite_trim_leaves_no_clip_shorter_than_a_frame() {
     fx.seq.check().unwrap();
 }
 
-/// Trim with Overwrite (Option held on an edge): the edge goes past the clip beside it and takes its place, on either
+/// Trim with Overwrite (an edge drag in the Timeline): the edge goes past the clip beside it and takes its place, on either
 /// side; a clip covered whole is removed; the media's end and the start of the sequence still stop it.
 #[test]
 fn an_overwrite_trim_goes_over_the_clips_beside_it() {
