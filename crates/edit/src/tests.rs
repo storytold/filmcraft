@@ -1966,3 +1966,34 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
 }
+
+#[test]
+fn rate_stretch_keeps_a_transition_with_a_neighbour_within_the_two_clips() {
+    // with a source span (a new speed) and without one (only a new length)
+    for speed in [1.0, 0.0] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let first = fx.put(v1, 0, 20, 10);
+        let second = fx.put(v1, 20, 20, 10);
+        fx.seq.find_item_mut(second).unwrap().1.speed = speed;
+        fx.seq.track_mut(v1).unwrap().transitions.push(Transition {
+            id: TransitionId(1),
+            effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+            start: f(14),
+            duration: f(12),
+            from: Some(first),
+            to: Some(second),
+            align: Default::default(),
+            reverse: false,
+        });
+
+        let mut n = fx.next;
+        rate_stretch(&mut fx.seq, second, Edge::Out, -f(16), &mut Fx::ctx(&mut n)).unwrap();
+
+        let end = fx.seq.find_item(second).unwrap().1.end();
+        assert_eq!(end, f(24), "premise: the clip ends inside the transition's old span");
+        let tr = &fx.seq.track(v1).unwrap().transitions[0];
+        assert!(tr.end() <= end, "speed {speed}: the transition ends at {:?}, past its clip", tr.end());
+        assert!(tr.start <= f(20) && f(20) <= tr.end(), "speed {speed}: still over the cut");
+    }
+}

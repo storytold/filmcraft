@@ -1334,6 +1334,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     if !moved {
         return unchanged(seq);
     }
+    let frame = seq.settings.frame_rate.frame_duration();
     for (c, d) in lengths {
         let (tid, it) = seq.find_item_mut(c).ok_or(EditError::NoItem(c))?;
         if edge == Edge::In {
@@ -1341,7 +1342,9 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         }
         it.duration = d;
         it.speed = speed;
-        fades_follow_edges(track_mut(seq, tid)?, c);
+        let track = track_mut(seq, tid)?;
+        fades_follow_edges(track, c);
+        transitions_stay_within_clips(track, c, frame);
     }
     Ok(speed)
 }
@@ -1368,6 +1371,7 @@ fn rate_stretch_by_delta(
     if d == Tick::ZERO {
         return unchanged(seq);
     }
+    let frame = seq.settings.frame_rate.frame_duration();
     let mut speed = 0.0;
     for c in clips {
         let (tid, it) = seq.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
@@ -1382,7 +1386,9 @@ fn rate_stretch_by_delta(
         }
         it.duration = new_dur;
         it.speed = speed;
-        fades_follow_edges(track_mut(seq, tid)?, *c);
+        let track = track_mut(seq, tid)?;
+        fades_follow_edges(track, *c);
+        transitions_stay_within_clips(track, *c, frame);
     }
     Ok(speed)
 }
