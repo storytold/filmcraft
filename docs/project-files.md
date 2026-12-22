@@ -934,7 +934,7 @@ stays attached to its corresponding take.
   media time, so every edit, keyframe and marker stays in place. Stills are copied. The range also
   covers the frames that marks and thumbnails of a script are on and, when unused clips are kept
   (`"excludeUnused": false`), what the sequences that were not chosen play of the file and all of its
-  subclips.
+  subclips. Without them, a subclip is cut to what is played of its file.
 - **excludeUnused** drops media items and sequences that the chosen sequences don't use.
 - **dryRun** returns the plan and the disk-space estimate (`originalBytes`, `resultBytes`, `files`)
   without writing anything.

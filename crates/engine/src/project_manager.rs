@@ -413,6 +413,15 @@ fn execute(
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
                 let fname = Path::new(&w.out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
+                // a subclip of which only a part is played has lost the rest: a range that starts before the file can't be used
+                let whole = TimeRange::new(Tick::ZERO, info.duration);
+                let subclips: Vec<ItemId> =
+                    proj.items.keys().copied().filter(|id| proj.resolve_media(*id).is_some_and(|(media, _, _)| media == w.item)).collect();
+                for id in subclips {
+                    if let Some(ItemKind::Subclip { range, .. }) = proj.item_mut(id).map(|i| &mut i.kind) {
+                        *range = range.intersect(&whole).unwrap_or(whole);
+                    }
+                }
                 if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
                     mm.info = info;
                     mm.detach_proxy();

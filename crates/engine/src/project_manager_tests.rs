@@ -181,6 +181,40 @@ fn a_consolidated_file_covers_all_that_the_copy_uses() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Without the unused clips, a file is cut to what is played of it, and so are its subclips: the Source monitor of the
+/// copy can still edit with what is left of them.
+#[test]
+fn subclips_of_a_trimmed_file_lie_within_it() {
+    use filmcraft_project::{ItemKind, Label};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+    let root = tmp_dir("pm-consolidate-subclips");
+    let (mut s, items, _) = project(&root);
+    let (seq, rate) = (s.state.active_sequence.unwrap(), FrameRate::FPS_24);
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    let mut subclip = |name: &str, parent: ItemId, start: i64, end: i64| {
+        let range = TimeRange::from_bounds(rate.tick_of(start), rate.tick_of(end));
+        p.add_item(name, Label::Iris, ItemKind::Subclip { parent, range, restrict_trims: true }, None)
+    };
+    let inner = subclip("Inner", items[0], 10, 44);
+    let outer = subclip("Outer", inner, 18, 30);
+    for x in p.sequence_mut(seq).unwrap().all_tracks_mut().flat_map(|t| &mut t.items).filter(|i| i.item == items[0]) {
+        // frames 20 to 32 are played
+        x.item = inner;
+    }
+    // and frames 20 to 28 again, from the subclip of the subclip
+    let part =
+        p.make_track_item(outer, filmcraft_project::TrackKind::Video, rate.tick_of(60), TimeRange::new(rate.tick_of(20), rate.tick_of(8)), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(part);
+    let p = json!({"destination": root.join("Copy").to_string_lossy(), "mode": "consolidate", "handles": 0, "preset": "prores_hq", "wait": true});
+    let copy = s.execute("file.projectManager", p).unwrap()["project"].as_str().unwrap().to_string();
+    let copy = opened(&copy);
+    for (item, frames) in [(items[0], 12), (inner, 12), (outer, 10)] {
+        let view = crate::clip_ops::source_view(&copy, item).unwrap();
+        assert_eq!(view.selected_range(), TimeRange::new(Tick::ZERO, rate.tick_of(frames)), "{:?}", view.subclip);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A project can describe a file otherwise than it now is: a read anew of a replaced file keeps the
 /// description of the one before. A trimmed copy is made of the file as it opens, and is named for
 /// what it holds: a movie the project describes as sound gets the preset's movie file, and a sound
