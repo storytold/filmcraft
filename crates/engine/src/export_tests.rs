@@ -2234,6 +2234,8 @@ fn a_queued_automatic_version_is_created_only_where_no_file_is() {
 struct BrowserFiles {
     written: std::sync::Mutex<std::collections::BTreeSet<String>>,
     created: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The names in every folder.
+    names: Vec<String>,
 }
 
 impl crate::Services for BrowserFiles {
@@ -2257,7 +2259,7 @@ impl crate::Services for BrowserFiles {
         true
     }
     fn list_dir(&self, _dir: &str) -> Option<std::io::Result<Vec<String>>> {
-        Some(Ok(Vec::new()))
+        Some(Ok(self.names.clone()))
     }
 }
 
@@ -2267,6 +2269,15 @@ fn browser_session(host: std::sync::Arc<BrowserFiles>) -> Session {
     s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
     s.path = Some("/opfs/projects/Movie.fcproj".into());
     s
+}
+
+/// The highest version of a name is found wherever the folder's listing has it: after 20,000 other files too.
+#[test]
+fn an_automatic_version_number_reads_the_whole_folder() {
+    let names = (0..20_000).map(|n| format!("other{n}.txt")).chain(["clip_r42.wav".to_string()]).collect();
+    let mut s = browser_session(std::sync::Arc::new(BrowserFiles { names, ..Default::default() }));
+    let out = s.execute("export.resolve", wav("/exports/clip.wav".into(), json!({"versionNumber": true}))).unwrap();
+    assert_eq!(out["versionNumber"], json!(43), "{out}");
 }
 
 /// A queued export with an automatic version number is made only where no file is, which the browser cannot do in its

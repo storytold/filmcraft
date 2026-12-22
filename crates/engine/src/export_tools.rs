@@ -845,8 +845,6 @@ enum VersionAsk {
 }
 
 const SEQUENCE_VERSION: &str = "Version Number is for single files. An image sequence numbers its own files.";
-/// The most names read from the output folder to find the highest version.
-const VERSION_LISTING: usize = 20_000;
 /// The most numbers tried past the highest version for one that is free.
 const VERSION_STEPS: usize = 10_000;
 /// The longest file name (bytes) the disks exports are written to take.
@@ -903,21 +901,25 @@ fn output_files(settings: &ExportSettings, path: &str) -> Vec<String> {
     files
 }
 
-/// The names in the folder `path` is written to (the host's too): names only, the folder itself,
-/// at most [`VERSION_LISTING`] of each.
-fn folder_names(s: &Session, path: &str) -> Vec<String> {
+/// The names in the folder `path` is written to (the host's too): names only, the folder itself, all of them, as the
+/// highest version may be the last one listed. A listing that breaks off is an error for the same reason; a folder
+/// that cannot be listed at all (it may not be there yet) has no names.
+fn folder_names(s: &Session, path: &str) -> std::io::Result<Vec<String>> {
     let dir = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let listed = std::fs::read_dir(dir);
     // the host is asked where its files are not the disk's (it holds the exports itself) or the disk did not answer:
     // on a desktop the listing above has every name, and the host's would read the folder again and look at each file
     let ask_host = listed.is_err() || s.services.export_in_memory();
-    let mut names: Vec<String> = listed
-        .map(|entries| entries.flatten().take(VERSION_LISTING).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
-        .unwrap_or_default();
-    if ask_host && let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
-        names.extend(entries.into_iter().filter(|entry| !entry.is_dir).take(VERSION_LISTING).map(|entry| file_name(&entry.name)));
+    let mut names = Vec::new();
+    if let Ok(entries) = listed {
+        for entry in entries {
+            names.push(entry?.file_name().to_string_lossy().into_owned());
+        }
     }
-    names
+    if ask_host && let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
+        names.extend(entries.into_iter().filter(|entry| !entry.is_dir).map(|entry| file_name(&entry.name)));
+    }
+    Ok(names)
 }
 
 /// `settings.path` with the version ending the command asks for, or `None` when it gets none.
@@ -957,7 +959,8 @@ fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, 
                 path
             };
             let (stem, extension) = export_version::stem_and_extension(&name);
-            let names = folder_names(s, path);
+            let names =
+                folder_names(s, path).map_err(|e| bad(cmd, format!("the output folder cannot be read to find the next version number of {name}: {e}")))?;
             let first = export_version::next_number(names.iter().map(String::as_str), stem, extension.unwrap_or(""));
             // a number is free when every file the export writes is: its own, its caption file and the channel files of
             // an OP-Atom MXF, on disk, with the host, held by a queued export or given out before
