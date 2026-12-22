@@ -19,5 +19,6 @@ fn save_as_only_when_the_host_gains_a_new_document_file() {
     assert!(is_save_as("/projects/Opened.fcproj", false, true, Some(movie)));
     // Save a Copy, exports, captions, the schema backup: copies; the document's file stays.
     assert!(!is_save_as("/projects/Movie copy.fcproj", false, false, Some(movie)));
+    assert!(!is_save_as(movie, false, false, None));
     assert!(!is_save_as("/exports/captions.srt", false, false, None));
 }

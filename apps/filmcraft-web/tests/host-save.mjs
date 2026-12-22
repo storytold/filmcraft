@@ -1,5 +1,6 @@
 // Saves in a page that hosts the app. Runs in page host mode (`data-host="page"` on the canvas, packaging/web/README.md).
 // - Save As says so (`saveAs: true`) once the page has the project too, and a Save of that project does not (#6775).
+//   A copy never does.
 // - The page opens another project between a project's first save and the hand-over of the saved file: the page still
 //   gets the saved project, as its document (`saveAs: true`).
 export async function checkHostSave({ send, evaluate, navigate, url }) {
@@ -35,6 +36,9 @@ export async function checkHostSave({ send, evaluate, navigate, url }) {
       // the page has another project
       ["saveOnClosingUnknown", `await filmcraft.execute("file.open", {path: "/projects/Incoming source.fcproj"}); ${saveOnClosing}`, [["Incoming source.fcproj", true]]],
       ["newProjectAtPath", `await filmcraft.execute("file.newProject", {path: "/projects/Fresh.fcproj"})`, [["Fresh.fcproj", true]]],
+      // and has another one again
+      ["copyOverItsOwnFile", `await filmcraft.execute("file.open", {path: "/projects/Incoming source.fcproj"});
+        await filmcraft.execute("file.saveCopy", {path: "/projects/Incoming source.fcproj"})`, [["Incoming source.fcproj", false]]],
     ]) {
       const heard = await evaluate(`(async () => {
         window.__saves.length = 0;
