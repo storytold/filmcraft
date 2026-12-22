@@ -10,6 +10,7 @@
 //! key folds a continuous drag into one step).
 
 use filmcraft_geom::{Affine, Vec2};
+use filmcraft_project::gtemplate::layer_uid;
 use filmcraft_project::{ClipId, EffectInstance, Mask, MaskMode, MaskPath, MaskVertex, ParamValue, Sequence, TrackKind, TrackMethod};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
@@ -33,16 +34,18 @@ impl MaskSel {
     /// The same mask after a change of its sequence from `before` to `now`, which may have added,
     /// removed or moved effects and masks. None when it is gone.
     pub(crate) fn follow(self, before: &Sequence, now: &Sequence) -> Option<Self> {
-        let (Some((_, was)), Some((_, is))) = (before.find_item(self.clip), now.find_item(self.clip)) else { return Some(self) };
-        let effect = place_in(&was.effects, &is.effects, self.effect, |a, b| a.effect == b.effect)?;
+        let Some((_, was)) = before.find_item(self.clip) else { return Some(self) };
+        let (_, is) = now.find_item(self.clip)?;
+        let same_kind = |a: &EffectInstance, b: &EffectInstance| a.effect == b.effect && layer_uid(a) == layer_uid(b);
+        let effect = place_in(&was.effects, &is.effects, self.effect, same_kind)?;
         let mask = place_in(&was.effects[self.effect].masks, &is.effects[effect].masks, self.mask, |_, _| true)?;
         Some(Self { effect, mask, ..self })
     }
 }
 
 /// Where the entry `index` of `before` is in `now`: the entry equal to it, or, when the change edited
-/// it, the one of its kind in the same turn. None when it is gone, or when one that cannot be told
-/// from it came or went.
+/// it, the one of its kind in the same turn (each layer of a graphic is a kind of its own). None when
+/// it is gone, or when one that cannot be told from it came or went.
 fn place_in<T: PartialEq>(before: &[T], now: &[T], index: usize, same_kind: impl Fn(&T, &T) -> bool) -> Option<usize> {
     let entry = before.get(index)?;
     let edited = !now.contains(entry);

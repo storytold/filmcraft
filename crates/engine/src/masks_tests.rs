@@ -668,4 +668,18 @@ fn the_selected_mask_moves_with_its_layer() {
     let now = place(&s, |e| !e.masks.is_empty());
     assert_ne!(now, back, "the layer moved");
     assert_eq!(s.state.selected_mask.map(|m| m.effect), Some(now));
+    // the layers have equal masks, and one step moves the layer and its mask
+    s.execute("masks.add", json!({"clip": clip, "effect": back, "shape": "ellipse"})).unwrap();
+    s.execute("masks.select", json!({"clip": clip, "effect": now, "mask": 0})).unwrap();
+    s.edit_group("Move", |s| {
+        s.execute("graphics.sendToBack", json!({"clip": clip, "layer": 1}))?;
+        s.execute("masks.translate", json!({"delta": [10, 0]}))
+    })
+    .unwrap();
+    assert_eq!(s.state.selected_mask.map(|m| m.effect), Some(back));
+    s.undo();
+    assert_eq!(s.state.selected_mask.map(|m| m.effect), Some(now), "undone in one step");
+    // the clip goes, and the selection with it
+    s.execute("timeline.delete", json!({"clips": [clip]})).unwrap();
+    assert_eq!(s.state.selected_mask, None);
 }
