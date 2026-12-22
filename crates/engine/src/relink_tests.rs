@@ -357,6 +357,68 @@ fn set_identity(s: &mut Session, id: ItemId, change: impl FnOnce(&mut filmcraft_
     change(p.item_mut(id).and_then(|i| i.as_media_mut()).unwrap().identity.as_mut().unwrap());
 }
 
+/// A file that is another item's proxy is in use: it is not taken for a missing original of the same size.
+#[test]
+fn another_items_proxy_is_not_linked_as_a_missing_original() {
+    let root = tmp_dir("relink-proxy-taken");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    let (one, two) = (media.join("one.mov"), media.join("two.mov"));
+    std::fs::rename(media.join("a.mov"), &one).unwrap();
+    std::fs::rename(media.join("b.mov"), &two).unwrap();
+    let link = |proxy: bool| -> usize {
+        let mut s = open(&path);
+        // known by its size only
+        set_identity(&mut s, items[1], |id| id.fingerprint ^= 1);
+        if proxy {
+            let p = std::sync::Arc::make_mut(&mut s.project);
+            p.item_mut(items[0]).and_then(|i| i.as_media_mut()).unwrap().proxy =
+                Some(filmcraft_project::MediaRef::File { path: two.to_string_lossy().into_owned() });
+        }
+        let params = json!({"item": items[0].0, "path": one.to_string_lossy(), "match": {"fileName": false, "clipId": false}});
+        s.execute("media.relink", params).unwrap()["relinked"].as_array().unwrap().len()
+    };
+    assert_eq!(link(false), 2, "a free file of the original's size");
+    assert_eq!(link(true), 1, "the file is the first item's proxy");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A clip whose link waits for a Script review is still missing: a renamed file that could be its own is not given to
+/// another clip by size.
+#[test]
+fn a_clip_waiting_for_script_review_keeps_its_claim_to_a_renamed_file() {
+    let root = tmp_dir("relink-review-claim");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let (a, b, c) = (media.join("a.mov"), media.join("b.mov"), media.join("c.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    std::fs::copy(&b, &c).unwrap();
+    let (mut s, items, _) = session_with(&[&a, &b, &c]);
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "A"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take =
+        s.execute("script.addTake", json!({"item": script, "source": items[1].0, "startLine": line, "endLine": line})).unwrap()["take"].as_u64().unwrap();
+    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+    let project = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": project})).unwrap();
+    drop(s);
+    // another take under b's name beside the file picked, and b's own file renamed
+    let found = root.join("Found");
+    std::fs::create_dir_all(&found).unwrap();
+    std::fs::rename(&a, found.join("one.mov")).unwrap();
+    std::fs::rename(&b, found.join("renamed.mov")).unwrap();
+    std::fs::remove_file(&c).unwrap();
+    make_movie(&found.join("b.mov"), DemoScene::OceanSunset, W, H, 12);
+    let mut s = open(&project);
+    set_identity(&mut s, items[2], |id| id.fingerprint ^= 1);
+    let params = json!({"item": items[0].0, "path": found.join("one.mov").to_string_lossy(), "match": {"fileName": false, "clipId": false}});
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["needsReview"][0]["item"], items[1].0, "{r}");
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "the renamed file may be the clip under review's: {r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.

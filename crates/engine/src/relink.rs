@@ -596,7 +596,7 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, folder: Option<&str>,
 }
 
 /// The missing items other than `skip` and those `planned` whose file in `folder` is certain: one with the original's
-/// fingerprint, else the only passing file of the original's size that is no other item's media and no other item wants.
+/// fingerprint, else the only passing file of the original's size that is no item's media or proxy and no other item wants.
 /// A file of the right size is certain only when the whole folder was looked through: one left out could be the same size.
 fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planned: &[Plan], o: &MatchOptions) -> Vec<Plan> {
     let (index, complete) = index_folder_complete(folder, 20_000);
@@ -615,8 +615,9 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
         .items
         .values()
         .filter_map(|i| i.as_media())
-        .filter_map(|m| match &m.media {
-            MediaRef::File { path } => Some(stored(path)),
+        .flat_map(|m| [Some(&m.media), m.proxy.as_ref()])
+        .filter_map(|media| match media {
+            Some(MediaRef::File { path }) => Some(stored(path)),
             _ => None,
         })
         .collect();
@@ -632,7 +633,9 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
     let mut no_size: Vec<ItemId> = Vec::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
-        if id == skip || m.status != "missing" || planned.iter().any(|p| p.item == id) {
+        // one planned already is settled, unless its Script marks hold it back: it stays missing, and a file here may be its
+        let plan = planned.iter().find(|p| p.item == id);
+        if id == skip || m.status != "missing" || plan.is_some_and(|p| !needs_script_review(s, id, p.cand.identity())) {
             continue;
         }
         // never a guess: only a file of the original's size, which a rename or a move keeps
@@ -645,7 +648,8 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
         let free: BTreeSet<String> = found.iter().filter(sized).filter(|c| !is_taken(&taken, &c.path)).map(|c| real(&c.path)).collect();
         let fingerprint = found.iter().find(|c| c.identity_match == Some(true)).map(|c| (c.path.clone(), true));
         let only = (complete && free.len() == 1).then(|| found.iter().find(|c| free.contains(&real(&c.path)))).flatten().map(|c| (c.path.clone(), false));
-        wants.push((id, size, fingerprint.or(only), free));
+        let pick = if plan.is_none() { fingerprint.or(only) } else { None };
+        wants.push((id, size, pick, free));
     }
     // a file of the right size that another missing item could be is no certain answer
     let demand = |path: &str| {
