@@ -431,8 +431,8 @@ fn generate_ducking(s: &mut Session, p: &Value) -> Result<Value> {
         let base = match lvl {
             Some(p) if p.is_animated() => {
                 let levels = || p.keyframes.iter().filter_map(|k| k.value.as_f64());
-                // Ducking again starts from the level before it. The own value has that, as long as the ducked keyframes
-                // are there and have not been replaced by others.
+                // Ducking again starts from the level before it. The own value has that as long as a ducked keyframe is left:
+                // the curve is then still the ducked one, also if other keyframes were changed by hand.
                 let own = p.value.as_f64().filter(|own| st.ducked_by.is_some_and(|by| levels().any(|l| (own - by - l).abs() < 1e-6)));
                 levels().chain(own).fold(f64::NEG_INFINITY, f64::max)
             }

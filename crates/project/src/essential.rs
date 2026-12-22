@@ -317,6 +317,9 @@ impl EssentialSound {
         if parts.first().map(String::as_str) == Some("kind") {
             return Err("the audio type is changed with essentialSound.setType".into());
         }
+        if parts.first().map(String::as_str) == Some("ducked_by") {
+            return Err("only essentialSound.generateDucking records how far a clip is ducked".into());
+        }
         // `ducking.against` takes the type names essentialSound.setType takes (`dialogue`) as well as
         // the labels the settings store (`Dialogue`)
         let value = &match (parts.as_slice(), value) {

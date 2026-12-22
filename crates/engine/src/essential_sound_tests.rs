@@ -424,6 +424,8 @@ fn ducking_again_under_a_long_dialogue_starts_from_the_undimmed_level() {
         assert!(all_at(&first, level - 12.0), "ducked all along: {first:?}");
         assert_eq!(duck(-12.0), first, "ducking twice is ducking once");
         assert!(all_at(&duck(-6.0), level - 6.0), "a smaller reduction leaves the music louder");
+        let record = json!({"clips": [c[1].0], "key": "duckedBy", "value": 1.0});
+        assert!(s.execute("essentialSound.set", record).is_err(), "it is not a setting");
         s.execute("essentialSound.applyPreset", json!({"clips": [c[1].0], "preset": "(Default)"})).unwrap();
         // another type starts with Clip Volume off and ducks by 10 dB
         s.execute("essentialSound.setType", json!({"clips": [c[1].0], "type": "ambience"})).unwrap();
