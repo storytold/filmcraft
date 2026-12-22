@@ -400,10 +400,14 @@ impl FilmcraftApp {
                     let cue = matches!(ev, filmcraft_engine::Event::CueSource(_));
                     let focused = self.ui.focused;
                     // a closed Source panel reopens, and another panel's maximize would hide it
-                    if !cue && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
+                    if !cue && !self.ui.keys.maximized_width && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
                         self.ui.keys.unmaximize();
                     }
                     self.show_panel(PanelKind::Source);
+                    // a frame maximized across the width hides only the panels beside it
+                    if !cue && self.ui.keys.maximized.is_some_and(|p| self.ui.dock.panels_beside(p).contains(&PanelKind::Source)) {
+                        self.ui.keys.unmaximize();
+                    }
                     // an opened clip takes the keys too, so Space plays it (#3669): key focus moves
                     // into Source's group for one pass; a cue leaves it where it was
                     if cue {

@@ -44,6 +44,28 @@ impl Driver {
         self.frames(3);
         r
     }
+
+    /// What automation reads: the focused panel, the maximized one, and whether that is across the width only.
+    fn state(&mut self) -> Value {
+        let s = self.ok("ui.docking", json!({}));
+        json!([s["focused"], s["maximized"], s["maximizedWidth"]])
+    }
+
+    /// The first clip of V1.
+    fn first_clip(&mut self) -> u64 {
+        self.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].id.0
+    }
+
+    /// Backtick with `held`, as a keyboard sends it: each modifier change its own event.
+    fn press_backtick(&mut self, held: egui::Modifiers) {
+        let events = &mut self.harness.input_mut().events;
+        let key = |pressed| egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed, repeat: false, modifiers: held };
+        events.push(egui::Event::ModifiersChanged(held));
+        events.push(key(true));
+        events.push(key(false));
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        self.frames(3);
+    }
 }
 
 /// The Timeline takes the whole width and keeps its height: the monitors above it stay, the panels beside it step
@@ -101,36 +123,40 @@ fn the_width_command_has_a_menu_row_and_a_key() {
 }
 
 /// The width key pressed three times with a Timeline clip in focus: widen, restore, widen the Timeline again. The third
-/// press used to widen the panel on the Timeline's left: restoring moved the focus there. The keys go in as a keyboard
-/// sends them (Backtick with Alt and Shift, each modifier change its own event).
+/// press used to widen the panel on the Timeline's left: restoring moved the focus there.
 #[test]
 fn the_width_key_three_times_widens_the_timeline_again() {
     let mut d = Driver::demo();
-    let first = d.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].id.0;
-    d.ok("ui.click", json!({"id": format!("timeline.clip.{first}")}));
+    let first = d.first_clip();
+    d.click(&format!("timeline.clip.{first}"));
     d.frames(3);
     let before = d.timeline();
-    let press = |d: &mut Driver| {
-        let held = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
-        let events = &mut d.harness.input_mut().events;
-        events.push(egui::Event::ModifiersChanged(held));
-        events.push(egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed: true, repeat: false, modifiers: held });
-        events.push(egui::Event::Key { key: egui::Key::Backtick, physical_key: Some(egui::Key::Backtick), pressed: false, repeat: false, modifiers: held });
-        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        d.frames(3);
-    };
-    let state = |d: &mut Driver| {
-        let s = d.ok("ui.docking", json!({}));
-        (s["focused"].clone(), s["maximized"].clone(), s["maximizedWidth"].clone())
-    };
-    press(&mut d);
-    assert!(d.timeline()[0] < 40.0, "the first press widens the Timeline: {:?}", state(&mut d));
-    press(&mut d);
+    let held = egui::Modifiers { alt: true, shift: true, ..egui::Modifiers::NONE };
+    d.press_backtick(held);
+    assert!(d.timeline()[0] < 40.0, "the first press widens the Timeline: {}", d.state());
+    d.press_backtick(held);
     assert_eq!(d.timeline(), before, "the second press restores it");
-    press(&mut d);
-    let now = state(&mut d);
-    assert!(d.timeline()[0] < 40.0, "the third press widens the Timeline again: {now:?}");
-    assert!(d.tab("Project").is_none(), "and not the panel beside it: {now:?}");
+    d.press_backtick(held);
+    let now = d.state();
+    assert!(d.timeline()[0] < 40.0, "the third press widens the Timeline again: {now}");
+    assert!(d.tab("Project").is_none(), "and not the panel beside it: {now}");
+}
+
+/// Opening a clip in Source ends a width maximize only when it hides Source: the monitors above a widened Timeline
+/// stay on screen, the ones beside a widened Program monitor do not.
+#[test]
+fn opening_a_clip_in_source_ends_only_a_width_maximize_that_hides_it() {
+    for (panel, after) in [("Timeline", json!(["Source", "Timeline", true])), ("Program", json!(["Source", null, false]))] {
+        let mut d = Driver::demo();
+        let clip = d.first_clip();
+        d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": panel}}));
+        d.frames(3);
+        assert_eq!(d.state(), json!([panel, panel, true]));
+        d.exec("source.open", json!({"clip": clip}));
+        d.frames(3);
+        assert_eq!(d.state(), after, "{panel} was widened");
+        assert!(d.has("panel.Source"), "Source shows over a widened {panel}");
+    }
 }
 
 /// The key is the user's to change: Edit ▸ Keyboard Shortcuts finds the command by its name, records a new key on
