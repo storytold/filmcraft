@@ -453,6 +453,7 @@ impl ScriptDocument {
                 for time in take.marks.iter_mut().map(|mark| &mut mark.source_time).chain(&mut take.thumbnail_time) {
                     // Preserve signed time: a relink can place a mark before the new source's
                     // start. Cueing then reports it as unavailable instead of changing its frame.
+                    // A thumbnail there opens the source at its first frame.
                     *time = Tick(time.0.saturating_sub(delta.0));
                 }
             }
