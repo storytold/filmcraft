@@ -631,3 +631,31 @@ fn device_picture_with_a_whole_frame_crop_stays_on_the_device() {
         assert!(matches!(f.cropped(r).data, PixelData::Nv12(_)), "{r:?}");
     }
 }
+
+#[test]
+fn a_box_over_a_narrow_picture_sums_its_samples_once_with_a_weight_for_the_edge() {
+    // each output sample covers `n` positions: the picture's own once, the edge for the rest
+    for (n, len) in [(1, 1), (4, 10), (4, 3), (7, 1), (100, 5)] {
+        for o in 0..(len / n).max(1) {
+            let taps: Vec<(usize, f32)> = super::taps(o, n, len).collect();
+            assert_eq!(taps.iter().map(|t| t.1).sum::<f32>(), n as f32, "n {n} len {len} o {o}");
+            assert!(taps.len() <= len.min(n) + 1, "no more taps than samples there are");
+            // the same sums as stepping n times with a clamp to the last position
+            let mut naive = vec![0.0f32; len];
+            for d in 0..n {
+                naive[(o * n + d).min(len - 1)] += 1.0;
+            }
+            let mut weights = vec![0.0f32; len];
+            for (i, w) in taps {
+                weights[i] += w;
+            }
+            assert_eq!(weights, naive, "n {n} len {len} o {o}");
+        }
+    }
+    // a 1 x 60 000 picture boxed by its own height: 60 000 samples, not 3.6 billion
+    let (w, h) = (1usize, 60_000usize);
+    let f = VideoFrame::rgba8(w as u32, h as u32, vec![200; w * h * 4]);
+    let (ow, oh, px) = f.to_linear_f32_decimated(usize::MAX);
+    assert_eq!((ow, oh, px.len()), (1, 1, 4));
+    assert!(px[0] > 0.5 && px[3] > 0.99, "the mean of a uniform picture");
+}
