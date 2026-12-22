@@ -1050,9 +1050,10 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
 }
 
 /// Trims `edge` of `clips` as one edit, each going over the clips outside the set that it reaches; returns the delta of
-/// `lead`. A clip never grows over another of the set: it and its linked partners stop where that one begins, and the
-/// others go on. The clips of `keep` are not trimmed, and stop an edge in the same way. All stop where the first of them
-/// runs out of media, or reaches the start of the sequence, before it is stopped so.
+/// `lead`. A clip never grows over another of the set: it and its linked partners stop where that one begins (a picture
+/// less than a frame before it, where going further would take it off the frames), and the others go on. The clips of
+/// `keep` are not trimmed, and stop an edge in the same way. All stop where the first of them runs out of media, or
+/// reaches the start of the sequence, before it is stopped so.
 fn over_trim(
     q: &mut filmcraft_project::Sequence,
     clips: &[ClipId],
@@ -1103,20 +1104,29 @@ fn over_trim(
             None => groups.push(vec![c]),
         }
     }
-    // how far a trim by `d` takes a group, which shares the tightest room of its clips
-    let held = |group: &[&TrimmedClip], d: Tick| {
+    // How far a group can grow: the tightest room of its clips. A picture takes of it what brings its edge to the last
+    // frame there, or whole frames where an edge between two frames gets further so. Its sound goes with it.
+    let reach = |group: &[&TrimmedClip]| {
         let tightest = group.iter().map(|c| c.room).fold(Tick::MAX, Tick::min);
-        if grown(d) <= tightest {
-            return d;
+        if tightest == Tick::MAX || frame <= Tick::ZERO {
+            return tightest;
         }
-        let own = if d > Tick::ZERO { tightest } else { -tightest };
-        // a picture stays on the frame grid, and its sound with it
-        if group.iter().any(|c| c.track.kind != TrackKind::Audio) && frame > Tick::ZERO { Tick(own.0 / frame.0 * frame.0) } else { own }
+        let pictures = group.iter().filter(|c| c.track.kind != TrackKind::Audio).filter_map(|c| c.track.items.get(c.at));
+        let on_frame = pictures.map(|it| {
+            // the edge, counted in the direction it grows
+            let from = grown(if edge == Edge::Out { it.end() } else { it.start });
+            let to_frame = Tick((from + tightest).0.div_euclid(frame.0) * frame.0) - from;
+            to_frame.max(Tick(tightest.0 / frame.0 * frame.0))
+        });
+        on_frame.fold(tightest, Tick::min).max(Tick::ZERO)
     };
+    let groups: Vec<(Vec<&TrimmedClip>, Tick)> = groups.into_iter().map(|group| (reach(&group), group)).map(|(reach, group)| (group, reach)).collect();
+    // how far a trim by `d` takes a group that can grow by `reach`
+    let held = |reach: Tick, d: Tick| grown(grown(d).min(reach));
     // the media of a clip counts only as far as its group goes: one held before that does not stop the others
     let mut d = delta;
-    for group in &groups {
-        let own = held(group, d);
+    for (group, reach) in &groups {
+        let own = held(*reach, d);
         let least = group.iter().fold(own, |own, c| common_delta(own, clamp(c, own)));
         if least != own {
             d = least;
@@ -1128,8 +1138,8 @@ fn over_trim(
     }
     let mut applied = d;
     let mut moves: HashMap<TrackId, Vec<(usize, Tick)>> = HashMap::new();
-    for group in &groups {
-        let own = held(group, d);
+    for (group, reach) in &groups {
+        let own = held(*reach, d);
         // A clip shorter than a frame grows to one frame. That growth must not go over another clip of the set, of this
         // link or not, nor over one of `keep`, nor move one side of the link further than the other. Nor does a clip that
         // plays past the end of its media, and is held, get shorter while the others grow. Where one would, the whole link

@@ -392,7 +392,8 @@ Notes:
   the set or of `keep`: then the others go on. The set is taken as
   given, with `clip`: linked partners are not added to it, and `linked` is not read. `"keep": [ids]`
   names clips that are not trimmed, not even as linked partners or in `clips`, and never gone over:
-  the edge stops where one begins. The Timeline sends the selected clips that the drag does not trim.
+  the edge stops where one begins, or for a picture less than a frame before it where that is between
+  two frames. The Timeline sends the selected clips that the drag does not trim.
   A `clips` or `keep` that is not an array of ids of clips in the active sequence is an error, as is
   a `keep` with `clip` in it. Both are read only when the trim overwrites: without
   `"overwrite": true`, or with `"mode": "ripple"`, which wins over it, both are ignored and only
