@@ -5889,7 +5889,16 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             if s.services.read_file(&b).is_err()
                 && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
             {
-                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
+                // The backup is a copy of a file others may be barred from reading: it is made with the same
+                // permissions (an empty file first, which the atomic write then keeps the mode of).
+                let reserved = reserve_with_mode_of(&b, path);
+                if let Err(e) = s.services.write_file(&b, &old) {
+                    if reserved {
+                        // an empty file left here would pass for the backup, and no other would be made
+                        let _ = std::fs::remove_file(&b);
+                    }
+                    return Err(EngineError::Other(format!("{b}: {e}")));
+                }
                 backup = Some(b);
             }
         }
@@ -5978,6 +5987,20 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
     Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot, "path": path}))
+}
+
+/// Create the empty file `new` with the permissions of `like` (the umask can only narrow them) when `new` does not
+/// exist. Best effort and Unix only: a host without a native file system, or a failure, leaves `new` to the write.
+/// Whether this call made the file.
+fn reserve_with_mode_of(new: &str, like: &str) -> bool {
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(like) {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        return std::fs::OpenOptions::new().write(true).create_new(true).mode(meta.permissions().mode() & 0o777).open(new).is_ok();
+    }
+    #[cfg(not(unix))]
+    let _ = (new, like);
+    false
 }
 
 fn schema_backup_path(path: &str, schema: u32) -> String {

@@ -507,6 +507,41 @@ fn project_scratch_folders_outside_the_project_are_not_used() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A folder is approved as the place it resolves to: a relative spelling approved for one project does not
+/// approve what the same spelling names in another, and a folder the project named itself is not approved by
+/// confirming the dialog without changing it.
+#[test]
+fn scratch_approval_is_by_resolved_folder_and_only_for_what_the_user_changed() {
+    let d = temp_dir("scratch-approval");
+    let (a, b) = (d.join("a"), d.join("b").join("deeper"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (proj_a, proj_b) = (a.join("x.fcproj").to_string_lossy().to_string(), b.join("x.fcproj").to_string_lossy().to_string());
+    let outside_a = crate::doc_path::resolve("../out", Some(std::path::Path::new(&proj_a))).unwrap();
+    assert!(crate::project_tools::trusted_scratch(Some("../out"), Some(&proj_a), std::slice::from_ref(&outside_a)).is_some());
+    assert!(crate::project_tools::trusted_scratch(Some("../out"), Some(&proj_b), std::slice::from_ref(&outside_a)).is_none());
+    assert!(crate::project_tools::trusted_scratch(Some("../out"), Some(&proj_b), &["../out".to_string()]).is_none());
+
+    let named = d.join("elsewhere").to_string_lossy().to_string();
+    let mut doc = demo();
+    doc.edit("scratch", |p, _| {
+        p.settings.scratch.auto_save = Some(named.clone());
+        Ok(())
+    })
+    .unwrap();
+    doc.execute("file.saveAs", json!({"path": proj_a})).unwrap();
+    let mut s = Session::default();
+    start(&mut s, &d.join("data"));
+    s.execute("file.open", json!({"path": proj_a})).unwrap();
+    s.execute("file.projectSettings.scratchDisks", json!({"autoSave": named})).unwrap();
+    assert!(s.prefs.auto_save.scratch_folders.is_empty(), "a folder the document named was approved by confirming the dialog");
+    let other = d.join("chosen").to_string_lossy().to_string();
+    s.execute("file.projectSettings.scratchDisks", json!({"autoSave": other})).unwrap();
+    assert_eq!(s.prefs.auto_save.scratch_folders, vec![other]);
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The Captured Audio and Video and Audio Previews folders a project names follow the same rule:
 /// voice-over takes, pasted images and proxies go next to the project unless the folder is
 /// inside the project's folder; folders on another computer are never used.

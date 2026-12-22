@@ -76,6 +76,25 @@ fn legacy_project_opens_and_first_save_keeps_a_backup() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The schema backup is a copy of a project that others may be barred from reading: it gets the original's permissions.
+#[cfg(unix)]
+#[test]
+fn the_schema_backup_is_as_private_as_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp_dir("legacy-private");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let path = d.join("old.fcproj");
+    std::fs::copy(&fixture, &path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    let r = s.execute("file.save", json!({})).unwrap();
+    let backup = r["backup"].as_str().unwrap().to_string();
+    assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(&fixture).unwrap());
+    assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o077, 0, "the backup is open to other accounts");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn project_is_named_after_its_file() {
     let d = temp_dir("name");

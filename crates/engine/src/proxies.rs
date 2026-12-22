@@ -902,7 +902,16 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
             }
         }
         let out = dir.join(next);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&out) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Created with the original's own permissions (the umask can only narrow them), so a copy of a private
+        // file is never readable by others, not even until the permissions are copied below.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(
+            &mut options,
+            std::os::unix::fs::PermissionsExt::mode(&input.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?.permissions()) & 0o777,
+        );
+        match options.open(&out) {
             Ok(output) => break (out, output),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 number = number.checked_add(1).ok_or_else(|| bad("ingest", "no unused destination name"))?;

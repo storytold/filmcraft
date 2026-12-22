@@ -155,8 +155,12 @@ fn rotate_keeping(dir: &Path, name: &str, max: usize, keep: Option<&Path>) -> Ve
 }
 
 /// Write one auto-save (atomically) into `dir` and rotate. Returns the new file.
+///
+/// A copy is a whole project, so it is private to the user: on Unix each file is created `0600`, and a
+/// folder made here `0700`, whatever the umask or the mode of the project it copies. A folder that is
+/// there already keeps its mode.
 pub fn write_auto_save(dir: &Path, name: &str, unix: i64, offset_secs: i32, data: &[u8], max: usize) -> io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
+    create_private_dir_all(dir)?;
     let base = auto_save_name(name, unix, offset_secs);
     let base_stem = base.trim_end_matches(".fcproj");
     let collision_prefix = format!("{base_stem}-collision-");
@@ -182,7 +186,7 @@ pub fn write_auto_save(dir: &Path, name: &str, unix: i64, offset_secs: i32, data
         collision = collision.checked_add(1).ok_or_else(exhausted)?;
     }
     loop {
-        match crate::atomic_write_new(&path, data) {
+        match write_new_private(&path, data) {
             Ok(()) => break,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 path = dir.join(format!("{base_stem}-collision-{collision}.fcproj"));
@@ -193,6 +197,25 @@ pub fn write_auto_save(dir: &Path, name: &str, unix: i64, offset_secs: i32, data
     }
     rotate_keeping(dir, name, max, Some(&path));
     Ok(path)
+}
+
+/// `fs::create_dir_all`, with every folder it makes owner-only (`0700`) on Unix.
+fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_new_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    crate::atomic_write_new_private(path, data)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_new_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    crate::atomic_write_new(path, data)
 }
 
 #[cfg(test)]
@@ -377,5 +400,23 @@ mod tests {
         assert!(!saves[0].exists() && !saves[1].exists(), "rotation stopped at the undeletable file");
         assert!(stuck.exists());
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_auto_save_and_the_folder_made_for_it_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("filmcraft-private-copy-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let dir = root.join(AUTO_SAVE_DIR);
+        let saved = write_auto_save(&dir, "Cut", 1000, 0, b"{}", 3).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o077, 0, "the folder is open to other accounts");
+        assert_eq!(fs::metadata(&saved).unwrap().permissions().mode() & 0o077, 0, "the copy is open to other accounts");
+        // A folder that was there already keeps its mode: only what this made is private.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        write_auto_save(&dir, "Cut", 1001, 0, b"{}", 3).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
