@@ -803,12 +803,12 @@ fn malformed_copy_and_paste_selectors_are_rejected() {
     s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
     s.execute("masks.add", json!({"effect": "invert", "shape": "ellipse"})).unwrap();
     for p in [json!({"mask": "bad"}), json!({"clip": "bad"}), json!({"effect": false})] {
-        assert!(s.execute("masks.copy", p).is_err(), "copy rejects {p}");
+        assert!(s.execute("masks.copy", p.clone()).is_err(), "copy rejects {p}");
         assert!(s.state.mask_clipboard.is_none(), "a rejected copy leaves the clipboard empty");
     }
     s.execute("masks.copy", json!({})).unwrap();
     for p in [json!({"effect": false}), json!({"clip": "bad"})] {
-        assert!(s.execute("masks.paste", p).is_err(), "paste rejects {p}");
+        assert!(s.execute("masks.paste", p.clone()).is_err(), "paste rejects {p}");
     }
     assert_eq!(effect_masks(&s, clip, "invert").len(), 1, "a rejected paste adds no mask");
 }
