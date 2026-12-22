@@ -329,8 +329,9 @@ fn set_props_on(
     let mut counts = Vec::new();
     s.edit_sequence_as(label, merge, |q, _, _| {
         for (i, &(clip, eidx)) in targets.iter().enumerate() {
+            let rate = q.settings.frame_rate;
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-            let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+            let mt = it.source_time_at(crate::commands::time_in_clip(it, tl, rate));
             let e = it.effects.get_mut(eidx).ok_or_else(|| bad("graphics.set", "no such layer"))?;
             let c = apply_props(e, &props, mt, keyframe)?;
             if i == 0 {
@@ -362,7 +363,7 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
         _ => (seq.settings.width, seq.settings.height),
     };
     let ph = s.playhead();
-    let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let mt = it.source_time_at(crate::commands::time_in_clip(it, ph, seq.settings.frame_rate));
     let spec = it.effects.get(ei).and_then(|e| eval_layer(e, mt, size)).ok_or_else(|| bad(ID, "no such layer"))?;
     let LayerContent::Text(tp) = &spec.content else { return Err(bad(ID, "not a text layer")) };
     if tp.vertical {
@@ -431,7 +432,7 @@ fn list_layers(s: &Session, clip: ClipId) -> Result<Value> {
         _ => (seq.settings.width, seq.settings.height),
     };
     let ph = s.playhead();
-    let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let mt = it.source_time_at(crate::commands::time_in_clip(it, ph, seq.settings.frame_rate));
     let shown = item_layer_specs(it, mt, size);
     let layers: Vec<Value> = layer_indices(&it.effects)
         .iter()
@@ -498,7 +499,7 @@ fn layer_boxes(s: &Session, clip: ClipId, layers: &[usize]) -> Result<(Vec<(usiz
         Some(ItemKind::Graphic { width, height, .. }) => (*width, *height),
         _ => (seq.settings.width, seq.settings.height),
     };
-    let mt = it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)));
+    let mt = it.source_time_at(crate::commands::time_in_clip(it, s.playhead(), seq.settings.frame_rate));
     let idx = layer_indices(&it.effects);
     let shown = item_layer_specs(it, mt, size);
     let mut out = Vec::new();
@@ -527,8 +528,9 @@ fn layers_p(s: &Session, clip: ClipId, p: &Value) -> Result<Vec<usize>> {
 pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: Vec<(usize, Vec2)>, label: &str) -> Result<()> {
     let tl = s.playhead();
     s.edit_sequence(label, |q, _, _| {
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+        let mt = it.source_time_at(crate::commands::time_in_clip(it, tl, rate));
         // how far each moving layer goes, by uid, before anything changes
         let deltas: Vec<(u64, f64, f64)> = moves
             .iter()
@@ -613,7 +615,8 @@ fn has_graphic_or_clip(s: &Session) -> std::result::Result<(), String> {
 fn align_clips(s: &mut Session, clips: &[ClipId], how: &str, mode: AlignTo) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let t = s.playhead();
-    let at = |it: &filmcraft_project::TrackItem| it.source_time_at(t.min(it.end() - Tick(1)).max(it.start));
+    let rate = seq.settings.frame_rate;
+    let at = |it: &filmcraft_project::TrackItem| it.source_time_at(crate::commands::time_in_clip(it, t, rate));
     let frame = [0.0, 0.0, seq.settings.width as f64, seq.settings.height as f64];
     let mut boxes = Vec::new();
     for (i, &c) in clips.iter().enumerate() {

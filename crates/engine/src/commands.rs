@@ -3864,11 +3864,11 @@ fn build() -> Vec<CommandSpec> {
                         }
                         let keyframes = if keyframe {
                             // the stopwatch and the value in one step
-                            let mt = mt.ok_or_else(|| bad("effects.setParam", "clip has no reachable sequence frame; pass `time` explicitly"))?;
+                            let mt = mt.ok_or_else(|| bad("effects.setParam", "clip sits between two frames of the sequence, so the playhead cannot key it; move or trim it onto a frame (or, from automation, pass `time`)"))?;
                             prm.put_keyframe(mt, v.clone());
                             prm.keyframes.len()
                         } else if prm.is_animated() {
-                            let mt = mt.ok_or_else(|| bad("effects.setParam", "clip has no reachable sequence frame; pass `time` explicitly"))?;
+                            let mt = mt.ok_or_else(|| bad("effects.setParam", "clip sits between two frames of the sequence, so the playhead cannot key it; move or trim it onto a frame (or, from automation, pass `time`)"))?;
                             prm.set_at(mt, v.clone());
                             prm.keyframes.len()
                         } else {
@@ -3930,7 +3930,7 @@ fn build() -> Vec<CommandSpec> {
                     mt.ok_or_else(|| {
                         bad(
                             "effects.toggleAnimation",
-                            "clip has no reachable sequence frame; key it with effects.setParam (`keyframe`:true) and an explicit `time`",
+                            "clip sits between two frames of the sequence, so the playhead cannot key it; move or trim it onto a frame (or, from automation, key it with effects.setParam, `keyframe`:true and `time`)",
                         )
                     })?
                 };
@@ -4260,6 +4260,14 @@ fn build() -> Vec<CommandSpec> {
     v
 }
 
+/// The timeline time an edit or read at `t` uses on `it`: `t` itself while it is inside the clip,
+/// and from outside it the clip's nearest sequence frame (past the out point, its last frame, where
+/// the playhead can stop, #4840) instead of the tick before the out point. A clip with no
+/// sequence-frame start keeps that tick, as `t` clamped to the clip.
+pub(crate) fn time_in_clip(it: &filmcraft_project::TrackItem, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+    if t >= it.start && t < it.end() { t } else { it.playhead_frame_in(t, rate).unwrap_or_else(|| t.clamp(it.start, (it.end() - Tick(1)).max(it.start))) }
+}
+
 /// Media time at the playhead held on one of the clip's sequence frames (`None` when a valid
 /// clip has no sequence-frame start). Non-positive durations are left to `Sequence::check()`.
 fn implicit_effect_time(it: &filmcraft_project::TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
@@ -4293,7 +4301,7 @@ fn reset_params(
         match e.params.get_mut(&id) {
             Some(old) if old.is_animated() => {
                 let mt = mt.ok_or_else(|| {
-                    bad(cmd, "clip has no reachable sequence frame to key the default at; set the value with effects.setParam and an explicit `time`")
+                    bad(cmd, "clip sits between two frames of the sequence, so an animated parameter has no frame to reset at; move or trim it onto a frame (or, from automation, set it with effects.setParam and `time`)")
                 })?;
                 old.set_at(mt, prm.value);
             }
@@ -4360,7 +4368,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
-                let mt_now = mt_now.ok_or_else(|| bad("keyframe", "clip has no reachable sequence frame; pass `time` explicitly"))?;
+                let mt_now = mt_now.ok_or_else(|| bad("keyframe", "clip sits between two frames of the sequence, so the playhead cannot key it; move or trim it onto a frame (or, from automation, pass `time`)"))?;
                 // toggle: remove if a keyframe sits at the playhead, else add
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
@@ -4400,7 +4408,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 }
             }
             _ => {
-                let at = mtime.or(mt_now).ok_or_else(|| bad("keyframe", "clip has no reachable sequence frame; pass `mediaTime` or `time` explicitly"))?;
+                let at = mtime.or(mt_now).ok_or_else(|| bad("keyframe", "clip sits between two frames of the sequence, so the playhead cannot key it; move or trim it onto a frame (or, from automation, pass `mediaTime` or `time`)"))?;
                 let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
                 k.interp = interp;
             }

@@ -265,7 +265,7 @@ fn clip_item(s: &Session, clip: ClipId) -> Result<TrackItem> {
 }
 
 fn mt_at_playhead(s: &Session, it: &TrackItem) -> Tick {
-    it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)))
+    it.source_time_at(crate::commands::time_in_clip(it, s.playhead(), s.sequence_rate()))
 }
 
 /// Set template controls `values` ({control id or name: value}) on `clip`, each as its own
@@ -273,7 +273,7 @@ fn mt_at_playhead(s: &Session, it: &TrackItem) -> Tick {
 fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, Value>) -> Result<usize> {
     let it = clip_item(s, clip)?;
     let link = it.graphic.as_ref().and_then(|m| m.template.clone()).ok_or_else(|| bad("graphics.template.set", "the graphic was not made from a template"))?;
-    let tl = s.playhead().clamp(it.start, it.end() - Tick(1));
+    let tl = s.playhead();
     let mut n = 0;
     for (k, v) in values {
         let c = link
@@ -837,8 +837,9 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
         s.history.merge_key = None;
     }
     let runs = s.edit_sequence_as("Character Style", merge.as_deref(), move |q, _, _| {
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+        let mt = it.source_time_at(crate::commands::time_in_clip(it, tl, rate));
         let e = &mut it.effects[ei];
         if e.effect != graphic::TEXT_LAYER {
             return Err(bad("graphics.setCharStyle", "the layer is not a text layer"));
