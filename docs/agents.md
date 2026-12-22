@@ -137,8 +137,10 @@ For example, setting opacity `blend` to `"Screen"` returns
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
 is, to find it again. An explicit `time` keeps its place, outside the clip too, as in `effects.setParam`;
-only the playhead (when no `time` is given) is held to the clip's last tick. `effects.deleteKeyframe`
-returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
+only the playhead (when no `time` is given) is held to the clip's last frame. A key that an older version
+left on the clip's last tick is not found by this toggle; remove it with `effects.deleteKeyframe` and its
+exact `mediaTime`. `effects.deleteKeyframe` returns `{"removed": true}` or `{"removed": false}` (no keyframe
+sat exactly at `mediaTime`).
 
 Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
 `effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts
