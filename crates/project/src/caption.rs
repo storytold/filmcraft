@@ -250,10 +250,16 @@ fn starts_tag(mut rest: std::iter::Peekable<std::str::Chars<'_>>) -> bool {
     }
 }
 
-/// `mm:ss.mmm` or `hh:mm:ss.mmm`.
+/// `mm:ss.mmm` or `hh:mm:ss.mmm`, the hours of two digits or more.
 fn is_cue_timestamp(s: &str) -> bool {
-    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
-    s.split_once('.').is_some_and(|(clock, ms)| ms.len() == 3 && digits(ms) && matches!(clock.split(':').count(), 2 | 3) && clock.split(':').all(digits))
+    let digits = |p: &str, n: usize| p.len() == n && p.bytes().all(|b| b.is_ascii_digit());
+    let Some((clock, ms)) = s.split_once('.') else { return false };
+    let clock = match clock.split(':').collect::<Vec<_>>()[..] {
+        [m, s] => digits(m, 2) && digits(s, 2),
+        [h, m, s] => h.len() >= 2 && digits(h, h.len()) && digits(m, 2) && digits(s, 2),
+        _ => false,
+    };
+    clock && digits(ms, 3)
 }
 
 /// Strip `<…>` tags and decode the common HTML/WebVTT entities.
@@ -346,7 +352,7 @@ mod tests {
 
     #[test]
     fn comparison_signs_are_text_and_webvtt_timestamps_are_tags() {
-        for literal in ["5 < 6 and 7 > 2", "I <3 you -> always", "1<2>3", "<00:01>", "< i >", "<"] {
+        for literal in ["5 < 6 and 7 > 2", "I <3 you -> always", "1<2>3", "<00:01>", "<1:2.000>", "<1:02:03.000>", "< i >", "<"] {
             assert_eq!(plain_text(literal), literal);
         }
         assert_eq!(plain_text("5 < 6 and <i>7</i> &gt; 2"), "5 < 6 and 7 > 2");
