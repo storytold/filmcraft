@@ -349,7 +349,8 @@ pub fn delete(s: &mut Session, ids: &[ClipId], ripple: bool) -> Result<Value> {
     let ids = ids.to_vec();
     let n = s.edit_sequence(if ripple { "Ripple Delete Captions" } else { "Delete Captions" }, |q, _, st| {
         let n = edit::captions::delete_captions(q, &ids, ripple)?;
-        st.caption_selection.retain(|c| !ids.contains(c));
+        let deleted: std::collections::HashSet<ClipId> = ids.iter().copied().collect();
+        st.caption_selection.retain(|c| !deleted.contains(c));
         Ok(n)
     })?;
     Ok(json!({"deleted": n}))
