@@ -856,6 +856,61 @@ fn gpu_matches_cpu_on_hdr_sequences() {
     assert!(failures.is_empty(), "GPU differs from the CPU reference:\n{}", failures.join("\n"));
 }
 
+/// An HDR sequence with a caption over HLG footage.
+fn hdr_captioned(working: filmcraft_color::WorkingSpace, hlg_sdr: filmcraft_color::HlgSdr) -> Scene {
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, TrackId};
+    let mut b = Builder::new(1);
+    let flag = ColorInfo { transfer: Transfer::Hlg, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let src = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Hlg, 1.0, Some(flag), None);
+    b.place(0, src, 0, 48);
+    let mut track = CaptionTrack::new(TrackId(900), "Captions".into(), CaptionFormat::Subtitle);
+    track.captions.push(Caption {
+        id: ClipId(901),
+        start: Tick::ZERO,
+        duration: RATE.tick_of(24),
+        text: "WHITE CAPTION".into(),
+        speaker: None,
+        cue_id: None,
+        settings: String::new(),
+    });
+    let q = b.p.sequence_mut(b.seq).unwrap();
+    q.settings.color = filmcraft_color::ColorPipeline { working, hlg_sdr, ..filmcraft_color::ColorPipeline::REC709 };
+    q.caption_tracks.push(track);
+    b.at(12)
+}
+
+/// Captions over an HDR sequence in the Program monitor: drawn over the converted picture, as
+/// `render_sequence` does (tone mapped with it, white text comes out grey). Only the frames that
+/// show a caption leave the GPU.
+#[test]
+fn gpu_shows_captions_over_hdr_sequences_as_rendered() {
+    use filmcraft_color::{HlgSdr, WorkingSpace};
+    use filmcraft_render::plan::{FramePlan, plan_frame};
+    let Some((dev, q)) = device("gpu hdr captions", false) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    let opts = RenderOptions { captions: true, ..Default::default() };
+    for (working, hlg_sdr) in [(WorkingSpace::Rec2100Hlg, HlgSdr::Ootf), (WorkingSpace::Rec2100Hlg, HlgSdr::Bt2446), (WorkingSpace::Rec2100Pq, HlgSdr::Ootf)] {
+        let s = hdr_captioned(working, hlg_sdr);
+        let t = RATE.tick_of(s.frame);
+        let cpu = render_sequence(&s.project, s.seq, t, opts, &s.sources);
+        let bare = render_sequence(&s.project, s.seq, t, RenderOptions::default(), &s.sources);
+        assert_ne!(cpu.px, bare.px, "no caption in the picture");
+        let plan = plan_frame(&s.project, s.seq, t, opts, c.caps(), &s.sources);
+        c.set_display_transform(display_for(&s, &plan));
+        c.composite(&plan);
+        let (gw, gh, mut px) = c.read_output().expect("GPU readback");
+        px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+        let d = diff(&Rgba8::new(cpu.w as u32, cpu.h as u32, cpu.over_black_rgba8()), &Rgba8::new(gw, gh, px)).unwrap();
+        eprintln!("captions {working:?} {hlg_sdr:?}: {d}");
+        assert!(d.max_abs <= 6, "{working:?} {hlg_sdr:?}: {d}");
+        // past the caption's end the sequence is back on the GPU
+        let after = plan_frame(&s.project, s.seq, RATE.tick_of(36), opts, c.caps(), &s.sources);
+        assert!(matches!(after, FramePlan::Layers { .. }), "{working:?}: a frame without a caption is composited on the GPU");
+    }
+}
+
 /// The resolve pass's display transform for `plan` of scene `s`, chosen as the app chooses it
 /// (`gpu_present`): none for a CPU-rendered frame, which is already in monitor space.
 fn display_for(s: &Scene, plan: &filmcraft_render::plan::FramePlan) -> Option<filmcraft_color::GpuOutputParams> {

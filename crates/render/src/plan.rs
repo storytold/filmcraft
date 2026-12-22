@@ -288,9 +288,15 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     // space (the shader's input transform for display-referred media, `colorman::decode` on the
     // CPU for log media and camera gamuts) and the compositor's resolve pass runs the sequence's
     // display transform (working space → monitor). Frames the compositor cannot finish stay on
-    // the CPU: an adjustment layer, a transition it cannot mix, or a display transform the shader
-    // cannot encode (an HDR target).
+    // the CPU: an adjustment layer the device cannot run, a transition it cannot mix, a display
+    // transform the shader cannot encode (an HDR target), or burned-in captions (below).
     if !layered_at(project, seq, t, opts.scale, caps) || crate::colorman::display_transform(&seq.settings.color).gpu_params().is_none() {
+        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+    }
+    let captions = if opts.captions { crate::caption_overlays(seq, t, w, h) } else { Vec::new() };
+    // Captions go over the converted picture (`render_sequence`): as layers of an HDR / wide-gamut
+    // sequence they would pass through its display transform, which turns white text grey.
+    if !captions.is_empty() && !opts.working_output && !crate::colorman::display_is_identity(&seq.settings.color) {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
     let mut layers = PlanStack::default();
@@ -298,15 +304,13 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     if layers.exhausted || layers.cpu_only {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
-    if opts.captions {
-        for o in crate::caption_overlays(seq, t, w, h) {
-            layers.push(PlanLayer::new(
-                Arc::new(VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px)),
-                Affine::translate(o.x as f64, o.y as f64),
-                1.0,
-                Blend::Normal,
-            ));
-        }
+    for o in captions {
+        layers.push(PlanLayer::new(
+            Arc::new(VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px)),
+            Affine::translate(o.x as f64, o.y as f64),
+            1.0,
+            Blend::Normal,
+        ));
     }
     if layers.exhausted {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
