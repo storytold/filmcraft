@@ -400,46 +400,8 @@ pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, 
     process_for_source(item, a0, n, sr, read, None)
 }
 
-pub(crate) fn process_for_source(
-    item: &TrackItem,
-    a0: i64,
-    n: usize,
-    sr: u32,
-    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
-    source: Option<&SharedSource>,
-) -> Vec<Vec<f32>> {
-    let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    let taken = {
-        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-        c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
-    };
-    let (mut chain, mut input, skip) = match taken {
-        Some(chain) => {
-            let l = chain.latency as i64;
-            (chain, read(a0 + l, n), 0usize)
-        }
-        None => {
-            let act = active(item);
-            let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
-            let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
-            let pre = (pre_s * sr as f64).ceil() as usize;
-            let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
-            for (_, m) in &act {
-                if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
-                    fx.push(d);
-                }
-            }
-            let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
-            let x0 = a0 - pre as i64;
-            (chain, read(x0 + latency as i64, pre + n), pre)
-        }
-    };
-    let in0 = chain.next_out + chain.latency as i64;
-    run(&mut chain, item, in0, &mut input, sr);
-    chain.next_out = a0 + n as i64;
-    let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+/// Keeps `chain` for the read that goes on where it stands.
+fn keep(key: Key, chain: Chain) {
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
@@ -448,6 +410,60 @@ pub(crate) fn process_for_source(
     }
     if c.len() > 256 {
         c.clear();
+    }
+}
+
+/// A read deferred while its data is still loading ([`filmcraft_media::pending`]) gives silence that is not the clip's.
+/// Its output is only what plays meanwhile: the chain it continues stays where it was, so the retry goes on from there,
+/// and a chain it starts is not kept.
+pub(crate) fn process_for_source(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+) -> Vec<Vec<f32>> {
+    use filmcraft_media::pending;
+    let width = read(a0, 0).len().max(1);
+    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    // of two chains that stand at `a0` the newer one: the older can be left from a read that was given up
+    let taken = {
+        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+        c.get_mut(&key).and_then(|v| v.iter().rposition(|ch| ch.next_out == a0).map(|i| v.remove(i)))
+    };
+    let fresh = |next_out: i64| {
+        let fx: Vec<Box<dyn AudioEffect>> = active(item).iter().filter_map(|(_, m)| filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width)).collect();
+        let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
+        Chain { fx, latency, next_out }
+    };
+    let continued = taken.is_some();
+    let (mut chain, skip) = match taken {
+        Some(chain) => (chain, 0usize),
+        None => {
+            let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
+            let pre_s = active(item).iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
+            let pre = (pre_s * sr as f64).ceil() as usize;
+            (fresh(a0 - pre as i64), pre)
+        }
+    };
+    let in0 = chain.next_out + chain.latency as i64;
+    // whether this read is deferred; what an earlier one flagged is put back for its reader
+    let earlier = pending::take();
+    let mut input = read(in0, skip + n);
+    let deferred = pending::is_set();
+    if earlier && !deferred {
+        pending::mark();
+    }
+    if deferred && continued {
+        let stand_in = fresh(a0);
+        keep(key.clone(), std::mem::replace(&mut chain, stand_in));
+    }
+    run(&mut chain, item, in0, &mut input, sr);
+    let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    if !deferred {
+        chain.next_out = a0 + n as i64;
+        keep(key, chain);
     }
     out
 }
@@ -471,6 +487,49 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+    }
+
+    /// A read whose data is still loading gives silence that is not the clip's: the retry gets what it would have got
+    /// without it, at the start of a chain and in the middle of one, and a deferral of an earlier reader stays flagged.
+    #[test]
+    fn a_deferred_read_leaves_no_trace_in_the_effect() {
+        use filmcraft_media::pending;
+        const N: usize = 4_800;
+        let item = |id: u64| {
+            let mut item: TrackItem = serde_json::from_value(serde_json::json!({
+                "id": id, "item": 2, "name": "m", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(10.0).0, "source_in": 0,
+                "speed": 1.0, "enabled": true, "effects": []
+            }))
+            .unwrap();
+            item.effects = ["denoise", "dynamics"].iter().map(|id| filmcraft_project::find_effect(id).unwrap().instance()).collect();
+            item
+        };
+        let sound = |x0: i64, len: usize| {
+            let side: Vec<f32> =
+                (x0..x0 + len as i64).map(|i| if i < 0 { 0.0 } else { (i as f32 * 0.05).sin() * if (i / 9_600) % 2 == 0 { 0.8 } else { 0.05 } }).collect();
+            vec![side.clone(), side]
+        };
+        let missing = |_: i64, len: usize| {
+            if len > 0 {
+                pending::mark();
+            }
+            vec![vec![0.0; len]; 2]
+        };
+        let (there, late) = (item(9_100_001), item(9_100_002));
+        let _ = pending::take();
+        for block in 0..10 {
+            let a0 = 48_000 + block * N as i64;
+            if block % 4 == 0 {
+                for ahead in 0..3 {
+                    process(&late, a0 + ahead * N as i64, N, 48_000, &missing);
+                    assert!(pending::take(), "block {block}: the deferral is left for the caller");
+                }
+            }
+            let whole = process(&there, a0, N, 48_000, &sound);
+            pending::mark();
+            assert_eq!(process(&late, a0, N, 48_000, &sound), whole, "block {block}");
+            assert!(pending::take(), "block {block}: the earlier deferral is still flagged");
+        }
     }
 
     /// #6503: a new Convolution Reverb keeps a left-only source out of the right channel; one

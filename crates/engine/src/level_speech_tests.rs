@@ -661,27 +661,45 @@ impl filmcraft_media::MediaSource for SmallCache {
 }
 
 /// A clip with more sound than the browser keeps of its file is never there as a whole. Each run goes on from where the
-/// one before had to stop, so it is levelled all the same, and to the values the whole file gives.
+/// one before had to stop, so it is levelled all the same, and to the values the whole file gives. An audio effect of the
+/// clip and the stretching that keeps its pitch go on from there too: what they were given while the sound was missing is
+/// no part of the clip.
 #[test]
 fn a_clip_longer_than_the_browser_keeps_is_measured_over_several_runs() {
+    for (effect, speed) in [(None, 100.0), (Some("dynamics"), 100.0), (None, 80.0), (Some("denoise"), 80.0)] {
+        measured_over_several_runs(effect, speed);
+    }
+}
+
+fn measured_over_several_runs(effect: Option<&str>, speed: f64) {
     let mut s = session(2, "Standard");
     let sig = speech(20.0, 0.1, |t| t % 5.0 < 3.5);
     let sig: Vec<f32> = sig.iter().enumerate().map(|(i, v)| if (i / (5 * SR as usize)).is_multiple_of(2) { *v } else { v * 0.3 }).collect();
     let clip = place(&mut s, "take", stereo_wav(&sig), "A1", 0.0);
+    if let Some(effect) = effect {
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": effect})).unwrap();
+    }
+    if speed != 100.0 {
+        s.execute("clip.speedDuration", json!({"clips": [clip.0], "speed": speed, "maintainPitch": true})).unwrap();
+        assert!(item(&s, clip).maintain_pitch, "premise: the clip keeps its pitch");
+    }
     let ask = json!({"clips": [clip.0], "target": -20.0, "strength": 100, "dryRun": true});
     let whole = rows(&s.execute(CMD, ask.clone()).unwrap());
-    assert!(whole[0]["keyframes"].as_array().is_some_and(|k| !k.is_empty()), "premise: the clip gets a curve, so it is listened to twice: {whole:?}");
+    assert!(
+        whole[0]["keyframes"].as_array().is_some_and(|k| !k.is_empty()),
+        "{effect:?}: premise: the clip gets a curve, so it is listened to twice: {whole:?}"
+    );
     let media = item(&s, clip).item;
     let source = Arc::new(SmallCache { file: s.media.cached(media).unwrap(), held: Default::default(), asked: Default::default() });
     s.media.insert(media, source.clone());
     for _ in 0..200 {
         match s.execute(CMD, ask.clone()) {
-            Ok(r) => return assert_eq!(rows(&r), whole, "the values of the whole file"),
-            Err(e) => assert!(e.to_string().contains("still loading"), "{e}"),
+            Ok(r) => return assert_eq!(rows(&r), whole, "{effect:?} at {speed} %: the values of the whole file"),
+            Err(e) => assert!(e.to_string().contains("still loading"), "{effect:?}: {e}"),
         }
         source.arrive();
     }
-    panic!("the clip is still refused as loading after 200 runs");
+    panic!("{effect:?}: the clip is still refused as loading after 200 runs");
 }
 
 /// A read deferred before the run is another reader's: it does not refuse the run, and stays flagged for its reader.

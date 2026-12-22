@@ -487,15 +487,19 @@ impl Ear<'_> {
         let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
         while part.pos < end {
             let n = ((end - part.pos) as usize).min(chunk);
-            let play = |pos: i64, n: usize| filmcraft_render::audio::track_input(self.project, &alone, pos, n, sr, self.sources);
-            let mut buf = play(part.pos, n);
+            let mut buf = filmcraft_render::audio::track_input(self.project, &alone, part.pos, n, sr, self.sources);
             if filmcraft_media::pending::is_set() {
-                // the read asked for what is missing; what comes after it is asked for as well, by reading it
+                // the read asked for what is missing; what comes after it is asked for as well, by reading the
+                // file alone: the clip's effects and the stretching to its speed are not to hear these parts out of order
+                for item in &mut alone.items {
+                    item.effects.clear();
+                    item.maintain_pitch = false;
+                }
                 let until = end.min(part.pos + part.stop() * sr as i64);
                 let mut pos = part.pos + n as i64;
                 while pos < until {
                     let n = ((until - pos) as usize).min(chunk);
-                    play(pos, n);
+                    filmcraft_render::audio::track_input(self.project, &alone, pos, n, sr, self.sources);
                     pos += n as i64;
                 }
                 return Err(part);
