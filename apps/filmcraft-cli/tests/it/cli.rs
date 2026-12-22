@@ -715,6 +715,28 @@ fn a_version_number_is_not_sent_to_an_app_that_ignores_it() {
     }
 }
 
+/// `--version-number=false` asks for no version, so an answer without one is right and the export runs.
+#[test]
+fn a_version_number_that_is_off_is_exported_over_the_bridge() {
+    let (addr, sent) = recording_app(json!({"job": null, "path": "new.wav", "warnings": []}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number=false"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(sent.lock().unwrap().iter().any(|sent| sent == "file.exportMedia"), "{sent:?}");
+}
+
+/// The advice to pass `--range entire` belongs to the warning about a range of one frame, not to the others.
+#[test]
+fn only_the_one_frame_warning_advises_another_range() {
+    let one_frame = "In/Out range is 1 frame; pass range: entire for the whole sequence";
+    let replaces = "replaces the existing file new_r7.srt";
+    let addr = fake_app(json!({"job": null, "path": "new_r7.wav", "versionNumber": 7, "warnings": [one_frame, replaces]}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--version-number=7"]);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    let line = |warning: &str| stderr.lines().find(|line| line.contains(warning)).unwrap_or_else(|| panic!("{warning}: {stderr}"));
+    assert!(line(one_frame).contains("--range entire"), "{stderr}");
+    assert!(!line(replaces).contains("--range"), "{stderr}");
+}
+
 /// `export --queue` judges only the items it queued. `export.queue.add` answers with the whole queue,
 /// and with `--bridge` the app's queue can hold items queued earlier: one that failed, drew offline
 /// media or wrote another file is not this export's, while the new item's own failure still counts.

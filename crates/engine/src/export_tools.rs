@@ -404,7 +404,8 @@ pub fn single_frame_in_out(q: &filmcraft_project::Sequence, range: TimeRange) ->
     (q.mark_in.is_some() || q.mark_out.is_some()) && range.duration > Tick::ZERO && rate.frame_at(range.start) == rate.frame_at(range.end() - Tick(1))
 }
 
-const SINGLE_FRAME_WARNING: &str = "In/Out range is 1 frame; pass range: entire for the whole sequence";
+/// The warning about an In/Out range of one frame, the only one that asks for another range.
+pub const SINGLE_FRAME_WARNING: &str = "In/Out range is 1 frame; pass range: entire for the whole sequence";
 
 fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&Value>, p: &Value, cmd: &str) -> Result<(Option<TimeRange>, Vec<&'static str>)> {
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
@@ -637,11 +638,15 @@ pub fn spawn_export(
     }
     let sidecar = write_sidecar(s, &project, seq, &settings)?;
     let exclusive = settings.exclusive_output;
-    let started = start_export(s, project, seq, settings, label, kind, wait);
-    if started.is_err() {
+    let written = sidecar.as_ref().and_then(|v| v["path"].as_str());
+    let queued = kind == crate::JobKind::Queue;
+    let own = SidecarOfJob { services: s.services.clone(), path: written.filter(|_| exclusive && !queued).map(str::to_string) };
+    let job = crate::Job::new(s.next_job_id(), label, kind);
+    let started = start_export(s, project, seq, settings, job, own, wait);
+    if started.is_err() && queued {
         // The job never ran: the exclusive sidecar written above would stay behind, and a retry
         // writes another one under a new name. A failed `write_sidecar` returned before this point.
-        discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
+        discard_sidecar(s, exclusive, written);
     }
     started.map(|id| (id, sidecar))
 }
@@ -654,11 +659,34 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
     }
 }
 
-/// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
+/// The caption sidecar an exclusive export started at once wrote (`path`): removed when this is dropped, so a job that
+/// fails, is cancelled, panics or never starts leaves none behind. A finished one keeps it. The queue removes the
+/// sidecar of its own items as it settles them ([`pump_queue`]).
+struct SidecarOfJob {
+    services: Arc<dyn crate::Services>,
+    path: Option<String>,
+}
+
+impl Drop for SidecarOfJob {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = self.services.remove_file(path);
+        }
+    }
+}
+
+/// The part of [`spawn_export`] after the sidecar (`sidecar`): create the exporter and start the job.
+fn start_export(
+    s: &mut Session,
+    project: Arc<Project>,
+    seq: ItemId,
+    settings: ExportSettings,
+    job: crate::Job,
+    mut sidecar: SidecarOfJob,
+    wait: bool,
+) -> Result<u64> {
     let format = settings.format;
-    let id = s.next_job_id();
-    let job = crate::Job::new(id, label, kind);
+    let id = job.id;
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
@@ -675,6 +703,11 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     let run = move || {
         let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
             .map_err(|e| e.to_string());
+        if r.is_ok() {
+            sidecar.path = None;
+        }
+        // before the job is seen to be over
+        drop(sidecar);
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());

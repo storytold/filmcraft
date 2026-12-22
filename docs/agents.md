@@ -260,7 +260,7 @@ progress and stop it:
   one made as the export opens it: it makes its files only where none is. That holds until the
   export has made its file; a retry after that writes its files again, over whatever is there by
   then. An export started at once with an automatic number makes its files on disk only where none
-  is, too. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
+  is, too, and removes the caption file it wrote when it fails or is cancelled. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
   export with an automatic number that the app names itself goes to `/exports` instead, as a bin
   export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export whose file another queued export holds since
   is refused, not renamed
@@ -281,7 +281,7 @@ progress and stop it:
   The export still succeeds, including with `wait: true` over MCP or the bridge. Explicit custom,
   work-area and entire-sequence ranges are unchanged and do not warn. Queue additions collect
   warnings from the newly added ranges. `filmcraft-cli export` (including `--queue`)
-  also prints the warning on stderr and suggests `--range entire`; the warning does not change
+  also prints the warnings on stderr and suggests `--range entire` with this one; a warning does not change
   the exit status. Frame counts here use the sequence rate, even when the export rate differs.
 - A finished export's `result` (`file.exportMedia` with `wait: true`, its job in `jobs.list`, each
   finished item of `export.queue.list` and `export.queue.add`) names the video encoder that ran in `encoder`: `"NVENC"` or `"VideoToolbox"`, or `"software"` for

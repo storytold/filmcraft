@@ -571,7 +571,8 @@ async fn cli_export(a: &Args) {
     let mut b = Backend::open(a);
     // a running app from before version numbers ignores the parameter and would replace the file: ask it for the name
     // first, which writes nothing
-    if a.flag("--version-number") && matches!(b, Backend::Bridge(_)) {
+    let versioned = !matches!(p["versionNumber"], Value::Null | Value::Bool(false));
+    if versioned && matches!(b, Backend::Bridge(_)) {
         match b.exec("export.resolve", p.clone()).await {
             Ok(v) if v.get("versionNumber").is_some() => {}
             Ok(_) => fail("export: the running FilmCraft does not know --version-number; nothing was exported. Update it, or export without a version number"),
@@ -594,7 +595,8 @@ async fn cli_export(a: &Args) {
             print(a, &v);
             let written = written_paths(&v, out).join(", ");
             for warning in v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                diag(format_args!("filmcraft-cli: warning: {warning} (CLI: --range entire)"));
+                let advice = if warning == filmcraft_engine::export_tools::SINGLE_FRAME_WARNING { " (CLI: --range entire)" } else { "" };
+                diag(format_args!("filmcraft-cli: warning: {warning}{advice}"));
             }
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));

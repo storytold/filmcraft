@@ -2299,7 +2299,7 @@ fn a_typed_version_number_names_the_caption_file_it_replaces() {
 }
 
 /// A file another program makes at the automatic name after the export looked for a free one is not written over by an
-/// export started at once.
+/// export started at once: the export fails, and takes back the caption file it wrote first.
 #[test]
 fn an_automatic_version_started_at_once_is_created_only_where_no_file_is() {
     /// The disk, where `late` is made by someone else just after it was seen to be free.
@@ -2310,6 +2310,12 @@ fn an_automatic_version_started_at_once_is_created_only_where_no_file_is() {
         }
         fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
             crate::FsServices.write_file(path, data)
+        }
+        fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            crate::FsServices.write_file_new(path, data)
+        }
+        fn remove_file(&self, path: &str) -> std::io::Result<()> {
+            crate::FsServices.remove_file(path)
         }
         fn file_size(&self, path: &str) -> std::io::Result<u64> {
             let size = crate::FsServices.file_size(path);
@@ -2324,8 +2330,24 @@ fn an_automatic_version_started_at_once_is_created_only_where_no_file_is() {
         let late = dir.path(&format!("{name}_r1.wav"));
         let mut s = Session::new(std::sync::Arc::new(LateFile(late.clone())));
         s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
-        let out = s.execute(command, wav(dir.path(&format!("{name}.wav")), json!({"versionNumber": true, "wait": true})));
-        assert_eq!(std::fs::read(&late).unwrap(), b"made meanwhile", "{command}: {out:?}");
+        s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+        let mut export = || {
+            let started = s.execute(command, wav(dir.path(&format!("{name}.wav")), json!({"versionNumber": true, "captionSidecar": "srt", "wait": true})));
+            // `export.quick` answers with its job, which holds the outcome
+            let outcome = s.jobs.last().and_then(|job| job.result.lock().unwrap().clone());
+            (started, outcome)
+        };
+        let (started, outcome) = export();
+        assert!(matches!(outcome, Some(Err(_))), "{command}: {started:?} {outcome:?}");
+        assert_eq!(started.is_err(), command == "file.exportMedia", "{command}: {started:?}");
+        assert_eq!(std::fs::read(&late).unwrap(), b"made meanwhile", "{command}");
+        assert!(!Path::new(&dir.path(&format!("{name}_r1.srt"))).exists(), "{command}: the caption file of the failed export is left");
+        // the next export is written, and keeps its caption file
+        let (started, outcome) = export();
+        assert!(matches!(outcome, Some(Ok(_))), "{command}: {started:?} {outcome:?}");
+        for file in ["wav", "srt"] {
+            assert!(Path::new(&dir.path(&format!("{name}_r2.{file}"))).exists(), "{command}: no {file}");
+        }
     }
 }
 
