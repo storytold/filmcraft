@@ -5,7 +5,8 @@ use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::value_drag::SliderScale;
-use filmcraft_project::{FindOp, find::COLUMNS};
+use filmcraft_engine::panels::LOG_FIELDS;
+use filmcraft_project::{FindOp, Label, find::COLUMNS};
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -20,6 +21,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "file.mediaProperties" => (tl!("Properties"), "properties", tl!("Close")),
         "clip.editOffline" => (tl!("Edit Offline File"), "editOffline", tl!("OK")),
         "clip.sourceSettings" => (tl!("Source Settings"), "sourceSettings", tl!("OK")),
+        "clip.editMetadata" => (tl!("Edit Metadata"), "editMetadata", tl!("Apply")),
         "clip.updateMetadata" => (tl!("Update Metadata"), "updateMetadata", tl!("OK")),
         "clip.automateToSequence" => (tl!("Automate To Sequence"), "automate", tl!("OK")),
         "clip.sceneEditDetection" => (tl!("Scene Edit Detection"), "sceneDetect", tl!("Analyze")),
@@ -43,6 +45,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "file.mediaProperties" => "file.mediaProperties",
         "clip.editOffline" => "clip.editOffline",
         "clip.sourceSettings" => "clip.sourceSettings",
+        "clip.editMetadata" => "clip.editMetadata",
         "clip.updateMetadata" => "clip.updateMetadata",
         "clip.automateToSequence" => "clip.automateToSequence",
         "clip.sceneEditDetection" => "clip.sceneEditDetection",
@@ -62,6 +65,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let bin = if id == "file.newColorMatte" { super::project::bin_only(params) } else { None };
     if !dialogs || !(params.as_object().is_none_or(|m| m.is_empty()) || bin.is_some()) {
         return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(id, "project.recoveryVersions" | "project.recoveryRetention" | "project.previewCleanup") {
+        return Some(super::folder_recovery::open(app, ctx, id));
     }
     let cmd = dialog_command(id)?;
     if let Err(e) = super::menu_commands::enabled(app, id) {
@@ -91,6 +98,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let mut fields = DialogFields::new();
     if let Some(map) = values.as_object() {
         for (k, v) in map {
+            if cmd == "clip.editMetadata" && matches!(k.as_str(), "epoch" | "revision") {
+                continue;
+            }
             if k == "rows" || k == "bin" || k == "item" || k == "items" {
                 continue;
             }
@@ -123,6 +133,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
 
 fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Result<(Value, Value), String> {
     let shown_bin = bin.unwrap_or_else(|| super::project::shown_bin(app));
+    let colors = if cmd == "edit.find" { marker_colors(app) } else { vec![] };
     let s = &mut app.session;
     Ok(match cmd {
         "edit.find" => {
@@ -136,9 +147,11 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             while rows.len() < 2 {
                 rows.push(json!({"column": "Name", "operator": "contains", "text": ""}));
             }
+            let mut info = custom_columns(s);
+            info["markerColors"] = json!(colors);
             (
-                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all"}),
-                custom_columns(s),
+                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all", "markerIn": "all", "markerColor": "", "markerKind": ""}),
+                info,
             )
         }
         "file.newSearchBin" => (json!({"name": "", "column": "All", "operator": "contains", "text": app.ui.project_panel.main.search}), custom_columns(s)),
@@ -156,6 +169,32 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
         "clip.sourceSettings" => {
             let info = s.execute("clip.sourceSettings", json!({})).map_err(|e| e.to_string())?;
             (source_settings_params(&info), info)
+        }
+        "clip.editMetadata" => {
+            let ids = &s.state.project_selection;
+            if ids.is_empty() {
+                return Err(tl!("Select clips in the Project panel.").to_string());
+            }
+            let mut info = json!({"count":ids.len()});
+            let mut values = json!({"items":ids,"epoch":s.document_epoch,"revision":s.revision});
+            let clips = ids
+                .iter()
+                .map(|id| {
+                    s.project
+                        .item(*id)
+                        .filter(|it| matches!(it.kind, filmcraft_project::ItemKind::Media(_) | filmcraft_project::ItemKind::Subclip { .. }))
+                        .ok_or_else(|| tl!("Select only media clips or subclips in Project.").to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for key in LOG_FIELDS {
+                let mut entries = clips.iter().map(|it| it.metadata.get(key));
+                let first = entries.next().flatten();
+                info[key] = json!(entries.any(|v| v != first));
+                values[key] = json!("");
+                values[format!("clear{key}")] = json!(false);
+                info["current"][key] = json!(first);
+            }
+            (values, info)
         }
         "clip.updateMetadata" => (json!({}), json!({"count": s.state.project_selection.len().max(s.state.selection.len())})),
         "clip.automateToSequence" => (
@@ -299,7 +338,7 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
     match cmd {
         "edit.find" => {
             let mut rows = vec![
-                choice("scope", tl!("Find in"), &[("project", tl!("Project")), ("timeline", tl!("Timeline"))], true),
+                choice("scope", tl!("Find in"), &[("project", tl!("Project")), ("timeline", tl!("Timeline")), ("markers", tl!("Markers"))], true),
                 Param::custom("scopeDivider", "", |ui, _, _| Divider::horizontal().show(ui)).full_width(),
             ];
             for n in 0..2 {
@@ -311,8 +350,26 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
                 let row = if n == 0 { row.hide_caption_when("scope", "project") } else { row.hide_caption().visible_when("scope", "project") };
                 rows.push(row.beside_previous());
             }
+            // The Markers scope searches every marker of the project: sequences, source clips and timeline clips.
+            rows.push(
+                choice("markerIn", tl!("Search"), &[("all", tl!("Names and Comments")), ("name", tl!("Names")), ("comment", tl!("Comments"))], true)
+                    .visible_when("scope", "markers"),
+            );
+            let colors: Vec<(&str, &str)> =
+                info["markerColors"].as_array().into_iter().flatten().filter_map(|c| Some((c[0].as_str()?, c[1].as_str()?))).collect();
+            rows.push(choice("markerColor", tl!("Color"), &colors, false).visible_when("scope", "markers"));
+            let kinds = [
+                ("", tl!("Any Kind")),
+                ("comment", tl!("Comment")),
+                ("chapter", tl!("Chapter")),
+                ("segmentation", tl!("Segmentation")),
+                ("webLink", tl!("Web Link")),
+                ("flashCue", tl!("Flash Cue")),
+            ];
+            rows.push(choice("markerKind", tl!("Kind"), &kinds, false).visible_when("scope", "markers"));
             rows.push(choice("match", tl!("Match"), &[("all", tl!("All")), ("any", tl!("Any"))], true).visible_when("scope", "project"));
-            rows.push(check("caseSensitive", tl!("Case Sensitive")).visible_when("scope", "project").beside_previous());
+            // Beside Match in the Project scope; on a line of its own in the Markers scope, where Match is hidden.
+            rows.push(check("caseSensitive", tl!("Case Sensitive")).visible_when_in("scope", ["project", "markers"]).beside_previous());
             rows.push(
                 choice("in", tl!("Search"), &[("all", tl!("Clip Names and Markers")), ("clips", tl!("Clip Names")), ("markers", tl!("Markers"))], true)
                     .visible_when("scope", "timeline"),
@@ -338,6 +395,21 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         .iter()
         .map(|(k, l)| text(*k, l))
         .collect(),
+        "clip.editMetadata" => {
+            let mut rows = vec![
+                Param::content_line("count", tlf!("Editing {count} selected clips. Leave fields blank to keep existing values.", count = info["count"]))
+                    .full_width(),
+            ];
+            for key in LOG_FIELDS {
+                let name = crate::i18n::t(key).to_string();
+                let label = if info[key] == true { tlf!("{name} (mixed)", name) } else { name.clone() };
+                let clear = format!("clear{key}");
+                let hint = info["current"][key].as_str().filter(|_| info[key] != true).unwrap_or_default().to_string();
+                rows.push(text(key, &label).hint(hint).enabled_when(clear.clone(), false));
+                rows.push(check(&clear, &tlf!("Clear {name}", name)).beside_previous());
+            }
+            rows
+        }
         "clip.updateMetadata" => vec![
             Param::content_line("note", tlf!("Write the metadata of the selected clip(s) ({n}) to XMP files next to their media?", n = info["count"])),
             Param::custom("detail", "", |ui, _, _| {
@@ -417,6 +489,18 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
     }
 }
 
+/// The Find dialog's marker colour choices, as `[value, label]` pairs: any colour, the presets, the project palette,
+/// then up to 64 more custom colours that markers use without being in the palette (a full palette doesn't hide them).
+fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
+    let palette = super::custom_colors::available(app);
+    let used = filmcraft_project::find::markers::custom_colors(&app.session.project, &palette, 64);
+    let mut out: Vec<(String, String)> = vec![(String::new(), tl!("Any Color").into())];
+    // the value is the colour's stable name; the label is translated, as in the marker menu
+    out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), crate::i18n::I18N.t(crate::i18n::lang(), c.name()).to_string())));
+    out.extend(palette.into_iter().chain(used).map(|c| (c.hex(), super::custom_colors::name(app, c))));
+    out
+}
+
 struct MenuForm {
     command: &'static str,
     carried: Value,
@@ -429,6 +513,10 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     }
     if command == "sequence.transcribe" && p["language"] == "auto" {
         p.as_object_mut().map(|m| m.remove("language"));
+    }
+    // the app transcribes in the background: the Transcript tab and Progress show how far
+    if command == "sequence.transcribe" {
+        p["wait"] = json!(false);
     }
     // without the speech model, ask to download it first, then transcribe (G19)
     if command == "sequence.transcribe" && crate::panels::speech_model::request(app, command, p.clone()) {
@@ -449,6 +537,10 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     if command == "file.saveAsTemplate" {
         app.ui.status = tlf!("Saved template {path}", path = result["path"].as_str().unwrap_or_default());
     }
+    // a job only when something needs the model: transcripts all from the media cache are stored already
+    if command == "sequence.transcribe" && result["job"].is_u64() {
+        app.ui.status = tl!("Transcribing in the background (see the Text panel or Progress)").into();
+    }
     if command == "clip.sceneEditDetection" {
         app.ui.status = tl!("Scene Edit Detection: analysing in the background (see Progress)").into();
     }
@@ -459,12 +551,40 @@ impl FormOwner for MenuForm {
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
         let mut p = serde_json::to_value(fields).unwrap_or_else(|_| json!({}));
+        if self.command == "clip.editMetadata" {
+            if self.carried["epoch"] != app.session.document_epoch || self.carried["revision"] != app.session.revision {
+                return Accepted::Refused(tl!("The project changed. Reopen Edit Metadata to review the current values.").into());
+            }
+            let mut edits = json!({});
+            for key in LOG_FIELDS {
+                let value = fields.text(key).unwrap_or_default();
+                if fields.bool(&format!("clear{key}")) == Some(true) {
+                    edits[key] = json!("");
+                } else if !value.is_empty() {
+                    edits[key] = json!(value);
+                }
+            }
+            if edits.as_object().is_none_or(|m| m.is_empty()) {
+                return Accepted::Close;
+            }
+            p = json!({"fields":edits});
+        }
         if self.command == "edit.find" {
             let timeline = fields.text("scope") == Some("timeline");
             p = if timeline {
                 // The timeline scope shows only the text and where to look: the hidden project rows' column,
                 // operator and case (kept from an earlier project Find) do not apply.
                 json!({"scope": "timeline", "rows": [{"text": fields.text("row.0.text").unwrap_or_default()}], "in": fields.text("in").unwrap_or("all")})
+            } else if fields.text("scope") == Some("markers") {
+                // The Markers scope shows no operator or second row: the hidden project rows' do not apply.
+                json!({
+                    "scope": "markers",
+                    "rows": [{"text": fields.text("row.0.text").unwrap_or_default()}],
+                    "in": fields.text("markerIn").unwrap_or("all"),
+                    "color": fields.text("markerColor").unwrap_or_default(),
+                    "kind": fields.text("markerKind").unwrap_or_default(),
+                    "caseSensitive": fields.bool("caseSensitive").unwrap_or(false),
+                })
             } else {
                 let mut rows: Vec<_> = (0..2)
                     .map(|n| {
@@ -494,7 +614,9 @@ impl FormOwner for MenuForm {
                 Accepted::KeepOpen(status)
             }
             Ok(None) => {
-                result.remember(ctx);
+                if self.command != "clip.editMetadata" {
+                    result.remember(ctx);
+                }
                 Accepted::Close
             }
             Err(e) => Accepted::Refused(e),

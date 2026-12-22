@@ -68,15 +68,18 @@ mod source;
 mod track;
 mod view;
 
-pub use item::{AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, Interpretation, ItemKind, MediaClip, MediaContent, MediaIdentity, MediaRef, ProjectItem};
+pub use item::{
+    AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, FileRecord, FileStamp, Interpretation, ItemKind, MediaClip, MediaContent, MediaIdentity, MediaRef,
+    ProjectItem,
+};
 pub use label::Label;
-pub(crate) use sequence::bounded_time_range;
+pub use sequence::bounded_time_range;
 pub use sequence::{
     MAX_FRAME_PIXELS, MAX_FRAME_SIDE, MAX_PIXEL_ASPECT, Sequence, SequenceSettings, SplitMarks, checked_par, conformed_size, marked_end, par_ratio, sane_par,
     validate_frame_size,
 };
 pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
-pub use source::resolve_auto_points;
+pub use source::{resolve_auto_points, resolve_frame_auto_points};
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
@@ -249,12 +252,35 @@ impl Project {
 
     /// Add an item to a bin (root when None / not found).
     pub fn add_item(&mut self, name: &str, label: Label, kind: ItemKind, bin: Option<BinId>) -> ItemId {
-        let id = ItemId(self.alloc_id());
-        let created = id.0;
-        self.items.insert(
+        self.insert_new_item(bin, |id| ProjectItem {
             id,
-            ProjectItem { id, name: name.into(), label, custom_label_color: None, kind, metadata: BTreeMap::new(), created, split: SplitMarks::default() },
-        );
+            name: name.into(),
+            label,
+            custom_label_color: None,
+            kind,
+            metadata: BTreeMap::new(),
+            created: id.0,
+            split: SplitMarks::default(),
+        })
+    }
+
+    /// Copy item `id` whole into the bin that holds it: its content, name, label, metadata, split
+    /// marks and every other field. Only its id, its place in the creation order and the ids inside
+    /// it ([`ItemKind::reassign_ids`]) are its own: an id shared with the source would let a
+    /// selection or edit meant for one reach the other. None when the project has no item `id`.
+    pub fn duplicate_item(&mut self, id: ItemId) -> Option<&mut ProjectItem> {
+        let mut copy = self.items.get(&id)?.clone();
+        copy.kind.reassign_ids(&mut || self.alloc_id());
+        let bin = self.root.parent_of(id);
+        let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        self.items.get_mut(&copy_id)
+    }
+
+    /// Give a new item the next id, build it with `make` and file it in `bin` (the root when None
+    /// or not found).
+    fn insert_new_item(&mut self, bin: Option<BinId>, make: impl FnOnce(ItemId) -> ProjectItem) -> ItemId {
+        let id = ItemId(self.alloc_id());
+        self.items.insert(id, make(id));
         if let Some(b) = bin.and_then(|b| self.root.find_bin_mut(b)) {
             b.children.push(BinEntry::Item(id));
         } else {

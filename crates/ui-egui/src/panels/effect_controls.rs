@@ -1,6 +1,7 @@
 //! Effect Controls for the selected clip's effects and their keyframes.
 
 use craft::ui::contract::{Props as _, ShowContainer as _, Sizing};
+use craft::ui::runtime::env::with_env;
 use craft::ui::sections::DropAction;
 use egui::Rect;
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod properties;
 pub(crate) use properties::properties_panel;
 pub(crate) mod rows;
 pub(crate) mod values;
+pub(crate) mod zoom;
 
 /// One parameter of one effect on a clip: parameter `pd` of effect `idx` (`e`) on clip `clip` (`it`), or of that
 /// effect's mask `mask`.
@@ -71,20 +73,27 @@ pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
     it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
 }
 
-/// Edit ▸ Select All (⌘A) with Effect Controls focused selects every keyframe the panel shows
-/// instead of the Timeline's clips (#1241). False when the panel is not focused or shows none.
+/// Select All in Effect Controls selects editable keys. If every key is inactive, the panel
+/// still consumes the shortcut so the Timeline keeps its clip selection (#1241, #6247).
 pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     if app.ui.focused != crate::dock::PanelKind::EffectControls {
         return false;
     }
     let mut keys = Vec::new();
+    let mut has_inactive_keys = false;
     let ph = app.session.playhead();
     for (clip, it, _) in selected_clips(app) {
         let mt = effect_time_now(&it, ph);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
-            // not a disabled row's (Scale Width while Uniform Scale is on)
-            for (param, p) in e.params.iter().filter(|(param, _)| !keys::uniform_scale_ignores(&it, e, param, mt)) {
+            for (param, p) in &e.params {
+                if p.keyframes.is_empty() {
+                    continue;
+                }
+                if keys::param_disabled(&it, e, param, mt) {
+                    has_inactive_keys = true;
+                    continue;
+                }
                 keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
@@ -94,7 +103,7 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
             }
         }
     }
-    if keys.is_empty() {
+    if keys.is_empty() && !has_inactive_keys {
         return false;
     }
     app.ui.keyframe_selection = keys;
@@ -116,7 +125,21 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
         })
         .collect();
     let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
-    let mut out = vec![(clip, it.clone(), kind)];
+    let mut selected = it.clone();
+    // Show the new controls on old gradients without rewriting the saved clip. The
+    // first edit stores the parameter through effects.setParam or toggleAnimation.
+    for e in &mut selected.effects {
+        if e.effect == "vr_color_gradients"
+            && let Some(def) = e.def()
+        {
+            for pd in &def.params {
+                if !e.params.contains_key(pd.id) {
+                    e.params.insert(pd.id.to_owned(), filmcraft_project::Param::new(pd.default.clone()));
+                }
+            }
+        }
+    }
+    let mut out = vec![(clip, selected, kind)];
     if kind == TrackKind::Video {
         let linked = picked.iter().find(|p| p.2 == TrackKind::Audio && p.1.link.is_some() && p.1.link == it.link).copied().or_else(|| {
             if !app.session.state.linked_selection {
@@ -167,9 +190,30 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     })
     .sizing(Sizing::Fill)
     .automation_key("effectControls.dropTarget")
-    .show(ui, |ui, _| show_body(app, ui, rect, &clips));
+    // The ruler, the lanes and the zoom bar each ease a zoom on their own clock, about times of their own: at Reduced
+    // they take it at once, so they always show one time at one place.
+    .show(ui, |ui, _| with_env(ui, |env| env.motion = Some(craft::behavior::MotionMode::Reduced), |ui| show_body(app, ui, rect, &clips)));
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
         drop_effect(app, &effect, &clips);
+    }
+}
+
+/// Warp Stabilizer's Stabilize row: the button (Stop while the analysis runs) and, when the flag is
+/// on but the analysis no longer fits the clip, a note that it has to be pressed again.
+fn stabilize_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx: usize, e: &filmcraft_project::EffectInstance) {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props as _, Show as _};
+    let running = filmcraft_engine::stabilizer::running(&app.session, clip, idx);
+    let label = if running { tl!("Stop") } else { tl!("Stabilize") };
+    if Button::new(label).automation_key(format!("effectControls.{}.stabilize", e.effect)).show(ui).clicked() {
+        let cmd = if running { "effects.stopStabilize" } else { "effects.stabilize" };
+        if let Err(err) = app.session.execute(cmd, json!({"clip": clip.0, "effect": idx})) {
+            app.ui.status = err.to_string();
+        }
+    }
+    // stabilizing is on but the analysis no longer fits the clip (trimmed, slipped, re-timed)
+    if filmcraft_engine::stabilizer::needs_analysis(&app.session, clip, idx) {
+        craft::ui::display::Text::new(tl!("Needs analysis")).role(craft::theme::TypeRole::Caption).show(ui);
     }
 }
 
@@ -184,7 +228,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     use craft::ui::choice::Segmented;
     use craft::ui::contract::{Bind, Entry, Show as _};
     use craft::ui::layout_components::Stack;
+    use craft::ui::runtime::env::Env;
     use craft::ui::sections::Panel;
+    use craft::ui::style::{ScrollBarKind, StyleCx};
     use craft::ui::text::FieldLook;
 
     let clip_ids: Vec<_> = clips.iter().map(|(clip, _, _)| *clip).collect();
@@ -201,7 +247,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         super::empty_state(tl!("(no sequences)")).show(ui);
         return;
     };
-    let format = TimeFormat::timecode(seq.settings.frame_rate.sane()).drop_frame(seq.settings.drop_frame);
+    let format = TimeFormat::timecode(seq.settings.frame_rate.sane()).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let track = seq.find_item(*clip).map(|(id, _)| id.0).unwrap_or_default();
     let start = it.start;
     let end = start + Tick(it.duration.0.max(1));
@@ -248,23 +294,53 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         .find(|(_, item, kind)| *kind == TrackKind::Video && item.graphic.as_deref().is_some_and(|graphic| graphic.has_responsive_time()))
         .map(|(clip, _, kind)| heading_key(*clip, *kind));
     let mut drag = app.ui.key_drag;
+    // the body shows the keyframes, the footer their zoom bar
+    #[derive(Clone, Copy)]
+    struct Keyframes {
+        area: zoom::KeyframeArea,
+        /// The view the pass started with.
+        shown: TimeView,
+        view: TimeView,
+        lanes: Rect,
+        playhead: Tick,
+    }
+    let keyframes = std::cell::Cell::new(None);
     Panel::new(tl!("Effect Controls"))
         .collection_body()
         .footer(|ui, _| {
             // read-only: it reports no edit to apply; plain accent text at the start edge, as production's footer
-            Stack::new().fill_width().show(ui, |ui, _| {
+            let row = Stack::new().fill_width().show(ui, |ui, _| {
                 let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).look(FieldLook::Inline).large().read_only(true).show(ui);
             });
+            // the keyframes' zoom bar, under their lanes and beside the timecode, where it takes no room from the rows
+            let Some(Keyframes { area, shown, mut view, lanes, playhead }) = keyframes.get() else { return };
+            if !lanes.is_finite() {
+                return; // a pass that only measures has laid no lanes out
+            }
+            let height = StyleCx::of_env(ui.ctx(), &Env::of(ui)).scroll_bar_of(ScrollBarKind::Docked).thickness;
+            let bar = Rect::from_x_y_ranges(lanes.x_range(), egui::Rangef::point(row.output.rect.center().y).expand(height / 2.0));
+            TimelineView::new(tl!("Time"), Bind::bound(&mut view), format, end)
+                .strip()
+                .bar()
+                .fit_origin(start)
+                .follow(FollowMode::None, false, playhead)
+                .bar_keys("effectControls.zoomBar", "effectControls.zoomBar.track")
+                .show_at(ui, bar, |_, _| {});
+            keyframes.set(Some(Keyframes { area, shown, view, lanes, playhead }));
         })
         .show_at(ui, rect, |ui, _| {
-            let view = TimeView::fit(range, (ui.available_width() - list).max(1.0), 0.0);
+            let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list);
+            let shown = area.view(app);
+            let mut view = shown;
+            let lane_playhead = area.playhead(playhead);
             // the playhead's line crosses the ruler and the clip bar, as it runs on down the lanes
             let overlay = Overlay::default();
-            let strip = TimelineView::new(tl!("Effect Controls"), Bind::given(view), format, end)
+            let strip = TimelineView::new(tl!("Effect Controls"), Bind::bound(&mut view), format, end)
                 .strip()
-                .follow(FollowMode::None, false, playhead)
+                .follow(FollowMode::None, false, lane_playhead)
                 .header_extent(list)
                 .overlay(&overlay);
+            let mut lanes_rect = Rect::NOTHING;
             strip.show(ui, |ui, _| {
                 let rtl = ui.layout().prefer_right_to_left();
                 let top = TopStrip::new(list).show(ui, |ui, _| {
@@ -301,9 +377,14 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                     lanes.min.x += list;
                 }
                 overlay.panes(lanes, lanes.left());
+                lanes_rect = lanes;
             });
-            let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), Bind::given(view), format, end)
-                .playhead(playhead)
+            // A keyframe drag is measured in points, so the lanes keep still under a press: a scroll at their edge or a
+            // zoom would leave the keyframe behind the pointer.
+            let still = ui.input(|i| i.pointer.any_down());
+            let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
+            let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
+                .playhead(lane_playhead)
                 .list_width(list)
                 .divider_key("effectControls.divider")
                 .show(ui, |ui, key, cell| {
@@ -340,8 +421,12 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     None => e.params.get(*param),
                                 };
                                 if let (rows::RowContent::Param { .. }, Cell::Value, Some(p)) = (content, cell, p) {
-                                    let value = p.value_at(effect_time_now(item, playhead));
-                                    values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
+                                    if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
+                                        stabilize_button(app, ui, *clip, *effect, e);
+                                    } else {
+                                        let value = p.value_at(effect_time_now(item, playhead));
+                                        values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
+                                    }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
                                     let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
                                     graphs::show(app, ui, cell, at, *speed);
@@ -352,6 +437,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         break;
                     }
                 });
+            keyframes.set(Some(Keyframes { area, shown, view, lanes: lanes_rect, playhead: lane_playhead }));
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());
             }
@@ -381,6 +467,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             }
         });
     app.ui.key_drag = drag;
+    if let Some(Keyframes { area, shown, view, .. }) = keyframes.get() {
+        area.keep(app, shown, view);
+    }
 }
 
 fn seq_name(app: &FilmcraftApp) -> String {

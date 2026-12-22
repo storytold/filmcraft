@@ -1,8 +1,9 @@
 //! Local writer serialization and optimistic revision checks. The manifest rename is the
-//! commit point. Older manifests and payloads stay available by digest.
+//! commit point. Older manifests and payloads stay available by digest, until [`super::clean_up`]
+//! retires their revision.
 use super::{
-    MANIFEST_LIMIT, Manifest, MoveBackup, ROOT, assemble, check_manifest, check_record_count, digest, encode_at, invalid, is_digest, materialize, read_member,
-    read_records, records_from,
+    MANIFEST_LIMIT, Manifest, MoveBackup, ROOT, assemble, check_manifest, check_record_count, decode_at, digest, invalid, is_digest, materialize, read_member,
+    read_records, records_from, retention,
 };
 use crate::atomic::atomic_write_new_unsynced;
 use crate::atomic_write_new;
@@ -10,7 +11,13 @@ use craft_fcproj_format::records::ProjectRecords;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +26,13 @@ pub(super) struct Revision {
     pub(super) parent: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) moves: Vec<MoveBackup>,
+    /// How many backups of each bin the folder's saves have made ([`super::RetentionPolicy`]).
+    /// Those that went up with this revision are of the revision before it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) bin_backups: BTreeMap<u64, u64>,
+    /// [`super::TransferSave::pending_sources`]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) pending_sources: BTreeSet<String>,
     bin_edits: BTreeMap<u64, Edit>,
     item_edits: BTreeMap<u64, Edit>,
 }
@@ -26,7 +40,7 @@ pub(super) struct Revision {
 impl Revision {
     pub(super) fn validate(&self) -> io::Result<()> {
         let broken = |m: &MoveBackup| m.source == m.destination || !is_digest(&m.snapshot) || !is_digest(&m.saved_source);
-        if self.number == 0 || !is_digest(&self.parent) || self.moves.iter().any(broken) {
+        if self.number == 0 || !is_digest(&self.parent) || self.moves.iter().any(broken) || !self.pending_sources.iter().all(|hash| is_digest(hash)) {
             return Err(invalid("invalid project revision metadata"));
         }
         Ok(())
@@ -49,8 +63,14 @@ fn edits(old: &[(u64, String)], new: &[(u64, String)], previous: Option<&BTreeMa
         .collect()
 }
 
-/// Take the folder's writer lock, held until the file drops.
+/// Take the folder's writer lock, held until the file drops. Waits a moment for another writer,
+/// such as a cleanup deleting records.
 pub(super) fn writer(folder: &Path) -> io::Result<File> {
+    writer_within(folder, Duration::from_secs(1))
+}
+
+/// [`writer`], waiting up to `wait` for another.
+pub(super) fn writer_within(folder: &Path, wait: Duration) -> io::Result<File> {
     let path = folder.join(".writer.lock");
     match path.symlink_metadata() {
         Ok(meta) if !meta.is_file() => return Err(invalid("project lock must be a regular file")),
@@ -58,12 +78,15 @@ pub(super) fn writer(folder: &Path) -> io::Result<File> {
         _ => {}
     }
     let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::WouldBlock, "another writer holds the project lock")),
-        Err(TryLockError::Error(e)) => return Err(e),
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if start.elapsed() < wait => thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::WouldBlock, "another writer holds the project lock")),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
     }
-    Ok(file)
 }
 
 /// Write the current snapshot to the new standard project file `destination` and return its
@@ -124,7 +147,7 @@ pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut wri
     let (previous_bytes, previous) = read_base(folder, expected)?;
     let live = read_records(folder, &previous)?;
     let unchanged = live.envelope == records.envelope && live.bins == records.bins && live.items == records.items;
-    encode_at(folder, live, &root)?;
+    let project = decode_at(folder, live, &root)?.1.project;
     if unchanged {
         return Ok(expected.to_owned());
     }
@@ -133,7 +156,13 @@ pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut wri
         if has_member(p)? { Ok(()) } else { write(p, b) }
     })?;
     assemble(folder, &next, &root)?;
-    commit(folder, (&previous_bytes, &previous), next, Vec::new(), write).map(|(revision, _)| revision)
+    let changes = Changes {
+        moves: Vec::new(),
+        bins: retention::changed_bins(&project, &previous, &next),
+        // Another session's moves, as far as this one knows.
+        pending_sources: previous.revision.as_ref().map(|r| r.pending_sources.clone()).unwrap_or_default(),
+    };
+    commit(folder, (&previous_bytes, &previous), next, changes, write).map(|(revision, _)| revision)
 }
 
 /// The live manifest, if it is still the revision `expected`, with its bytes. Hold the writer lock
@@ -148,6 +177,14 @@ pub(super) fn read_base(folder: &Path, expected: &str) -> io::Result<(Vec<u8>, M
     Ok((bytes, manifest))
 }
 
+/// What a revision records of its save beside the records.
+pub(super) struct Changes {
+    pub(super) moves: Vec<MoveBackup>,
+    /// The bins it makes a backup of ([`retention::changed_bins`]).
+    pub(super) bins: BTreeSet<u64>,
+    pub(super) pending_sources: BTreeSet<String>,
+}
+
 /// Publish `next`, whose records are all written and verified, as the revision after `previous`
 /// (its bytes and what they say, from [`read_base`]). Archives `previous`, then replaces [`ROOT`]
 /// through `write` ([`save_with`]). Returns the new revision digest and its manifest.
@@ -155,7 +192,7 @@ pub(super) fn commit(
     folder: &Path,
     (previous_bytes, previous): (&[u8], &Manifest),
     mut next: Manifest,
-    moves: Vec<MoveBackup>,
+    changes: Changes,
     mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
 ) -> io::Result<(String, Manifest)> {
     let base = digest(previous_bytes);
@@ -163,11 +200,18 @@ pub(super) fn commit(
     let number = prior.map_or(0, |r| r.number).checked_add(1).ok_or_else(|| invalid("revision limit reached"))?;
     let utc_ms = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_err(invalid)?.as_millis()).map_err(invalid)?;
     let edit = Edit { revision: number, utc_ms };
+    let mut bin_backups = prior.map(|r| r.bin_backups.clone()).unwrap_or_default();
+    for bin in changes.bins {
+        let count = bin_backups.entry(bin).or_default();
+        *count = count.saturating_add(1);
+    }
     next.layout = 2;
     next.revision = Some(Revision {
         number,
         parent: base.clone(),
-        moves,
+        moves: changes.moves,
+        bin_backups,
+        pending_sources: changes.pending_sources,
         bin_edits: edits(&previous.bins, &next.bins, prior.map(|r| &r.bin_edits), edit),
         item_edits: edits(&previous.items, &next.items, prior.map(|r| &r.item_edits), edit),
     });

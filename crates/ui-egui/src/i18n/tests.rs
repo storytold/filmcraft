@@ -53,7 +53,7 @@ fn catalogs_are_well_formed() {
     let problems = I18N.check_all();
     assert!(problems.is_empty(), "{problems:#?}");
     let offered: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).filter(|code| *code != "en").collect();
-    let (_, unusable) = craft::i18n::I18n::new(&EMBEDDED, &offered);
+    let (_, unusable) = craft::i18n::I18n::new(EMBEDDED, &offered);
     assert!(unusable.is_empty(), "{unusable:#?}");
     assert_eq!(I18N.languages().len(), EMBEDDED.len() + 1, "every embedded catalog and English are usable");
 }
@@ -218,6 +218,200 @@ fn chinese_switches_and_persists_or_is_refused_without_a_font() {
     switch(&mut app, &ctx, "app.language.english");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn traditional_chinese_menu_and_preferences_report_the_same_font_fallback() {
+    let _english = English::hold();
+    let ctx = without_cjk();
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
+    for from_menu in [true, false] {
+        switch(&mut app, &ctx, "app.language.spanish");
+        assert_eq!(app.ui.language, "es");
+        if from_menu {
+            let result = crate::menus::invoke(&mut app, &ctx, "app.language.traditionalChinese", serde_json::json!({}));
+            assert_eq!(result.unwrap_err(), "No Traditional Chinese font is available; using English.");
+        } else {
+            app.session.execute("prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "zh-tw"})).unwrap();
+            app.apply_prefs(&ctx);
+        }
+        assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+        assert_eq!(app.session.prefs.general.interface_language, "zh-tw");
+        assert_eq!(app.ui.status, "No Traditional Chinese font is available; using English.");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn traditional_chinese_startup_fallback_replaces_existing_fonts() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = egui::Context::default();
+    let previous_family = egui::FontFamily::Name("previous-interface".into());
+    let mut previous = egui::FontDefinitions::default();
+    let proportional = previous.families[&egui::FontFamily::Proportional].clone();
+    previous.families.insert(previous_family.clone(), proportional);
+    ctx.set_fonts(previous);
+    let families = |ctx: &egui::Context| {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|fonts| fonts.definitions().families.clone())
+    };
+    assert!(families(&ctx).contains_key(&previous_family));
+    let mut session = english_session();
+    session.prefs.general.interface_language = "zh-tw".into();
+    let mut app = App::new(session, &ctx).with_font_source(source.clone());
+    assert_eq!(app.ui.language, "zh-tw");
+
+    app.logic_inner(&ctx);
+
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert_eq!(app.ui.status, "No Traditional Chinese font is available; using English.");
+    assert_eq!(families(&ctx), families(&installed(&source)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn traditional_chinese_switches_and_persists_when_the_fonts_can_draw_it() {
+    let _english = English::hold();
+    let source = crate::appearance::FontSource::default();
+    if !covers_traditional_chinese(&source.fonts(&I18nScripts, "zh-tw").stack()) {
+        eprintln!("skipped the switch: no craft or system face draws Traditional Chinese here");
+        return;
+    }
+    let ctx = installed(&source);
+    let mut app = App::new(english_session(), &ctx).with_font_source(source);
+    assert_eq!(switch(&mut app, &ctx, "app.language.traditionalChinese"), serde_json::json!("zh-tw"));
+    assert_eq!((app.ui.language.as_str(), lang()), ("zh-tw", code_lang("zh-tw").unwrap()));
+    assert_eq!(app.session.prefs.general.interface_language, "zh-tw");
+    assert_menu_checked(&app, "app.language.traditionalChinese");
+    assert_restart_keeps(&app, "zh-tw");
+    switch(&mut app, &ctx, "app.language.english");
+}
+
+/// Records the font requests the app makes through its host hook, as (language code, id).
+fn record_font_requests(app: &mut App) -> std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>> {
+    let requested = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requested.clone();
+    app.hooks.request_language_font = Some(Box::new(move |code, id| log.borrow_mut().push((code.to_owned(), id))));
+    requested
+}
+
+/// The id of the newest recorded font request.
+fn last_request_id(requested: &std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>) -> u64 {
+    requested.borrow().last().map(|r| r.1).expect("a font request was made")
+}
+
+/// The Simplified Chinese face craft-fonts built into this (native) test binary, when the build had
+/// `CRAFT_FONTS_DIR`: the face the web build fetches instead.
+fn craft_chinese_face() -> Option<Vec<u8>> {
+    filmcraft_text::fonts::CRAFT_FONTS.iter().find(|f| f.family == "Noto Sans CJK SC" && f.style == "Regular").map(|f| f.bytes.to_vec())
+}
+
+/// Chinese on the web, where the face is not embedded: the first choice asks the host for it and
+/// leaves the interface as it was; the fetched face switches and saves the language; a later
+/// reinstall keeps the face and asks nothing more.
+#[test]
+fn a_web_chinese_font_is_requested_then_applies_and_survives_a_reinstall() {
+    let _english = English::hold();
+    let Some(face) = craft_chinese_face() else {
+        eprintln!("skipped: no craft-fonts Simplified Chinese face in this build");
+        return;
+    };
+    let ctx = installed(&without_cjk_source());
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
+    let requested = record_font_requests(&mut app);
+    assert!(!crate::appearance::covers_language(&ctx, "zh-cn"), "the premise: no face draws Chinese");
+
+    assert_eq!(switch(&mut app, &ctx, "app.language.chinese"), serde_json::json!({"loadingLanguage": "zh-cn"}));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN), "the language waits for the font");
+    assert_eq!(requested.borrow().len(), 1, "one request for the face");
+    assert_eq!(requested.borrow()[0].0, "zh-cn");
+
+    app.complete_web_font(&ctx, last_request_id(&requested), Ok(face));
+    assert_eq!((app.ui.language.as_str(), lang()), ("zh-cn", code_lang("zh-cn").unwrap()));
+    assert_eq!(app.session.prefs.general.interface_language, "zh-cn");
+    assert_menu_checked(&app, "app.language.chinese");
+
+    switch(&mut app, &ctx, "app.language.english");
+    assert_eq!(switch(&mut app, &ctx, "app.language.chinese"), serde_json::json!("zh-cn"));
+    assert_eq!(requested.borrow().len(), 1, "a fetched face is kept, not fetched again");
+    switch(&mut app, &ctx, "app.language.english");
+}
+
+/// A fetch that fails, or a font that does not parse, keeps the language and says so;
+/// a later choice supersedes a request still in flight, so its late answer changes nothing.
+#[test]
+fn a_failed_or_superseded_web_font_keeps_the_language() {
+    let _english = English::hold();
+    let ctx = installed(&without_cjk_source());
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
+    let requested = record_font_requests(&mut app);
+
+    switch(&mut app, &ctx, "app.language.chinese");
+    let unparsable = last_request_id(&requested);
+    app.complete_web_font(&ctx, unparsable, Ok(b"not a font".to_vec()));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert!(app.ui.status.contains("language font"), "the failure is said: {}", app.ui.status);
+    assert!(!app.font_source.has_web_chinese());
+
+    switch(&mut app, &ctx, "app.language.chinese");
+    let failed = last_request_id(&requested);
+    assert_ne!(failed, unparsable, "a retry is a new request");
+    app.complete_web_font(&ctx, failed, Err("download failed".into()));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+
+    switch(&mut app, &ctx, "app.language.chinese");
+    let superseded = last_request_id(&requested);
+    switch(&mut app, &ctx, "app.language.english");
+    app.complete_web_font(&ctx, superseded, Ok(b"late".to_vec()));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert!(!app.font_source.has_web_chinese());
+}
+
+/// A saved Chinese preference asks for the face at launch, as the first choice does.
+#[test]
+fn a_saved_chinese_preference_requests_the_face_at_launch() {
+    let _english = English::hold();
+    let ctx = installed(&without_cjk_source());
+    let mut session = english_session();
+    session.prefs.general.interface_language = "zh-cn".into();
+    let mut app = App::new(session, &ctx).with_font_source(without_cjk_source());
+    let requested = record_font_requests(&mut app);
+
+    app.logic_inner(&ctx);
+
+    assert_eq!(requested.borrow().len(), 1, "one request for the face");
+    assert_eq!(requested.borrow()[0].0, "zh-cn");
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert!(app.ui.status.contains("Loading"), "the wait is shown: {}", app.ui.status);
+}
+
+/// A saved Chinese preference at launch, before the face arrives: the app's English stack is
+/// installed while the download is pending, so the interface never draws with only the
+/// framework's bare fonts (a failed download would leave them in place).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_saved_web_chinese_preference_installs_the_english_stack_while_the_face_downloads() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::default());
+    let families = |ctx: &egui::Context| {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|fonts| fonts.definitions().families.clone())
+    };
+    let mut session = english_session();
+    session.prefs.general.interface_language = "zh-cn".into();
+    let mut app = App::new(session, &ctx).with_font_source(source.clone());
+    let requested = record_font_requests(&mut app);
+    assert_ne!(families(&ctx), families(&installed(&source)), "the premise: the framework's bare fonts are not the app's");
+
+    app.logic_inner(&ctx);
+
+    assert_eq!(requested.borrow().len(), 1, "one request for the face");
+    assert_eq!(families(&ctx), families(&installed(&source)), "the English stack is installed while the face is fetched");
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+}
+
 /// The crate's sources (`src/**/*.rs`), each cut at its test module.
 fn sources() -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -339,6 +533,8 @@ fn dynamic_names() -> Vec<String> {
     crate::panels::timeline::CLIP_MENU.iter().flat_map(|g| g.iter()).for_each(|(l, _)| push(&mut out, l));
     crate::panels::timeline::EDIT_POINT_TYPES.iter().for_each(|(l, ..)| push(&mut out, l));
     crate::panels::project::NEW_ITEMS.iter().for_each(|(l, _)| push(&mut out, l));
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::updates_ui::update_texts().into_iter().for_each(|t| push(&mut out, t));
     // section headers keyed by their English name (collapsed state), translated when drawn
     let sections = [
         // Color Grading
@@ -401,6 +597,7 @@ fn dynamic_names() -> Vec<String> {
     filmcraft_project::InputMap::ALL.iter().for_each(|m| push(&mut out, m.label()));
     filmcraft_engine::panels::LOG_FIELDS.iter().for_each(|f| push(&mut out, f));
     filmcraft_engine::project_panel::BUILTIN_COLUMNS.iter().for_each(|c| push(&mut out, c));
+    filmcraft_engine::project_panel::PROXY_WORDS.iter().for_each(|w| push(&mut out, w));
     filmcraft_project::find::COLUMNS.iter().for_each(|c| push(&mut out, c));
     filmcraft_project::FindOp::ALL.iter().for_each(|o| push(&mut out, o.label()));
     filmcraft_engine::media_browser::ALL_COLUMNS.iter().for_each(|c| push(&mut out, c));
@@ -444,10 +641,15 @@ fn dynamic_names() -> Vec<String> {
     let _ = s.execute("file.openDemoProject", serde_json::json!({}));
     for it in s.project.items.values() {
         push(&mut out, it.type_label());
-        for f in filmcraft_engine::panels::metadata_fields(&s.project, it.id) {
+        for f in filmcraft_engine::panels::metadata_fields(&s.project, it.id, String::from) {
             push(&mut out, f.section);
             push(&mut out, &f.name);
         }
+    }
+    // a clip's Dolby Vision caption, and every base layer name its label can show
+    push(&mut out, filmcraft_engine::dolby_vision::CAPTION);
+    for name in filmcraft_engine::dolby_vision::BaseLayer::NAMES {
+        push(&mut out, name);
     }
     out
 }
@@ -601,6 +803,7 @@ fn system_language_preference_uses_the_host_languages() {
         "hi" => "hi_IN.UTF-8",
         "ja" => "ja-JP",
         "zh-cn" => "zh_CN.UTF-8",
+        "zh-tw" => "zh_TW.UTF-8",
         "ko" => "ko-KR",
         other => panic!("no host tag for {other}"),
     };
@@ -614,8 +817,11 @@ fn system_language_preference_uses_the_host_languages() {
     for simplified in ["zh", "zh-SG", "zh-Hans", "zh-Hans-CN", "ZH-cn"] {
         assert_eq!(lang_for_pref("system", &tags(&[simplified])), code_lang("zh-cn").unwrap(), "{simplified} is Simplified Chinese");
     }
-    for traditional in ["zh-TW", "zh-HK", "zh-Hant", "zh-Hant-TW"] {
-        assert_eq!(lang_for_pref("system", &tags(&[traditional, "ja-JP"])), code_lang("ja").unwrap(), "{traditional}: Traditional Chinese has no catalog");
+    let traditional = code_lang("zh-tw");
+    assert_eq!(traditional.is_some(), !cfg!(target_arch = "wasm32"));
+    assert_eq!(lang_for_pref("zh-tw", &tags(&["es-ES"])), traditional.unwrap_or(Lang::EN));
+    for tag in ["zh-TW", "zh_TW.UTF-8", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-TW", "zh-Hant-CN"] {
+        assert_eq!(lang_for_pref("system", &tags(&[tag, "ja-JP"])), traditional.unwrap_or_else(|| code_lang("ja").unwrap()), "{tag}");
     }
     assert_eq!(lang_for_pref("system", &tags(&["nl-NL", "da-DK"])), Lang::EN, "none offered: English");
     assert_eq!(lang_for_pref("ja", &tags(&["es-ES"])), code_lang("ja").unwrap(), "an explicit language ignores the host's");
@@ -838,6 +1044,8 @@ fn accesskit_tags_use_protocol_spelling() {
     assert_eq!(tag("en"), "en");
     assert_eq!(tag("pt-br"), "pt-BR");
     assert_eq!(tag("zh-cn"), "zh-CN");
+    #[cfg(not(target_arch = "wasm32"))]
+    assert_eq!(tag("zh-tw"), "zh-TW");
     for (code, _) in std::iter::once(("en", Lang::EN)).chain(translated()) {
         let t = tag(code);
         assert!(!t.is_empty() && t.is_ascii() && t.eq_ignore_ascii_case(code), "{code}: {t:?}");
