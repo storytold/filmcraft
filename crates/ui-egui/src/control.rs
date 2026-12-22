@@ -183,10 +183,9 @@ fn point(ctx: &egui::Context, p: &Value) -> Result<egui::Pos2, String> {
         let fraction = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.5) as f32;
         let at = |rect: egui::Rect| egui::pos2(rect.min.x + rect.width() * fraction("fx"), rect.min.y + rect.height() * fraction("fy"));
         return match item_view(&tree, id) {
-            Some(view) if !view.contains(at(rect)) => {
-                let shown = rect.intersect(view);
-                if shown.is_positive() { Ok(at(shown)) } else { Err(out_of_view(id)) }
-            }
+            // checked before the point: an item that only touches the edge of its view shows nothing
+            Some(view) if !rect.intersect(view).is_positive() => Err(out_of_view(id)),
+            Some(view) if !view.contains(at(rect)) => Ok(at(rect.intersect(view))),
             _ => Ok(at(rect)),
         };
     }

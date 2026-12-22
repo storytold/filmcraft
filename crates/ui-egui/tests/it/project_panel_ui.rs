@@ -1912,7 +1912,7 @@ fn input_by_id_refuses_a_card_scrolled_out_of_view() {
     let clicked = cards.iter().find(|id| shown.contains(id)).cloned().expect("a card in the panel");
     d.click(&clicked);
     let before = d.app().session.state.project_selection.clone();
-    assert_eq!(before.iter().map(|i| format!("project.item.{}", i.0)).collect::<Vec<_>>(), [clicked.clone()], "{clicked} is selected");
+    assert_eq!(before.iter().map(|i| format!("project.item.{}", i.0)).collect::<Vec<_>>(), std::slice::from_ref(&clicked), "{clicked} is selected");
     d.ok("ui.scroll", json!({"id": "panel.Project", "dy": -100_000}));
     d.frames(10);
     assert!(out_of_view(&mut d, &clicked), "{clicked} scrolled out of the panel");
