@@ -10,7 +10,7 @@
 //! key folds a continuous drag into one step).
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{ClipId, EffectInstance, Mask, MaskMode, MaskPath, MaskVertex, ParamValue, TrackKind, TrackMethod};
+use filmcraft_project::{ClipId, EffectInstance, Mask, MaskMode, MaskPath, MaskVertex, ParamValue, Sequence, TrackKind, TrackMethod};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +27,29 @@ pub struct MaskSel {
     pub clip: ClipId,
     pub effect: usize,
     pub mask: usize,
+}
+
+impl MaskSel {
+    /// The same mask after a change of its sequence from `before` to `now`, which may have added,
+    /// removed or moved effects and masks. None when it is gone.
+    pub(crate) fn follow(self, before: &Sequence, now: &Sequence) -> Option<Self> {
+        let (Some((_, was)), Some((_, is))) = (before.find_item(self.clip), now.find_item(self.clip)) else { return Some(self) };
+        let effect = place_in(&was.effects, &is.effects, self.effect, |a, b| a.effect == b.effect)?;
+        let mask = place_in(&was.effects[self.effect].masks, &is.effects[effect].masks, self.mask, |_, _| true)?;
+        Some(Self { effect, mask, ..self })
+    }
+}
+
+/// Where the entry `index` of `before` is in `now`: the entry equal to it, or, when the change edited
+/// it, the one of its kind in the same turn. None when it is gone, or when one that cannot be told
+/// from it came or went.
+fn place_in<T: PartialEq>(before: &[T], now: &[T], index: usize, same_kind: impl Fn(&T, &T) -> bool) -> Option<usize> {
+    let entry = before.get(index)?;
+    let edited = !now.contains(entry);
+    let alike = |list: &[T]| -> Vec<usize> { (0..list.len()).filter(|i| if edited { same_kind(&list[*i], entry) } else { list[*i] == *entry }).collect() };
+    let (was, is) = (alike(before), alike(now));
+    let turn = was.iter().position(|i| *i == index).filter(|_| was.len() == is.len())?;
+    is.get(turn).copied()
 }
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {
@@ -266,7 +289,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let eff = p.get("effect").cloned();
     let mask_i = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask)).ok_or_else(|| bad("masks.remove", "need `mask`"))?;
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    s.edit("Delete Mask", move |pr, st| {
+    s.edit("Delete Mask", move |pr, _| {
         let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let ei = effect_index(&it.effects, eff.as_ref(), sel, clip).ok_or_else(|| bad("masks.remove", "no such effect on clip"))?;
@@ -275,9 +298,6 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("masks.remove", format!("no mask {mask_i}")));
         }
         e.masks.remove(mask_i);
-        if st.selected_mask.is_some_and(|x| x.clip == clip && x.effect == ei) {
-            st.selected_mask = None;
-        }
         Ok(())
     })?;
     Ok(Value::Null)

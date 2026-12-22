@@ -613,3 +613,59 @@ fn splitting_an_animated_closing_curve_preserves_the_path_between_keys_and_undo(
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(paths(&mut s), before);
 }
+
+/// The selection names a mask by its place in the clip's effects. When others before it go, come back or change places it
+/// stays on the same mask, and it goes with its own effect, so Delete Mask never takes another one.
+#[test]
+fn the_selected_mask_stays_the_same_one_when_others_come_and_go() {
+    let (mut s, clip) = demo();
+    let effects = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+    let index = |s: &Session, id: &str| effects(s).iter().position(|e| e.effect == id).unwrap();
+    for id in ["gaussian_blur", "invert"] {
+        s.execute("effects.apply", json!({"effect": id})).unwrap();
+        for _ in 0..2 {
+            s.execute("masks.add", json!({"effect": id, "shape": "ellipse"})).unwrap();
+        }
+    }
+    let selected = |s: &Session| {
+        let m = s.state.selected_mask?;
+        let e = effects(s).get(m.effect)?.clone();
+        Some((e.effect, e.masks.get(m.mask)?.name.clone()))
+    };
+    let second = Some(("invert".to_string(), "Mask (2)".to_string()));
+    assert_eq!(selected(&s), second);
+    // an effect before it
+    let blur = index(&s, "gaussian_blur");
+    s.execute("effects.remove", json!({"clip": clip.0, "index": blur})).unwrap();
+    assert_eq!(selected(&s), second, "an effect before it is removed");
+    s.undo();
+    assert_eq!(selected(&s), second, "and comes back");
+    // a mask before it
+    s.execute("masks.remove", json!({"clip": clip.0, "effect": "invert", "mask": 0})).unwrap();
+    assert_eq!(selected(&s), second, "a mask before it is removed");
+    s.undo();
+    assert_eq!(selected(&s), second, "and comes back");
+    // its own effect, with another masked one in that place afterwards
+    s.execute("masks.select", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 1})).unwrap();
+    s.execute("effects.remove", json!({"clip": clip.0, "index": blur})).unwrap();
+    assert_eq!(s.state.selected_mask, None, "its effect is removed");
+    assert!(s.execute("masks.remove", json!({"clip": clip.0})).is_err());
+    assert_eq!(effects(&s)[index(&s, "invert")].masks.len(), 2, "the other effect keeps its masks");
+}
+
+/// The layers of a graphic change places in the paint order, and a selected mask goes with its layer.
+#[test]
+fn the_selected_mask_moves_with_its_layer() {
+    let (mut s, _) = demo();
+    let clip = s.execute("graphics.newRectangle", json!({"position": [300, 200], "size": [100, 60]})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("graphics.newRectangle", json!({"clip": clip, "position": [500, 400], "size": [40, 40]})).unwrap();
+    let place = |s: &Session, f: fn(&filmcraft_project::EffectInstance) -> bool| {
+        s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().position(f).unwrap()
+    };
+    let back = place(&s, filmcraft_project::graphic::is_layer);
+    s.execute("masks.add", json!({"clip": clip, "effect": back, "shape": "ellipse"})).unwrap();
+    s.execute("graphics.bringToFront", json!({"clip": clip, "layer": 0})).unwrap();
+    let now = place(&s, |e| !e.masks.is_empty());
+    assert_ne!(now, back, "the layer moved");
+    assert_eq!(s.state.selected_mask.map(|m| m.effect), Some(now));
+}
