@@ -283,7 +283,7 @@ fn has_caption_text(ex: &ExportUi, seq: &filmcraft_engine::project::Sequence, ra
     if filmcraft_engine::export::validate_range(range).is_err() {
         return false;
     }
-    let (first, end) = filmcraft_engine::export::frame_span(rate, range);
+    let (first, end) = filmcraft_engine::export::frame_span(rate, seq.settings.frame_rate, range);
     let first_time = rate.tick_of(first);
     let last_time = rate.tick_of(end - 1);
     seq.caption_tracks.iter().skip(skipped).filter(|track| track.enabled).any(|track| {

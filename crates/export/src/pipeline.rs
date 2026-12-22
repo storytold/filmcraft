@@ -148,7 +148,7 @@ pub(crate) struct Pipeline {
     pub seq: ItemId,
     /// Output frame rate (frame `f` is at `rate.tick_of(f)`).
     pub rate: FrameRate,
-    seq_rate: FrameRate,
+    pub(crate) seq_rate: FrameRate,
     pub w: u32,
     pub h: u32,
     geom: Geometry,
