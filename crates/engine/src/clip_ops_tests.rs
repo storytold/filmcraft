@@ -2190,7 +2190,8 @@ fn a_replacement_that_finds_no_room_shares_the_clip() {
     for (lengths, full, old, expected) in
         [([20, 60], (0, "in"), (1, "in", "start"), [(0, 15), (15, 25)]), ([60, 20], (1, "out"), (0, "out", "end"), [(55, 65), (65, 80)])]
     {
-        // centred, and on the other side of the cut from the one it replaces
+        // Centred, which replaces the one that is there. From the other side of the cut the new one does not overlap
+        // it, so nothing is replaced and that round only checks that no empty transition is stored.
         for align in ["center", if old.2 == "start" { "end" } else { "start" }] {
             let (mut s, clips) = sound_clips(&lengths);
             s.execute("sequence.applyAudioTransition", json!({"clip": clips[full.0], "edge": full.1, "frames": 30})).unwrap();
