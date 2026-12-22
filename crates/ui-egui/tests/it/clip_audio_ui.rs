@@ -450,6 +450,12 @@ fn an_edge_drag_changes_every_selected_clip() {
     d.exec("timeline.place", json!({"item": item, "track": "A2", "time": 0, "sourceIn": ticks(2.0), "duration": ticks(4.0), "video": false}));
     let second = d.exec("sequence.inspect", json!({}))["audio"][1]["items"][0]["clip"].as_u64().unwrap();
     let was = (d.item(second).end().0, d.item(clips[2]).end().0);
-    d.exec("timeline.trim", json!({"clip": second, "edge": "out", "delta": ticks(10_000.0), "overwrite": true, "clips": [clips[0], second, clips[2]]}));
-    assert_eq!(d.item(second).end().0 - was.0, d.item(clips[2]).end().0 - was.1, "all stop where one runs out");
+    let r = d.exec("timeline.trim", json!({"clip": second, "edge": "out", "delta": ticks(10_000.0), "overwrite": true, "clips": [clips[0], second, clips[2]]}));
+    let delta = r["delta"].as_i64().unwrap();
+    assert!(delta > 0, "the clips got longer");
+    assert_eq!((d.item(second).end().0 - was.0, d.item(clips[2]).end().0 - was.1), (delta, delta), "all stop where one runs out");
+    let session = &d.harness.state().session;
+    let trimmed = d.item(second);
+    let media = filmcraft_engine::media_duration(&session.project, &session.media, trimmed.item).unwrap();
+    assert_eq!(trimmed.source_out(), media, "at the end of the media of the second clip");
 }
