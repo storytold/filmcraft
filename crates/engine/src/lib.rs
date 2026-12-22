@@ -185,6 +185,10 @@ pub enum EngineError {
     /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
     #[error("{0}")]
     UnsavedChanges(String),
+    /// Media the command reads is still loading (the web build): nothing was done, and the same call can be made again
+    /// in a moment.
+    #[error("{0}")]
+    StillLoading(String),
     #[error("{0}")]
     Other(String),
 }
@@ -1197,8 +1201,10 @@ impl Session {
             self.log.push(panels::Level::Warning, id, message.clone());
             self.events.push(Event::Toast { message, error: true });
         }
+        // a call that only reports and has to wait for media did not fail: its caller asks again until it is there
         if self.exec_depth == 0
             && let Err(e) = &r
+            && !(matches!(e, EngineError::StillLoading(_)) && commands::reports_only(id, &params))
         {
             self.log.push(panels::Level::Error, id, e.to_string());
         }

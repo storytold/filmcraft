@@ -610,6 +610,8 @@ fn a_clip_still_loading_is_refused_not_measured_as_silence() {
         assert!(refused.to_string().contains("still loading"), "dry run {dry}: {refused}");
         assert!(Arc::ptr_eq(&s.project, &project), "dry run {dry}: nothing is written");
         assert!(!filmcraft_media::pending::is_set(), "dry run {dry}: the deferral is answered, not left for another reader");
+        // a list that has to wait is no error, and it is asked for again and again; a run that was to write and did not is one
+        assert_eq!(s.log.count(crate::panels::Level::Error), usize::from(!dry), "dry run {dry}: {:?}", s.log.entries);
     }
     source.loaded.store(true, std::sync::atomic::Ordering::Relaxed);
     let heard = renders();

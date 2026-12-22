@@ -17,7 +17,7 @@ use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::patterns::presets::{NamedPresetEvent, PresetRow};
 use craft::ui::runtime::memory::{Lifetime, SaveKey};
-use filmcraft_engine::level_speech::STILL_LOADING;
+use filmcraft_engine::EngineError;
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, ActionDone, FormOwner};
@@ -78,14 +78,13 @@ impl Plan {
         let params = json!({"clips": clips, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace, "dryRun": true});
         match app.session.execute(CMD, params) {
             Ok(listed) => Self::from_result(app, &listed),
-            Err(error) => Self::refused(error.to_string()),
+            Err(error) => Self::refused(&error),
         }
     }
 
     /// No list, and why.
-    fn refused(summary: String) -> Self {
-        let loading = summary == STILL_LOADING;
-        Self { summary, loading, ..Self::default() }
+    fn refused(error: &EngineError) -> Self {
+        Self { summary: error.to_string(), loading: matches!(error, EngineError::StillLoading(_)), ..Self::default() }
     }
 
     fn from_result(app: &FilmcraftApp, listed: &Value) -> Self {
@@ -349,7 +348,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     let plan = match app.session.execute(CMD, json!({"dryRun": true})) {
         Ok(first) => Plan::from_result(app, &first),
         Err(error) => {
-            let plan = Plan::refused(error.to_string());
+            let plan = Plan::refused(&error);
             if !plan.loading {
                 return Err(plan.summary);
             }

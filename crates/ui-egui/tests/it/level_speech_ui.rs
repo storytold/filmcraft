@@ -346,6 +346,11 @@ fn level_speech_opens_while_the_sound_is_loading() {
     let listed = |d: &mut Driver, text: &str| d.harness.query_all_by_label_contains(text).count() > 0;
     assert!(listed(&mut d, "still loading"), "it says why there is no list");
     assert_eq!(d.find_element("levelSpeech.ok").map(|e| e["enabled"].clone()), Some(json!(false)), "OK is off");
+    // long enough for the dialog to ask again
+    d.frames(90);
+    assert!(listed(&mut d, "still loading"), "it still waits");
+    let errors: Vec<_> = d.app().session.log.entries.iter().filter(|e| e.source == "clip.levelSpeech").cloned().collect();
+    assert!(errors.is_empty(), "waiting for the sound is no error in the Events log: {errors:?}");
     source.away.store(false, std::sync::atomic::Ordering::Relaxed);
     d.wait_until("the list, with nothing touched", |d| listed(d, "1 to change"));
     d.click("levelSpeech.cancel");

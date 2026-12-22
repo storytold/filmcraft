@@ -352,9 +352,6 @@ impl Heard {
 /// The shortest clip that has a loudness value: one gating block of BS.1770 (400 ms).
 const MIN_CLIP_S: f64 = 0.4;
 
-/// What a run or a dry run answers while the sound of one of its clips is still loading (the web build).
-pub const STILL_LOADING: &str = "the audio is still loading; level it again in a moment";
-
 /// The most renders [`Heard`] keeps before it starts over.
 const MAX_HEARD: usize = 4096;
 
@@ -951,7 +948,7 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
     // What is missing next of each clip is on its way now, and the next run goes on from there. One clip without its sound
     // can also change what is written for the others (which of them are too quiet to be speech), so none is written.
     if filmcraft_media::pending::take() {
-        return Err(EngineError::Other(STILL_LOADING.into()));
+        return Err(EngineError::StillLoading("the audio is still loading; level it again in a moment".into()));
     }
     if !dry {
         // the rows the caller was shown: a clip can sound different with nothing in the project changed (a proxy that
