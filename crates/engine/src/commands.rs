@@ -6175,7 +6175,8 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
     }
     let dir = auto_save_dir(s);
     if s.path.as_deref().is_some_and(|p| dir == filmcraft_format::autosave::auto_save_dir(std::path::Path::new(p))) {
-        crate::autosave::refuse_linked_auto_save_dir(&dir).map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
+        crate::autosave::refuse_linked_auto_save_dir(&dir)
+            .map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
     }
     let name = auto_save_name(s);
     let now = crate::autosave::unix_now();

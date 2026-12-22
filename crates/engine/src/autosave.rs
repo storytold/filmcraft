@@ -707,7 +707,10 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// auto-saves elsewhere.
 pub(crate) fn refuse_linked_auto_save_dir(dir: &Path) -> Result<(), String> {
     if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(format!("{} is a link: auto-saves are not written through it; remove it, or choose a folder in Project Settings ▸ Scratch Disks", dir.display()));
+        return Err(format!(
+            "{} is a link: auto-saves are not written through it; remove it, or choose a folder in Project Settings ▸ Scratch Disks",
+            dir.display()
+        ));
     }
     Ok(())
 }
