@@ -100,6 +100,15 @@ fn a_sequence_that_comes_back_is_shown_when_none_is() {
     s.undo();
     assert!(s.project.sequence(a).is_none());
     assert!(!s.drain_events().contains(&Event::OpenSequence(a)));
+    // with another sequence in the project it ends on that one, as the single steps do, and the Timeline opens on it
+    let [b, c] = [(); 2].map(|()| ItemId(s.execute("file.newSequence", json!({})).unwrap()["sequence"].as_u64().unwrap()));
+    s.execute("project.delete", json!({"items": [c.0]})).unwrap();
+    s.execute("sequence.close", json!({"item": b.0})).unwrap();
+    assert_eq!(s.state.active_sequence, None);
+    s.drain_events();
+    s.undo();
+    s.undo();
+    assert_eq!((s.state.active_sequence, s.drain_events().contains(&Event::OpenSequence(b))), (Some(b), true));
 }
 
 #[test]
