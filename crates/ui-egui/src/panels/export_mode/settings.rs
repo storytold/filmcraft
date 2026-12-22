@@ -325,8 +325,10 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         for event in field.show(ui).events.iter() {
                             match event {
                                 EditEvent::Begin { .. } => ex.version_before_edit = ex.version_typed,
-                                // not the event's own value from before: for an automatic number that is the number shown
-                                EditEvent::Cancel { reason, .. } if !reason.document_moved() => ex.version_typed = ex.version_before_edit,
+                                // Only a cancel that has a value to put back: a typing run cut short as the page goes away has
+                                // none, and keeps what was typed. Not that value itself: for an automatic number it is the
+                                // number shown.
+                                EditEvent::Cancel { before: Some(_), .. } => ex.version_typed = ex.version_before_edit,
                                 event => {
                                     if let Some(number) = event.value() {
                                         ex.version_typed = number.map(|number| number as u32);

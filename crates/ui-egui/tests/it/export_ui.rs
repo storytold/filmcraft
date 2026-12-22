@@ -901,6 +901,29 @@ fn escape_in_the_version_number_restores_it() {
     }
 }
 
+/// A number that is being typed when the page goes away stays typed when the page is back at once: the field forgets
+/// the typing run, which is not an Escape.
+#[test]
+fn a_typed_version_number_stays_when_the_page_goes_away_during_typing() {
+    // short frames: the field is remembered for half a second after it was last shown
+    let mut d = Driver::on("version-page-left", builder().with_step_dt(1.0 / 60.0));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip"}}));
+    d.click("export.versionNumber");
+    d.click("export.versionNumber.number");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    assert_eq!(d.app().ui.export.version_typed, Some(7), "premise: a number is used while it is typed");
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Edit;
+    d.frames(1);
+    assert!(!d.has("export.versionNumber.number"), "premise: the field is gone");
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Export;
+    d.frames(3);
+    assert!(d.has("export.versionNumber.number"), "premise: the field is back");
+    assert_eq!(d.app().ui.export.version_typed, Some(7));
+}
+
 /// Whether a polite live region of the frame says `text`.
 fn announced(d: &Driver, text: &str) -> bool {
     use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
