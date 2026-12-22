@@ -630,6 +630,33 @@ fn item_menu_acts_on_the_whole_selection() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// #2352: Make Offline… from the item menu of a clip selected together with a sequence counts the clip alone: a sequence
+/// has no media to take offline.
+#[test]
+fn item_menu_make_offline_counts_only_the_file_clips() {
+    let root = tmp_dir("item-menu-count");
+    let path = root.join("a.mov");
+    make_movie(&path, DemoScene::OceanSunset, 64, 36, 2);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+    let clip = r["items"][0].as_u64().unwrap();
+    s.execute("file.newSequence", json!({"fps": 24, "width": 64, "height": 36})).unwrap();
+    let sequence = s.state.active_sequence.unwrap().0;
+    let mut d = Driver::new(s);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.exec("project.select", json!({"items": [clip, sequence]}));
+    d.frames(4);
+    d.ok("ui.click", json!({"id": format!("project.item.{clip}"), "button": "right"}));
+    d.frames(3);
+    d.click("project.itemMenu.makeOffline");
+    d.frames(3);
+    assert!(d.dialog_id("makeOffline").is_some(), "Make Offline is open");
+    let texts: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|t| t.galley.text().to_string()).collect();
+    let line = texts.iter().find(|t| t.contains("selected clip(s) offline")).unwrap_or_else(|| panic!("the count line is shown: {texts:?}"));
+    assert!(line.starts_with("Make 1 selected"), "the sequence is not counted: {line}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn offline_badges_proxy_toggle_and_dialogs() {
     let root = tmp_dir("badges");
