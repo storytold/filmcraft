@@ -668,6 +668,7 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let src = s.project.sequence(item).ok_or_else(|| bad(label, "not a sequence"))?.clone();
     let dst = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let [from, frame] = [&src, dst].map(|q| (q.settings.width, q.settings.height));
     // (kind, how many tracks above the destination track, the clip trimmed to the range)
     let mut items: Vec<(TrackKind, usize, TrackItem)> = Vec::new();
     // source track index → tracks above the destination track, per kind
@@ -703,6 +704,7 @@ pub(crate) fn place_sequence_clips(s: &mut Session, placement: crate::commands::
             let id = ClipId(p.alloc_id());
             ids.insert(it.id, id);
             it.id = id;
+            edit::frame_size::keep_place(&mut it, from, frame);
             it.start = at + (it.start - range.start);
             if let Some(l) = it.link {
                 it.link = Some(*links.entry(l).or_insert_with(|| p.alloc_id()));

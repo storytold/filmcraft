@@ -7,7 +7,7 @@
 //! inside the new one (`min(W1/W0, H1/H0)`), so nothing is cropped and the old composition sits
 //! centred, letterboxed or pillarboxed, rather than filling the new frame.
 
-use filmcraft_project::{ParamValue, Sequence, TrackKind};
+use filmcraft_project::{ParamValue, Sequence, TrackItem, TrackKind};
 
 /// Motion Scale's upper bound (the parameter's range, in %).
 const MAX_SCALE: f64 = 10_000.0;
@@ -70,10 +70,30 @@ pub fn scale_motion(seq: &mut Sequence, from: (u32, u32), to: (u32, u32)) -> usi
     n
 }
 
+/// Bring `item` from a sequence with frame `from` into one with frame `to` (Paste): Motion's Position, static value and
+/// keyframes, moves to the same place in the new frame, so a clip in the middle stays in the middle. An automatic (NaN)
+/// position stays automatic, and Scale stays what it was, as nothing else of the clip depends on the frame.
+pub fn keep_place(item: &mut TrackItem, from: (u32, u32), to: (u32, u32)) {
+    if from == to || from.0 == 0 || from.1 == 0 {
+        return;
+    }
+    let (sx, sy) = (f64::from(to.0) / f64::from(from.0), f64::from(to.1) / f64::from(from.1));
+    if let Some(position) = item.effect_mut("motion").and_then(|m| m.param_mut("position")) {
+        position.map_values(|v| match v {
+            ParamValue::Vec2(mut p) => {
+                p.x *= sx;
+                p.y *= sy;
+                ParamValue::Vec2(p)
+            }
+            other => other,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filmcraft_project::{ClipId, ItemId, Keyframe, Label, Project, SequenceSettings, TrackItem, find_effect};
+    use filmcraft_project::{ClipId, ItemId, Keyframe, Label, Project, SequenceSettings, find_effect};
     use filmcraft_time::Tick;
 
     fn seq_with(items: Vec<TrackItem>) -> Sequence {
