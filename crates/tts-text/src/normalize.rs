@@ -885,7 +885,8 @@ fn phone_groups(before: &str, rest: &str) -> Option<(Vec<Token>, usize)> {
 fn names_phone_number(before: &str) -> bool {
     // a label and the codes after it are short: look no further back
     let start = before.char_indices().rev().nth(MAX_PHONE_LABEL_CHARS).map_or(0, |(i, _)| i);
-    let mut s = before.get(start..).unwrap_or("").trim_end();
+    let introduction = before.get(start..).unwrap_or("").trim_end();
+    let mut s = introduction;
     let codes = s.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, ' ' | '(' | ')' | '-' | '.'));
     if let Some(label) = codes.strip_suffix('+')
         && s.get(codes.len()..).is_some_and(|code| code.starts_with(|c: char| c.is_ascii_digit()))
@@ -896,7 +897,14 @@ fn names_phone_number(before: &str) -> bool {
     } else {
         s = codes;
     }
-    let mut words = s.trim_end_matches([':', '.', ' ']).rsplit(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    let label = s.trim_end_matches([':', '.', ' ']);
+    // "I sold the phone. 2020-2021 was hard.": the full stop ends a sentence, except after "Tel." and "No."
+    let stopped = peek(introduction, label.len()) == Some('.');
+    let abbreviated = label.rsplit(|c: char| !c.is_alphanumeric()).next().is_some_and(|w| w.eq_ignore_ascii_case("tel") || w.eq_ignore_ascii_case("no"));
+    if stopped && !abbreviated {
+        return false;
+    }
+    let mut words = label.rsplit(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
     let last = words.next().filter(|w| !w.eq_ignore_ascii_case("number") && !w.eq_ignore_ascii_case("no")).or_else(|| words.next());
     last.is_some_and(|w| ["phone", "telephone", "tel", "fax"].iter().any(|label| w.eq_ignore_ascii_case(label)))
 }
