@@ -528,3 +528,20 @@ fn style_runs_that_own_no_glyph_cost_no_colour_group() {
     assert!(t.elapsed() < std::time::Duration::from_secs(15), "{:?}", t.elapsed());
     assert!(ink_box(&img).is_some(), "the letter is still drawn");
 }
+
+fn raster_of(px: usize) -> Option<Arc<LayerRaster>> {
+    Some(Arc::new(LayerRaster { x: 0, y: 0, img: Image { w: px, h: 1, px: vec![0.0; px] } }))
+}
+
+#[test]
+fn the_raster_cache_is_held_to_a_byte_budget_and_drops_the_least_recently_used() {
+    let mut cache: HashMap<u64, (u64, Option<Arc<LayerRaster>>)> = HashMap::new();
+    // three entries of 400 bytes each fit a 1 000-byte budget two at a time
+    for k in 0..3u64 {
+        assert!(make_room(&mut cache, 400, 1000));
+        cache.insert(k, (k, raster_of(100)));
+    }
+    assert_eq!(cache.len(), 2, "the oldest went to make room");
+    assert!(!cache.contains_key(&0) && cache.contains_key(&1) && cache.contains_key(&2));
+    assert!(!make_room(&mut cache, 1001, 1000), "one over the budget alone is not kept");
+}
