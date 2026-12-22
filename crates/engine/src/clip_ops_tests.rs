@@ -2152,3 +2152,56 @@ fn replacing_a_fade_leaves_the_one_at_the_other_end_as_it_is() {
     s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "out", "frames": 10})).unwrap();
     assert_eq!(fades(&s), [(0, 20), (30, 40)]);
 }
+
+/// Sound clips one after the other on A1, `frames` long each, and nothing else. Returns the session and the clips.
+fn sound_clips(frames: &[i64]) -> (Session, Vec<u64>) {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("edit.selectAll", json!({})).unwrap();
+    let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+    s.execute("edit.clear", json!({})).unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let mut at = 0;
+    for &n in frames {
+        s.execute(
+            "timeline.place",
+            json!({"item": item, "track": "A1", "time": rate.tick_of(at).0, "sourceIn": 0, "duration": rate.tick_of(n).0, "video": false}),
+        )
+        .unwrap();
+        at += n;
+    }
+    let clips = s.active_sequence().unwrap().audio_tracks[0].items.iter().map(|c| c.id.0).collect();
+    (s, clips)
+}
+
+fn sound_fades(s: &Session) -> Vec<(i64, i64)> {
+    let q = s.active_sequence().unwrap();
+    let rate = q.settings.frame_rate;
+    let mut f: Vec<_> = q.audio_tracks[0].transitions.iter().map(|x| (rate.frame_at(x.start), rate.frame_at(x.end()))).collect();
+    f.sort_unstable();
+    f
+}
+
+/// The fade at the other end can cover a whole clip while the transition on the cut starts (or ends) there. Putting
+/// one in that place again that reaches into the clip has no room left by the old one: the two share the clip, and
+/// nothing is stored empty.
+#[test]
+fn a_replacement_that_finds_no_room_shares_the_clip() {
+    for (lengths, full, old, expected) in
+        [([20, 60], (0, "in"), (1, "in", "start"), [(0, 15), (15, 25)]), ([60, 20], (1, "out"), (0, "out", "end"), [(55, 65), (65, 80)])]
+    {
+        // centred, and on the other side of the cut from the one it replaces
+        for align in ["center", if old.2 == "start" { "end" } else { "start" }] {
+            let (mut s, clips) = sound_clips(&lengths);
+            s.execute("sequence.applyAudioTransition", json!({"clip": clips[full.0], "edge": full.1, "frames": 30})).unwrap();
+            s.execute("sequence.applyAudioTransition", json!({"clip": clips[old.0], "edge": old.1, "frames": 12, "align": old.2})).unwrap();
+            assert_eq!(sound_fades(&s).len(), 2, "premise");
+            s.execute("sequence.applyAudioTransition", json!({"clip": clips[old.0], "edge": old.1, "frames": 12, "align": align})).unwrap();
+            let fades = sound_fades(&s);
+            assert!(fades.iter().all(|(start, end)| start < end), "{lengths:?} {align}: {fades:?}");
+            if align == "center" {
+                assert_eq!(fades, expected, "{lengths:?}");
+            }
+        }
+    }
+}

@@ -179,31 +179,24 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
 pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
     let plain = |c: Option<ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
-    // the one `add_transition` takes away for `tr`
+    // The one `add_transition` takes away for `tr`. The room it leaves is used only when it is at least a frame of the
+    // clip: with less, a centred transition would be left empty.
     let replaced = track.transitions.iter().find(|x| x.id != tr.id && x.from == tr.from && x.to == tr.to && x.range().overlaps(&tr.range()));
     let (before, after) = neighbours(track, tr);
     let mut end = tr.end();
-    if let (Some(x), Some(_)) = (before, plain(tr.from))
-        && let Some(old) = replaced
-        && x.end() <= old.start
-        && x.end() > out.start
-    {
-        out.start = x.end();
-    } else if let (Some(x), Some(clip)) = (before, plain(tr.from))
-        && let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame)
-    {
-        out.start = clip.start + keep;
+    if let (Some(x), Some(clip)) = (before, plain(tr.from)) {
+        if replaced.is_some_and(|old| x.end() <= old.start) && x.end() > out.start && x.end() <= clip.end() - frame {
+            out.start = x.end();
+        } else if let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame) {
+            out.start = clip.start + keep;
+        }
     }
-    if let (Some(x), Some(_)) = (after, plain(tr.to))
-        && let Some(old) = replaced
-        && x.start >= old.end()
-        && x.start < end
-    {
-        end = x.start;
-    } else if let (Some(x), Some(clip)) = (after, plain(tr.to))
-        && let Some(keep) = share(clip.duration, tr.end() - clip.start, clip.end() - x.start, frame)
-    {
-        end = clip.start + keep;
+    if let (Some(x), Some(clip)) = (after, plain(tr.to)) {
+        if replaced.is_some_and(|old| x.start >= old.end()) && x.start < end && x.start >= clip.start + frame {
+            end = x.start;
+        } else if let Some(keep) = share(clip.duration, tr.end() - clip.start, clip.end() - x.start, frame) {
+            end = clip.start + keep;
+        }
     }
     if tr.align == TransitionAlign::CenterAtCut
         && (out.start, end) != (tr.start, tr.end())
