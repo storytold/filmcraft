@@ -85,6 +85,11 @@ use crate::{
 /// count) so the file layout is the same on every machine.
 pub const INTERLEAVE: i64 = 16;
 
+/// Most seconds of audio mixed and held at once. An interleave group of output frames is a few
+/// frames long at ordinary rates, but at a very low rate one frame is minutes of sound (gigabytes
+/// of samples): a group longer than this is mixed and written a window at a time.
+const AUDIO_WINDOW_SECONDS: i64 = 10;
+
 /// Most bytes of rendered frames an overlapped export keeps in flight (the batch being encoded and
 /// the one being rendered), see [`overlap_batch`].
 pub const IN_FLIGHT_BUDGET: u64 = 1 << 29;
@@ -466,6 +471,19 @@ impl Exporter {
         self.pipe.rate.tick_of(f).to_units_floor(sr as i64)
     }
 
+    /// The audio up to sample `until` of a group too long to mix whole, mixed and written
+    /// [`AUDIO_WINDOW_SECONDS`] at a time.
+    fn write_audio_windows(&mut self, until: i64, sources: &dyn SourceProvider) -> Result<()> {
+        let Some((sr, mut at)) = self.audio.as_ref().map(|a| (a.sr, a.out)) else { return Ok(()) };
+        let window = AUDIO_WINDOW_SECONDS.saturating_mul(i64::from(sr)).max(1);
+        while at < until {
+            at = at.saturating_add(window).min(until);
+            let pcm = timed(Stage::Audio, || self.audio.as_mut().and_then(|a| a.pull(at, sources)));
+            timed(Stage::Audio, || self.write_audio(pcm))?;
+        }
+        Ok(())
+    }
+
     fn write_audio(&mut self, planar: Option<Vec<Vec<f32>>>) -> Result<()> {
         if let Some(m) = self.mkv.as_mut() {
             let Some(buf) = planar else { return Ok(()) };
@@ -821,14 +839,19 @@ impl Exporter {
         // already moved though: known web issue, see the module docs)
         let cuts: Vec<i64> = (f + 1..=end).filter(|&g| (g - self.f0) % INTERLEAVE == 0).collect();
         let mut mixed = Vec::with_capacity(cuts.len());
+        // for each cut: the sample it ends at, when its group is too long to be mixed in one piece
+        let mut windowed: Vec<Option<i64>> = Vec::with_capacity(cuts.len());
         if let Some(sr) = self.audio.as_ref().map(|a| a.sr) {
             let t = web_time::Instant::now();
             for &g in &cuts {
                 let until = self.sample_at_frame(g, sr);
-                mixed.push(self.audio.as_mut().and_then(|a| a.pull(until, sources)));
+                let long = self.audio.as_ref().is_some_and(|a| until.saturating_sub(a.out) > AUDIO_WINDOW_SECONDS.saturating_mul(i64::from(sr)));
+                windowed.push(long.then_some(until));
+                mixed.push(if long { None } else { self.audio.as_mut().and_then(|a| a.pull(until, sources)) });
             }
             note_stage(Stage::Audio, t.elapsed());
         }
+        let mut windowed = windowed.into_iter();
         // taken right here, on the thread that pulled, before other work can touch the flag
         if filmcraft_media::pending::take() {
             return Ok(Encoded::Pending);
@@ -848,6 +871,9 @@ impl Exporter {
                 })?;
                 let pcm = mixed.next().flatten();
                 timed(Stage::Audio, || self.write_audio(pcm))?;
+                if let Some(until) = windowed.next().flatten() {
+                    self.write_audio_windows(until, sources)?;
+                }
             }
         }
         Ok(Encoded::Done)
