@@ -1,5 +1,7 @@
 //! Source range arithmetic and Source-targeted marker commands. Edits use the session undo path.
 
+use std::collections::HashSet;
+
 use crate::clip_ops::source_view;
 use crate::commands::bad;
 use crate::{EngineError, Result, Session};
@@ -226,12 +228,10 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
         }
         "markers.clearCurrent" | "markers.clearAll" => {
             s.edit("Clear Source Markers", |pr, _| {
-                let list = marker_list(pr, view.media)?;
-                if id.ends_with("All") {
-                    list.clear();
-                } else {
-                    list.retain(|m| m.start != cursor);
-                }
+                // a subclip shows only some of its media's markers
+                let shown: HashSet<MarkerId> = view.markers.iter().map(|m| m.id).collect();
+                let all = id.ends_with("All");
+                marker_list(pr, view.media)?.retain(|m| !shown.contains(&m.id) || !(all || m.start == cursor));
                 Ok(())
             })?;
         }
@@ -353,6 +353,32 @@ mod tests {
         assert_eq!(source_view(&s, ItemId(5)).unwrap().markers[0].custom_color, None);
         s.execute("markers.clearCurrent", json!({"target":"source"})).unwrap();
         assert!(source_view(&s, ItemId(5)).unwrap().markers.is_empty());
+    }
+    /// A subclip in the monitor shows the markers its media has in the subclip's range.
+    #[test]
+    fn clear_markers_removes_the_ones_a_subclip_shows() {
+        let mut s = fixture();
+        let rate = source_view(&s, ItemId(5)).unwrap().rate;
+        for frame in [10, 30, 60, 90] {
+            s.execute("markers.add", json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+        }
+        let markers = |s: &Session, item: ItemId| source_view(s, item).unwrap().markers;
+        let all = markers(&s, ItemId(5));
+        let sub = ItemId(s.execute("clip.makeSubclip", json!({"item": 5, "startFrame": 24, "endFrame": 72})).unwrap()["item"].as_u64().unwrap());
+        s.execute("source.open", json!({"item": sub.0})).unwrap();
+        assert_eq!(markers(&s, sub), all[1..3]);
+        s.execute("markers.clearAll", json!({"target": "source"})).unwrap();
+        assert!(markers(&s, sub).is_empty());
+        assert_eq!(markers(&s, ItemId(5)), [all[0].clone(), all[3].clone()], "the media keeps the ones the monitor did not show");
+        s.execute("edit.undo", json!({})).unwrap();
+        // without Restrict Trims the playhead reaches the frames around the subclip, and the markers there are not shown either
+        let sub = s.execute("clip.makeSubclip", json!({"item": 5, "startFrame": 24, "endFrame": 72, "restrictTrims": false})).unwrap()["item"].clone();
+        s.execute("source.open", json!({"item": sub})).unwrap();
+        for (frame, left) in [(10, 4), (30, 3)] {
+            s.execute("source.setPlayhead", json!({"time": rate.tick_of(frame).0})).unwrap();
+            s.execute("markers.clearCurrent", json!({"target": "source"})).unwrap();
+            assert_eq!(markers(&s, ItemId(5)).len(), left, "Clear Selected Marker at frame {frame}");
+        }
     }
     /// #313: the Source monitor remembers the clips opened in it, most recent first; Close shows
     /// the next most recent one and Close All empties the monitor.
