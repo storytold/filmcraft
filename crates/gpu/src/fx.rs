@@ -582,3 +582,20 @@ impl FxStage {
         }
     }
 }
+
+#[cfg(test)]
+mod box_reach_tests {
+    use super::*;
+    use filmcraft_render::gpufx::FxOp;
+
+    /// An op built with a radius far past its image runs with one the image bounds (no adapter needed).
+    #[test]
+    fn a_directly_built_gaussian_radius_is_kept_to_the_image() {
+        let op = FxOp::Gaussian { rx: vec![u32::MAX, 3], ry: vec![u32::MAX], repeat: false };
+        let passes = steps(&op, 20, 10);
+        assert_eq!(passes.len(), 3);
+        let reach = |s: &Step| s.i1[0];
+        assert!(reach(&passes[0]) <= BOX_REACH * 20 && reach(&passes[2]) <= BOX_REACH * 10 && reach(&passes[2]) < reach(&passes[0]), "per axis");
+        assert_eq!(reach(&passes[1]), 3, "a radius inside the bound is not changed");
+    }
+}
