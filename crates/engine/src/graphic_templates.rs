@@ -502,7 +502,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let t = GraphicsTemplate {
+    let mut t = GraphicsTemplate {
         id: format!("user:{}", gtemplate::slug(&name)),
         name: name.clone(),
         category: str_p(p, "category").unwrap_or("My Templates").to_string(),
@@ -529,7 +529,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
         None => {
             let dir = user_templates_dir(s).ok_or_else(|| bad("graphics.template.export", "need `path` (no data directory for templates)"))?;
             let _ = std::fs::create_dir_all(&dir);
-            dir.join(format!("{}.{TEMPLATE_EXTENSION}", gtemplate::slug(&name))).to_string_lossy().to_string()
+            library_path(s, &dir, &mut t, |_, _| true)?
         }
     };
     s.services.write_file(&path, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
@@ -552,6 +552,31 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "id": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(), "fonts": t.resources.fonts.len()}))
 }
 
+/// The file in the user's library `dir` for `t`: that of a template with the same name which `t` `replaces`, going by what the
+/// file holds, or else a new one. A new file gets a number when another template has the file name, as two names can differ in
+/// punctuation alone and two people can choose the same name. `t` gets the id that goes with the file.
+fn library_path(s: &Session, dir: &std::path::Path, t: &mut GraphicsTemplate, replaces: fn(&GraphicsTemplate, &[u8]) -> bool) -> Result<String> {
+    let named = library(s).into_iter().filter(|e| e.template.name == t.name);
+    let mut there: Vec<(String, String)> = named.filter_map(|e| Some((e.path?, e.template.id))).collect();
+    there.sort_by_key(|(path, _)| path.len()); // `sale-50` before `sale-50-2`
+    for (path, id) in there {
+        t.id = id;
+        if s.services.read_file(&path).is_ok_and(|held| replaces(t, &held)) {
+            return Ok(path);
+        }
+    }
+    let slug = gtemplate::slug(&t.name);
+    for n in 1..=99_999 {
+        let stem = if n == 1 { slug.clone() } else { format!("{slug}-{n}") };
+        let path = dir.join(format!("{stem}.{TEMPLATE_EXTENSION}")).to_string_lossy().into_owned();
+        if s.services.file_size(&path).is_err() {
+            t.id = format!("user:{stem}");
+            return Ok(path);
+        }
+    }
+    Err(EngineError::Other(format!("{}: no free file name for the template \"{}\"", dir.display(), t.name)))
+}
+
 fn install_template(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("graphics.template.install", "need `path`"))?.to_string();
     if is_mogrt(&path) {
@@ -559,12 +584,10 @@ fn install_template(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let b = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut t = GraphicsTemplate::from_bytes(&b).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    if !t.id.starts_with("user:") {
-        t.id = format!("user:{}", gtemplate::slug(&t.name));
-    }
     let dir = user_templates_dir(s).ok_or_else(|| bad("graphics.template.install", "no data directory for templates"))?;
     let _ = std::fs::create_dir_all(&dir);
-    let dest = dir.join(format!("{}.{TEMPLATE_EXTENSION}", gtemplate::slug(&t.name))).to_string_lossy().to_string();
+    // only itself: another template of its name can be the user's own work
+    let dest = library_path(s, &dir, &mut t, |t, held| held == t.to_json().as_bytes())?;
     s.services.write_file(&dest, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
     library_changed(s);
     let fonts = register_fonts(&t);

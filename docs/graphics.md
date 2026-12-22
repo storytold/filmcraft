@@ -252,7 +252,10 @@ engine at runtime.
 | `graphics.template.set` / `graphics.template.controls` | Essential Graphics ▸ Edit | `clip`, `control`, `value` / `values` |
 | `graphics.template.thumbnail` | (query) | `template`, `width`, `path` (PNG) |
 
-User templates live in `<data dir>/Graphics Templates/`.
+User templates live in `<data dir>/Graphics Templates/`, one file each, named after the template.
+An export under the same name replaces the template. A template whose file name another one has
+gets a number in its file name and id (`sale-50-2.fcgt`), and so does an installed template that
+differs from the one of the same name.
 
 **Essential Graphics panel.** *Browse* lists the built-in and user templates as cards with
 engine-rendered thumbnails, a search field and a category filter; click selects, double-click or
