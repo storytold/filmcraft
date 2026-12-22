@@ -82,6 +82,8 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             it.multicam = None;
             if kind == TrackKind::Audio {
                 it.source_channels = src_channels.clone();
+                // the pieces of a remix are places in the media it was made for
+                filmcraft_render::remix::take(it);
             }
             out.push(c.0);
         }

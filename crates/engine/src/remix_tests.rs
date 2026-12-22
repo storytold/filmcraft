@@ -76,6 +76,25 @@ fn menu_commands_and_disabled_reasons() {
     assert!(s.execute("clip.remix", json!({"clip": c.0})).is_err());
 }
 
+/// Replace With Clip puts another file in the clip, for which the pieces of the old one's remix mean nothing.
+#[test]
+fn a_clip_that_replaces_remixed_music_plays_as_it_is() {
+    let (m, _) = music();
+    let (mut s, c) = session(&m, None);
+    s.execute("clip.remix", json!({"seconds": 12.0})).unwrap();
+    let (other, _) = dsp::test_music(SR, 100.0, 16, 7);
+    let inter: Vec<f32> = (0..other[0].len()).flat_map(|i| [other[0][i], other[1][i]]).collect();
+    let bytes: Arc<[u8]> = crate::previews::write_wav_f32(&inter, SR).into();
+    let other_item = crate::commands::import_bytes(&mut s, "/other.wav", bytes, None).unwrap();
+    s.execute("clip.replaceFromBin", json!({"clips": [c.0], "item": other_item.0})).unwrap();
+    let n = item(&s, c).duration.to_units_floor(SR as i64) as usize;
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let mix = filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, n, &provider);
+    let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(far(&mix.channels[0], &other[0]) < 1e-6, "off by {}", far(&mix.channels[0], &other[0]));
+    assert!(s.execute("clip.remix.revert", json!({"clip": c.0})).is_err(), "there is nothing left to revert");
+}
+
 #[test]
 fn remix_shorter_and_longer_hits_target_at_beats_with_undo() {
     let (m, a) = music();
