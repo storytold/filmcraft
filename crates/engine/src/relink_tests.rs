@@ -297,6 +297,66 @@ fn a_file_of_another_size_is_opened_only_when_named_as_media() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The file system, remembering the longest single read of any file.
+struct LongestRead(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+struct LongestReadOf(filmcraft_media::SharedReader, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::Services for LongestRead {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let opened = crate::FsServices.reader(path)?;
+        Some(opened.map(|r| std::sync::Arc::new(LongestReadOf(r, self.0.clone())) as filmcraft_media::SharedReader))
+    }
+}
+
+impl filmcraft_media::ByteReader for LongestReadOf {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.1.fetch_max(buf.len(), std::sync::atomic::Ordering::Relaxed);
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.0.modified()
+    }
+}
+
+/// With the extension check off, a large file of the original's size that is not media (a disk image) is not read whole
+/// to find that out.
+#[test]
+fn a_large_unknown_file_of_the_same_size_is_not_read_whole() {
+    let root = tmp_dir("relink-large-unknown");
+    let (path, items) = saved_project(&root);
+    let folder = root.join("Search");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::remove_file(root.join("Media").join("a.mov")).unwrap();
+    let size = crate::media_pool::PROBE_WHOLE_FILE_MAX + 1;
+    std::fs::File::create(folder.join("disk.img")).unwrap().set_len(size).unwrap();
+    let longest = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut s = open(&path);
+    s.services = std::sync::Arc::new(LongestRead(longest.clone()));
+    set_identity(&mut s, items[0], |id| id.size = size);
+    let matching = json!({"fileName": false, "extension": false, "clipId": false});
+    let r = s.execute("media.search", json!({"folder": folder.to_string_lossy(), "item": items[0].0, "match": matching})).unwrap();
+    assert_eq!(r["results"][0]["candidates"], json!([]), "{r}");
+    let longest = longest.load(std::sync::atomic::Ordering::Relaxed) as u64;
+    assert!(longest > 0 && longest < size, "read {longest} of {size} bytes at once");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Change the identity recorded for item `id`.
+fn set_identity(s: &mut Session, id: ItemId, change: impl FnOnce(&mut filmcraft_project::MediaIdentity)) {
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    change(p.item_mut(id).and_then(|i| i.as_media_mut()).unwrap().identity.as_mut().unwrap());
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.

@@ -240,6 +240,12 @@ impl Candidate {
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
 /// timecode and metadata) is skipped when a cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
+    check_candidate_within(s, item, path, o, u64::MAX)
+}
+
+/// [`check_candidate`] for a file nobody chose: past `max_whole` bytes it is read whole to be identified only when it is
+/// known to be the item's own, by its fingerprint.
+fn check_candidate_within(s: &Session, item: ItemId, path: &str, o: &MatchOptions, max_whole: u64) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
     let old = match &m.media {
@@ -282,7 +288,8 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
+        let max_whole = if c.identity_match == Some(true) { u64::MAX } else { max_whole };
+        match s.media.open_input_within(path, input, max_whole).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -855,7 +862,9 @@ fn any_name_candidates(s: &Session, item: ItemId, index: &BTreeMap<String, Vec<P
     let same: Vec<&PathBuf> = same.into_iter().filter(|f| !o.extension || filmcraft_media::is_importable(f)).collect();
     let rest: Vec<&PathBuf> = rest.into_iter().filter(|f| filmcraft_media::is_importable(f)).collect();
     let passing = |files: &[&PathBuf]| -> Vec<Candidate> {
-        let checked = files.iter().filter_map(|f| check_candidate(s, item, &f.to_string_lossy(), o).ok());
+        // a name that is not media's says nothing about what is in the file: a disk image is not read whole to find out
+        let max_whole = |f: &Path| if filmcraft_media::is_importable(f) { u64::MAX } else { crate::media_pool::PROBE_WHOLE_FILE_MAX };
+        let checked = files.iter().filter_map(|f| check_candidate_within(s, item, &f.to_string_lossy(), o, max_whole(f)).ok());
         // results are listed, not played: the decoder is opened again for the file chosen
         checked.filter(|c| c.ok).map(|c| Candidate { source: None, ..c }).collect()
     };
