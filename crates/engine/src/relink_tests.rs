@@ -122,7 +122,7 @@ fn a_candidate_checked_for_several_items_is_read_once() {
     let again = crate::relink::check_candidate_memo(&s, items[1], &candidate, &o, &mut memo).unwrap();
     assert_eq!(memo.len(), 1, "a second item takes it from there");
     assert_eq!(first.record, again.record);
-    assert!(first.record.is_some() && again.info.is_some(), "and still reads the media");
+    assert!(first.record.is_some() && first.info.is_some() && again.record.is_some(), "and still reads the media");
     let _ = std::fs::remove_dir_all(&root);
 }
 
