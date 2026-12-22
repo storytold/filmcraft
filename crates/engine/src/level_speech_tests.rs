@@ -571,6 +571,94 @@ fn a_file_read_again_is_listened_to_again() {
     assert!(gain < quiet_gain - 6.0, "the louder recording gets less gain than the quiet one was planned: {gain} dB against {quiet_gain} dB");
 }
 
+/// A source whose sound from one second on is still on its way until `loaded`, as a file read in the browser.
+struct StillLoading {
+    file: filmcraft_media::SharedSource,
+    loaded: std::sync::atomic::AtomicBool,
+}
+
+impl filmcraft_media::MediaSource for StillLoading {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.file.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.file.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sr: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if start + frames as i64 > i64::from(sr) && !self.loaded.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(filmcraft_media::MediaError::Io(filmcraft_media::pending::would_block().to_string()));
+        }
+        self.file.audio(start, frames, sr)
+    }
+}
+
+/// On the web a clip's sound can still be loading, and what is missing reads as silence. Such a level is not the
+/// clip's: the dry run and the run are refused and write nothing, and once the sound is there the clip is listened to
+/// again and gets the level of its file. A clip that was there from the start is not listened to again.
+#[test]
+fn a_clip_still_loading_is_refused_not_measured_as_silence() {
+    let (mut s, [here, late, _]) = three_sentences();
+    let ask = |dry: bool| json!({"clips": [here.0, late.0], "target": -20.0, "dryRun": dry});
+    let media = item(&s, late).item;
+    let source = Arc::new(StillLoading { file: s.media.cached(media).unwrap(), loaded: Default::default() });
+    // what the two clips read with everything there, heard in a project of its own
+    let whole = rows(&s.execute(CMD, ask(true)).unwrap());
+    s.media.insert(media, source.clone());
+    let project = s.project.clone();
+    for dry in [true, false] {
+        let refused = s.execute(CMD, ask(dry)).expect_err("a clip that is still loading has no level yet");
+        assert!(refused.to_string().contains("still loading"), "dry run {dry}: {refused}");
+        assert!(Arc::ptr_eq(&s.project, &project), "dry run {dry}: nothing is written");
+        assert!(!filmcraft_media::pending::is_set(), "dry run {dry}: the deferral is answered, not left for another reader");
+    }
+    source.loaded.store(true, std::sync::atomic::Ordering::Relaxed);
+    let heard = renders();
+    assert_eq!(rows(&s.execute(CMD, ask(true)).unwrap()), whole, "the levels of the whole files");
+    assert_eq!(renders() - heard, 1, "only the clip that was loading is listened to again");
+}
+
+/// A read deferred before the run is another reader's: it does not refuse the run, and stays flagged for its reader.
+#[test]
+fn a_read_deferred_before_the_run_is_left_for_its_reader() {
+    let (mut s, clips) = three_sentences();
+    filmcraft_media::pending::mark();
+    let r = s.execute(CMD, json!({"clips": [clips[0].0], "target": -20.0, "dryRun": true}));
+    assert!(filmcraft_media::pending::take(), "the earlier deferral is still flagged");
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// A file whose opening is still loading plays the silent slate for now: that is no clip without sound.
+#[test]
+fn a_clip_whose_file_is_still_being_opened_is_refused_not_left_out() {
+    struct Fetching(std::sync::atomic::AtomicBool);
+    impl crate::Services for Fetching {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            crate::FsServices.read_file(path)
+        }
+        fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            crate::FsServices.write_file(path, data)
+        }
+        fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+            if self.0.load(std::sync::atomic::Ordering::Relaxed) { crate::FsServices.reader(path) } else { Some(Err(filmcraft_media::pending::would_block())) }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("take.wav");
+    std::fs::write(&file, &*stereo_wav(&speech(4.0, 0.1, |_| true))).unwrap();
+    let mut s = session(2, "Standard");
+    let media = crate::commands::import_streamed(&mut s, &file.to_string_lossy(), None).unwrap();
+    let r = s.execute("timeline.place", json!({"item": media.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    let ask = json!({"clips": r["clips"], "target": -20.0, "dryRun": true});
+    let host = Arc::new(Fetching(Default::default()));
+    s.services = host.clone();
+    s.media.remove(media);
+    let refused = s.execute(CMD, ask.clone()).expect_err("the clip is not there yet");
+    assert!(refused.to_string().contains("still loading"), "{refused}");
+    host.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    let row = &rows(&s.execute(CMD, ask).unwrap())[0];
+    assert!(row["skipped"].is_null() && row["measuredLufs"].is_number(), "measured once it opens: {row}");
+}
+
 /// With proxies on, a proxy that cannot be opened falls back to the original and is tried again at the next read. Once
 /// it opens, the clip plays the proxy's sound under the same project and the same proxies setting: the run listens to
 /// it again instead of reusing what was heard of the original.

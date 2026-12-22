@@ -287,6 +287,52 @@ fn level_speech_measures_again_once_the_strength_stops_changing() {
     d.click("levelSpeech.cancel");
 }
 
+/// The clip's sound, still on its way while `away` is set, as a file read in the browser.
+struct Loading {
+    file: filmcraft_media::SharedSource,
+    away: std::sync::atomic::AtomicBool,
+}
+
+impl filmcraft_media::MediaSource for Loading {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.file.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.file.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sr: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if self.away.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(filmcraft_media::MediaError::Io(filmcraft_media::pending::would_block().to_string()));
+        }
+        self.file.audio(start, frames, sr)
+    }
+}
+
+/// A new strength listens to the clips again, and on the web their sound can be loading then: the dialog says so, OK is
+/// off, and the list comes by itself once the sound is there.
+#[test]
+fn level_speech_lists_by_itself_once_the_sound_has_loaded() {
+    let s = two_phrases();
+    let media = s.active_sequence().unwrap().audio_tracks[0].items[0].item;
+    let source = Arc::new(Loading { file: s.media.cached(media).unwrap(), away: false.into() });
+    s.media.insert(media, source.clone());
+    let mut d = Driver::open(s, builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(1.0 / 60.0));
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open(), "Level Speech is open");
+    let listed = |d: &mut Driver, text: &str| d.harness.query_all_by_label_contains(text).count() > 0;
+    source.away.store(true, std::sync::atomic::Ordering::Relaxed);
+    d.click("levelSpeech.strength");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "100"}));
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.wait_until("the dialog saying that the sound is loading", |d| listed(d, "still loading"));
+    assert!(!listed(&mut d, "level points"), "no curve from a sound that is not there");
+    assert_eq!(d.find_element("levelSpeech.ok").map(|e| e["enabled"].clone()), Some(json!(false)), "OK is off");
+    source.away.store(false, std::sync::atomic::Ordering::Relaxed);
+    d.wait_until("the list, with nothing touched", |d| listed(d, "level points"));
+    d.click("levelSpeech.cancel");
+}
+
 #[test]
 fn level_speech_cancel_changes_nothing() {
     let (s, ids) = session(&[("quiet", 0.1), ("loud", 0.8)]);

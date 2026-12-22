@@ -31,6 +31,7 @@ use filmcraft_time::Tick;
 
 use crate::autosave::LevelSpeechPreset;
 use crate::commands::{CommandSpec, NamedKeys, always, bad, bool_p, has_seq};
+use crate::transcript::KeepEarlierDeferral;
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "clip.levelSpeech";
@@ -311,6 +312,9 @@ impl Heard {
 /// The shortest clip that has a loudness value: one gating block of BS.1770 (400 ms).
 const MIN_CLIP_S: f64 = 0.4;
 
+/// What a run or a dry run answers while the sound of one of its clips is still loading (the web build).
+pub const STILL_LOADING: &str = "the audio is still loading; level it again in a moment";
+
 /// The most renders [`Heard`] keeps before it starts over.
 const MAX_HEARD: usize = 4096;
 
@@ -382,6 +386,9 @@ impl Ear<'_> {
         // audio from now (a proxy while proxies are on and it opens, else the original: a proxy that could not be
         // opened and opens later is tried again by the pool) are another sound under the same project
         let Ok(clip) = serde_json::to_string(item) else { return self.render(item, envelope) };
+        // whether this clip's own reads are deferred (the lookup of its file, then its sound); what an earlier clip of
+        // the run flagged is put back for the run to see
+        let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
         let media = self.project.resolve_media(item.item).map_or(item.item, |(owner, _, _)| owner);
         let read = self.pool.source_generation(media);
         let audio = self.pool.source_and_audio_path(self.project, item.item, self.services).map(|(_, path)| path).unwrap_or_default();
@@ -393,7 +400,10 @@ impl Ear<'_> {
             return known.clone();
         }
         let level = self.render(item, envelope);
-        heard.borrow_mut().insert(key, level.clone());
+        // sound that is still loading (the web build) read as silence: that is not how the clip sounds
+        if !filmcraft_media::pending::is_set() {
+            heard.borrow_mut().insert(key, level.clone());
+        }
         level
     }
 
@@ -714,6 +724,8 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
     let ask = ask_p(s, p)?;
     let ids = clips_p(s, p)?;
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    // on the web a clip's file can still be loading: its reads are flagged, and what is missing reads as silence
+    let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
     let heard = RefCell::new(std::mem::take(&mut s.level_speech_heard).of(&s.project));
     let heard_before = Some(&heard);
     let reading;
@@ -854,6 +866,11 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // kept for the next run on this project, also when this one is refused below
     s.level_speech_heard = Heard { project: Arc::downgrade(&s.project), levels: heard.into_inner() };
+    // Every clip was read to its end, so everything that is missing is on its way now. One clip without its sound can
+    // also change what is written for the others (which of them are too quiet to be speech), so none is written.
+    if filmcraft_media::pending::take() {
+        return Err(EngineError::Other(STILL_LOADING.into()));
+    }
     if !dry {
         // the rows the caller was shown: a clip can sound different with nothing in the project changed (a proxy that
         // could not be opened opens now, a file changed on disk), and then this run writes nothing

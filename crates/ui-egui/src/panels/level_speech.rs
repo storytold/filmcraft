@@ -17,6 +17,7 @@ use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::patterns::presets::{NamedPresetEvent, PresetRow};
 use craft::ui::runtime::memory::{Lifetime, SaveKey};
+use filmcraft_engine::level_speech::STILL_LOADING;
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, ActionDone, FormOwner};
@@ -57,6 +58,8 @@ struct Plan {
     changed: usize,
     /// The fields hold a strength the list is not of yet: it is made once the value rests.
     measuring: bool,
+    /// The sound of a clip was still loading (the web build): the list is asked for again after [`LOADING_REST_S`].
+    loading: bool,
     /// The rows of the dry run the list was made from, as the command answered them: OK gives them to the run that
     /// writes (`expect`), which writes nothing when its own rows are other ones.
     listed: Value,
@@ -66,13 +69,20 @@ struct Plan {
 /// new curve while the window waits, which is too much for every step of a value being stepped, dragged or typed.
 const STRENGTH_REST_S: f64 = 0.3;
 
+/// How long (seconds) the list waits before it is asked for again while the sound of a clip is still loading.
+const LOADING_REST_S: f64 = 0.5;
+
 impl Plan {
     /// A dry run of `clip.levelSpeech` for `clips` with `values`.
     fn make(app: &mut FilmcraftApp, clips: &[u64], values: Values) -> Self {
         let params = json!({"clips": clips, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace, "dryRun": true});
         match app.session.execute(CMD, params) {
             Ok(listed) => Self::from_result(app, &listed),
-            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), reading: String::new(), changed: 0, measuring: false, listed: Value::Null },
+            Err(error) => {
+                let summary = error.to_string();
+                let loading = summary == STILL_LOADING;
+                Self { rows: Vec::new(), summary, reading: String::new(), changed: 0, measuring: false, loading, listed: Value::Null }
+            }
         }
     }
 
@@ -136,7 +146,7 @@ impl Plan {
             Some("mono") => tl!("Mono sequence: each clip is read as one channel.").to_string(),
             _ => tl!("Stereo sequence: each clip is read as the stereo mix plays it.").to_string(),
         };
-        Self { rows, summary, reading, changed, measuring: false, listed: listed["clips"].clone() }
+        Self { rows, summary, reading, changed, measuring: false, loading: false, listed: listed["clips"].clone() }
     }
 }
 
@@ -191,6 +201,8 @@ struct LevelSpeechForm {
     made_with_proxies: bool,
     /// A strength that waits to be measured, and the time it was first seen.
     waiting: Option<(f64, f64)>,
+    /// When a list whose sound is still loading is asked for again.
+    again_at: Option<f64>,
     plan: Arc<Mutex<Plan>>,
 }
 
@@ -210,6 +222,7 @@ impl LevelSpeechForm {
         self.made_of = Arc::downgrade(&app.session.project);
         self.made_with_proxies = app.session.media.use_proxies();
         self.waiting = None;
+        self.again_at = None;
     }
 }
 
@@ -259,8 +272,21 @@ impl FormOwner for LevelSpeechForm {
         if values == self.made_from && same_input {
             // back at the values the list is of
             self.waiting = None;
-            self.plan.lock().unwrap_or_else(PoisonError::into_inner).measuring = false;
-            return ActionDone::Stay;
+            let loading = {
+                let mut plan = self.plan.lock().unwrap_or_else(PoisonError::into_inner);
+                plan.measuring = false;
+                plan.loading
+            };
+            if !loading {
+                return ActionDone::Stay;
+            }
+            // the sound of a clip was not there yet: ask again from time to time
+            let now = ctx.input(|i| i.time);
+            let at = *self.again_at.get_or_insert(now + LOADING_REST_S);
+            if now < at {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+                return ActionDone::Stay;
+            }
         }
         // a new target or check box is answered from what was heard; a new strength is listened to, once it rests
         if values.strength != self.made_from.strength {
@@ -356,6 +382,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
         made_of: Arc::downgrade(&app.session.project),
         made_with_proxies: app.session.media.use_proxies(),
         waiting: None,
+        again_at: None,
         plan,
     };
     command_forms::open(app, ctx, form, Box::new(owner))
