@@ -780,6 +780,30 @@ fn ale_logs_are_not_offered_for_import() {
     assert_eq!(media_browser::kind_of("cut.edl"), Some("project"));
 }
 
+/// A listing takes an entry's details from the directory read, but a link's from what it points to: a linked folder
+/// is listed as a folder.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_linked_folder_is_listed_as_a_folder() {
+    let dir = crate::media_test_util::tmp_dir("browser-linked-folder");
+    let (shown, target) = (dir.join("shown"), dir.join("target"));
+    std::fs::create_dir_all(&shown).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(shown.join("take.wav"), [0u8; 7]).unwrap();
+    let link = shown.join("Linked");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    // a junction, which needs no privilege
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&target).output().unwrap().status.success());
+    let mut listed = media_browser::std_list_entries(&shown.to_string_lossy()).unwrap();
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    let kinds: Vec<_> = listed.iter().map(|e| (e.name.as_str(), e.is_dir, e.size)).collect();
+    assert_eq!(kinds, [("Linked", true, None), ("take.wav", false, Some(7))]);
+    assert!(listed.iter().all(|e| e.modified.is_some()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The background probe returns `None` until its thread has the result, then the same properties
 /// as the blocking probe; a path that isn't media is answered at once.
 #[cfg(any(unix, windows))]
