@@ -229,9 +229,13 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
             let (cuts, media_range) = match w.backwards {
                 None => (cuts.map(|i| w.frames[i]).collect(), analysed_range(a, b, fdm, w.tail)),
                 // The media time of a frame is the last tick it shows, and the shot that begins at a cut in the
-                // media is the one the clip shows before it.
+                // media is the one the clip shows before it. (The pictures of an animated image have lengths of their
+                // own, so one can begin between two pictures of the rate.)
                 Some((source_in, rate)) => {
-                    let first_picture = |i: usize| rate.snap(w.frames[i.saturating_sub(1)].1);
+                    let first_picture = |i: usize| {
+                        let seen = w.frames[i.saturating_sub(1)].1;
+                        Some(rate.snap(seen)).filter(|begins| *begins > w.frames[i].1).unwrap_or(seen)
+                    };
                     (cuts.map(|i| (w.frames[i].0, first_picture(i))).collect(), TimeRange::from_bounds(source_in, a + Tick(1)))
                 }
             };

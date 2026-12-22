@@ -149,6 +149,32 @@ fn a_reversed_clip_has_the_shots_of_the_clip_played_forwards() {
     }
 }
 
+/// Each picture of an animated image has a length of its own, so a shot can begin between two pictures of the clip's rate.
+/// Its marker is in it, less than a frame of the sequence after it begins, in both directions.
+#[test]
+fn a_shot_of_an_animated_image_is_marked_where_it_begins() {
+    let dir = tmp_dir("scene-animated");
+    let path = dir.join("shots.gif");
+    let picture = |n: u8| {
+        let color = if n < 5 { [250 - n, 40, 10, 255] } else { [10, 60, 250 - n, 255] };
+        let ms = if n == 4 { 150 } else { 100 };
+        image::Frame::from_parts(image::RgbaImage::from_pixel(64, 36, image::Rgba(color)), 0, 0, image::Delay::from_numer_denom_ms(ms, 1))
+    };
+    image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap()).encode_frames((0..11).map(picture)).unwrap();
+    let begins = Tick(550 * filmcraft_time::TICKS_PER_SECOND / 1000);
+    for reverse in [false, true] {
+        let (mut s, items, seq) = session_with(&[&path]);
+        Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = FrameRate::FPS_24;
+        let c = select_v1(&mut s);
+        s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": 100, "reverse": reverse, "ripple": false})).unwrap();
+        select_v1(&mut s);
+        s.execute("clip.sceneEditDetection", json!({"wait": true, "applyCuts": false, "generateMarkers": true})).unwrap();
+        let markers: Vec<Tick> = s.project.item(items[0]).unwrap().as_media().unwrap().markers.iter().map(|m| m.start).collect();
+        let after = markers.iter().map(|t| (*t - begins).seconds()).collect::<Vec<_>>();
+        assert!(after.len() == 1 && (0.0..1.0 / 24.0).contains(&after[0]), "reverse {reverse}: {after:?} s after it");
+    }
+}
+
 #[test]
 fn background_job_reports_progress_and_cancel_changes_nothing() {
     let dir = tmp_dir("scene-job");
