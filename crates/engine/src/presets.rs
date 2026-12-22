@@ -198,8 +198,7 @@ impl PresetLibrary {
             && let Err(e) = self.persist()
         {
             log::warn!("{e}");
-        }
-        if report.changed
+        } else if report.changed
             && let Err(e) = self.persist_index()
         {
             log::warn!("{e}");
@@ -218,8 +217,7 @@ impl PresetLibrary {
             && let Err(e) = self.persist()
         {
             errors.push(e);
-        }
-        if report.changed
+        } else if report.changed
             && let Err(e) = self.persist_index()
         {
             errors.push(e);

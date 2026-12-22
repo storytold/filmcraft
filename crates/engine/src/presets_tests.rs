@@ -643,6 +643,13 @@ fn an_unchanged_preset_file_that_was_read_in_an_older_way_is_read_again() {
     edit("effect-preset-library.json", &|stored| {
         stored["files"].as_object_mut().unwrap().values_mut().for_each(|f| f["stamp"] = json!(format!("{time}-{}", read.len())));
     });
+    // the presets cannot be stored the first time: something is in the way of their file
+    let (stored, aside) = (dir.join("effect-presets.json"), dir.join("aside"));
+    std::fs::rename(&stored, &aside).unwrap();
+    std::fs::create_dir(&stored).unwrap();
+    load();
+    std::fs::remove_dir(&stored).unwrap();
+    std::fs::rename(&aside, &stored).unwrap();
     assert_eq!(load().user, presets);
     assert_eq!(load().rescan().imported, 0, "once");
     let _ = std::fs::remove_dir_all(&dir);
