@@ -737,8 +737,7 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     // The focused panel's keys are the ones that apply: the dock's next pass moves the key focus into it, as a press
     // in its body would.
     if let Some(f) = s("focused").and_then(PanelKind::from_name) {
-        app.ui.focused = f;
-        app.dock_focus = Some(f);
+        app.focus_panel(f);
     }
     if let Some(name) = s("cpuPreview") {
         app.ui.program.cpu_preview = crate::panels::monitor_view::cpu_preview_named(name).ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;

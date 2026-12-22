@@ -13,11 +13,13 @@ pub fn show(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], acti
         open.iter().map(|(id, name)| DocumentTab::new(*id, name.clone()).closable(true).key(format!("timeline.tab.{id}")).list_key(id.to_string())).collect();
     // The tabs follow the Timeline tab at the header's start, so a sequence's name reads after "Timeline" (a review
     // asked for it over production's tabs at the header's end); the shown tab alone shows its ×, before its name, as
-    // production's did.
+    // production's did. A click on a tab leaves the key focus where it is: a focused tab took Left and Right as
+    // moves along the strip, so the step keys went dead right after switching sequences.
     let strip = DocumentTabs::new(tl!("Sequences"), &tabs)
         .automation_key("timeline.tabs")
         .reorderable(true)
         .wheel_selects(true)
+        .keeps_focus(true)
         .closes(TabCloses::ShownBeforeTitle)
         .align(TabAlign::Start);
     match active {
@@ -36,12 +38,13 @@ pub fn label(open: &[(u64, String)], active: Option<u64>) -> String {
         .unwrap_or_else(|| tl!("Timeline: (no sequences)").into())
 }
 
-/// Shows sequence `id` in the Timeline: activates the panel, focuses it, and opens the sequence unless it is shown.
+/// Shows sequence `id` in the Timeline: activates the panel, gives it the keys, and opens the sequence unless it is
+/// shown.
 fn show_sequence(app: &mut FilmcraftApp, id: u64) -> Result<Value, String> {
     if let Err(error) = app.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline)) {
         app.ui.status = error;
     }
-    app.ui.focused = PanelKind::Timeline;
+    app.focus_panel(PanelKind::Timeline);
     if app.session.state.active_sequence.map(|item| item.0) == Some(id) {
         Ok(Value::Null)
     } else {

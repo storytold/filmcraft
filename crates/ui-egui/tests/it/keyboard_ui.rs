@@ -19,8 +19,13 @@ impl Driver {
     }
 
     fn with_session(s: Session) -> Self {
+        Self::with_app(s, |app| app)
+    }
+
+    /// The app on `s`, with `prepare` run on it before its first frame, as `main.rs` prepares a launch.
+    fn with_app(s: Session, prepare: impl FnOnce(FilmcraftApp) -> FilmcraftApp) -> Self {
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
+        let app = prepare(FilmcraftApp::new(s, &egui::Context::default()).with_control(rx));
         let harness = build(builder(), app);
         start(Driver { harness, tx })
     }
@@ -294,6 +299,66 @@ fn importing_a_set_with_exports_key_twice_says_which_command_lost_it() {
     import_through_the_dialog(&mut d, &file);
     assert!(d.shows(&format!("Old Set 2{}", lost_key())), "the message names the set the dialog stores");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The step keys reach the playhead of a sequence a launch opened, and from wherever a click left the focus. A
+/// launch left nothing focused, where the runtime takes a plain arrow for the window and drops it, so a step after
+/// Space or a pointer press on Play (which takes no focus) did nothing and playback ran on: the Timeline now takes
+/// the keys (`focus_panel`). With the transport bar focused (Tab reaches it) its roving group took Left and Right
+/// as moves along its buttons. A click on a sequence tab focused the tab, which took them as moves along the strip.
+/// (A click on a clip is not here: craft-timeline's clip part declares the arrows as nudges the lane never reads,
+/// which no app binding can free.)
+#[test]
+fn the_step_keys_step_in_the_timeline_a_launch_focused_from_the_transport_bar_and_after_a_tab_click() {
+    // The Timeline is given the keys before the first frame, as a launch that opened a sequence gives them: the
+    // dock cannot place the focus until the Timeline's body is drawn with its stops, a few passes in.
+    let mut d = Driver::with_app(demo_session(), |mut app| {
+        app.focus_panel(filmcraft_ui_egui::dock::PanelKind::Timeline);
+        app
+    });
+    let rate = d.app().session.sequence_rate();
+    let frame = |d: &mut Driver| rate.frame_at(d.app().session.playhead());
+    let focus = |d: &mut Driver| d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    let tab = format!("timeline.tab.{}", d.exec("sequence.inspect", json!({}))["id"].as_u64().unwrap());
+    // A pointer press on a point of the element, as a user's click is (`ui.click {id}` alone is the node's own action).
+    let press = |d: &mut Driver, id: &str, fx: f64, fy: f64| {
+        d.ok("ui.click", json!({"id": id, "fx": fx, "fy": fy}));
+        d.frames(2);
+    };
+    // Playing with Right while it runs stops playback where the step landed, past where it began, and the keys
+    // step from there; a frame step while stopped lands on the next frame exactly.
+    let steps_and_stops = |d: &mut Driver, from: i64| {
+        assert!(d.app().playback.playing, "playback runs before the step (focus {})", focus(d));
+        d.key("Right");
+        assert!(!d.app().playback.playing, "Right stops playback (focus {})", focus(d));
+        let landed = frame(d);
+        assert!(landed > from, "Right stepped forward from where playback got to: frame {landed}");
+        d.key("Left");
+        assert_eq!(frame(d), landed - 1, "Left steps one frame back");
+        d.key("Right");
+        assert_eq!(frame(d), landed, "Right steps one frame forward");
+        d.key("Shift+Right");
+        assert_eq!(frame(d), landed + i64::from(d.app().session.prefs.playback.step_many_frames));
+    };
+    // The Timeline has the keys from the launch; a pointer press on Play takes no focus, so it keeps them.
+    let timeline = focus(&mut d);
+    assert_eq!(timeline["label"], json!("Timeline"), "the Timeline's body has the focus from the launch: {timeline}");
+    d.exec("playhead.set", json!({"time": rate.tick_of(24).0}));
+    press(&mut d, "program.transport.playback.toggle", 0.5, 0.5);
+    assert_eq!(focus(&mut d), timeline, "the pointer press on Play moved no focus");
+    steps_and_stops(&mut d, 24);
+    // The transport bar focused: the node's own action focuses Play as Tab does, and the keys move no focus along the bar.
+    let from = frame(&mut d);
+    d.click("program.transport.playback.toggle");
+    assert_eq!(focus(&mut d)["elementIds"][0], json!("program.transport.playback.toggle"), "Play has the focus");
+    steps_and_stops(&mut d, from);
+    assert_eq!(focus(&mut d)["elementIds"][0], json!("program.transport.playback.toggle"), "the keys moved no focus along the bar");
+    // A pointer press on the sequence's tab gives the Timeline the keys, not the tab, and Right steps.
+    press(&mut d, &tab, 0.5, 0.5);
+    assert_eq!(focus(&mut d)["label"], json!("Timeline"), "the tab click moved the focus into the Timeline");
+    d.exec("playhead.set", json!({"time": rate.tick_of(24).0}));
+    d.key("Right");
+    assert_eq!(frame(&mut d), 25, "Right steps after a click on {tab}");
 }
 
 #[test]

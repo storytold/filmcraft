@@ -2,7 +2,7 @@ use craft::platform::open::{Intake, same_file};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use filmcraft_engine::project::ItemId;
 
-use super::{FilmcraftApp, json, panels, state::Mode};
+use super::{FilmcraftApp, PanelKind, json, panels, state::Mode};
 
 impl FilmcraftApp {
     /// Act on what the OS asked of the app since the last pass: files to open (a Finder double-click, Open With, a drop
@@ -70,9 +70,12 @@ impl FilmcraftApp {
             }
         }
         let items = if media.is_empty() { Vec::new() } else { self.import_paths(ctx, media) };
-        // opened, not dropped: into a project with no sequence yet they go onto one, as at launch
-        if let Err(e) = self.session.open_on_sequence(&items) {
-            self.status(e.to_string());
+        // opened, not dropped: into a project with no sequence yet they go onto one, as at launch, and the Timeline
+        // takes the keys, so the step keys reach the clip before anything is clicked
+        match self.session.open_on_sequence(&items) {
+            Ok(Some(_)) => self.focus_panel(PanelKind::Timeline),
+            Ok(None) => {}
+            Err(e) => self.status(e.to_string()),
         }
         let imported = !items.is_empty();
         if other.is_some() || self.ui.mode == Mode::Home && (!projects.is_empty() || imported) {
