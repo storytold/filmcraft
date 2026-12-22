@@ -204,8 +204,8 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "path": path, "size": size, "bytes": text.len(), "leftOut": left_out}))
 }
 
-/// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
-pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
+/// The video clip a Color Grading command goes to, and whether it has Color Grading already.
+fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, bool)> {
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video));
     let has = |c: &ClipId| seq.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.effect == "lumetri"));
@@ -217,7 +217,13 @@ pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(Cli
             sel.iter().copied().find(has).or(sel.first().copied()).ok_or_else(|| bad(cmd, "select a video clip"))?
         }
     };
-    if !has(&clip) {
+    Ok((clip, has(&clip)))
+}
+
+/// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
+pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
+    let (clip, has) = lumetri_target(s, p, cmd)?;
+    if !has {
         s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}))?;
     }
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
@@ -239,6 +245,11 @@ pub(crate) fn set_lumetri_param(s: &mut Session, clip: ClipId, idx: usize, param
 
 fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
     let cmd = if param == "input_lut" { "lumetri.setInputLut" } else { "lumetri.setLook" };
+    // refused before the import: a clip that cannot take Color Grading must not leave the LUT in the project
+    let (target, has) = lumetri_target(s, p, cmd)?;
+    if !has {
+        crate::commands::unlocked_effect_targets(s, &[target])?;
+    }
     let r = match (str_p(p, "path"), str_p(p, "lut")) {
         (Some(path), _) => {
             let path = path.to_string();

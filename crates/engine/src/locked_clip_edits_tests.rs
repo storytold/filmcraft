@@ -201,3 +201,28 @@ fn a_mixed_selection_changes_only_its_unlocked_clips() {
     assert_eq!(*s.project, *snap, "the refused preset leaves the project unchanged");
     assert_eq!(s.history.undo.len(), undo_len, "the refused preset adds no undo step");
 }
+
+/// A refused Input LUT or Look leaves the LUT out of the project too: a locked clip without Color
+/// Grading cannot take one, so nothing is imported and no undo step is recorded.
+#[test]
+fn a_refused_lut_is_not_imported() {
+    let (mut s, clip) = fixture();
+    let dir = std::env::temp_dir().join(format!("filmcraft-locked-lut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("grade.cube");
+    std::fs::write(&path, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+    let path = path.to_str().unwrap().to_string();
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
+    for id in ["lumetri.setInputLut", "lumetri.setLook"] {
+        let err = s.execute(id, json!({"clip": clip, "path": path})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{id}: {err}");
+        assert_eq!(*s.project, *snap, "{id} must leave the project unchanged");
+        assert_eq!(s.history.undo.len(), undo_len, "{id} must add no undo step");
+    }
+    // unlocked, the LUT is imported and set
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": false})).unwrap();
+    s.execute("lumetri.setInputLut", json!({"clip": clip, "path": path})).unwrap();
+    assert_eq!(s.project.luts.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
