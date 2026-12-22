@@ -84,7 +84,8 @@ fn a_copy_has_every_picture_of_an_image_sequence() {
             let dir = root.join(format!("Shot {shot}"));
             std::fs::create_dir_all(&dir).unwrap();
             let picture = |n: u8| {
-                let path = dir.join(format!("f{n:04}.png"));
+                // (the folder of these would be named f0000.fcproj, as the project of the copy is)
+                let path = dir.join(format!("f{n:04}.fcproj.png"));
                 image::RgbaImage::from_pixel(32, 18, image::Rgba([100 * shot + 20 * n, 99, 7, 255])).save(&path).unwrap();
                 path.to_string_lossy().into_owned()
             };
@@ -110,7 +111,8 @@ fn a_copy_has_every_picture_of_an_image_sequence() {
     let before = play(&mut s);
     let size: u64 = shots.iter().flatten().map(|f| std::fs::metadata(f).unwrap().len()).sum();
     let copy = |s: &mut Session, mode: &str, to: &str| {
-        s.execute("file.projectManager", json!({"destination": root.join(to).to_string_lossy(), "mode": mode, "wait": true})).unwrap()
+        let p = json!({"destination": root.join(to).to_string_lossy(), "mode": mode, "projectName": "f0000", "wait": true});
+        s.execute("file.projectManager", p).unwrap()
     };
     let mut copies = Vec::new();
     for mode in ["collect", "consolidate"] {

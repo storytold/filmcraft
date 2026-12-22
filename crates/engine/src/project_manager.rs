@@ -195,7 +195,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // ---- work list and estimate
     let mut work = Vec::new();
-    let mut taken: Vec<String> = Vec::new();
+    let mut taken: Vec<String> = vec![project_path.clone()];
     let mut original_bytes = 0u64;
     let mut result_bytes = 0u64;
     let fd_handles = |rate: filmcraft_time::FrameRate| Tick(rate.frame_duration().0 * handles);
