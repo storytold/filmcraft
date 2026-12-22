@@ -817,6 +817,7 @@ struct Snapshot {
     media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
+    path_target: Option<String>,
 }
 
 enum Msg {
@@ -967,8 +968,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>, path_target: Option<String>) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path, path_target }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1364,7 +1365,9 @@ impl Worker {
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    let write = crate::doc_path::check_target(p, s.path_target.as_deref())
+                        .and_then(|()| filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)).map_err(|e| e.to_string()));
+                    match write {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

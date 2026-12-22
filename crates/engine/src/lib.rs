@@ -675,6 +675,8 @@ pub struct Session {
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
+    /// The file `path` led to when it was opened or saved ([`doc_path::target`]).
+    path_target: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -878,6 +880,7 @@ impl Session {
             demo_epoch: None,
             saved_revision: 1,
             path: None,
+            path_target: None,
             #[cfg(not(target_arch = "wasm32"))]
             project_folders: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1008,7 +1011,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), self.path_target.clone());
         } else {
             p.send_clean();
         }

@@ -96,6 +96,21 @@ pub(crate) fn spelled_out(file: &str) -> String {
     std::fs::canonicalize(file).ok().and_then(|p| p.into_os_string().into_string().ok()).map(ordinary_spelling).unwrap_or_else(|| file.to_string())
 }
 
+/// The file `path` leads to now, symbolic links resolved. None: it reaches no file, or the host
+/// can't tell (the web).
+pub(crate) fn target(path: &str) -> Option<String> {
+    (!cfg!(target_arch = "wasm32") && Path::new(path).exists()).then(|| spelled_out(path))
+}
+
+/// Refuses a save over another file than the project came from: a link on the way to `path` was
+/// pointed elsewhere, and writing there would replace that project (#6898).
+pub(crate) fn check_target(path: &str, was: Option<&str>) -> Result<(), String> {
+    match (was, target(path)) {
+        (Some(was), Some(now)) if was != now => Err(format!("{path} now leads to {now}, but the open project came from {was}; use Save As")),
+        _ => Ok(()),
+    }
+}
+
 /// A path `canonicalize` gives in Windows' verbatim form (`\\?\C:\…`, `\\?\UNC\host\share\…`) in
 /// its ordinary spelling (`C:\…`, `\\host\share\…`), the one stored paths, the media pool and the
 /// file services use; std adds the long-path prefix itself where an open needs it. A path whose

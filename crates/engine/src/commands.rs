@@ -2120,6 +2120,9 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("file.save", "Save", ["File"], Some("Cmd+S"), r#"{"path":str?}"#, always, |s, p| {
             let path = str_p(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| bad("file.save", "no path (use Save As)"))?;
+            if s.path.as_deref() == Some(path.as_str()) {
+                crate::doc_path::check_target(&path, s.path_target.as_deref()).map_err(EngineError::Other)?;
+            }
             write_project(s, &path, true)
         }),
         cmd!("file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), r#"{"path":str}"#, always, |s, p| {
@@ -5910,6 +5913,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             s.folder = None;
         }
         s.path = Some(path.to_string());
+        s.path_target = crate::doc_path::target(path);
         s.previews_follow_path();
         s.note_recent_project();
         s.saved_revision = s.revision;
@@ -6026,6 +6030,7 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     {
         s.previews.set_dir(Some(crate::project_tools::previews_dir_for(&s.project, p, &s.prefs.auto_save.scratch_folders)));
     }
+    s.path_target = path.as_deref().and_then(crate::doc_path::target);
     s.path = path;
     s.revision += 1;
     // A recovered project is unsaved: its saved revision is one that never existed.

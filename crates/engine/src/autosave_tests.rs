@@ -573,3 +573,31 @@ fn concurrent_writers_of_one_name_each_keep_their_version() {
     assert!(stray.is_empty(), "no staging files left: {stray:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn saving_after_a_link_is_repointed_leaves_the_other_project_alone() {
+    let d = temp_dir("repointed-link");
+    let [a, b, link] = ["a.fcproj", "b.fcproj", "current.fcproj"].map(|n| d.join(n));
+    let mut s = demo();
+    s.execute("file.saveAs", json!({"path": b.to_str().unwrap()})).unwrap();
+    s.execute("file.saveAs", json!({"path": a.to_str().unwrap()})).unwrap();
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    start(&mut s, &d);
+    s.execute("file.open", json!({"path": link.to_str().unwrap()})).unwrap();
+    s.execute("prefs.set", json!({"values": {"autoSave.saveCurrentProject": true}})).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    let kept = std::fs::read(&b).unwrap();
+
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    s.persistence.as_ref().unwrap().auto_save_now().unwrap().expect("a version is still written");
+    assert_eq!(std::fs::read(&b).unwrap(), kept, "Auto Save replaced the other project");
+    let e = s.execute("file.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("b.fcproj") && e.contains("Save As"), "{e}");
+    assert_eq!(std::fs::read(&b).unwrap(), kept);
+
+    s.execute("file.saveAs", json!({"path": a.to_str().unwrap()})).unwrap();
+    s.shutdown();
+    std::fs::remove_dir_all(&d).unwrap();
+}
