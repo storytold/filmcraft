@@ -131,6 +131,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let items = file_clips(app);
             // the clip ids name clips of this document only: another project opened meanwhile drops the pick
             let epoch = app.session.document_epoch;
+            let ctx = ctx.clone();
             let request = PickRequest::open_many("proxies").title(tl!("Attach Proxies")).filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS);
             // By reference, so a browser hands over handles instead of reading every video into memory.
             let browser = || tl!("In the browser, attach a proxy to one clip at a time").to_string();
@@ -140,9 +141,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Picked::Paths(_) if app.session.document_epoch != epoch => app.ui.status = tl!("Nothing attached: another project opened meanwhile").into(),
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                        if let Err(e) = app.session.execute("media.attachProxies", json!({"items": items, "paths": paths, "byName": true})) {
-                            app.ui.status = e.to_string();
-                        }
+                        let params = json!({"items": items, "paths": paths, "byName": true, "partial": true});
+                        let result = app.session.execute("media.attachProxies", params).map_err(|e| e.to_string());
+                        super::info_dialogs::proxy_results(app, &ctx, items.len(), result);
                     }
                     // a failure's own message is already in the status bar (`finish_pick`)
                     Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}
@@ -392,7 +393,9 @@ struct FramePreview {
 impl ThumbDecoder for FramePreview {
     fn decode(&self, request: &DecodeRequest, cancel: &Cancel) -> Result<DecodedThumb, ThumbError> {
         let path = request.key.path.to_string_lossy();
-        let source = self.media.open_file(&path, &*self.services).map_err(|e| ThumbError::Failed(e.to_string()))?;
+        // A candidate whose picture FilmCraft can't show says why, as linking to it does.
+        let source =
+            self.media.open_file(&path, &*self.services).and_then(filmcraft_engine::dolby_vision::showable).map_err(|e| ThumbError::Failed(e.to_string()))?;
         if cancel.is_cancelled() {
             return Err(ThumbError::Cancelled);
         }

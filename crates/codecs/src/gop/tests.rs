@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 
 /// `n` samples, a sync sample every `gop`, pts = 1000 · index (no reordering).
 struct Samples {
+    cancel_on_read: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
     n: usize,
     gop: usize,
     delay: usize,
@@ -95,6 +96,11 @@ impl VideoSamples for Samples {
         (i < self.n).then_some(i)
     }
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        if let Some((at, flag)) = &self.cancel_on_read
+            && i == *at
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
         Ok(vec![i as u8])
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
@@ -111,7 +117,7 @@ impl VideoSamples for Samples {
 }
 
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default() }
+    Samples { n, gop, delay, intra, cancel_on_read: None, resets: Default::default(), decodes: Default::default() }
 }
 
 fn index_of(f: &VideoFrame) -> usize {
@@ -356,6 +362,210 @@ fn is_draft(f: &VideoFrame) -> bool {
     }
 }
 
+/// A decoder admitted with a tolerance, as the registry hands one out: [`Dec`], its pictures
+/// marked in alpha.
+struct Marked(Dec);
+
+impl VideoDecoder for Marked {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        self.0.decode(sample, pts).map(|out| out.into_iter().map(marked).collect())
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.0.flush().into_iter().map(marked).collect()
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn name(&self) -> &str {
+        "marked"
+    }
+    fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+    fn tolerance(&self) -> bool {
+        true
+    }
+}
+
+fn marked(mut d: DecodedFrame) -> DecodedFrame {
+    if let filmcraft_frame::PixelData::Rgba8(px) = &mut d.frame.data {
+        Arc::make_mut(px)[3] = 7;
+    }
+    d
+}
+
+fn is_marked(f: &VideoFrame) -> bool {
+    match &f.data {
+        filmcraft_frame::PixelData::Rgba8(d) => d[3] == 7,
+        _ => unreachable!(),
+    }
+}
+
+/// A track of a format with two decoders: playback gets the one with a tolerance ([`Marked`]),
+/// and `exact` says whether the reader also offers the exact one ([`Dec`]).
+struct TwoDecoders {
+    samples: Samples,
+    exact: bool,
+}
+
+impl TwoDecoders {
+    fn dec(&self) -> Dec {
+        let s = &self.samples;
+        Dec { delay: s.delay, intra: s.intra, held: VecDeque::new(), draft: false, limited: false, resets: s.resets.clone(), decodes: s.decodes.clone() }
+    }
+}
+
+impl VideoSamples for TwoDecoders {
+    fn count(&self) -> usize {
+        self.samples.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.samples.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.samples.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.samples.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.samples.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(Marked(self.dec())))
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        if self.exact { Ok(Box::new(self.dec())) } else { self.make_decoder() }
+    }
+}
+
+fn exactly<T>(f: impl FnOnce() -> T) -> T {
+    filmcraft_media::cancel::with_exact(true, f)
+}
+
+#[test]
+fn exact_requests_never_take_a_picture_from_a_decoder_with_a_tolerance() {
+    for intra in [false, true] {
+        let s = TwoDecoders { samples: samples(300, 250, if intra { 0 } else { 3 }, intra), exact: true };
+        let c = GopCache::new(None);
+        // playback: the decoder with a tolerance is the one it gets
+        for i in 3..9usize {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert!(is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // an export of the source playback has open: a picture playback cached, one further on
+        // that its decoder would decode next, and one before them
+        for i in [5usize, 12, 1] {
+            let f = exactly(|| c.frame(&s, i as i64 * 1000)).expect("frame");
+            assert!(!is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // every picture the export may still find cached is exact: none of playback's is left
+        for i in 0..14usize {
+            let f = exactly(|| c.frame(&s, i as i64 * 1000)).expect("frame");
+            assert!(!is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // playback takes an exact picture that is cached, without decoding
+        let decodes = s.samples.decodes.load(Ordering::Relaxed);
+        let f = c.frame(&s, 13_000).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 13, "intra {intra}");
+        assert_eq!(s.samples.decodes.load(Ordering::Relaxed), decodes, "served from the cache, intra {intra}");
+        // and gets its own decoder back as soon as it has to decode: the export's is not left
+        // to play the clip
+        for i in 15..19usize {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert!(is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        // which changes nothing for the export's next picture
+        let f = exactly(|| c.frame(&s, 16_000)).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 16, "intra {intra}");
+    }
+}
+
+#[test]
+fn a_monitor_gets_its_decoder_when_an_export_decoded_the_source_first() {
+    // An exported frame of a clip nothing has shown yet: the cache has not learned what the
+    // monitors decode with, and must not leave them the export's decoder.
+    for intra in [false, true] {
+        let s = TwoDecoders { samples: samples(300, 250, if intra { 0 } else { 3 }, intra), exact: true };
+        let c = GopCache::new(None);
+        let f = exactly(|| c.frame(&s, 4_000)).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 4, "intra {intra}");
+        for i in 6..12usize {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert!(is_marked(&f) && index_of(&f) == i, "frame {i}, intra {intra}");
+        }
+        let f = exactly(|| c.frame(&s, 8_000)).expect("frame");
+        assert!(!is_marked(&f) && index_of(&f) == 8, "intra {intra}");
+    }
+}
+
+#[test]
+fn exact_requests_share_the_decoder_of_a_format_that_has_only_exact_ones() {
+    // H.264, HEVC and every other format without a decoder with a tolerance: an export of the
+    // source a monitor has open decodes on with the monitor's decoder, and the monitor with it.
+    let mixed = |s: &Samples, c: &GopCache, frames: std::ops::Range<usize>| {
+        for i in frames {
+            let f = if i % 3 == 0 { exactly(|| c.frame(s, i as i64 * 1000)) } else { c.frame(s, i as i64 * 1000) }.expect("frame");
+            assert_eq!(index_of(&f), i);
+        }
+    };
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::new(None);
+    c.frame(&s, 0).expect("frame");
+    mixed(&s, &c, 1..40);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 1, "one decoder, one seek");
+    // When the export decodes first, the first monitor request makes the decoder a monitor gets,
+    // which is how the cache learns it is an exact one. Nothing is replaced after that.
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::new(None);
+    mixed(&s, &c, 0..3);
+    let learned = s.resets.load(Ordering::Relaxed);
+    mixed(&s, &c, 3..40);
+    assert_eq!(s.resets.load(Ordering::Relaxed), learned, "the decoder stays once a monitor has asked");
+}
+
+#[test]
+fn exact_requests_beside_playback_of_the_same_intra_source_stay_exact() {
+    // Intra pictures decode off the cache's lock, each request on a decoder of its own, so
+    // playback makes decoders with a tolerance and caches their pictures while an export of the
+    // same source decodes.
+    let s = TwoDecoders { samples: samples(64, 1, 0, true), exact: true };
+    let c = GopCache::new(None);
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for t in 0..4usize {
+            let (s, c, start) = (&s, &c, &start);
+            scope.spawn(move || {
+                start.wait();
+                for k in 0..256usize {
+                    let i = (k * 7 + t * 16) % 64;
+                    if t % 2 == 0 {
+                        let f = exactly(|| c.frame(s, i as i64 * 1000)).expect("frame");
+                        assert!(!is_marked(&f) && index_of(&f) == i, "frame {i}");
+                    } else {
+                        assert_eq!(index_of(&c.frame(s, i as i64 * 1000).expect("frame")), i);
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_reader_with_no_exact_decoder_to_offer_refuses_exact_requests() {
+    for intra in [false, true] {
+        let s = TwoDecoders { samples: samples(300, 250, 0, intra), exact: false };
+        let c = GopCache::new(None);
+        assert!(is_marked(&c.frame(&s, 4_000).expect("frame")));
+        // refused, cached or not: a picture with a tolerance is never passed off as exact
+        assert!(exactly(|| c.frame(&s, 4_000)).is_err(), "intra {intra}");
+        assert!(exactly(|| c.frame(&s, 9_000)).is_err(), "intra {intra}");
+        // and playback is none the worse for it
+        let f = c.frame(&s, 5_000).expect("frame");
+        assert!(is_marked(&f) && index_of(&f) == 5, "intra {intra}");
+    }
+}
+
 #[test]
 fn draft_frames_are_served_to_draft_requests_only() {
     let s = samples(300, 250, 3, false);
@@ -384,6 +594,27 @@ fn draft_frames_are_served_to_draft_requests_only() {
     let s2 = samples(300, 250, 3, false);
     let c2 = GopCache::new(None);
     assert!((0..12).all(|i| !is_draft(&c2.frame(&s2, i * 1000).expect("frame"))));
+}
+
+#[test]
+fn cancelled_catch_up_does_not_wait_for_a_skipped_picture() {
+    // Cancel after reading disposable sample 5 but before the delayed decoder
+    // has output a frame. A scrub back to 5 must feed it, not wait for it.
+    let mut s = samples(300, 250, 4, false);
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.cancel_on_read = Some((5, flag.clone()));
+    let c = GopCache::new(None);
+    let r = filmcraft_media::cancel::with_cancel(&flag, || c.frame_late(&s, 41_000, Some(41_000)));
+    assert!(matches!(r, Err(CodecError::Cancelled)));
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3);
+    // Already submitted picture 4 is still in flight and can be retrieved
+    // without restarting. Picture 5 was not submitted and still needs a seek.
+    assert_eq!(index_of(&c.frame(&s, 4_000).expect("pending picture")), 4);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 1);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3 + 4);
+    assert_eq!(index_of(&c.frame(&s, 5_000).expect("skipped picture")), 5);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 2);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3 + 4 + 6 + 4);
 }
 
 #[test]
@@ -1238,6 +1469,102 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let r = filmcraft_media::cancel::with_cancel(&flag, || random_access_at_or_before(&s, 0, |_| Some(true)));
     assert!(matches!(r, Err(CodecError::Cancelled)));
+}
+
+/// A decoder whose GPU frame cannot be downloaded and whose GPU or CPU decode omits sample 2.
+fn recovery_samples(omit_on_gpu: bool) -> impl VideoSamples {
+    // A device picture whose download fails, as after the GPU went away.
+    #[derive(Debug)]
+    struct Lost;
+    impl filmcraft_frame::Nv12Surface for Lost {
+        fn textures(&self) -> &dyn std::any::Any {
+            &()
+        }
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            Err("device lost".into())
+        }
+    }
+    struct Resident {
+        decoder: Box<dyn VideoDecoder>,
+        omit_on_gpu: bool,
+    }
+    impl VideoDecoder for Resident {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+            let resident = filmcraft_frame::wants_resident_nv12();
+            let mut out = self.decoder.decode(sample, pts)?;
+            if resident == self.omit_on_gpu {
+                out.retain(|d| d.pts != 2000);
+            }
+            if resident {
+                for picture in &mut out {
+                    picture.frame.data = filmcraft_frame::PixelData::Nv12(Arc::new(Lost));
+                }
+            }
+            Ok(out)
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            self.decoder.flush()
+        }
+        fn reset(&mut self) {
+            self.decoder.reset()
+        }
+        fn name(&self) -> &str {
+            "resident"
+        }
+    }
+    struct Gpu(Samples, bool);
+    impl VideoSamples for Gpu {
+        fn count(&self) -> usize {
+            self.0.count()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            self.0.pts(i)
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            self.0.sync_before(i)
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            self.0.sample_at(t)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            self.0.read(i)
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Ok(Box::new(Resident { decoder: self.0.make_decoder()?, omit_on_gpu: self.1 }))
+        }
+    }
+    Gpu(samples(4, 4, 0, false), omit_on_gpu)
+}
+
+#[test]
+fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
+    let s = recovery_samples(true);
+    let c = GopCache::new(None);
+    let asked = filmcraft_frame::with_resident_nv12(true, || c.frame(&s, 2000)).expect("recovered frame");
+    assert_eq!(index_of(&asked), 2, "the CPU decode recovers the requested picture");
+    assert_eq!(index_of(&c.frame(&s, 1000).expect("frame 1")), 1, "frame 1 keeps its own picture");
+}
+
+#[test]
+fn a_nested_request_recovers_a_lost_device_picture_on_the_cpu() {
+    let s = recovery_samples(true);
+    let c = GopCache::new(None);
+    let i = s.sample_at(2000).unwrap();
+    let t = filmcraft_frame::with_resident_nv12(true, || c.private_frame(&s, i, s.pts(i), s.count())).expect("recovered frame");
+    assert_eq!(index_of(&t.frame), 2, "the CPU decode recovers the requested picture");
+}
+
+#[test]
+fn an_earlier_cpu_recovery_is_not_cached_as_the_exact_picture() {
+    let samples = recovery_samples(false);
+    let cache = GopCache::new(None);
+    let resident = || filmcraft_frame::with_resident_nv12(true, || cache.frame_late_unturned(&samples, 2000, None)).unwrap().0;
+    let original = resident();
+    assert!(matches!(original.data, filmcraft_frame::PixelData::Nv12(_)));
+
+    let recovered = cache.frame(&samples, 2000).unwrap();
+    assert_eq!(index_of(&recovered), 1, "CPU recovery may return the earlier picture");
+    assert!(Arc::ptr_eq(&resident(), &original), "the earlier picture must never replace the exact entry");
 }
 
 #[test]

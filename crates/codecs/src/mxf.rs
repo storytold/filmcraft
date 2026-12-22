@@ -82,7 +82,13 @@ pub fn avc_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>
     for (i, h) in heads.into_iter().enumerate() {
         let mut key = None;
         for nal in annexb_nals(h.as_ref()) {
-            let Ok(hdr) = NalHeader::parse(nal[0]) else { continue };
+            let hdr = match NalHeader::parse(nal[0]) {
+                Ok(hdr) => hdr,
+                Err(e) => {
+                    log::debug!("access unit {i}: skipping NAL with bad header: {e:?}");
+                    continue;
+                }
+            };
             let rbsp = unescape_rbsp(&nal[1..]);
             match hdr.nal_unit_type {
                 7 => {
@@ -404,10 +410,7 @@ impl MxfSource {
                 // DNG DefaultScale is not applied: pixels are shown square
                 (1, 1)
             } else if p.aspect_ratio.is_valid() && w > 0 && h > 0 {
-                let n = p.aspect_ratio.num as u64 * h as u64;
-                let d = p.aspect_ratio.den as u64 * w as u64;
-                let g = gcd(n, d).max(1);
-                ((n / g) as u32, (d / g) as u32)
+                pixel_aspect((p.aspect_ratio.num as u64, p.aspect_ratio.den as u64), (w, h))
             } else {
                 (1, 1)
             };
@@ -475,6 +478,8 @@ impl MxfSource {
                 bitrate: (secs > 0.0).then(|| (bytes_total as f64 * 8.0 / (t.samples.len().max(1) as f64 / rate.as_f64().max(1e-9))) as u64),
                 hdr: None,
                 color_assumed: Some(assumed),
+                dolby_vision: None,
+                dolby_vision_switches: false,
             });
         }
         // Audio: all PCM sound tracks of the first track's rate, channels in track order
@@ -525,9 +530,11 @@ impl MxfSource {
             audio_streams: audio.into_iter().collect(),
             container: format!("MXF {}", file.operational_pattern.name()),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
         info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, info.frame_rate()));
+        info.drop_frame_timecode = file.timecode.as_ref().is_some_and(|tc| tc.drop_frame) && info.frame_rate().supports_drop_frame();
         Ok(Self {
             info,
             bytes,
@@ -595,6 +602,17 @@ impl VideoSamples for MxfVideo<'_> {
         self.src.file.read_sample(&self.src.bytes, self.track, i).map_err(|e| CodecError::Container(e.to_string()))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl MxfVideo<'_> {
+    /// The track's decoder, with `registered` making the ones that go through the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         if let Some(why) = &self.src.unsupported {
             return Err(CodecError::Unsupported(why.clone()));
         }
@@ -604,8 +622,8 @@ impl VideoSamples for MxfVideo<'_> {
         match t.codec {
             Codec::Avc { .. } => Ok(Box::new(crate::video::H264Decoder::annexb())),
             Codec::Mpeg2 => Ok(Box::new(crate::video::Mpeg2Decoder::new(self.src.mpeg2_header.clone()))),
-            Codec::Vc3 => make_video_decoder(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
-            Codec::ProRes { profile } => make_video_decoder(&SampleEntry::prores(prores_fourcc(profile), w, h)),
+            Codec::Vc3 => registered(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
+            Codec::ProRes { profile } => registered(&SampleEntry::prores(prores_fourcc(profile), w, h)),
             other => Err(CodecError::Unsupported(format!("{} video in MXF", other.name()))),
         }
     }
@@ -680,7 +698,20 @@ impl MediaSource for MxfSource {
     fn with_raw_settings(&self, settings: &filmcraft_media::raw::RawSettings) -> Option<SharedSource> {
         self.dng.as_ref()?;
         // a fresh source over the same reader (the index and metadata are read again)
-        let mut s = MxfSource::open_reader(&self.info.name, self.bytes.0.clone()).ok()?;
+        let mut s = match MxfSource::open_reader(&self.info.name, self.bytes.0.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                // only the variant: the media name and the error text can repeat input
+                let category = match e {
+                    CodecError::Unsupported(_) => "unsupported",
+                    CodecError::Decode(_) => "decode",
+                    CodecError::Container(_) => "container",
+                    CodecError::Cancelled => "cancelled",
+                };
+                log::debug!("MXF reopening for raw settings failed: {category}");
+                return None;
+            }
+        };
         s.dng.as_mut()?.settings = *settings;
         Some(Arc::new(s))
     }
@@ -699,6 +730,38 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &filmcraft_media::SharedRe
         return None;
     }
     Some(MxfSource::open_reader(name, reader.clone()).map(|s| Arc::new(s) as SharedSource).map_err(Into::into))
+}
+
+/// The pixel aspect ratio that makes a `w` x `h` picture display at `display` (in lowest terms),
+/// or square pixels when the ratio does not fit 32 bits (a crafted descriptor).
+fn pixel_aspect(display: (u64, u64), (w, h): (u32, u32)) -> (u32, u32) {
+    let n = display.0.saturating_mul(u64::from(h));
+    let d = display.1.saturating_mul(u64::from(w));
+    let g = gcd(n, d).max(1);
+    match (u32::try_from(n / g), u32::try_from(d / g)) {
+        (Ok(n), Ok(d)) if n > 0 && d > 0 => (n, d),
+        _ => (1, 1),
+    }
+}
+
+#[cfg(test)]
+mod pixel_aspect_tests {
+    use super::pixel_aspect;
+
+    #[test]
+    fn a_ratio_beyond_32_bits_is_square_not_zero() {
+        // 1x65536 with an aspect of 65536/1 reduces to 2^32 : 1, which used to wrap its numerator to 0
+        assert_eq!(pixel_aspect((65536, 1), (1, 65536)), (1, 1));
+        // 3x64 with an aspect of 2147483647/1 reduces to a numerator above u32::MAX, which used to be cut
+        assert_eq!(pixel_aspect((2_147_483_647, 1), (3, 64)), (1, 1));
+        // a ratio that fits is kept in lowest terms: 16:9 shown on 1440x1080 is 4:3 pixels
+        assert_eq!(pixel_aspect((16, 9), (1440, 1080)), (4, 3));
+        // whatever the descriptor says, both sides are never zero
+        for display in [(1u64 << 32, 1), (u64::MAX, u64::MAX - 1), (1, 1 << 40)] {
+            let (n, d) = pixel_aspect(display, (u32::MAX, 1));
+            assert!(n > 0 && d > 0);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -62,6 +62,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
         match command {
             "help.revealLogFiles" => tl!("Saves this session's log and shows it in your file manager."),
             "help.systemCompatibilityReport" => tl!("Shows a report on this computer."),
+            "help.systemInfo" => tl!("Shows this computer's details to copy into a bug report."),
             "app.about" => tl!("Shows the version, community links and credits in a FilmCraft window."),
             "app.checkForUpdates" => tl!("Looks for a newer FilmCraft release and offers to update."),
             _ => return None,

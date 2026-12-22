@@ -17,7 +17,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use filmcraft_color::{ColorInfo, Matrix, Transfer};
+use craft_media::dolby_vision::DolbyVisionSummary;
+use filmcraft_color::{ColorInfo, Transfer};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_isobmff::{AvcConfig, CodecConfig, FourCc, HevcConfig, PcmConfig, SampleEntry, VpcConfig};
 use filmcraft_matroska::{Codec, MkvFile, TrackKind};
@@ -57,7 +58,7 @@ struct MkvAudio {
 pub struct MkvSource {
     info: MediaInfo,
     bytes: crate::Src,
-    file: MkvFile,
+    file: Arc<MkvFile>,
     vtrack: Option<usize>,
     /// Video codec as an ISO-BMFF sample entry (for the decoder factories).
     ventry: Option<SampleEntry>,
@@ -118,11 +119,7 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         let flac = flac.filter(|d| d.flac_stream_info().is_some_and(|s| i64::from(s.sample_rate) == rate));
         let frames = |i: usize| {
             let Some(d) = &flac else { return Ok(None) };
-            match sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES) {
-                Ok(head) => Ok(head.and_then(|h| d.flac_packet_frames(&h))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
-                Err(_) => Ok(None),
-            }
+            crate::unless_fetching(sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES)).map(|head| head.flatten().and_then(|h| d.flac_packet_frames(&h)))
         };
         let packets = t.samples.iter().enumerate().map(|(i, s)| -> crate::Result<PacketTime> {
             Ok(PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: frames(i)?.and_then(|k| i64::try_from(k).ok()) })
@@ -144,11 +141,7 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         };
         let block = |i: usize| {
             let Some(m) = &modes else { return Ok(None) };
-            match sample_head(file, bytes, ti, i, 1) {
-                Ok(head) => Ok(head.and_then(|h| h.first().and_then(|&first| m.blocksize(first)))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
-                Err(_) => Ok(None),
-            }
+            crate::unless_fetching(sample_head(file, bytes, ti, i, 1)).map(|head| head.flatten().and_then(|h| h.first().and_then(|&first| m.blocksize(first))))
         };
         let blocks = (0..t.samples.len()).map(block).collect::<crate::Result<Vec<_>>>()?;
         let mut packets: Vec<PacketTime> =
@@ -447,9 +440,19 @@ fn hdr_metadata(c: &filmcraft_matroska::Color) -> Option<filmcraft_color::HdrMet
 
 /// Colour of a video track: the `Colour` element wins; what it leaves unspecified, or all of it
 /// when there is none, comes from the stream's own description (the SPS VUI in an `avcC` /
-/// `hvcC`, the sequence header in an `av1C`); the rest defaults by frame size, as the second value
-/// says. The flag says whether `Colour` signals anything that overrides the decoder.
-fn color_of(v: &filmcraft_matroska::VideoInfo, w: u32, h: u32, stream: Option<ColorCodes>) -> (ColorInfo, filmcraft_color::ColorAssumed, bool) {
+/// `hvcC`, the sequence header in an `av1C`, or either in the first block, read with `first_sample`:
+/// [`crate::stream_color::stated_by_stream`]), then from the base layer that the Dolby Vision record
+/// `dolby_vision` names; the rest defaults by frame size, as the second value says. The flag says
+/// whether `Colour` or the record signals anything that overrides the decoder.
+fn color_of(
+    v: &filmcraft_matroska::VideoInfo,
+    w: u32,
+    h: u32,
+    entry: Option<&filmcraft_isobmff::SampleEntry>,
+    dolby_vision: Option<DolbyVisionSummary>,
+    first_sample_size: u64,
+    first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> crate::Result<(ColorInfo, filmcraft_color::ColorAssumed, bool)> {
     // H.273 code points; `Range`: 1 broadcast (limited), 2 full, 0 / 3 not signalled here
     let code = |c: Option<u64>| c.unwrap_or(2);
     let container = v.color.as_ref().map(|col| {
@@ -460,9 +463,22 @@ fn color_of(v: &filmcraft_matroska::VideoInfo, w: u32, h: u32, stream: Option<Co
         };
         ColorCodes::from_wide(code(col.primaries), code(col.transfer_characteristics), code(col.matrix_coefficients), range)
     });
-    let explicit = container.is_some_and(|c| Matrix::from_code(c.matrix).is_some() || Transfer::from_code(c.transfer).is_some() || c.full_range == Some(true));
-    let sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
-    (crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), explicit)
+    let explicit = container
+        .is_some_and(|c| crate::stream_color::matrix_from_code(c.matrix).is_some() || Transfer::from_code(c.transfer).is_some() || c.full_range == Some(true));
+    let stream = match entry.map(|e| &e.codec) {
+        Some(codec) => crate::stream_color::stated_by_stream(
+            codec,
+            container,
+            crate::stream_color::from_codec_config(codec),
+            dolby_vision,
+            first_sample_size,
+            first_sample,
+        )?,
+        None => None,
+    };
+    let mut sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
+    let explicit = crate::stream_color::add_base_layer(&mut sources, dolby_vision) || explicit;
+    Ok((crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), explicit))
 }
 
 fn codec_label(c: &Codec) -> String {
@@ -551,7 +567,7 @@ impl MkvSource {
         let mut ventry = None;
         // display rotation from the track's Projection (portrait phone video is stored landscape)
         let rotation = vtrack.and_then(|i| file.tracks[i].video.as_ref()).and_then(|v| v.display_rotation()).unwrap_or(0);
-        let video = vtrack.map(|i| {
+        let video = vtrack.map(|i| -> crate::Result<VideoStreamInfo> {
             let t = &file.tracks[i];
             let v = t.video.clone().unwrap_or_default();
             let (w, h) = (v.pixel_width, v.pixel_height);
@@ -570,14 +586,22 @@ impl MkvSource {
                 }
             };
             ventry = sample_entry(&t.codec, &t.codec_private, t.video.as_ref(), w as u16, h as u16);
-            let (color, assumed, explicit) = color_of(&v, w, h, ventry.as_ref().and_then(|e| crate::stream_color::from_codec_config(&e.codec)));
+            // as the decoder gets it: lacing split, stripped headers put back
+            let first_sample_size = t.sample_size(0).unwrap_or(0);
+            let first_sample = || {
+                file.read_sample(&bytes, i, 0).map_err(|e| match e {
+                    filmcraft_matroska::Error::Io(e) => e,
+                    e => std::io::Error::other(e.to_string()),
+                })
+            };
+            let (color, assumed, explicit) = color_of(&v, w, h, ventry.as_ref(), t.dolby_vision, first_sample_size, first_sample)?;
             if explicit {
                 explicit_color = Some(color);
             }
             let secs = duration.seconds();
             let bitrate = (secs > 0.0).then(|| (t.samples.iter().map(|s| s.size as u64).sum::<u64>() as f64 * 8.0 / secs) as u64);
             let ((w, h), par) = if rotation % 2 == 1 { ((h, w), (v.pixel_aspect().1, v.pixel_aspect().0)) } else { ((w, h), v.pixel_aspect()) };
-            VideoStreamInfo {
+            Ok(VideoStreamInfo {
                 width: w,
                 height: h,
                 frame_rate: rate,
@@ -589,8 +613,13 @@ impl MkvSource {
                 bitrate,
                 hdr: v.color.as_ref().and_then(hdr_metadata),
                 color_assumed: Some(assumed),
-            }
+                // the track played's own, not the first video track's: a file can declare video
+                // tracks that hold no blocks
+                dolby_vision: t.dolby_vision,
+                dolby_vision_switches: false,
+            })
         });
+        let video = video.transpose()?;
         let audio_streams: Vec<AudioStreamInfo> = atracks.iter().filter_map(|&i| file.tracks.get(i)).filter_map(audio_info).collect();
         let info = MediaInfo {
             name: name.to_string(),
@@ -600,6 +629,7 @@ impl MkvSource {
             audio_streams,
             container: if file.is_webm() { "WebM".into() } else { "Matroska".into() },
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
         // `info.audio_streams[k]` was made from `atracks[k]`, so the two stay index-aligned
@@ -621,13 +651,8 @@ impl MkvSource {
             let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
             audios.push(MkvAudio { track: i, state, starts, preroll });
         }
-        // WebM transparency: VP8 / VP9 alpha in each block's BlockAdditional (ID 1)
-        let alpha = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| {
-            matches!(t.codec, Codec::Vp8 | Codec::Vp9 { .. })
-                && t.video.as_ref().is_some_and(|v| v.alpha_mode != 0)
-                && t.samples.iter().any(|s| s.addition.is_some())
-        });
-        let alpha = alpha.map(|t| Arc::new(crate::webm_alpha::AlphaLayer::new(bytes.clone(), t.samples.iter().map(|s| (s.pts, s.addition)))));
+        let file = Arc::new(file);
+        let alpha = vtrack.and_then(|i| crate::webm_alpha::AlphaLayer::new(bytes.clone(), file.clone(), i)).map(Arc::new);
         let snap = vtrack.zip(info.video.as_ref()).is_some_and(|(i, v)| {
             let t = &file.tracks[i];
             let (n, d) = tb(t);
@@ -711,14 +736,30 @@ impl MkvSource {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        if let Ok(prev) = self.read(ti, j) {
-                            let _ = d.decode(&prev, 0);
+                        match self.read(ti, j) {
+                            Ok(prev) => {
+                                if let Err(e) = d.decode(&prev, 0) {
+                                    log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
+                                }
+                            }
+                            Err(e) => log::debug!("track {ti}: audio priming packet {j} unreadable: {e:?}"),
                         }
                     }
                 }
                 let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, pk_start.max(0) as u64);
-                st.last_decoded = Some(i);
-                r.unwrap_or_default()
+                match r {
+                    Ok(samples) => {
+                        st.last_decoded = Some(i);
+                        samples
+                    }
+                    Err(_) => {
+                        // The failed packet may have advanced the decoder: forget the position so
+                        // the next request resets and primes again instead of decoding on from a
+                        // half-consumed state.
+                        st.last_decoded = None;
+                        return Err(CodecError::Decode("failed to decode audio packet".into()));
+                    }
+                }
             }
         };
         let p = Arc::new(decoded);
@@ -767,14 +808,30 @@ impl VideoSamples for MkvVideo<'_> {
         self.src.file.tracks.get(self.track)?.sample_size(i)
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl MkvVideo<'_> {
+    /// The track's decoder, with `registered` making the colour decoder from the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         let Some(e) = &self.src.ventry else {
             return Err(CodecError::Unsupported(format!("no decoder for {} video", codec_label(&self.src.file.tracks[self.track].codec))));
         };
-        let color = make_video_decoder(e)?;
+        let color = registered(e)?;
         let Some(layer) = &self.src.alpha else { return Ok(color) };
         // the alpha layer always goes through our own decoder (it is luma only)
         match crate::software_video_decoder(e) {
-            Ok(alpha) => Ok(Box::new(crate::webm_alpha::AlphaDecoder::new(color, alpha, layer.clone()))),
+            Ok(alpha) => {
+                let tolerance = color.tolerance();
+                let both: Box<dyn VideoDecoder> = Box::new(crate::webm_alpha::AlphaDecoder::new(color, alpha, layer.clone()));
+                // the colour planes are still the registered decoder's
+                Ok(if tolerance { Box::new(crate::video::WithTolerance(both)) } else { both })
+            }
             Err(_) => Ok(color),
         }
     }
@@ -1023,5 +1080,43 @@ mod vp9_feature_compat_tests {
         let failing = Arc::new(FailingReader { data: bytes, fail_on: Some(packet) });
         let err = super::MkvSource::open_reader("fail.mkv", failing).err().expect("open must fail when the MP3 packet read fails");
         assert!(matches!(err, crate::CodecError::Container(_)), "expected Container error, got {err:?}");
+    }
+
+    /// A packet decode failure after successful progress is returned to the caller, not
+    /// cached as silence: the decoder position is forgotten, and the retry decodes from
+    /// reset state like a fresh source would.
+    #[test]
+    fn a_failed_packet_is_returned_not_cached_and_retries_from_reset() {
+        use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+        use filmcraft_media::MediaSource as _;
+
+        let head = b"OpusHead\x01\x01\x00\x00\x80\xbb\x00\x00\x00\x00\x00";
+        let mut data = vec![0xF8];
+        data.extend(filmcraft_testkit::cuts::noise(120, 6).iter().map(|v| (v * 127.0 + 128.0) as u8));
+        let mut track = TrackSpec::new(TrackKind::Audio, "A_OPUS");
+        track.codec_private = head.to_vec();
+        track.audio = Some((48_000.0, 1, None));
+        let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![track], MuxOptions::default()).unwrap();
+        for k in 0..2 {
+            w.write_frame(0, k * 20_000_000, true, &data, Some(20_000_000)).unwrap();
+        }
+        let bytes: Arc<[u8]> = w.finish().unwrap().into_inner().into();
+        let src = super::MkvSource::open("fail-once.mkv", bytes.clone()).unwrap();
+        // Packet 0 decodes first, so the decoder has progress (and a position) to lose.
+        src.audio(0, 480, 48_000).unwrap();
+        {
+            let mut st = src.audios[0].state.lock().unwrap();
+            assert_eq!(st.last_decoded, Some(0));
+            st.decoder.as_mut().expect("decoder after packet 0").fail_next_decode();
+        }
+        assert!(src.audio(960, 480, 48_000).is_err(), "the decode failure must reach the caller");
+        {
+            let st = src.audios[0].state.lock().unwrap();
+            assert!(!st.packets.contains_key(&1), "the failed packet must not be cached");
+            assert_eq!(st.last_decoded, None, "the decoder position must be forgotten for the retry");
+        }
+        let retried = src.audio(960, 480, 48_000).unwrap();
+        let fresh = super::MkvSource::open("fresh.mkv", bytes).unwrap().audio(960, 480, 48_000).unwrap();
+        assert_eq!(retried.channels, fresh.channels, "the retry decodes from reset state, like a fresh source");
     }
 }
