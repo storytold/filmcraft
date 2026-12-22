@@ -951,8 +951,9 @@ impl LayoutExt for Layout {
 
     fn panels_beside(&self, panel: PanelKind) -> Vec<PanelKind> {
         use craft::behavior::dock::PanelPlace;
-        let path = match self.place(&panel) {
-            Some(PanelPlace::Node(path) | PanelPlace::Dock { path, .. }) => path,
+        let (path, own_column) = match self.place(&panel) {
+            Some(PanelPlace::Node(path)) => (path, None),
+            Some(PanelPlace::Dock { path, column, .. }) => (path, Some(column)),
             _ => return Vec::new(),
         };
         let mut beside = Vec::new();
@@ -964,6 +965,10 @@ impl LayoutExt for Layout {
                 beside.extend(Layout::new(Some((**other).clone()), Vec::new()).panels().into_iter().copied());
             }
             node = Some(on_path);
+        }
+        // A dock's columns lie side by side in one node.
+        if let Some(Node::Dock { columns, .. }) = node {
+            beside.extend(columns.iter().enumerate().filter(|(at, _)| Some(*at) != own_column).flat_map(|(_, column)| column.panels().copied()));
         }
         beside
     }
@@ -1023,6 +1028,13 @@ mod tests {
         // The Program monitor has the Source group and the Properties group beside it, and the lower row under it.
         let beside = layout.panels_beside(PanelKind::Program);
         assert!(beside.contains(&PanelKind::Source) && !beside.contains(&PanelKind::Timeline) && !beside.contains(&PanelKind::Project), "{beside:?}");
+        // The other columns of a dock are beside a panel of one of its columns; the rest of its own column is not.
+        let dock = serde_json::from_value(serde_json::json!({"root": {"Dock": {"side": "End", "columns": [
+            {"groups": [{"panels": ["Project"], "active": 0}]},
+            {"groups": [{"panels": ["Timeline", "History"], "active": 0}, {"panels": ["Info"], "active": 0}]},
+            {"groups": [{"panels": ["Program"], "active": 0}]}]}}, "floating": []}));
+        let layout: Layout = dock.unwrap();
+        assert_eq!(layout.panels_beside(PanelKind::Timeline), [PanelKind::Project, PanelKind::Program]);
         // A panel that is not docked has nothing beside it.
         assert!(Layout::default().panels_beside(PanelKind::Timeline).is_empty());
     }

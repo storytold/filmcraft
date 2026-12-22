@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use craft::behavior::DockSide;
-use craft::behavior::dock::{Action, Layout, Node, Permissions};
+use craft::behavior::dock::{Action, Layout, Node, PanelPlace, Permissions};
 use craft::host::target::WindowKind;
 use craft::ui::contract::{Bind, BodyCx, Tracked};
 use craft::ui::docking::{
@@ -360,7 +360,15 @@ impl FilmcraftApp {
             }
         }
         let width_keep = std::mem::replace(&mut self.dock_width_keep, Tracked::new(BTreeSet::new()));
-        let workspace = Arc::clone(&self.dock_live);
+        let mut workspace = Arc::clone(&self.dock_live);
+        // A dock's column has a width of its own and leaves the rest empty: a widened one is shown as wide as the
+        // window, on a copy, so the layout keeps the width it had.
+        if let Some(panel) = widened
+            && matches!(self.ui.dock.place(&panel), Some(PanelPlace::Dock { .. }))
+            && let Err(error) = Arc::make_mut(&mut workspace).apply(Action::resize_column(panel, body.width()), false, |_| Permissions::ALL)
+        {
+            log::warn!("could not widen the column of the maximized frame: {error}");
+        }
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
         // a release over no target cancels, and a floating window's title bar only moves it. The

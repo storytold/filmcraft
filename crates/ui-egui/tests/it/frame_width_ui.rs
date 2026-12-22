@@ -5,6 +5,9 @@
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
+use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
+use craft::behavior::flow::Axis;
+use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::{Value, json};
 
 const COMMAND: &str = "window.maximizeFrameWidth";
@@ -179,4 +182,45 @@ fn a_width_maximize_ended_another_way_leaves_no_width_mode() {
         assert_eq!(state["maximized"], Value::Null, "{end}: {state}");
         assert_eq!(state["maximizedWidth"], false, "{end} ends the width mode too: {state}");
     }
+}
+
+/// A saved layout can hold a dock: columns side by side, each with its own fixed width. A frame of one of them takes
+/// the whole width too: the other columns step aside, its own column grows, and the group below it in that column stays.
+#[test]
+fn a_frame_in_a_dock_column_takes_the_whole_width() {
+    let mut d = Driver::demo();
+    let tabs = |panel| Node::tabs(vec![panel], 0);
+    let columns = Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Project), tabs(PanelKind::Timeline));
+    let mut layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Program), columns)), Vec::new());
+    for action in [
+        Action::move_group(PanelKind::Project, Target::new_dock(DockEdge::End)),
+        Action::move_group(PanelKind::Timeline, Target::at(PanelKind::Project, DockPlacement::column(true))),
+        Action::open_at(PanelKind::Info, PanelKind::Timeline, DockPlacement::group(true, None)),
+    ] {
+        layout.apply(action).unwrap();
+    }
+    d.app().ui.dock = layout.clone();
+    d.frames(3);
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.frames(3);
+    let before = d.timeline();
+    let (project, info) = (d.tab("Project").expect("Project is in the column at the window's edge"), d.tab("Info"));
+    assert!(before[0] < project[0] && info.is_some(), "the Timeline's column is beside Project's, with Info below: {before:?} {project:?} {info:?}");
+    // the right end of the Timeline's first track: how far its frame reaches
+    let reach = |d: &mut Driver| {
+        let track = d.ok("ui.elements", json!({"prefix": "timeline.track.V1"}))[0]["rect"].clone();
+        track[0].as_f64().zip(track[2].as_f64()).map(|(left, width)| left + width).expect("the Timeline shows its tracks") as f32
+    };
+    assert!(reach(&mut d) < project[0], "the Timeline ends before Project's column");
+
+    d.toggle(COMMAND);
+    save_shot(&mut d, 6, "frame-width-dock-column.png");
+    assert!(d.tab("Project").is_none() && d.tab("Program").is_none(), "the panels beside the Timeline step aside");
+    assert!(d.tab("Info").is_some(), "the group below it stays");
+    let wide = d.timeline();
+    assert!(wide[0] < 40.0 && reach(&mut d) > project[0], "the Timeline takes the window's width: {wide:?} to {}", reach(&mut d));
+
+    d.toggle(COMMAND);
+    assert_eq!((d.timeline(), d.tab("Project")), (before, Some(project)), "the same command restores the layout");
+    assert_eq!(d.app().ui.dock, layout, "and the column keeps its own width");
 }
