@@ -314,12 +314,20 @@ fn points_and_masks_keep_their_spot_on_a_picture_of_another_size() {
 
     select(&mut s, &[a.id.0]);
     s.execute("edit.copy", json!({})).unwrap();
+    // before it is pasted, its media is replaced by one of another size: what was copied is in the pixels of the old one
+    let resize = |s: &mut Session, by: f64| {
+        let media = std::sync::Arc::make_mut(&mut s.project).item_mut(a.item).unwrap().as_media_mut().unwrap();
+        let video = media.info.video.as_mut().unwrap();
+        (video.width, video.height) = ((w * by) as u32, (h * by) as u32);
+    };
+    resize(&mut s, 2.0);
     for to in [b, layer] {
         select(&mut s, &[to]);
         s.execute("edit.pasteAttributes", json!({})).unwrap();
         assert!(same(&s, to), "Paste Attributes: {:?}, was {before:?}", spots(&s, to));
         assert_eq!(clip(&s, to).effect("motion").unwrap().param("position").unwrap(), &position);
     }
+    resize(&mut s, 1.0);
 
     // an adjustment layer copied in a sequence of another size
     select(&mut s, &[layer]);

@@ -771,18 +771,31 @@ fn scale_geometry(e: &mut EffectInstance, from: (u32, u32), to: (u32, u32), of_p
     }
 }
 
-/// Fit an effect that was made on a clip of `from` to a clip of `to`, each given with the frame size of its sequence:
-/// Motion's Anchor Point, the points of a standard effect and the masks keep their spot in the picture. Motion's Position
-/// is a place in the sequence, and a graphic's layers are laid out in its own frame.
-pub(crate) fn fit_to_picture(e: &mut EffectInstance, project: &Project, from: (ItemId, (u32, u32)), to: (ItemId, (u32, u32))) {
+/// The sizes in which the effects of a clip measure: its own picture's and that of the picture its effects work on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Picture {
+    own: Option<(u32, u32)>,
+    worked_on: Option<(u32, u32)>,
+}
+
+impl Picture {
+    /// Of a clip of `item` in a sequence with the frame size `frame`.
+    pub(crate) fn of(project: &Project, item: ItemId, frame: (u32, u32)) -> Self {
+        let own = project.source_size(item);
+        // an adjustment layer's effects work on the sequence's picture; only its Motion places the layer itself
+        let layer = project.item(item).is_some_and(|i| matches!(i.kind, ItemKind::AdjustmentLayer { .. }));
+        Self { own, worked_on: if layer { Some(frame) } else { own } }
+    }
+}
+
+/// Fit an effect that was made on a clip with the picture `from` to one with the picture `to`: Motion's Anchor Point, the
+/// points of a standard effect and the masks keep their spot in the picture. Motion's Position is a place in the
+/// sequence, and a graphic's layers are laid out in its own frame.
+pub(crate) fn fit_to_picture(e: &mut EffectInstance, from: Picture, to: Picture) {
     if filmcraft_project::graphic::is_layer(e) {
         return;
     }
-    // an adjustment layer's effects work on the sequence's picture; only its Motion places the layer itself
-    let size = |(item, frame): (ItemId, (u32, u32))| match project.item(item)?.kind {
-        ItemKind::AdjustmentLayer { .. } if e.effect != "motion" => Some(frame),
-        _ => project.source_size(item),
-    };
+    let size = |p: Picture| if e.effect == "motion" { p.own } else { p.worked_on };
     if let Some((from, to)) = size(from).zip(size(to)) {
         let intrinsic = e.def().is_some_and(|d| d.intrinsic);
         scale_geometry(e, from, to, |id| !intrinsic || id == "anchor");

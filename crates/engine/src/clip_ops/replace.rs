@@ -76,8 +76,8 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
                 return Err(EngineError::Other("not enough media before the Source monitor playhead to match the frame".into()));
             }
             // points and masks are in the pixels of the clip's picture, which may have another size now
-            let old_item = it.item;
-            it.effects.iter_mut().for_each(|e| crate::presets::fit_to_picture(e, &project, (old_item, frame), (new_item, frame)));
+            let [old, new] = [it.item, new_item].map(|i| crate::presets::Picture::of(&project, i, frame));
+            it.effects.iter_mut().for_each(|e| crate::presets::fit_to_picture(e, old, new));
             it.item = new_item;
             it.name = pi.name.clone();
             it.label = pi.label;
