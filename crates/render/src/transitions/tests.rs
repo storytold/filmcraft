@@ -1811,7 +1811,7 @@ fn a_motion_camera_faster_than_its_samples_leaves_no_gaps() {
 /// A shutter too short to tell its samples apart takes one, however many a huge turn asks for.
 #[test]
 fn a_motion_camera_with_a_shutter_too_short_to_sample_draws_one_picture() {
-    let (column, _) = column_frames(1920, 8, 480);
+    let (column, _) = column_frames(1920, 8, 960);
     let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
     e.params.get_mut("rotation").unwrap().value = ParamValue::Float(10_000_000.0);
     let mut sharp = e.clone();
@@ -1819,7 +1819,11 @@ fn a_motion_camera_with_a_shutter_too_short_to_sample_draws_one_picture() {
     e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.1);
     assert_eq!(blur_at(&Tx::new(&e, &column, &column, 0.5, 1.0, Some(200.0))).1, MAX_BLUR_SAMPLES);
     let out = apply_framed(&e, &column, &column, 0.5, 1.0, Some(200.0));
-    assert!(mean_abs(&out, &apply_framed(&sharp, &column, &column, 0.5, 1.0, Some(200.0))) < 1e-3);
+    let still = apply_framed(&sharp, &column, &column, 0.5, 1.0, Some(200.0));
+    // the column stands where the camera turns, so it is in both pictures: black against black would prove nothing
+    assert!(still.px.chunks(4).any(|p| p[0] > 0.5), "the column is not in the frame");
+    let apart = out.px.iter().zip(&still.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(apart < 1e-3, "{apart} from the picture without blur");
 }
 
 #[test]
