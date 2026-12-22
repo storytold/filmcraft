@@ -147,8 +147,8 @@ pub fn clear_track_range(track: &mut Track, range: TimeRange, ctx: &mut EditCtx,
     if range.is_empty() {
         return Vec::new();
     }
-    split_track_at(track, range.start, ctx, links);
-    split_track_at(track, range.end(), ctx, links);
+    let cut_start = split_track_at(track, range.start, ctx, links).is_some();
+    let cut_end = split_track_at(track, range.end(), ctx, links).is_some();
     let mut removed = Vec::new();
     track.items.retain(|i| {
         let inside = i.start >= range.start && i.end() <= range.end();
@@ -157,7 +157,10 @@ pub fn clear_track_range(track: &mut Track, range: TimeRange, ctx: &mut EditCtx,
         }
         !inside
     });
-    remove_orphan_transitions(track);
+    // a move clears one range per clip, most of them empty: only a change here can orphan one
+    if cut_start || cut_end || !removed.is_empty() {
+        remove_orphan_transitions(track);
+    }
     removed
 }
 
@@ -640,13 +643,7 @@ pub fn move_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
     } else {
         overwrite(&mut work, placed, ctx)?;
     }
-    for (dest, tr) in carried {
-        let t = track_mut(&mut work, dest)?;
-        if [tr.from, tr.to].into_iter().flatten().all(|c| t.item(c).is_some()) {
-            t.transitions.push(tr);
-            t.sort();
-        }
-    }
+    add_carried(&mut work, carried);
     *seq = work;
     Ok(())
 }
@@ -670,7 +667,7 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
     }
     // worked out on the original ids, then moved over to the copies (only transitions whose every
     // clip is copied travel; one whose partner stays with the originals is not duplicated)
-    let carried = carried_transitions(&work, &placed);
+    let mut carried = carried_transitions(&work, &placed);
     let mut ids = HashMap::new();
     let mut links = HashMap::new();
     let mut groups = HashMap::new();
@@ -697,16 +694,13 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
         }
     }
     let out = if insert_mode { insert(&mut work, placed, ctx)? } else { overwrite(&mut work, placed, ctx)? };
-    for (dest, mut tr) in carried {
+    for (_, tr) in &mut carried {
         tr.id = TransitionId(ctx.alloc());
         tr.from = tr.from.and_then(|c| ids.get(&c).copied());
         tr.to = tr.to.and_then(|c| ids.get(&c).copied());
-        let t = track_mut(&mut work, dest)?;
-        if [tr.from, tr.to].into_iter().flatten().all(|c| t.item(c).is_some()) && (tr.from.is_some() || tr.to.is_some()) {
-            t.transitions.push(tr);
-            t.sort();
-        }
     }
+    carried.retain(|(_, tr)| tr.from.is_some() || tr.to.is_some());
+    add_carried(&mut work, carried);
     *seq = work;
     Ok(out)
 }
@@ -716,15 +710,21 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
 /// move together), shifted to where those clips land. A transition whose partner stays behind is
 /// dropped, as in Premiere (the drag preview leaves it where it is until the release).
 fn carried_transitions(seq: &Sequence, placed: &[(TrackId, TrackItem)]) -> Vec<(TrackId, Transition)> {
-    let landing = |c: ClipId| {
-        let (dest, it) = placed.iter().find(|(_, it)| it.id == c)?;
-        let (_, old) = seq.find_item(c)?;
-        Some((*dest, it.start - old.start))
-    };
+    // where each clip lands (the first placement, if a copy lists it twice), then by how much it moves
+    let mut placed_at: HashMap<ClipId, (TrackId, Tick)> = HashMap::with_capacity(placed.len());
+    for (dest, it) in placed {
+        placed_at.entry(it.id).or_insert((*dest, it.start));
+    }
+    let mut landings: HashMap<ClipId, (TrackId, Tick)> = HashMap::with_capacity(placed.len());
+    for i in seq.all_tracks().flat_map(|t| &t.items) {
+        if let Some(&(dest, start)) = placed_at.get(&i.id) {
+            landings.entry(i.id).or_insert((dest, start - i.start));
+        }
+    }
     let mut carried = Vec::new();
     for tr in seq.all_tracks().filter(|t| !t.locked).flat_map(|t| t.transitions.iter()) {
         let endpoints: Vec<ClipId> = [tr.from, tr.to].into_iter().flatten().collect();
-        let lands: Vec<(TrackId, Tick)> = endpoints.iter().filter_map(|c| landing(*c)).collect();
+        let lands: Vec<(TrackId, Tick)> = endpoints.iter().filter_map(|c| landings.get(c).copied()).collect();
         // every clip it sits on must move, onto one track by one offset, or the transition is
         // dropped with the delete below (a partner that stayed behind ends the move)
         if lands.len() == endpoints.len()
@@ -735,6 +735,22 @@ fn carried_transitions(seq: &Sequence, placed: &[(TrackId, TrackItem)]) -> Vec<(
         }
     }
     carried
+}
+
+/// Put carried transitions on the tracks their clips landed on. One whose clip is not there (a
+/// later clip of the same move covers it) is dropped.
+fn add_carried(seq: &mut Sequence, carried: Vec<(TrackId, Transition)>) {
+    let mut by_track: HashMap<TrackId, Vec<Transition>> = HashMap::new();
+    for (dest, tr) in carried {
+        by_track.entry(dest).or_default().push(tr);
+    }
+    for t in seq.all_tracks_mut() {
+        let Some(mut landed) = by_track.remove(&t.id) else { continue };
+        let clips: HashSet<ClipId> = t.items.iter().map(|i| i.id).collect();
+        landed.retain(|tr| [tr.from, tr.to].into_iter().flatten().all(|c| clips.contains(&c)));
+        t.transitions.append(&mut landed);
+        t.sort();
+    }
 }
 
 fn media_len(ctx: &EditCtx, item: &TrackItem) -> Option<Tick> {
