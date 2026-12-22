@@ -715,6 +715,31 @@ fn a_version_number_is_not_sent_to_an_app_that_ignores_it() {
     }
 }
 
+/// The number of `--version-number` stands after `=`. After a space it would be another argument, which `export` does
+/// not read, and `null` would switch the option off: both are refused before anything is written.
+#[test]
+fn a_version_number_that_would_be_dropped_is_refused() {
+    let dir = private_dir("fc-cli-version-usage");
+    let out = dir.join("still.wav");
+    let out = out.to_str().unwrap();
+    std::fs::write(out, b"keep").unwrap();
+    for args in [
+        &["--demo", "export", out, "--version-number", "7"][..],
+        &["--demo", "export", "--version-number", "7", out],
+        &["--demo", "export", "--version-number", "7", "--format", "wav"],
+        &["--demo", "export", out, "--version-number=null"],
+    ] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).current_dir(&dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("--version-number=N"), "{args:?}: {stderr}");
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(files, ["still.wav"], "{args:?}");
+        assert_eq!(std::fs::read(out).unwrap(), b"keep", "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `--version-number=false` asks for no version, so an answer without one is right and the export runs.
 #[test]
 fn a_version_number_that_is_off_is_exported_over_the_bridge() {
