@@ -1231,9 +1231,17 @@ fn xml_elements<'a, 'input>(n: roxmltree::Node<'a, 'input>) -> impl Iterator<Ite
     n.children().filter(|c| c.is_element())
 }
 
-/// Whether this element is a video clip on the timeline (`srcEnable="audio"` is not).
+/// Whether this element can be a video clip on the timeline (`srcEnable="audio"` is not). A `video` is one when it
+/// shows a still; a generator is left out by the pin.
 fn is_fcpxml_video_clip(n: roxmltree::Node<'_, '_>) -> bool {
-    matches!(n.tag_name().name(), "asset-clip" | "clip" | "ref-clip") && n.attribute("srcEnable") != Some("audio")
+    matches!(n.tag_name().name(), "asset-clip" | "clip" | "ref-clip" | "video") && n.attribute("srcEnable") != Some("audio")
+}
+
+/// A time attribute (`"1001/24000s"`, `"5s"`) in seconds.
+fn fcpxml_seconds(n: roxmltree::Node<'_, '_>, name: &str) -> Option<f64> {
+    let s = n.attribute(name)?.trim().trim_end_matches('s');
+    let (a, b) = s.split_once('/').unwrap_or((s, "1"));
+    Some(a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?)
 }
 
 /// `(scale_to_frame, warn_about_fill)` for one clip, including a `<clip>` that wraps an inner video.
@@ -1270,30 +1278,68 @@ fn fcpxml_clip_conform(el: roxmltree::Node<'_, '_>) -> (bool, bool) {
     (fit, warn_fill)
 }
 
-/// Video clips in the same order craft-timeline places them: primary spine first (lane 0), then
-/// connected clips by their `lane` (V2 → 1). Unusable lanes are skipped, as the pin still drops them.
-fn collect_fcpxml_video_conforms(spine: roxmltree::Node<'_, '_>, lane: i32, out: &mut Vec<(i32, bool, bool, std::ops::Range<usize>)>) {
-    for child in xml_elements(spine) {
-        let name = child.tag_name().name();
-        if name == "transition" {
+/// What the `adjust-conform` of an element says, and the lane (V2 → 1) and start in seconds craft-timeline puts it at.
+struct FcpxmlConform {
+    lane: i32,
+    at: f64,
+    fit: bool,
+    warn_fill: bool,
+    range: std::ops::Range<usize>,
+}
+
+impl FcpxmlConform {
+    /// The place of its clip in a sequence. Counting clips does not find it: some elements have none, such as a
+    /// generator, and an export leaves clips out.
+    fn clip_in(&self, seq: &film::Sequence) -> Option<(usize, usize)> {
+        const SAME: f64 = 1e-6;
+        let lane = usize::try_from(self.lane).ok()?;
+        let items = &seq.tracks(film::TrackKind::Video).get(lane)?.items;
+        let i = items.partition_point(|i| i.start.seconds() < self.at - SAME);
+        items.get(i).filter(|i| i.start.seconds() < self.at + SAME).map(|_| (lane, i))
+    }
+}
+
+/// The `<sequence>` of each project in the file. Those of compound clips come before them, as resources.
+fn fcpxml_project_sequences<'a, 'input>(doc: &'a roxmltree::Document<'input>) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+    doc.descendants().filter(|n| n.has_tag_name("project")).filter_map(|p| xml_elements(p).find(|n| n.has_tag_name("sequence")))
+}
+
+/// The video clips of a project's `<sequence>`, laid out as craft-timeline does.
+fn collect_fcpxml_video_conforms(sequence: roxmltree::Node<'_, '_>) -> Vec<FcpxmlConform> {
+    let mut out = Vec::new();
+    if let Some(spine) = xml_elements(sequence).find(|c| c.has_tag_name("spine")) {
+        collect_fcpxml_storyline(spine, -fcpxml_seconds(sequence, "tcStart").unwrap_or(0.0), 0, &mut out);
+    }
+    out
+}
+
+/// The clips of a spine whose offsets count from `origin`.
+fn collect_fcpxml_storyline(spine: roxmltree::Node<'_, '_>, origin: f64, lane: i32, out: &mut Vec<FcpxmlConform>) {
+    for child in xml_elements(spine).filter(|c| !c.has_tag_name("transition")) {
+        collect_fcpxml_clip(child, origin + fcpxml_seconds(child, "offset").unwrap_or(0.0), lane, out);
+    }
+}
+
+/// An element that starts at `at`, and what is connected to it by a `lane`. Unusable lanes are skipped, as the pin
+/// still drops them.
+fn collect_fcpxml_clip(el: roxmltree::Node<'_, '_>, at: f64, lane: i32, out: &mut Vec<FcpxmlConform>) {
+    if is_fcpxml_video_clip(el) {
+        let (fit, warn_fill) = fcpxml_clip_conform(el);
+        out.push(FcpxmlConform { lane, at, fit, warn_fill, range: el.range() });
+    }
+    let origin = at - fcpxml_seconds(el, "start").unwrap_or(0.0);
+    for c in xml_elements(el) {
+        let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else {
             continue;
-        }
-        if is_fcpxml_video_clip(child) {
-            let (fit, warn_fill) = fcpxml_clip_conform(child);
-            out.push((lane, fit, warn_fill, child.range()));
-        }
-        for c in xml_elements(child) {
-            let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else {
-                continue;
-            };
-            let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
-            if c.has_tag_name("spine") {
-                collect_fcpxml_video_conforms(c, clane, out);
-            } else if is_fcpxml_video_clip(c) {
-                let (fit, warn_fill) = fcpxml_clip_conform(c);
-                out.push((clane, fit, warn_fill, c.range()));
-                collect_fcpxml_video_conforms(c, clane, out);
-            }
+        };
+        let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
+        let at = origin + fcpxml_seconds(c, "offset").unwrap_or(0.0);
+        if c.has_tag_name("spine") {
+            // a connected storyline starts with its first clip
+            let first = xml_elements(c).filter(|x| !x.has_tag_name("transition")).find_map(|x| fcpxml_seconds(x, "offset"));
+            collect_fcpxml_storyline(c, at - first.unwrap_or(0.0), clane, out);
+        } else {
+            collect_fcpxml_clip(c, at, clane, out);
         }
     }
 }
@@ -1306,28 +1352,18 @@ fn apply_fcpxml_adjust_conform(text: &str, imported: &mut crate::Imported, repor
     let Some(doc) = parse_fcpxml_doc(text) else {
         return;
     };
-    let sequences: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("sequence")).collect();
-    for (seq_id, seq_node) in imported.sequences.iter().copied().zip(sequences) {
-        let Some(spine) = xml_elements(seq_node).find(|c| c.has_tag_name("spine")) else {
-            continue;
-        };
-        let mut conforms = Vec::new();
-        collect_fcpxml_video_conforms(spine, 0, &mut conforms);
+    for (seq_id, seq_node) in imported.sequences.iter().copied().zip(fcpxml_project_sequences(&doc)) {
         let Some(seq) = imported.project.sequence_mut(seq_id) else {
             continue;
         };
-        let mut at_on_lane: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
-        for (lane, fit, warn_fill, _) in conforms {
-            if lane < 0 {
-                continue;
-            }
-            let at = at_on_lane.entry(lane).or_insert(0);
-            let Some(item) = seq.tracks_mut(film::TrackKind::Video).get_mut(lane as usize).and_then(|tr| tr.items.get_mut(*at)) else {
+        let mut paired = std::collections::HashSet::new();
+        for conform in collect_fcpxml_video_conforms(seq_node) {
+            // of two clips that overlap on a lane, the second was put on a track above
+            let Some((lane, i)) = conform.clip_in(seq).filter(|place| paired.insert(*place)) else {
                 continue;
             };
-            item.scale_to_frame = fit;
-            *at += 1;
-            if warn_fill {
+            seq.tracks_mut(film::TrackKind::Video)[lane].items[i].scale_to_frame = conform.fit;
+            if conform.warn_fill {
                 report.warn(FCPXML_FILL_CONFORM_WARN);
             }
         }
@@ -1374,30 +1410,20 @@ fn write_fcpxml_adjust_conform(project: &film::Project, seq: film::ItemId, text:
     let Some(doc) = parse_fcpxml_doc(text) else {
         return;
     };
-    let Some(seq_node) = doc.descendants().find(|n| n.has_tag_name("sequence")) else {
-        return;
-    };
-    let Some(spine) = xml_elements(seq_node).find(|c| c.has_tag_name("spine")) else {
+    let Some(seq_node) = fcpxml_project_sequences(&doc).next() else {
         return;
     };
     let Some(sequence) = project.sequence(seq) else {
         return;
     };
-    let mut clips = Vec::new();
-    collect_fcpxml_video_conforms(spine, 0, &mut clips);
-    let mut at_on_lane: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
     let mut inserts: Vec<std::ops::Range<usize>> = Vec::new();
-    for (lane, _, _, range) in clips {
-        if lane < 0 {
-            continue;
-        }
-        let at = at_on_lane.entry(lane).or_insert(0);
-        let Some(item) = sequence.tracks(film::TrackKind::Video).get(lane as usize).and_then(|tr| tr.items.get(*at)) else {
+    for conform in collect_fcpxml_video_conforms(seq_node) {
+        let Some((lane, i)) = conform.clip_in(sequence) else {
             continue;
         };
-        *at += 1;
+        let range = conform.range;
         // Fitted clips stay absent (that means fit). Do not write a second `none`.
-        if item.scale_to_frame || text[range.clone()].contains(r#"adjust-conform type="none""#) {
+        if sequence.tracks(film::TrackKind::Video)[lane].items[i].scale_to_frame || text[range.clone()].contains(r#"adjust-conform type="none""#) {
             continue;
         }
         inserts.push(range);
@@ -1659,10 +1685,9 @@ mod tests {
             <asset-clip name="v1" duration="2s"><asset-clip lane="1" name="v2"><adjust-conform type="none"/></asset-clip></asset-clip>
         </spine></sequence></project></event></library></fcpxml>"#;
         let doc = roxmltree::Document::parse(xml).unwrap();
-        let spine = doc.descendants().find(|n| n.has_tag_name("spine")).unwrap();
-        let mut got = Vec::new();
-        collect_fcpxml_video_conforms(spine, 0, &mut got);
-        let flags: Vec<(i32, bool, bool)> = got.iter().map(|(l, f, w, _)| (*l, *f, *w)).collect();
+        let sequence = doc.descendants().find(|n| n.has_tag_name("sequence")).unwrap();
+        let got = collect_fcpxml_video_conforms(sequence);
+        let flags: Vec<(i32, bool, bool)> = got.iter().map(|c| (c.lane, c.fit, c.warn_fill)).collect();
         assert_eq!(
             flags,
             [

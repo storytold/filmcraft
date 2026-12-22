@@ -4,7 +4,8 @@
 use crate::support;
 
 use filmcraft_interchange::{ExportOptions, Format, Report, import};
-use filmcraft_project::{Project, TrackKind};
+use filmcraft_media::Generator;
+use filmcraft_project::{ItemId, Project, TrackKind};
 use filmcraft_time::FrameRate;
 use support::*;
 
@@ -67,6 +68,65 @@ fn export_writes_none_for_clips_that_are_not_fitted_and_round_trips() {
     assert_eq!(text.matches(r#"<adjust-conform type="none"/>"#).count(), 1, "{text}");
     let items = &imp.project.sequence(only_seq(&imp)).unwrap().tracks(TrackKind::Video)[0].items;
     assert_eq!((items[0].scale_to_frame, items[1].scale_to_frame), (false, true));
+}
+
+/// The clips of each video track that has some, by name, with their flag.
+fn flags(p: &Project, s: ItemId) -> Vec<Vec<(String, bool)>> {
+    let tracks = p.sequence(s).unwrap().video_tracks.iter().filter(|t| !t.items.is_empty());
+    tracks.map(|t| t.items.iter().map(|i| (i.name.clone(), i.scale_to_frame)).collect()).collect()
+}
+
+#[test]
+fn a_conform_goes_to_its_own_clip_past_stills_generators_and_compound_clips() {
+    let d = doc("")
+        .replace(
+            "</resources>",
+            r#"<asset id="a2" name="Still" start="0s" hasVideo="1" format="r2"><media-rep kind="original-media" src="file:///m/still.png"/></asset>
+    <effect id="e1" name="Custom" uid=".../Custom.motn"/>
+    <media id="m1" name="Compound"><sequence format="r1"><spine>
+      <asset-clip ref="a1" name="Inside" offset="0s" duration="2s"><adjust-conform type="none"/></asset-clip>
+    </spine></sequence></media>
+  </resources>"#,
+        )
+        .replace(
+            "</spine></sequence>\n  </project>",
+            r#"<video ref="e1" name="Colour" offset="2s" start="3600s" duration="2s">
+        <video ref="e1" name="Shapes" lane="1" offset="3600s" duration="1s"/>
+        <asset-clip ref="a1" name="Above" lane="1" offset="7202/2s" duration="1s"><adjust-conform type="none"/></asset-clip>
+      </video>
+      <video ref="a2" name="Still" offset="4s" duration="2s"/>
+      <asset-clip ref="a1" name="Native" offset="6s" duration="2s"><adjust-conform type="none"/></asset-clip>
+      <ref-clip ref="m1" name="Compound" offset="8s" duration="2s"/>
+    </spine></sequence>
+  </project>"#,
+        );
+    assert!(d.contains("Colour") && d.contains("Inside"), "fixture replace did not apply");
+    let (imp, _) = import(d.as_bytes(), Format::Fcpxml, None).unwrap();
+    let want = |clips: &[(&str, bool)]| clips.iter().map(|(n, fit)| (n.to_string(), *fit)).collect::<Vec<_>>();
+    let v1 = want(&[("UHD", true), ("Still", true), ("Native", false), ("Compound", true)]);
+    assert_eq!(flags(&imp.project, only_seq(&imp)), [v1, want(&[("Above", false)])]);
+}
+
+#[test]
+fn a_round_trip_keeps_each_flag_past_a_generator_and_a_nested_sequence() {
+    let mut p = Project::new("t");
+    let r = FrameRate::FPS_25;
+    let a = media(&mut p, "/media/A.mov", true, false, r);
+    let matte = generator(&mut p, "Matte", Generator::BlackVideo);
+    let nest = sequence(&mut p, "Nest", r, false);
+    clip(&mut p, nest, TrackKind::Video, 0, a, 0..50, 0);
+    let s = sequence(&mut p, "Seq", r, false);
+    for (track, item, frames, fit) in
+        [(0, matte, 0..50, false), (0, a, 50..100, true), (0, nest, 100..150, false), (1, matte, 0..60, true), (1, a, 60..100, false)]
+    {
+        let c = clip(&mut p, s, TrackKind::Video, track, item, frames, 0);
+        p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1.scale_to_frame = fit;
+    }
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
+    let mut want = flags(&p, s);
+    // a generator is written as a gap
+    want.iter_mut().for_each(|t| t.retain(|(name, _)| name != "Matte"));
+    assert_eq!(flags(&imp.project, only_seq(&imp)), want, "{text}");
 }
 
 proptest::proptest! {
