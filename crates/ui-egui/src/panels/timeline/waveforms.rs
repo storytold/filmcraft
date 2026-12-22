@@ -25,12 +25,22 @@ impl<K, R> Default for Lane<K, R> {
     }
 }
 
-/// Repaints its context when a job drops it, which the job does as it ends.
+/// Repaints its context when a job drops it, which the job does as it ends. Made for a job that is submitted in the same
+/// pass.
 pub(super) struct Repaint(egui::Context);
 
 impl Repaint {
     /// A guard that repaints `ctx`.
     pub(super) fn of(ctx: &egui::Context) -> Self {
+        Self::for_queue(ctx, cfg!(target_arch = "wasm32"))
+    }
+
+    /// Without threads (`threadless`, wasm32) a pass runs the job, so one has to follow; the job's own repaint brings
+    /// the next.
+    fn for_queue(ctx: &egui::Context, threadless: bool) -> Self {
+        if threadless {
+            ctx.request_repaint();
+        }
         Repaint(ctx.clone())
     }
 }
@@ -726,6 +736,20 @@ mod tests {
     use filmcraft_media::Generator;
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
+
+    #[test]
+    fn a_job_queued_without_threads_asks_for_the_pass_that_runs_it() {
+        for threadless in [false, true] {
+            let ctx = egui::Context::default();
+            // a new context asks for its first passes by itself
+            for _ in 0..8 {
+                ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            }
+            assert!(!ctx.has_requested_repaint(), "premise: nothing asks for a pass");
+            let _guard = Repaint::for_queue(&ctx, threadless);
+            assert_eq!(ctx.has_requested_repaint(), threadless);
+        }
+    }
 
     #[test]
     fn waveform_mesh_reuses_only_matching_snapshots_peaks_and_display_settings() {
