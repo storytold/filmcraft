@@ -109,11 +109,30 @@ fn a_copy_has_every_picture_of_an_image_sequence() {
     let play = |s: &mut Session| (0..8).map(|f| frame_rgba(s, f, 1.0).2).collect::<Vec<_>>();
     let before = play(&mut s);
     let size: u64 = shots.iter().flatten().map(|f| std::fs::metadata(f).unwrap().len()).sum();
+    let copy = |s: &mut Session, mode: &str, to: &str| {
+        s.execute("file.projectManager", json!({"destination": root.join(to).to_string_lossy(), "mode": mode, "wait": true})).unwrap()
+    };
+    let mut copies = Vec::new();
     for mode in ["collect", "consolidate"] {
-        let dest = root.join(mode);
-        let r = s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "mode": mode, "wait": true})).unwrap();
+        let r = copy(&mut s, mode, mode);
         assert_eq!((r["originalBytes"].as_u64(), r["resultBytes"].as_u64()), (Some(size), Some(size)), "{mode}: {r}");
-        assert!(play(&mut opened(r["project"].as_str().unwrap())) == before, "{mode}: the copy plays the same pictures: {r}");
+        let listed: Vec<&str> = r["files"].as_array().unwrap().iter().filter_map(|f| f["to"].as_str()).collect();
+        assert!(listed.len() == 8 && listed.iter().all(|f| std::path::Path::new(f).is_file()), "{mode}: every picture is listed: {r}");
+        copies.push(r["project"].as_str().unwrap().to_string());
+    }
+    // with its first picture missing while the files are listed, a sequence is not copied as that one alone
+    let (first, away) = (shots[0][0].clone(), root.join("away.png"));
+    std::fs::rename(&first, &away).unwrap();
+    crate::media_pool::set_seam(&crate::project_manager::BEFORE_COLLECT_COPIES, move || std::fs::rename(away, first).unwrap());
+    let r = copy(&mut s, "collect", "late");
+    assert!(!std::path::Path::new(r["project"].as_str().unwrap()).exists(), "{r}");
+    // the copies play the same pictures without the originals
+    drop(s);
+    for shot in 0..2 {
+        std::fs::remove_dir_all(root.join(format!("Shot {shot}"))).unwrap();
+    }
+    for project in copies {
+        assert!(play(&mut opened(&project)) == before, "{project}");
     }
     let _ = std::fs::remove_dir_all(&root);
 }
