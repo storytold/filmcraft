@@ -421,20 +421,19 @@ pub(crate) struct ShownOnly {
     key: &'static str,
     track: u64,
     before: Vec<Shown>,
-    /// The project as the click left it. This one counts while that is the project or undo can bring it back: undo
-    /// past the click, an edit that replaces what was undone or a step the history let go leaves it out.
-    after: std::sync::Weak<filmcraft_project::Project>,
+    /// The stamp of the project as the click left it. This one counts while that is the project or undo can bring it
+    /// back: undo past the click, an edit that replaces what was undone or a step the history let go leaves it out.
+    after: filmcraft_project::EditStamp,
 }
 
 impl ShownOnly {
     /// How late in the history the project this click left stands: the undo steps before it, or none when it is
     /// neither the project nor one undo can bring back.
     fn at(&self, session: &filmcraft_engine::Session) -> Option<usize> {
-        let after = self.after.as_ptr();
-        if std::ptr::eq(after, std::sync::Arc::as_ptr(&session.project)) {
+        if self.after.same(session.project.edit_stamp) {
             return Some(session.history.undo.len());
         }
-        session.history.undo.iter().rposition(|step| std::ptr::eq(after, std::sync::Arc::as_ptr(&step.1)))
+        session.history.undo.iter().rposition(|step| self.after.same(step.1.edit_stamp))
     }
 }
 
@@ -481,7 +480,7 @@ fn keep_shown_only(app: &mut FilmcraftApp, key: &'static str, track: u64, before
     let project = app.session.project_instance.clone();
     let session = &app.session;
     app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && kept.at(session).is_some());
-    let (sequence, after) = (app.session.state.active_sequence, std::sync::Arc::downgrade(&app.session.project));
+    let (sequence, after) = (app.session.state.active_sequence, app.session.project.edit_stamp);
     app.shown_only.push(ShownOnly { project, sequence, key, track, before, after });
 }
 
@@ -979,6 +978,25 @@ mod switch_tests {
         app.session.history.limit = app.session.history.undo.len();
 
         switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "the track muted before is muted again");
+    }
+
+    /// A save under a new name renames the project without an undo step: what the click kept is still this one's.
+    #[test]
+    fn a_second_alt_click_puts_the_mutes_back_after_save_as() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        let before = switches(&app);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        let (name, steps) = (app.session.project.name.clone(), app.session.history.undo.len());
+        let path = std::env::temp_dir().join(format!("alt-click-save-as-{}.fcproj", std::process::id()));
+        app.session.execute("file.saveAs", json!({"path": path.to_str().unwrap()})).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_ne!(app.session.project.name, name, "premise: the project took the file's name");
+        assert_eq!(app.session.history.undo.len(), steps, "premise: with no undo step");
+
         switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!(switches(&app), before, "the track muted before is muted again");
     }
