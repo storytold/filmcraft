@@ -44,7 +44,7 @@ use craft::ui::runtime::focus::{FocusTarget, request as request_focus};
 #[serde(default)]
 pub struct KeysState {
     /// The maximized frame (Maximize or Restore Frame); None = the normal layout. The dock shows it as the
-    /// `DockArea` prop `maximized`.
+    /// `DockArea` prop `maximized`, or with `maximized_width` by hiding the panels beside it.
     pub maximized: Option<PanelKind>,
     /// The maximized frame takes the whole width of the window only (Maximize or Restore Active Frame Width): the
     /// panels above and below it stay, the ones beside it step aside. False while `maximized` is not set.
@@ -717,9 +717,9 @@ fn layout_moved(app: &mut FilmcraftApp, ctx: &egui::Context, reply: Value) -> Va
     reply
 }
 
-/// Maximize `p`, or restore the layout when a panel is maximized (also the panel menu's Maximize /
-/// Restore Frame). Only a docked panel maximizes; a maximized panel that has since been closed or
-/// floated counts as restored.
+/// Maximize `p` whole, or restore the layout when a frame is maximized whole; a frame maximized across the width
+/// gives way to `p` whole (also the panel menu's Maximize / Restore Frame). Only a docked panel maximizes; a
+/// maximized panel that has since been closed or floated counts as restored.
 pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
     set_maximized(app, p, false)
 }
