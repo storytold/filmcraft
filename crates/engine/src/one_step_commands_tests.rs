@@ -298,3 +298,10 @@ fn unstacking_cards() {
         json!({"items": [ids[0]]})
     });
 }
+
+/// The first caption of a sequence comes with its track.
+#[test]
+fn the_first_caption() {
+    one_step("Add Caption", "captions.add", |_| json!({"text": "Hello"}));
+    fails_whole("captions.add", |_| json!({"track": 999_999}));
+}
