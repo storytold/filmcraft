@@ -85,10 +85,12 @@ fn the_frame_in_focus_takes_the_whole_width_and_keeps_its_height() {
     assert!((wide[1] - before[1]).abs() < 1.0, "the Timeline keeps its top edge: {before:?} then {wide:?}");
     assert_eq!(d.tab("Project"), None, "the panel beside the Timeline steps aside");
     assert_eq!(d.tab("Program"), program, "the monitor above the Timeline stays where it was");
+    assert_eq!(d.state(), json!(["Timeline", "Timeline", true]), "automation reads the width maximize");
 
     d.toggle(COMMAND);
     assert_eq!(d.timeline(), before, "the same command restores the layout");
     assert_eq!(d.tab("Project"), project, "the Project panel is back where it was");
+    assert_eq!(d.state(), json!(["Timeline", null, false]), "and leaves neither a maximized frame nor the width mode");
 }
 
 /// Maximize Frame and the width command are one state: each takes over from the other, and each restores its own.
@@ -142,6 +144,36 @@ fn the_width_key_three_times_widens_the_timeline_again() {
     assert!(d.tab("Project").is_none(), "and not the panel beside it: {now}");
 }
 
+/// The keys of the whole maximize, pressed three times with a Timeline clip in focus, act on the Timeline each time.
+#[test]
+fn the_maximize_keys_three_times_maximize_the_timeline_again() {
+    for held in [egui::Modifiers::SHIFT, egui::Modifiers::NONE] {
+        let mut d = Driver::demo();
+        let first = d.first_clip();
+        d.click(&format!("timeline.clip.{first}"));
+        d.frames(3);
+        for maximized in [json!("Timeline"), Value::Null, json!("Timeline")] {
+            d.press_backtick(held);
+            assert_eq!(d.state(), json!(["Timeline", maximized, false]), "{held:?}");
+        }
+    }
+}
+
+/// The panel menu's Maximize Frame and Restore Frame leave the focus on the Timeline too.
+#[test]
+fn the_panel_menu_maximizes_and_restores_with_the_timeline_in_focus() {
+    let mut d = Driver::demo();
+    let first = d.first_clip();
+    d.click(&format!("timeline.clip.{first}"));
+    d.frames(3);
+    for maximized in [json!("Timeline"), Value::Null, json!("Timeline")] {
+        d.click("panel.menu.Timeline");
+        d.click("panel.menu.Timeline.maximize");
+        d.frames(3);
+        assert_eq!(d.state(), json!(["Timeline", maximized, false]));
+    }
+}
+
 /// `panel` names the frame to widen; one that names no panel is an error that changes nothing, not the frame in focus.
 #[test]
 fn the_width_command_takes_a_panel_and_refuses_an_unknown_one() {
@@ -173,6 +205,24 @@ fn opening_a_clip_in_source_ends_only_a_width_maximize_that_hides_it() {
         assert_eq!(d.state(), after, "{panel} was widened");
         assert!(d.has("panel.Source"), "Source shows over a widened {panel}");
     }
+}
+
+/// A floating window stays while a frame is widened; only the docked panels beside the frame step aside.
+#[test]
+fn a_floating_window_stays_while_a_frame_is_widened() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Info"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "Info"}}));
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.frames(3);
+    let layout = d.app().ui.dock.clone();
+    assert!(layout.floating.len() == 1 && d.has("panel.Info") && d.tab("Project").is_some());
+    d.toggle(COMMAND);
+    assert!(d.has("panel.Info"), "the floating Info stays");
+    assert_eq!(d.tab("Project"), None, "the panel beside the Timeline steps aside");
+    d.toggle(COMMAND);
+    assert!(d.has("panel.Info") && d.tab("Project").is_some());
+    assert_eq!(d.app().ui.dock, layout, "restored, the layout is as it was");
 }
 
 /// The key is the user's to change: Edit ▸ Keyboard Shortcuts finds the command by its name, records a new key on
