@@ -66,6 +66,30 @@ fn a_tab_moves_to_another_place_among_the_tabs() {
     assert!(s.execute("sequence.moveTab", json!({"item": c.0})).is_err());
 }
 
+/// When the shown sequence goes, because its making is undone or it is deleted in the Project panel, the Timeline shows
+/// one that has a tab: the last one left, as when a tab is closed, or one of the project's that gets a tab.
+#[test]
+fn a_sequence_that_goes_leaves_the_timeline_on_one_with_a_tab() {
+    let (mut s, [main, b, c]) = three_tabs();
+    s.execute("sequence.close", json!({"item": main.0})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.sequence(c).is_none(), "C was made last");
+    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![b], Some(b)));
+    s.execute("project.delete", json!({"items": [b.0]})).unwrap();
+    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![main], Some(main)));
+}
+
+/// Undo of a project's only sequence leaves the Timeline empty. Redo shows the sequence again, as when it was made.
+#[test]
+fn a_sequence_made_again_is_shown_when_none_is() {
+    let mut s = Session::default();
+    let a = ItemId(s.execute("file.newSequence", json!({})).unwrap()["sequence"].as_u64().unwrap());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![], None));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![a], Some(a)));
+}
+
 #[test]
 fn a_saved_project_reopens_with_its_tabs_and_their_views() {
     let (mut s, [main, b, c]) = three_tabs();

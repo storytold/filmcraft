@@ -1589,6 +1589,13 @@ impl Session {
         self.close_held_pass();
         let step = self.history.redo.pop()?;
         let inverse = self.restore_history_step(step);
+        // with no sequence shown, one made again is shown, as when it was made
+        if self.state.active_sequence.is_none()
+            && let Some(id) = self.project.sequences().map(|i| i.id).find(|id| inverse.1.sequence(*id).is_none())
+        {
+            self.state.active_sequence = Some(id);
+            self.state.open_sequences.push(id);
+        }
         let label = inverse.0.clone();
         self.history.undo.push(inverse);
         Some(label)
@@ -1661,12 +1668,16 @@ impl Session {
         {
             self.state.selected_effect = None;
         }
+        self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         if let Some(s) = self.state.active_sequence
             && p.sequence(s).is_none()
         {
-            self.state.active_sequence = p.sequences().next().map(|i| i.id);
+            // the last tab left, as when a tab is closed; with none left, the project's first sequence gets one
+            self.state.active_sequence = self.state.open_sequences.last().copied().or_else(|| p.sequences().next().map(|i| i.id));
+            if self.state.open_sequences.is_empty() {
+                self.state.open_sequences.extend(self.state.active_sequence);
+            }
         }
-        self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         self.state.timeline_views.retain(|s, _| p.sequence(*s).is_some());
         if let Some(s) = self.state.source_item
             && p.item(s).is_none()
