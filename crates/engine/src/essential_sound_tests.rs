@@ -406,6 +406,7 @@ fn ducking_again_with_nothing_to_duck_under_removes_the_earlier_duck() {
 /// one long dialogue every keyframe is a ducked one, so none of them tells that level.
 #[test]
 fn ducking_again_under_a_long_dialogue_starts_from_the_undimmed_level() {
+    let all_at = |keys: &[Value], level: f64| !keys.is_empty() && keys.iter().all(|k| k["levelDb"] == json!(level));
     for (level, fade) in [(-4.0, false), (0.0, true)] {
         let (mut s, c) = session_with(&[(speech(10.0, 0.4, |_| true), 0.0), (tone(10.0, 220.0, 0.2), 0.0)]);
         s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "dialogue"})).unwrap();
@@ -420,22 +421,22 @@ fn ducking_again_under_a_long_dialogue_starts_from_the_undimmed_level() {
             level_keys(&s, c[1])
         };
         let first = duck(-12.0);
-        assert!(!first.is_empty() && first.iter().all(|k| k["levelDb"] == json!(level - 12.0)), "ducked all along: {first:?}");
+        assert!(all_at(&first, level - 12.0), "ducked all along: {first:?}");
         assert_eq!(duck(-12.0), first, "ducking twice is ducking once");
-        assert!(duck(-6.0).iter().all(|k| k["levelDb"] == json!(level - 6.0)), "a smaller reduction leaves the music louder");
+        assert!(all_at(&duck(-6.0), level - 6.0), "a smaller reduction leaves the music louder");
         s.execute("essentialSound.applyPreset", json!({"clips": [c[1].0], "preset": "(Default)"})).unwrap();
         // another type starts with Clip Volume off and ducks by 10 dB
         s.execute("essentialSound.setType", json!({"clips": [c[1].0], "type": "ambience"})).unwrap();
-        assert!(level_keys(&s, c[1]).iter().all(|k| k["levelDb"] == json!(-6.0)));
+        assert!(all_at(&level_keys(&s, c[1]), -6.0));
         s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
-        assert!(level_keys(&s, c[1]).iter().all(|k| k["levelDb"] == json!(-10.0)));
+        assert!(all_at(&level_keys(&s, c[1]), -10.0));
         // a level drawn by hand in place of the ducked one is the one to start from
         for (k, level) in level_keys(&s, c[1]).iter().zip([-20.0, -30.0]) {
             let p = json!({"clip": c[1].0, "effect": "volume", "param": "level", "mediaTime": k["mediaTime"], "value": level});
             s.execute("effects.setKeyframe", p).unwrap();
         }
         s.execute("essentialSound.generateDucking", json!({"clips": [c[1].0]})).unwrap();
-        assert!(level_keys(&s, c[1]).iter().all(|k| k["levelDb"] == json!(-30.0)));
+        assert!(all_at(&level_keys(&s, c[1]), -30.0));
     }
 }
 
