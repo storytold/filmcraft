@@ -1072,21 +1072,26 @@ fn a_proxy_of_a_project_opened_while_its_original_loads_is_judged_when_the_item_
 }
 
 /// The identity of an item's file is read no more than it takes: an item whose record has one is
-/// opened without reading it, one whose identity can't be read is tried once, and one still loading
-/// until it has loaded.
+/// opened without reading it, one whose identity can't be read is tried once, also while another
+/// source is loading, and one still loading until it has loaded.
 #[test]
 fn opening_an_item_reads_its_identity_only_while_it_is_unknown_and_loading() {
     let root = tempfile::tempdir().unwrap();
     let media = root.path().join("Media");
     edl_media(&media, 4, 24, FrameRate::FPS_24);
-    let opened_thrice = |head: Head| {
+    let opened_thrice = |head: Head, another_loading: bool| {
         let services = std::sync::Arc::new(IdentityLoading::default());
         services.set(head);
         let (mut s, _) = import_edl(&media, services.clone());
         let (item, _) = first_clip(&s);
         let imported = services.reads();
         for _ in 0..3 {
+            let _ = filmcraft_media::pending::take();
+            if another_loading {
+                filmcraft_media::pending::mark();
+            }
             s.source(item).unwrap();
+            assert_eq!(filmcraft_media::pending::take(), another_loading || head == Head::Loading, "who asked is told what to wait for");
             s.poll_persistence();
         }
         let reads = services.reads() - imported;
@@ -1095,9 +1100,11 @@ fn opening_an_item_reads_its_identity_only_while_it_is_unknown_and_loading() {
         s.poll_persistence();
         (reads, recorded(&s, item).identity.is_some())
     };
-    assert_eq!(opened_thrice(Head::Loaded), (0, true), "known at the import");
-    assert_eq!(opened_thrice(Head::Failing), (1, false), "not tried again until the item changes");
-    assert_eq!(opened_thrice(Head::Loading), (3, true), "tried at each opening");
+    for another_loading in [false, true] {
+        assert_eq!(opened_thrice(Head::Loaded, another_loading), (0, true), "known at the import");
+        assert_eq!(opened_thrice(Head::Failing, another_loading), (1, false), "not tried again until the item changes");
+        assert_eq!(opened_thrice(Head::Loading, another_loading), (3, true), "tried at each opening");
+    }
 }
 
 /// A read made when an item was opened is dropped when the file changed for FilmCraft before it was

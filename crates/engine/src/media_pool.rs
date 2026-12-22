@@ -983,16 +983,22 @@ impl MediaPool {
         }
         // before the file opens, as [`Self::open_copy`] does: a change of the item since makes the read an older one
         let generation = self.generation(item);
-        let settled = |late: &LateReads| late.settled.get(&item).is_some_and(|(g, p)| *g == generation && p == path);
+        let settled = |late: &LateReads| late.settled.get(&item).is_some_and(|(g, p)| *g > generation || (*g == generation && p == path));
         if settled(&self.late.lock().unwrap_or_else(PoisonError::into_inner)) {
             return;
         }
+        // the flag of a deferral is shared by all reads of the thread: one left by another source is put back
+        let before = filmcraft_media::pending::take();
         let read = self.follow_media(path).and_then(|file| read_record(&file, services, Identify::Required));
-        if read.is_err() && filmcraft_media::pending::is_set() {
+        let loading = filmcraft_media::pending::is_set();
+        if before {
+            filmcraft_media::pending::mark();
+        }
+        if read.is_err() && loading {
             return;
         }
         let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
-        // another thread may have read it meanwhile
+        // another thread may have read it meanwhile, or read the item as it is after a change
         if settled(&late) {
             return;
         }
