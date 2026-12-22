@@ -366,8 +366,11 @@ fn link_media_finds_renamed_files_with_file_name_unticked() {
     let root = tmp_dir("link-renamed");
     let path = moved_project(&root);
     let media = root.join("Moved").join("Media");
+    // the other file is not beside the one picked: only the folder searched leads to it
+    let other = root.join("Moved").join("Other");
+    std::fs::create_dir_all(&other).unwrap();
     std::fs::rename(media.join("Harbour.mov"), media.join("Morning take.mov")).unwrap();
-    std::fs::rename(media.join("Night.mov"), media.join("Evening take.mov")).unwrap();
+    std::fs::rename(media.join("Night.mov"), other.join("Evening take.mov")).unwrap();
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
     let mut d = Driver::new(s);
@@ -386,6 +389,36 @@ fn link_media_finds_renamed_files_with_file_name_unticked() {
     let st = d.exec("media.status", json!({}));
     let online = st.as_array().unwrap().iter().filter(|m| m["status"] == "online").count();
     assert_eq!(online, 2, "the other renamed file is linked with it: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A search that is refused leaves none of the candidates of the search before it: Link would take one of them.
+#[test]
+fn a_refused_search_clears_the_candidates_of_the_one_before() {
+    let root = tmp_dir("link-refused");
+    let path = moved_project(&root);
+    let crowded = root.join("Crowded");
+    std::fs::create_dir_all(&crowded).unwrap();
+    for n in 0..=2000 {
+        std::fs::write(crowded.join(format!("other {n}.mov")), b"x").unwrap();
+    }
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    let candidates =
+        |d: &mut Driver| d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).count();
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": root.join("Moved").to_string_lossy()}));
+    d.click("linkMedia.search");
+    assert_eq!(candidates(&mut d), 1);
+    d.click("linkMedia.match.fileName");
+    d.click("linkMedia.match.clipId");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": crowded.to_string_lossy()}));
+    d.click("linkMedia.search");
+    assert_eq!(candidates(&mut d), 0);
+    let shown = d.ok("ui.inspect", json!({})).to_string();
+    assert!(shown.contains("choose a smaller folder"), "{shown}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -663,9 +696,44 @@ fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
 fn locate_relinks_instead_of_importing() {
     let root = tmp_dir("locate");
     let path = moved_project(&root);
+    let (mut d, files) = locating(&path, root.join("Moved/Media/Harbour.mov"));
+    let items = d.app().session.project.items.len();
+    d.click("linkMedia.locate");
+    d.frames(4);
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1, "Locate files one pick: {requests:?}");
+    assert_eq!(requests[0].purpose, "relink", "Locate never requests an import");
+    assert_eq!(d.app().session.project.items.len(), items, "no new project item");
+    let st = d.exec("media.status", json!({}));
+    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A file located by hand brings the other renamed files back from beside it only, not from the folder typed for a search.
+#[test]
+fn locate_leaves_the_search_folder_alone() {
+    let root = tmp_dir("locate-folder");
+    let path = moved_project(&root);
+    let (media, other) = (root.join("Moved/Media"), root.join("Moved/Other"));
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::rename(media.join("Harbour.mov"), media.join("Morning take.mov")).unwrap();
+    std::fs::rename(media.join("Night.mov"), other.join("Evening take.mov")).unwrap();
+    let (mut d, _) = locating(&path, media.join("Morning take.mov"));
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": root.join("Moved").to_string_lossy()}));
+    d.click("linkMedia.match.fileName");
+    d.click("linkMedia.locate");
+    d.frames(4);
+    let st = d.exec("media.status", json!({}));
+    let online = st.as_array().unwrap().iter().filter(|m| m["status"] == "online").count();
+    assert_eq!(online, 1, "only the file picked: {st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The project at `path` open in the app, where a file dialog answers with `file`.
+fn locating(path: &str, file: PathBuf) -> (Driver, Arc<craft::host::ScriptedFiles>) {
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
-    let file = root.join("Moved/Media/Harbour.mov");
     let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![file])]));
     let (tx, rx) = std::sync::mpsc::channel();
     let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
@@ -678,16 +746,7 @@ fn locate_relinks_instead_of_importing() {
     });
     let mut d = crate::support::start(Driver::from_parts(harness, tx));
     d.frames(6);
-    let items = d.app().session.project.items.len();
-    d.click("linkMedia.locate");
-    d.frames(4);
-    let requests = files.requests();
-    assert_eq!(requests.len(), 1, "Locate files one pick: {requests:?}");
-    assert_eq!(requests[0].purpose, "relink", "Locate never requests an import");
-    assert_eq!(d.app().session.project.items.len(), items, "no new project item");
-    let st = d.exec("media.status", json!({}));
-    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
-    let _ = std::fs::remove_dir_all(&root);
+    (d, files)
 }
 
 /// [`make_movie`]'s ProRes file with its sample entry retyped `icod`: an Apple Intermediate Codec

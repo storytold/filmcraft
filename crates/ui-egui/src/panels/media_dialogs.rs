@@ -776,7 +776,8 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
                 .unwrap_or_default();
             let selected = candidates.iter().position(|c| c.ok);
             let message = if !candidates.is_empty() {
-                String::new()
+                // files left out because there were too many to open
+                v["results"][0]["error"].as_str().unwrap_or_default().to_owned()
             } else if by_name {
                 tl!("Nothing found with that name.").into()
             } else {
@@ -784,7 +785,8 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
             };
             Update { found: Some((candidates, selected)), message: Some(message), ..Update::default() }
         }
-        Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
+        // the files listed are those of the search before: Link would take one of them
+        Err(e) => Update { clear: true, message: Some(e.to_string()), ..Update::default() },
     }
 }
 
