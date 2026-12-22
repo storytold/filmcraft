@@ -515,6 +515,21 @@ fn delete_tracks_empty_and_specific() {
     assert_eq!(s.active_sequence().unwrap(), &q);
 }
 
+/// Delete Track leaves a sequence one track of each kind to edit on, as Delete Tracks does.
+#[test]
+fn delete_track_keeps_the_only_video_and_audio_track() {
+    let (mut s, _) = fresh();
+    let counts = |s: &Session| s.active_sequence().map(|q| (q.video_tracks.len(), q.audio_tracks.len())).unwrap();
+    let (video, audio) = counts(&s);
+    for (track, tracks) in [("V1", video), ("A1", audio)] {
+        for _ in 1..tracks {
+            s.execute("sequence.deleteTrack", json!({"track": track})).unwrap();
+        }
+        assert!(s.execute("sequence.deleteTrack", json!({"track": track})).is_err(), "{track} is the only one of its kind");
+    }
+    assert_eq!(counts(&s), (1, 1));
+}
+
 #[test]
 fn delete_tracks_removes_caption_tracks() {
     let mut s = demo();
