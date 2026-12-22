@@ -960,6 +960,65 @@ fn gpu_export_matches_cpu_on_a_mixed_hdr_clip() {
     }
 }
 
+/// An HLG sequence exported with each HLG → SDR method, with frames planned on the CPU (a Wipe,
+/// 18..30) between GPU frames: every frame is `render_sequence`'s picture, so the method is applied
+/// exactly once and a fallback does not show as a brightness jump. The method decides the SDR file
+/// only; the HDR file is the same picture with both.
+#[test]
+fn gpu_export_follows_the_hlg_method_around_cpu_frames() {
+    use filmcraft_color::{HlgSdr, WorkingSpace};
+    let Some(mut r) = filmcraft_gpu::ExportRenderer::new() else {
+        eprintln!("SKIPPED (gpu hlg export): no adapter");
+        return;
+    };
+    let scenes = [HlgSdr::Ootf, HlgSdr::Bt2446].map(|hlg_sdr| {
+        let mut b = Builder::new(1);
+        b.p.sequence_mut(b.seq).unwrap().settings.color =
+            filmcraft_color::ColorPipeline { working: WorkingSpace::Rec2100Hlg, hlg_sdr, ..filmcraft_color::ColorPipeline::REC709 };
+        let flag = ColorInfo { transfer: Transfer::Hlg, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+        let a = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Hlg, 3.0, Some(flag), None);
+        let z = b.encoded(DemoScene::Aurora, ColorSpace::Rec2100Hlg, 1.0, Some(flag), None);
+        let (ca, cz) = (b.place(0, a, 0, 24), b.place(0, z, 24, 24));
+        b.transition(0, "wipe", ca, cz, 24, 12);
+        (hlg_sdr, b.at(0))
+    });
+    for frame in [12, 17, 18, 29, 30, 40] {
+        let t = RATE.tick_of(frame);
+        let on_cpu = (18..30).contains(&frame);
+        let [ootf, bt2446] = scenes.each_ref().map(|(method, s)| {
+            [false, true].map(|working_output| {
+                let opts = RenderOptions { working_output, ..Default::default() };
+                assert_eq!(filmcraft_render::plan::is_cpu_frame(&s.project, s.seq, t, opts, r.caps()), on_cpu, "frame {frame}");
+                let gpu = r.render(&s.project, s.seq, t, opts, &s.sources).expect("a frame");
+                let cpu = render_sequence(&s.project, s.seq, t, opts, &s.sources);
+                assert_eq!((gpu.w, gpu.h), (cpu.w, cpu.h));
+                if !working_output {
+                    // an 8-bit file takes the renderer's own 8-bit path: the same picture, encoded
+                    let (_, _, px) = r.render_rgba8(&s.project, s.seq, t, opts, &s.sources).expect("an 8-bit frame");
+                    assert!(px == gpu.over_black_rgba8(), "{method:?} frame {frame}: the 8-bit file is another picture");
+                }
+                // 12-bit codes: PQ for the HDR file's working light, sRGB for the SDR file
+                let code = |v: f32| {
+                    let e = if working_output {
+                        filmcraft_color::pq_inverse_eotf((v.max(0.0) * 203.0 / 10_000.0).min(1.0))
+                    } else {
+                        filmcraft_color::linear_to_srgb(v.clamp(0.0, 1.0))
+                    };
+                    e * 4095.0
+                };
+                let mut d: Vec<f32> = gpu.px.iter().zip(&cpu.px).map(|(g, c)| (code(*g) - code(*c)).abs()).collect();
+                d.sort_unstable_by(f32::total_cmp);
+                let (p99, max) = (d[d.len() * 99 / 100], d[d.len() - 1]);
+                eprintln!("{method:?} frame {frame}, HDR file {working_output}: 12-bit codes p99 {p99:.2}, max {max:.2}");
+                assert!(p99 <= 8.0, "{method:?} frame {frame}, HDR file {working_output}: p99 {p99} 12-bit codes");
+                gpu
+            })
+        });
+        assert_ne!(ootf[0].px, bt2446[0].px, "frame {frame}: the method changed nothing in the SDR file");
+        assert_eq!(ootf[1].px, bt2446[1].px, "frame {frame}: the method changed the HDR file");
+    }
+}
+
 /// A frame of an HDR (Rec. 2100 PQ) sequence that the compositor cannot finish (a Wipe) comes
 /// back as one CPU image, already converted for the monitor: the GPU shows it as it is, without
 /// tone mapping it a second time.
