@@ -268,11 +268,13 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             });
         }
         "vr_color_gradients" => {
-            let pts: Vec<(V3, [f32; 3])> = (1..=3)
-                .map(|i| {
-                    let lon = fv(e, ["p1_lon", "p2_lon", "p3_lon"][i - 1], cx) as f64;
-                    let lat = fv(e, ["p1_lat", "p2_lat", "p3_lat"][i - 1], cx) as f64;
-                    (dir(lon.to_radians(), lat.to_radians()), lin(cv(e, ["c1", "c2", "c3"][i - 1], cx)))
+            let pts: Vec<(V3, [f32; 3])> = filmcraft_project::effect::VR_GRADIENT_POINTS
+                .into_iter()
+                .take(e.vr_gradient_point_count())
+                .map(|[color, longitude, latitude]| {
+                    let lon = fv(e, longitude, cx) as f64;
+                    let lat = fv(e, latitude, cx) as f64;
+                    (dir(lon.to_radians(), lat.to_radians()), lin(cv(e, color, cx)))
                 })
                 .collect();
             let expo = 1.0 + fv(e, "blend", cx) as f64 / 25.0;
@@ -410,7 +412,11 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             });
         }
         "vr_projection" | "vr_rotate_sphere" => {
-            let r = rotation(fv(e, "tilt", cx) as f64, fv(e, "pan", cx) as f64, fv(e, "roll", cx) as f64);
+            // A positive Pan turns VR Projection the other way than VR Rotate Sphere, as in the
+            // reference (#6340); instances saved before that keep the old direction.
+            let pan = fv(e, "pan", cx) as f64;
+            let pan = if e.effect == "vr_projection" && bv(e, filmcraft_project::effect::REFERENCE_SIGN) { -pan } else { pan };
+            let r = rotation(fv(e, "tilt", cx) as f64, pan, fv(e, "roll", cx) as f64);
             let fov = if e.effect == "vr_projection" { fv(e, "fov", cx) as f64 } else { 360.0 };
             let stretch = e.effect == "vr_projection" && bv(e, "stretch");
             let ident = (0..3).all(|i| (0..3).all(|j| (r[i][j] - if i == j { 1.0 } else { 0.0 }).abs() < 1e-12));
