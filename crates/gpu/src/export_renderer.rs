@@ -185,10 +185,14 @@ impl ExportRenderer {
     /// One frame as `render_sequence` would return it (premultiplied linear-light RGBA at the
     /// render size), or `None` when this frame must go to the CPU renderer.
     pub fn render(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<Image> {
+        // Captions burned into an SDR file of an HDR / wide-gamut sequence go over the converted
+        // picture, as `render_sequence` draws them; as layers they would be tone mapped with it.
+        let captions_last = opts.captions && needs_display_transform(project, seq, opts);
+        let opts = RenderOptions { captions: opts.captions && !captions_last, ..opts };
         let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
-        match &plan {
+        let mut img = match &plan {
             // Already the CPU image: return it unchanged instead of rendering it twice.
-            FramePlan::Image(img) => Some(img.clone()),
+            FramePlan::Image(img) => img.clone(),
             FramePlan::Layers { .. } | FramePlan::Composite { .. } => {
                 if device_failed() {
                     return None;
@@ -209,9 +213,15 @@ impl ExportRenderer {
                 {
                     filmcraft_render::colorman::to_display(&mut img, &q.settings.color);
                 }
-                Some(img)
+                img
+            }
+        };
+        if captions_last && let Some(q) = project.sequence(seq) {
+            for o in filmcraft_render::caption_overlays(q, t, img.w, img.h) {
+                o.composite_onto(&mut img.px, img.w, img.h);
             }
         }
+        Some(img)
     }
 
     /// One frame as `render(..)` followed by `Image::over_black_rgba8` would make it (opaque

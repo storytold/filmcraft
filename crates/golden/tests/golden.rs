@@ -1019,6 +1019,31 @@ fn gpu_export_follows_the_hlg_method_around_cpu_frames() {
     }
 }
 
+/// Captions burned into an export of an HDR sequence, as `render_sequence` draws them: over the
+/// converted picture in an SDR file (as part of it, white text would be tone mapped to grey) and
+/// into the working picture in an HDR file.
+#[test]
+fn gpu_export_burns_captions_into_hdr_sequences() {
+    use filmcraft_color::{HlgSdr, WorkingSpace};
+    let Some(mut r) = filmcraft_gpu::ExportRenderer::new() else {
+        eprintln!("SKIPPED (gpu hdr captions export): no adapter");
+        return;
+    };
+    for (working, hlg_sdr) in [(WorkingSpace::Rec2100Hlg, HlgSdr::Ootf), (WorkingSpace::Rec2100Hlg, HlgSdr::Bt2446), (WorkingSpace::Rec2100Pq, HlgSdr::Ootf)] {
+        let s = hdr_captioned(working, hlg_sdr);
+        let t = RATE.tick_of(s.frame);
+        for working_output in [false, true] {
+            let opts = RenderOptions { captions: true, working_output, ..Default::default() };
+            let gpu = r.render(&s.project, s.seq, t, opts, &s.sources).expect("a GPU frame");
+            let cpu = render_sequence(&s.project, s.seq, t, opts, &s.sources);
+            let as_rgba = |i: &filmcraft_render::Image| Rgba8::new(i.w as u32, i.h as u32, i.over_black_rgba8());
+            let d = diff(&as_rgba(&cpu), &as_rgba(&gpu)).unwrap();
+            eprintln!("caption export {working:?} {hlg_sdr:?}, HDR file {working_output}: {d}");
+            assert!(d.max_abs <= 6, "{working:?} {hlg_sdr:?}, HDR file {working_output}: {d}");
+        }
+    }
+}
+
 /// A frame of an HDR (Rec. 2100 PQ) sequence that the compositor cannot finish (a Wipe) comes
 /// back as one CPU image, already converted for the monitor: the GPU shows it as it is, without
 /// tone mapping it a second time.
