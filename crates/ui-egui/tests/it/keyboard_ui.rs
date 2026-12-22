@@ -835,3 +835,29 @@ fn select_find_box_focuses_the_effects_search() {
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "effects.search")), "the search field has the keyboard: {focus}");
 }
+
+/// F is Match Frame, or whatever the user binds to it. The framework's shell has its own F and Shift+F, which step
+/// through its screen modes: they must not put the window in full screen or take the keys from the app's commands.
+#[test]
+fn f_runs_the_apps_command_and_leaves_the_window_as_it_is() {
+    let mut d = Driver::new();
+    d.focus("Timeline");
+    let press = |d: &mut Driver, key: &str| {
+        d.ok("ui.key", json!({"key": key}));
+        for _ in 0..4 {
+            d.frames(1);
+            let resized = d.harness.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Fullscreen(_)));
+            assert!(!resized, "{key} changes the window");
+        }
+    };
+    d.harness.state_mut().session.state.source_item = None;
+    press(&mut d, "F");
+    assert!(d.app().session.state.source_item.is_some(), "F matches the frame at the playhead");
+    press(&mut d, "Shift+F");
+
+    d.exec("shortcuts.set", json!({"command": "markers.add", "keys": "F"}));
+    d.focus("Timeline");
+    let markers = d.app().session.active_sequence().unwrap().markers.len();
+    press(&mut d, "F");
+    assert_eq!(d.app().session.active_sequence().unwrap().markers.len(), markers + 1, "a command the user binds to F runs");
+}

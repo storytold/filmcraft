@@ -21,6 +21,7 @@ use craft::ui::runtime::env::{Scale, SystemReader, system_appearance};
 use craft::ui::runtime::focus::{KeepKeys, KeyUse};
 use craft::ui::runtime::frame::{FrameInput, WindowInput};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
+use craft::ui::shell::ScreenModeCommands;
 use craft::ui::shell::embed::{self, CloseDecision};
 use craft::window::policy::Decision;
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,13 +31,15 @@ use egui::{Context, Id, Key, Modifiers, Ui};
 
 use crate::{FilmcraftApp, appearance, links, menus};
 
-/// F6 and Shift+F6 stay keys of the app's own shortcut table (the keyboard editor offers them), so the runtime's
-/// pane moves are unbound. The app registers them with its shortcuts, which fold them into the overrides they hand
-/// the runtime.
+/// Keys of the app's own shortcut table (the keyboard editor offers them) that the framework binds too: F6 and
+/// Shift+F6, so the runtime's pane moves are unbound, and F and Shift+F, so the shell's screen mode cycle is. The app
+/// has no screen modes to cycle: it gives the shell its mode. The app registers these with its shortcuts, which fold
+/// them into the overrides they hand the runtime.
 pub(crate) fn fixed_overrides() -> Overrides {
     let mut overrides = Overrides::new();
-    overrides.insert(NavCommand::NextPane.id(), Vec::new());
-    overrides.insert(NavCommand::PreviousPane.id(), Vec::new());
+    for command in [NavCommand::NextPane.id(), NavCommand::PreviousPane.id(), ScreenModeCommands::Cycle.id(), ScreenModeCommands::CycleBack.id()] {
+        overrides.insert(command, Vec::new());
+    }
     overrides
 }
 
