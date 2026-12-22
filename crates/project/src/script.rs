@@ -450,10 +450,10 @@ impl ScriptDocument {
     pub fn shift_source_time(&mut self, sources: &[ItemId], delta: Tick) {
         for take in self.slates.iter_mut().flat_map(|slate| &mut slate.takes) {
             if take.source.is_some_and(|id| sources.contains(&id)) {
-                for mark in &mut take.marks {
+                for time in take.marks.iter_mut().map(|mark| &mut mark.source_time).chain(&mut take.thumbnail_time) {
                     // Preserve signed time: a relink can place a mark before the new source's
                     // start. Cueing then reports it as unavailable instead of changing its frame.
-                    mark.source_time = Tick(mark.source_time.0.saturating_sub(delta.0));
+                    *time = Tick(time.0.saturating_sub(delta.0));
                 }
             }
         }
