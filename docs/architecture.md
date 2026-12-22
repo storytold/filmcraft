@@ -432,8 +432,9 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   values stay in `Track::volume_db`, `pan`, `muted` and the send/effect parameters; automation is
   keyframes in sequence ticks: lanes `volume`, `pan`, `mute` (hold), `send.<i>.level` in
   `MixerStrip::lanes`, and insert parameters (`fx.<slot>.<param>`) in the effect's own keyframes. An
-  insert parameter that is not `animatable` (switches, choices, fixed numbers, all of Ducking) is not
-  automated: it has one value.
+  insert parameter that is not `animatable` (choices, switches except the Mute effect's, fixed
+  numbers, all of Ducking) takes no automation; keyframes it still has from an older file go when the
+  setting is set.
   Up to 5 inserts (`EffectInstance::post_fader` picks the side) and 5 sends per strip. Submixes feed
   the Mix or a submix after them (no feedback). All fields have serde defaults, so older projects
   load unchanged.

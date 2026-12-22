@@ -1104,7 +1104,7 @@ fn setting_a_fixed_setting_replaces_its_old_keyframes() {
     }
 }
 
-/// Switches, choices and fixed numbers of any track effect take no automation, not only Ducking's.
+/// A fixed setting (`animatable` off) of any track effect takes no automation, not only Ducking's.
 #[test]
 fn a_fixed_setting_of_any_insert_refuses_keyframes() {
     let mut s = demo();
@@ -1117,6 +1117,9 @@ fn a_fixed_setting_of_any_insert_refuses_keyframes() {
         assert!(key(cmd, "stages").is_err(), "{cmd}: Stages is fixed");
         key(cmd, "rate").unwrap();
     }
+    // the Mute effect's switch is the one switch that is automated
+    let slot = s.execute("mixer.addInsert", json!({"strip": "A2", "effect": "mute"})).unwrap()["slot"].as_u64().unwrap();
+    s.execute("mixer.setKeyframe", json!({"strip": "A2", "lane": format!("fx.{slot}.mute"), "time": 0, "value": 1.0})).unwrap();
 }
 
 /// `mixer.inspect` reports the Ducking numbers that play, also for a file with keyframes on them.
