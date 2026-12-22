@@ -86,7 +86,7 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Add Frame Hold: the selected clips (or the targeted video clip under the playhead) hold the
-/// frame at the playhead from there to their end; the clip is split at the playhead first.
+/// frame they show at the playhead from there to their end; the clip is split at the playhead first.
 pub(crate) fn add_frame_hold(s: &mut Session, p: &Value) -> Result<Value> {
     let t = time_p(s, p, "").unwrap_or(s.playhead());
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -102,7 +102,7 @@ pub(crate) fn add_frame_hold(s: &mut Session, p: &Value) -> Result<Value> {
         let mut out = Vec::new();
         for c in &clips {
             let Some((_, it)) = q.find_item(*c) else { continue };
-            let hold = it.moving_source_time_at(t);
+            let hold = it.source_time_at(t);
             let target = if it.start < t { edit::razor_items(q, &[*c], t, ctx).first().copied() } else { Some(*c) };
             if let Some(id) = target
                 && let Some((_, r)) = q.find_item_mut(id)
@@ -135,14 +135,13 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     let (track, it) = hit.ok_or_else(|| EngineError::Other("place the playhead over a video clip".into()))?;
     let secs = f64_p(p, "seconds").unwrap_or(2.0);
     let dur = rate.snap_nearest(Tick((secs * TICKS_PER_SECOND as f64).round() as i64)).max(rate.frame_duration());
-    let hold = it.moving_source_time_at(t);
     let id = s.edit_sequence("Insert Frame Hold Segment", |q, ctx, st| {
         let mut seg = it.clone();
         seg.id = ClipId(ctx.alloc());
         seg.start = t;
         seg.duration = dur;
-        seg.source_in = hold;
-        seg.frame_hold = Some(hold);
+        seg.source_in = it.moving_source_time_at(t);
+        seg.frame_hold = Some(it.source_time_at(t));
         seg.link = None;
         seg.markers.clear();
         let ids = edit::insert(q, vec![(track, seg)], ctx)?;

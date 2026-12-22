@@ -929,6 +929,25 @@ fn frame_hold_options_add_frame_hold_and_hold_segment() {
     assert!(s.execute("clip.insertFrameHoldSegment", json!({})).is_err(), "no clip under the playhead");
 }
 
+/// On a clip that is held already, Add Frame Hold and Insert Frame Hold Segment hold the frame it shows, not the one
+/// that would be at the playhead without the hold. Its effects go on from where they are there.
+#[test]
+fn holding_a_held_clip_again_keeps_the_frame_it_shows() {
+    let mut s = demo();
+    let c = v1(&s)[0].id.0;
+    s.execute("clip.frameHoldOptions", json!({"clips": [c], "holdOn": "in"})).unwrap();
+    let held = clip(&s, c);
+    let t = held.start + s.sequence_rate().tick_of(12);
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    for cmd in ["clip.frameHold", "clip.insertFrameHoldSegment"] {
+        select(&mut s, &[c]);
+        let r = s.execute(cmd, json!({})).unwrap();
+        let again = clip(&s, r["clip"].as_u64().or(r["clips"][0].as_u64()).unwrap());
+        assert_eq!((again.start, again.source_time_at(t), again.effect_time_at(t)), (t, held.source_time_at(t), held.effect_time_at(t)), "{cmd}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// With Ripple Sequence Markers on, Insert Frame Hold Segment moves the markers at and after the
 /// playhead by the segment's length, like every other insert; a marker before it stays.
 #[test]
