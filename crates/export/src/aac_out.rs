@@ -13,6 +13,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::AudioOut;
+use crate::run::Threads;
 use crate::{AudioEncoder, ExportError, ExportSettings, Format, Out, Progress, Result, audio_factories};
 
 /// Whether `path` asks for a raw ADTS stream rather than an MPEG-4 file.
@@ -75,6 +76,7 @@ impl AdtsHeader {
 
 /// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel).
 pub(crate) fn export(
+    threads: &Threads,
     project: &Arc<Project>,
     seq: ItemId,
     settings: &ExportSettings,
@@ -98,7 +100,7 @@ pub(crate) fn export(
         progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
         progress.set_status(format!("Exporting audio ({})", settings.format.label()));
     }
-    a.measure(settings, sources, &cancelled)?;
+    a.measure_on(threads, settings, sources, &cancelled)?;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let mut sink = if is_adts_path(&settings.path) {
         let CodecConfig::Aac(cfg) = &entry.codec else {
@@ -114,7 +116,8 @@ pub(crate) fn export(
         let track = mux.add_track(track).map_err(|e| ExportError::Io(e.to_string()))?;
         Sink::Mp4 { mux, track, frame: enc.frame_size() }
     };
-    while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
+    let encode_next = || -> Result<bool> {
+        let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) else { return Ok(false) };
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
@@ -122,8 +125,10 @@ pub(crate) fn export(
         if !settings.part_of_batch {
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
-    }
-    sink.write(enc.flush()?)?;
+        Ok(true)
+    };
+    threads.run_while(encode_next)?;
+    threads.run(|| sink.write(enc.flush()?))?;
     let n = sink.finish(settings)?;
     if settings.part_of_batch {
         progress.done.store(1, Ordering::Relaxed);

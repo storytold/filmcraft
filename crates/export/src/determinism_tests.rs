@@ -475,6 +475,149 @@ fn a_shared_pool_that_could_not_be_made_is_tried_again() {
     assert_eq!(crate::run::made_once(&slot, || Some(8)).as_deref(), Some(&7), "made once it worked");
 }
 
+/// How long a test waits for something that always happens when jobs share the pool as they should:
+/// only a failure runs into it.
+const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Two threads, as a background job's pool.
+fn two_threads() -> crate::run::Threads {
+    crate::run::Threads::Pool(Arc::new(pool(2)))
+}
+
+/// The red matte of [`project`]. Its first frame waits until another thread draws the second, and
+/// the second waits until `newer_started`: one thread of the export then waits for the other inside
+/// the export, when the newer job arrives.
+struct Held {
+    red: filmcraft_media::SharedSource,
+    second_drawn: (std::sync::Mutex<bool>, std::sync::Condvar),
+    newer_started: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+fn raise((flag, cv): &(std::sync::Mutex<bool>, std::sync::Condvar)) {
+    *flag.lock().unwrap() = true;
+    cv.notify_all();
+}
+
+/// Whether the flag was raised before [`STUCK`].
+fn raised((flag, cv): &(std::sync::Mutex<bool>, std::sync::Condvar)) -> bool {
+    *cv.wait_timeout_while(flag.lock().unwrap(), STUCK, |up| !*up).unwrap().0
+}
+
+impl filmcraft_media::MediaSource for Held {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.red.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        match FrameRate::FPS_24.frame_at(req.time) {
+            0 => assert!(raised(&self.second_drawn), "no other thread drew the second frame"),
+            1 => {
+                raise(&self.second_drawn);
+                assert!(raised(&self.newer_started), "the newer job did not start");
+            }
+            _ => {}
+        }
+        self.red.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.red.audio(start, frames, sample_rate)
+    }
+}
+
+/// With two background jobs, the older export stood still until the newer one had finished: the
+/// newer job was queued on the shared pool as a whole, and a thread waiting inside the older export
+/// took it and ran it to its end. Here the newer job is hours long and ends only when the test ends
+/// it, so the older one finishes only when it advances beside the newer.
+#[test]
+fn an_older_export_finishes_while_a_newer_one_runs() {
+    let loudness = |settings: ExportSettings| {
+        let mut settings = settings;
+        settings.effects.loudness.enabled = true;
+        settings
+    };
+    let video = |format| ExportSettings { format, ..Default::default() };
+    let newer_jobs = [
+        ("video", video(Format::Mjpeg)),
+        ("loudness", loudness(video(Format::Mjpeg))),
+        ("stills", video(Format::JpegSequence)),
+        ("wav", video(Format::Wav)),
+        ("aac", video(Format::Aac)),
+        ("mp3", video(Format::Mp3)),
+    ];
+    for (name, newer) in newer_jobs {
+        let threads = two_threads();
+        let (p, seq, m) = project();
+        let started = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let red = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+        let held = Arc::new(Held { red: m.source(red).unwrap(), second_drawn: Default::default(), newer_started: started.clone() });
+        let older_sources = |id: ItemId| if id == red { Some(held.clone() as filmcraft_media::SharedSource) } else { m.source(id) };
+        let newer_sources = |id: ItemId| {
+            raise(&started);
+            m.source(id)
+        };
+        let dir = std::path::PathBuf::from(tmp(&format!("newer-{name}")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let older = ExportSettings { format: Format::Mjpeg, path: tmp(&format!("older-{name}.mov")), ..Default::default() };
+        let hours = TimeRange::new(Tick::ZERO, Tick(10 * 3600 * filmcraft_time::TICKS_PER_SECOND));
+        let newer = ExportSettings { path: dir.join("newer").to_string_lossy().to_string(), range: Some(hours), ..newer };
+        let (older_progress, newer_progress) = (Progress::default(), Progress::default());
+        let (done, finished) = std::sync::mpsc::channel();
+        let (in_time, older_result, newer_result) = std::thread::scope(|s| {
+            let a = s.spawn(|| {
+                let r = crate::run::export_on(&threads, &p, seq, &older, &older_sources, &older_progress);
+                let _ = done.send(());
+                r
+            });
+            assert!(raised(&held.second_drawn), "{name}: the older export did not start");
+            let b = s.spawn(|| crate::run::export_on(&threads, &p, seq, &newer, &newer_sources, &newer_progress));
+            let in_time = finished.recv_timeout(STUCK).is_ok();
+            newer_progress.cancel.store(true, Ordering::SeqCst);
+            (in_time, a.join().unwrap(), b.join().unwrap())
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(in_time, "{name}: the older export waited for the newer one to end");
+        assert_eq!(older_result.unwrap().frames, 24, "{name}");
+        assert!(matches!(newer_result, Err(ExportError::Cancelled)), "{name}: {newer_result:?}");
+    }
+}
+
+/// Work handed to a pool piece by piece gives the file of an export that runs on it whole, on one
+/// thread too.
+#[test]
+fn an_export_in_the_background_writes_the_same_file() {
+    let (p, seq, m) = project();
+    for (format, ext) in
+        [(Format::H264, "mp4"), (Format::Mjpeg, "mov"), (Format::Gif, "gif"), (Format::Flac, "flac"), (Format::Aac, "m4a"), (Format::Mp3, "mp3")]
+    {
+        for loudness in [false, true] {
+            let mut settings = ExportSettings { format, path: tmp(&format!("whole-{loudness}.{ext}")), ..Default::default() };
+            settings.effects.loudness.enabled = loudness;
+            let whole = export_with_cores(3, &settings);
+            for max_threads in [0, 1, 2] {
+                let settings = ExportSettings { path: tmp(&format!("pieces-{loudness}-{max_threads}.{ext}")), max_threads, ..settings.clone() };
+                crate::export_in_background(&p, seq, &settings, &m, &Progress::default()).unwrap();
+                assert!(std::fs::read(&settings.path).unwrap() == whole, "{} on {max_threads} thread(s), loudness {loudness}", format.label());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_panic_in_a_background_piece_reaches_the_job_and_leaves_the_pool_working() {
+    let threads = two_threads();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| threads.run(|| panic!("a piece panics (expected)"))));
+    assert!(caught.is_err());
+    assert_eq!(threads.run(rayon::current_num_threads), 2);
+}
+
+#[test]
+fn a_background_piece_hands_its_pending_flag_to_the_job() {
+    let threads = two_threads();
+    threads.run(filmcraft_media::pending::mark);
+    assert!(filmcraft_media::pending::take(), "the piece read media that was still loading");
+    threads.run(|| ());
+    assert!(!filmcraft_media::pending::take());
+}
+
 #[test]
 fn own_threads_run_the_background_hook_as_they_start() {
     static STARTED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());

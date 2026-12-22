@@ -1593,9 +1593,9 @@ impl MediaSource for CrestSource {
 
 #[test]
 fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() {
-    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
     let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
-    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
     for source in sources.0.values_mut() {
         *source = Arc::new(CrestSource(source.clone(), reads.clone()));
     }
@@ -1605,18 +1605,18 @@ fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() 
     for target in [-14.0, 2.0] {
         settings.effects.loudness.target_lufs = target;
         let mut audio = audio_out::AudioOut::new(p.clone(), seq, &settings, range).unwrap();
-        let chunks = Cell::new(0);
+        let chunks = AtomicUsize::new(0);
         audio
             .measure(&settings, &sources, &|| {
-                chunks.set(chunks.get() + 1);
+                chunks.fetch_add(1, Ordering::Relaxed);
                 false
             })
             .unwrap();
         let report = audio.loudness.unwrap();
         let result = audio.rest(&sources).unwrap();
         let (integrated, peak) = lufs(&result, 48_000);
-        eprintln!("target {target}: output {integrated:.3} LUFS, {peak:.3} dBTP, gain {:.3}, chunks {}", report.gain_db, chunks.get());
-        assert!(chunks.get() <= 5, "one raw pass plus at most four limited trials");
+        eprintln!("target {target}: output {integrated:.3} LUFS, {peak:.3} dBTP, gain {:.3}, chunks {}", report.gain_db, chunks.load(Ordering::Relaxed));
+        assert!(chunks.load(Ordering::Relaxed) <= 5, "one raw pass plus at most four limited trials");
         assert_eq!(result[0].len(), 48_000, "measuring must rewind output and limiter latency");
         assert!(peak <= -1.8, "limiting must remain enabled: {peak}");
         if target == -14.0 {
@@ -1629,20 +1629,20 @@ fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() 
     // Cancel after raw measurement and one limited trial, before further refinement.
     // Record source reads at cancellation to prove no further mixing occurs.
     let mut audio = audio_out::AudioOut::new(p, seq, &settings, range).unwrap();
-    let chunks = Cell::new(0);
-    let reads_at_cancel = Cell::new(None);
+    let chunks = AtomicUsize::new(0);
+    let reads_at_cancel = AtomicUsize::new(usize::MAX);
     let cancel = || {
-        chunks.set(chunks.get() + 1);
-        if chunks.get() > 2 {
-            reads_at_cancel.set(Some(reads.load(Ordering::Relaxed)));
+        chunks.fetch_add(1, Ordering::Relaxed);
+        if chunks.load(Ordering::Relaxed) > 2 {
+            reads_at_cancel.store(reads.load(Ordering::Relaxed), Ordering::Relaxed);
             true
         } else {
             false
         }
     };
     assert!(matches!(audio.measure(&settings, &sources, &cancel), Err(ExportError::Cancelled)));
-    assert_eq!(chunks.get(), 3);
-    assert_eq!(reads_at_cancel.get(), Some(reads.load(Ordering::Relaxed)));
+    assert_eq!(chunks.load(Ordering::Relaxed), 3);
+    assert_eq!(reads_at_cancel.load(Ordering::Relaxed), reads.load(Ordering::Relaxed));
 }
 
 /// A 4 s sequence whose audio clip (Studio Reverb on it) reads through [`CrestSource`], which
@@ -1839,11 +1839,8 @@ fn loudness_mix_store_file_is_removed_after_delivery_and_after_cancel() {
     let dir = Scratch::new("mixstore-cancelled");
     let mut audio = audio_out::AudioOut::new(p.clone(), *seq, &settings, store_range()).unwrap();
     audio.set_store_dir(dir.0.clone());
-    let polls = std::cell::Cell::new(0);
-    let cancel = || {
-        polls.set(polls.get() + 1);
-        polls.get() > 2
-    };
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let cancel = || polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
     assert!(matches!(audio.measure(&settings, sources, &cancel), Err(ExportError::Cancelled)));
     assert!(files_of(&dir.0).is_empty(), "{:?}", files_of(&dir.0));
 
@@ -1851,11 +1848,8 @@ fn loudness_mix_store_file_is_removed_after_delivery_and_after_cancel() {
     let dir = Scratch::new("mixstore-cancelled-late");
     let mut audio = audio_out::AudioOut::new(p.clone(), *seq, &settings, store_range()).unwrap();
     audio.set_store_dir(dir.0.clone());
-    let polls = std::cell::Cell::new(0);
-    let cancel = || {
-        polls.set(polls.get() + 1);
-        polls.get() > 6
-    };
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let cancel = || polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 6;
     assert!(matches!(audio.measure(&settings, sources, &cancel), Err(ExportError::Cancelled)));
     assert!(files_of(&dir.0).is_empty(), "{:?}", files_of(&dir.0));
 }
