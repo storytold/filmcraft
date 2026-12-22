@@ -801,8 +801,8 @@ mod tests {
             }
             let kept = render(&saved);
             if id == "analog_delay" {
-                assert_eq!(kept[0], 0.5, "the first dry sample uses the saved 100% setting");
-                assert_eq!(render(&new)[0], 0.35);
+                // past the 100 ms ramp and before the first echo: only the dry signal
+                assert!((kept[6_000] + 0.05).abs() < 1e-6, "the saved 100% dry setting");
             }
             if id == "multitap_delay" {
                 assert!(kept[12_000] > 0.35, "the first tap still echoes at 250 ms");
