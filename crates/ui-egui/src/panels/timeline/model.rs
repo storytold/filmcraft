@@ -521,9 +521,17 @@ impl ct::TimelineModel for SequenceModel<'_> {
         match edit {
             ClipEdit::Move { clips, track_delta, .. } => {
                 let ids: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
+                let drag_kind = ids.first().and_then(|c| self.seq.find_item(*c)).and_then(|(t, _)| self.seq.track(t)).map(|t| t.kind);
                 let all = filmcraft_engine::commands::with_links(&self.app.session, &ids);
-                let dest_locked = |c: &ClipId| self.seq.find_item(*c).and_then(|(t, _)| shift_track(self.seq, t, *track_delta)).is_some_and(locked);
-                !all.iter().any(|c| home_locked(*c)) && !ids.iter().any(dest_locked)
+                let dest_locked = |c: &ClipId| {
+                    let (t, _) = self.seq.find_item(*c)?;
+                    let same_kind = drag_kind.is_none_or(|k| self.seq.track(t).is_some_and(|tr| tr.kind == k));
+                    if !same_kind {
+                        return Some(false);
+                    }
+                    shift_track(self.seq, t, *track_delta).map(locked)
+                };
+                !all.iter().any(|c| home_locked(*c)) && !ids.iter().any(|c| dest_locked(c) == Some(true))
             }
             ClipEdit::Trim { clip, linked, .. } => {
                 let ids = if *linked { filmcraft_engine::commands::with_links(&self.app.session, &[ClipId(clip.0)]) } else { vec![ClipId(clip.0)] };

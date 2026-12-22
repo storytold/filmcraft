@@ -184,11 +184,15 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                         }
                     }
                 }
+                let drag_kind = clips.first().and_then(|c| seq.find_item(ClipId(c.0))).and_then(|(tid, _)| seq.track(tid)).map(|t| t.kind);
                 let moves: Vec<Value> = clip_ids
                     .iter()
                     .filter_map(|c| {
                         let (tid, it) = seq.find_item(ClipId(*c))?;
-                        let to = if *new_track { json!("new") } else { json!(shift_track(seq, tid, *track_delta).unwrap_or(tid).0) };
+                        let same_kind = drag_kind.is_none_or(|k| seq.track(tid).is_some_and(|t| t.kind == k));
+                        let eff_delta = if same_kind { *track_delta } else { 0 };
+                        let eff_new = *new_track && same_kind;
+                        let to = if eff_new { json!("new") } else { json!(shift_track(seq, tid, eff_delta).unwrap_or(tid).0) };
                         Some(json!({"clip": c, "track": to, "time": (it.start + *delta).max(Tick::ZERO).0}))
                     })
                     .collect();
