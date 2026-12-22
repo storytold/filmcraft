@@ -1,6 +1,7 @@
 use craft::host::{FileHandle, PickRequest, Picked};
 
 use super::{EXPORT_SAVE_DIALOGS, FilmcraftApp, Value, json, panels};
+use crate::state::Mode;
 
 /// The paths of an answer that names paths, as the engine's commands take them.
 fn picked_paths(picked: &Picked) -> Vec<String> {
@@ -30,6 +31,13 @@ fn forward_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>) {
     }
 }
 
+/// From the Import page, the editor shows what a pick brought in. A cancelled or failed pick stays on the page.
+fn leave_import_page(app: &mut FilmcraftApp) {
+    if app.ui.mode == Mode::Import {
+        app.ui.mode = Mode::Edit;
+    }
+}
+
 /// File ▸ Import answered by reference (the browser's): the files go through the window intake into `bin` (the shown
 /// Project bin without one), as picked paths do; a picked project is imported into the current one, where a dropped
 /// project opens.
@@ -38,6 +46,7 @@ fn import_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>, bin: Option<
     if app.intake.is_some() {
         // each picked file is known by its handle, so a drop that reaches the intake first still opens
         app.pending_import.extend(handles.iter().map(|handle| (handle.key, bin)));
+        leave_import_page(app);
     }
     forward_handles(app, handles);
 }
@@ -51,6 +60,7 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
     let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
     let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
     if let Ok(v) = &r {
+        leave_import_page(app);
         if let Some(errs) = v.get("errors").and_then(Value::as_array)
             && !errs.is_empty()
         {
