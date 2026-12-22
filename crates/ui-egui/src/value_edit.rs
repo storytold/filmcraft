@@ -6,10 +6,18 @@ use serde_json::Value;
 
 use crate::FilmcraftApp;
 
-/// A begun gesture: the state before it, and the command and parameters [`run`] last ran for it.
+/// A begun gesture: the state before it, and the command and parameters [`run`] last ran for it, for each `param`
+/// (an EQ node sets its frequency and gain in one gesture).
 pub(crate) struct EditMark {
     undo: UndoMark,
-    ran: Option<(String, Value)>,
+    ran: Vec<(String, Value)>,
+}
+
+impl EditMark {
+    /// The last run of `command` for the `param` that `params` name.
+    fn last_run(&mut self, command: &str, params: &Value) -> Option<&mut Value> {
+        self.ran.iter_mut().find(|(ran, with)| ran == command && with.get("param") == params.get("param")).map(|(_, with)| with)
+    }
 }
 
 /// Runs one edit event of a value gesture through `command`. Begin records `session.undo_mark()`
@@ -23,8 +31,8 @@ pub(crate) struct EditMark {
 /// `params` carries no `merge` or `begin` key; the gesture owns both.
 pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str, params: Value, merge_key: &str) -> Result<Value, String> {
     let commit_only = matches!(event, EditEvent::Commit { id, .. } if !app.edit_marks.contains_key(id));
-    let ran = match event {
-        EditEvent::Commit { id, .. } => app.edit_marks.get_mut(id).and_then(|mark| mark.ran.take()),
+    let new_value = match event {
+        EditEvent::Commit { id, .. } => app.edit_marks.get_mut(id).and_then(|mark| mark.last_run(command, &params).map(|with| *with != params)),
         _ => None,
     };
     track(app, event);
@@ -33,13 +41,16 @@ pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str
         EditEvent::Update { .. } => (true, false),
         EditEvent::Set { .. } => (false, false),
         EditEvent::Commit { .. } if commit_only => (false, false),
-        EditEvent::Commit { .. } if ran.is_some_and(|(last, with)| last == command && with != params) => (true, false),
+        EditEvent::Commit { .. } if new_value == Some(true) => (true, false),
         _ => return Ok(Value::Null),
     };
     if let EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } = event
         && let Some(mark) = app.edit_marks.get_mut(id)
     {
-        mark.ran = Some((command.to_owned(), params.clone()));
+        match mark.last_run(command, &params) {
+            Some(with) => *with = params.clone(),
+            None => mark.ran.push((command.to_owned(), params.clone())),
+        }
     }
     let Value::Object(mut params) = params else {
         return Err(format!("{command}: the parameters must be an object"));
@@ -60,7 +71,7 @@ pub(crate) fn track<V>(app: &mut FilmcraftApp, event: &EditEvent<V>) {
     match event {
         EditEvent::Begin { id, .. } => {
             let mark = app.session.undo_mark();
-            app.edit_marks.insert(*id, EditMark { undo: mark, ran: None });
+            app.edit_marks.insert(*id, EditMark { undo: mark, ran: Vec::new() });
         }
         EditEvent::Commit { id, .. } => {
             app.edit_marks.remove(id);
@@ -140,6 +151,21 @@ mod tests {
         assert_eq!(opacity(&app, clip), 42.0);
         assert_eq!(app.session.history.undo.len(), base + 1);
         assert!(app.edit_marks.is_empty());
+    }
+
+    /// A gesture that sets two parameters, as an EQ node does, ends without running either again when neither is new.
+    #[test]
+    fn a_commit_is_compared_with_its_own_parameter() {
+        let (mut app, clip) = demo();
+        let position = |app: &mut FilmcraftApp, event: &EditEvent<f64>, param: &str, value: f64| {
+            let params = json!({"clip": clip, "effect": "motion", "param": param, "value": value});
+            run(app, event, "effects.setParam", params, "node").unwrap()
+        };
+        for event in [begin(1), update(1, 50.0)] {
+            position(&mut app, &event, "scale", 50.0);
+            position(&mut app, &update(1, 20.0), "rotation", 20.0);
+        }
+        assert_eq!(position(&mut app, &commit(1, 50.0), "scale", 50.0), Value::Null, "the scale is not new");
     }
 
     /// An undo step per gesture, not per update: the engine merges by key, and only the gesture's
