@@ -119,21 +119,24 @@ fn a_new_template_replaces_no_other_one_in_the_library() {
         all
     }
     let mut s = demo("gt-same-file-name");
-    export(&mut s, "first", "Sale 50%");
+    let first = export(&mut s, "first", "Sale 50%");
+    // a file can have the id that is next in line: older versions kept the one that a template came with
+    let old = std::fs::read_to_string(&first).unwrap().replace("user:sale-50", "user:sale-50-2").replace("Sale 50%", "Old").replace("\"first\"", "\"old\"");
+    std::fs::write(std::path::Path::new(&first).with_file_name("old.fcgt"), old).unwrap();
     export(&mut s, "second", "Sale 50");
-    assert_eq!(library(&mut s), ["Sale 50%: first", "Sale 50: second"]);
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50%: first", "Sale 50: second"]);
     let from_someone = export(&mut demo("gt-same-name-elsewhere"), "third", "Sale 50");
     let install = |s: &mut Session| s.execute("graphics.template.install", json!({"path": from_someone})).unwrap();
     install(&mut s);
-    assert_eq!(library(&mut s), ["Sale 50%: first", "Sale 50: second", "Sale 50: third"]);
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50%: first", "Sale 50: second", "Sale 50: third"]);
     // the same file again adds nothing and an export under its own name replaces the template, also when the first one is gone
     install(&mut s);
     export(&mut s, "first, revised", "Sale 50%");
-    assert_eq!(library(&mut s), ["Sale 50%: first, revised", "Sale 50: second", "Sale 50: third"]);
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50%: first, revised", "Sale 50: second", "Sale 50: third"]);
     s.execute("graphics.template.remove", json!({"template": "Sale 50%"})).unwrap();
     install(&mut s);
     export(&mut s, "second, revised", "Sale 50");
-    assert_eq!(library(&mut s), ["Sale 50: second, revised", "Sale 50: third"]);
+    assert_eq!(library(&mut s), ["Old: old", "Sale 50: second, revised", "Sale 50: third"]);
 }
 
 #[test]
