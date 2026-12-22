@@ -413,16 +413,30 @@ mod tests {
         // Half speed: media 2s (1s into the trimmed source) sits at timeline 10 + 1/0.5 = 12s.
         it.speed = 0.5;
         assert_eq!(
-            crate::menus::keyframe_paste_delta(&it, first_media, playhead),
+            crate::menus::keyframe_paste_delta(&it, &[first_media], playhead),
             filmcraft_time::Tick::from_seconds_f64(3.0).0,
             "at half speed the first key at timeline 12s needs a +3s delta to land on 15s"
         );
         // Double speed: the same key sits at timeline 10 + 1/2 = 10.5s.
         it.speed = 2.0;
         assert_eq!(
-            crate::menus::keyframe_paste_delta(&it, first_media, playhead),
+            crate::menus::keyframe_paste_delta(&it, &[first_media], playhead),
             filmcraft_time::Tick::from_seconds_f64(4.5).0,
             "at double speed the first key at timeline 10.5s needs a +4.5s delta to land on 15s"
+        );
+        // Reversed: several copied keys anchor on the earliest timeline position, which
+        // is the largest media time. With source_in 0 and a 10s span, the last media
+        // tick sits at timeline == start (10s), so a playhead at 15s needs a +5s delta
+        // even though the other key's media time (2s) is the smaller one.
+        it.speed = 1.0;
+        it.reverse = true;
+        it.source_in = filmcraft_time::Tick::ZERO;
+        it.duration = filmcraft_time::Tick::from_seconds_f64(10.0);
+        let last_media = it.source_out() - filmcraft_time::Tick(1);
+        assert_eq!(
+            crate::menus::keyframe_paste_delta(&it, &[first_media, last_media], playhead),
+            filmcraft_time::Tick::from_seconds_f64(5.0).0,
+            "on a reversed clip the media-latest key is the timeline-earliest anchor"
         );
     }
 
@@ -560,5 +574,58 @@ mod tests {
         let e = it.effects.iter().find(|e| e.effect == "motion").unwrap();
         assert_eq!(e.params["scale"].keyframes.len(), 4, "menu Paste duplicated the keys");
         assert!(app.session.state.clipboard.is_empty(), "menu Paste did not paste a clip");
+    }
+
+    /// A clipboard copied in another document (epoch changed) is stale: Paste is
+    /// disabled for it and refuses if invoked anyway (#6443 review).
+    #[test]
+    fn keyframe_paste_refuses_a_clipboard_from_another_document() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        let clip = app.session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let it = app.session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let t = it.start + filmcraft_time::Tick((it.duration.0 as f64 * 0.5) as i64);
+        app.session.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "scale", "time": t.0})).unwrap();
+        app.session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let ei = {
+            let (_, it) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+            it.effects.iter().position(|e| e.effect == "motion").unwrap()
+        };
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        app.ui.keyframe_selection = vec![crate::state::KeyframeRef { clip: clip.0, effect: ei, param: "scale".into(), mask: None, time: t }];
+        press(&mut app, &ctx, "edit.copy", FirePhase::Press);
+        assert!(crate::menus::state_of(&app, "edit.paste").0, "Paste enabled in the copied document");
+
+        app.session.document_epoch = app.session.document_epoch.wrapping_add(1);
+        assert!(!crate::menus::state_of(&app, "edit.paste").0, "Paste disabled after the document changed");
+        let err = crate::menus::paste_copied_keyframes(&mut app).unwrap_err();
+        assert!(err.contains("another project"), "status: {err}");
+    }
+
+    /// Structural change to the copied clip's effects since the copy (here: another
+    /// effect applied) invalidates the clipboard fingerprint, so Paste refuses instead
+    /// of resolving the copied indices against a changed effect stack (#6443 review).
+    #[test]
+    fn keyframe_paste_refuses_when_effects_changed_since_copy() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        let clip = app.session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let it = app.session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let t = it.start + filmcraft_time::Tick((it.duration.0 as f64 * 0.5) as i64);
+        app.session.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "scale", "time": t.0})).unwrap();
+        app.session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let ei = {
+            let (_, it) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+            it.effects.iter().position(|e| e.effect == "motion").unwrap()
+        };
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        app.ui.keyframe_selection = vec![crate::state::KeyframeRef { clip: clip.0, effect: ei, param: "scale".into(), mask: None, time: t }];
+        press(&mut app, &ctx, "edit.copy", FirePhase::Press);
+
+        app.session.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+        let err = crate::menus::paste_copied_keyframes(&mut app).unwrap_err();
+        assert!(err.contains("no longer exists"), "status: {err}");
+        let (_, it) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+        assert_eq!(it.effects[ei].params["scale"].keyframes.len(), 1, "nothing was pasted");
     }
 }
