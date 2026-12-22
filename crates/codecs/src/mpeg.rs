@@ -1084,6 +1084,21 @@ mod tests {
         assert_eq!(got.unwrap().channels, want);
     }
 
+    /// A failed read of the unit before a seek target is retried, not cached (#5014): MPEG audio
+    /// needs that unit (the bit reservoir) to decode the target right.
+    #[test]
+    fn failed_preroll_read_is_retried_not_cached() {
+        use crate::audio_preroll_tests::{MP3_REQUEST, TARGET, check, mp3_frames};
+        let frames = mp3_frames();
+        let mut mux = TsMux { out: Vec::new(), cc: Default::default() };
+        mux.psi(&[(0x03, 0x1100)]);
+        for (k, f) in frames.iter().enumerate() {
+            mux.pes(0x1100, &pes(0xC0, Some(90_000 + 2160 * k as i64), f));
+        }
+        // the start of the frame is in the first transport packet of its unit
+        check("ts", mux.out.into(), &frames[TARGET - 1][..64], MP3_REQUEST, |r| Box::new(MpegSource::open_reader("tone.ts", r).unwrap()));
+    }
+
     #[test]
     fn presentation_drops_leading_pictures_and_orders_by_key() {
         // decode order I(2) B(0) B(1) P(5) B(3) B(4): the leading B pictures are not presented

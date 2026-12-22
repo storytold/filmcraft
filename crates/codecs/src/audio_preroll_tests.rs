@@ -17,9 +17,15 @@ use filmcraft_media::{MediaSource, pending};
 use crate::{MkvSource, Mp4Source, OggSource};
 
 const RATE: u32 = 48_000;
-/// The packet a request at [`START`] decodes first; the packet before it is its pre-roll.
-const TARGET: usize = 20;
+/// The packet a request at [`START`] (or [`MP3_START`]) decodes first; the packet before it is its
+/// pre-roll.
+pub(crate) const TARGET: usize = 20;
 const START: i64 = TARGET as i64 * 1024 + 100;
+/// The same place in a stream of MPEG audio Layer III frames (1152 samples each).
+const MP3_START: i64 = TARGET as i64 * 1152 + 100;
+/// A request inside that frame only: the frames after a concealed one are primed by that one, not
+/// by the clean history a seek gives them, so only the target frame is compared.
+pub(crate) const MP3_REQUEST: (i64, usize) = (MP3_START, 900);
 const FRAMES: usize = 4096;
 
 /// A second of a stereo tone encoded with our AAC encoder: the AudioSpecificConfig and the units.
@@ -76,9 +82,9 @@ impl ByteReader for FailOnce {
 }
 
 /// The request, retried while it was deferred (as export does).
-fn request(src: &dyn MediaSource) -> Vec<Vec<f32>> {
+fn request(src: &dyn MediaSource, start: i64, frames: usize) -> Vec<Vec<f32>> {
     for _ in 0..8 {
-        let r = src.audio(START, FRAMES, RATE);
+        let r = src.audio(start, frames, RATE);
         if !pending::take() {
             return r.unwrap().channels;
         }
@@ -98,23 +104,24 @@ fn differing(a: &[Vec<f32>], b: &[Vec<f32>]) -> usize {
         .sum()
 }
 
-fn check(container: &str, bytes: Arc<[u8]>, units: &[Vec<u8>], open: impl Fn(Arc<dyn ByteReader>) -> Box<dyn MediaSource>) {
-    let pre = &units[TARGET - 1];
-    let at = bytes.windows(pre.len()).position(|w| w == &pre[..]).expect("the pre-roll packet is stored whole") as u64;
+/// Whether a failed read of the packet whose first bytes are `pre` (the one before the packet a
+/// request at `start` for `frames` samples decodes first) is retried, not cached.
+pub(crate) fn check(container: &str, bytes: Arc<[u8]>, pre: &[u8], (start, frames): (i64, usize), open: impl Fn(Arc<dyn ByteReader>) -> Box<dyn MediaSource>) {
+    let at = bytes.windows(pre.len()).position(|w| w == pre).expect("the pre-roll packet is stored whole") as u64;
     let clean: Arc<dyn ByteReader> = Arc::new(FailOnce { data: bytes.clone(), at, defer: false, armed: AtomicBool::new(false) });
-    let want = request(open(clean).as_ref());
+    let want = request(open(clean).as_ref(), start, frames);
     for defer in [false, true] {
         let reader = Arc::new(FailOnce { data: bytes.clone(), at, defer, armed: AtomicBool::new(false) });
         let src = open(reader.clone());
         reader.armed.store(true, Ordering::SeqCst);
-        let first = request(src.as_ref());
+        let first = request(src.as_ref(), start, frames);
         assert!(!reader.armed.load(Ordering::SeqCst), "{container}: the pre-roll read was made");
         // a deferred read is retried within `request`; an I/O error is concealed for this request
         if defer {
             let n = differing(&first, &want);
             assert_eq!(n, 0, "{container}, deferred: {n} samples differ from a clean source after the retry");
         }
-        let n = differing(&request(src.as_ref()), &want);
+        let n = differing(&request(src.as_ref(), start, frames), &want);
         assert_eq!(n, 0, "{container}, deferred {defer}: {n} samples differ when asked again");
     }
 }
@@ -122,8 +129,48 @@ fn check(container: &str, bytes: Arc<[u8]>, units: &[Vec<u8>], open: impl Fn(Arc
 #[test]
 fn failed_preroll_read_is_retried_not_cached() {
     let (asc, units) = aac();
-    check("mp4", mp4(&asc, &units), &units, |r| Box::new(Mp4Source::open_reader("tone.mp4", r).unwrap()));
-    check("mkv", mkv(&asc, &units), &units, |r| Box::new(MkvSource::open_reader("tone.mkv", r).unwrap()));
+    let pre = &units[TARGET - 1];
+    check("mp4", mp4(&asc, &units), pre, (START, FRAMES), |r| Box::new(Mp4Source::open_reader("tone.mp4", r).unwrap()));
+    check("mkv", mkv(&asc, &units), pre, (START, FRAMES), |r| Box::new(MkvSource::open_reader("tone.mkv", r).unwrap()));
+}
+
+/// A second of stereo noise as MPEG audio Layer III frames. Noise fills each frame's bits, so a
+/// frame borrows from the one before it at most (the bit reservoir) and decodes right only after
+/// that one.
+pub(crate) fn mp3_frames() -> Vec<Vec<u8>> {
+    let noise = |seed| filmcraft_testkit::cuts::noise(RATE as usize, seed).into_iter().map(|v| v * 0.5).collect::<Vec<f32>>();
+    let (l, r) = (noise(5), noise(9));
+    let mut enc = craft_audio::mp3::Encoder::new(craft_audio::mp3::Config::cbr(RATE, 2, 128)).unwrap();
+    let mut stream = enc.encode(&[&l, &r]);
+    stream.extend(enc.flush());
+    let mut frames = Vec::new();
+    let mut rest = &stream[..];
+    while let Some(n) = craft_media::mpegts::frame_bytes(&craft_media::mpegts::Codec::MpegAudio, rest) {
+        let (frame, tail) = rest.split_at(n.min(rest.len()));
+        frames.push(frame.to_vec());
+        rest = tail;
+    }
+    assert!(frames.len() > TARGET + 8, "{} frames", frames.len());
+    frames
+}
+
+fn avi_mp3(frames: &[Vec<u8>]) -> Arc<[u8]> {
+    use craft_media::avi::{AudioSpec, AudioTiming, AviWriter, MuxOptions, StreamSpec, WaveFormat};
+    let mut spec = AudioSpec::pcm(RATE, 2, 0);
+    spec.format =
+        WaveFormat { format_tag: 0x55, channels: 2, sample_rate: RATE, avg_bytes_per_sec: 16_000, block_align: 1, bits_per_sample: 0, extra: vec![0; 12] };
+    spec.timing = AudioTiming::Packets { samples_per_packet: 1152 };
+    let mut w = AviWriter::new(Cursor::new(Vec::new()), vec![StreamSpec::Audio(spec)], MuxOptions::default()).unwrap();
+    for f in frames {
+        w.write_chunk(0, f, true).unwrap();
+    }
+    w.finish().unwrap().into_inner().into()
+}
+
+#[test]
+fn failed_preroll_read_is_retried_not_cached_in_avi() {
+    let frames = mp3_frames();
+    check("avi", avi_mp3(&frames), &frames[TARGET - 1], MP3_REQUEST, |r| Box::new(crate::AviSource::open_reader("tone.avi", r).unwrap()));
 }
 
 const OPUS_PACKETS: usize = 80;
