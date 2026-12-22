@@ -457,6 +457,21 @@ fn color_grading_tone_curves_through_xml() {
             assert!(!warns(&rep), "{format:?}: an older grade that is {what} warns: {rep}");
         }
     }
+    // inside a nested sequence, the grade counts only where an enabled clip shows the sequence
+    let (mut p, s) = rich_project();
+    let placement = p.sequence(s).unwrap().video_tracks[1].items[0].clone();
+    let inner = p.sequence(placement.item).unwrap().video_tracks[0].items[0].id;
+    let mut grade = filmcraft_project::find_effect("lumetri").unwrap().instance();
+    grade.params.remove("reference_tone");
+    grade.params.insert("exposure".into(), Param::new(ParamValue::Float(1.0)));
+    p.sequence_mut(placement.item).unwrap().find_item_mut(inner).unwrap().1.effects.push(grade);
+    for enabled in [false, true] {
+        p.sequence_mut(s).unwrap().find_item_mut(placement.id).unwrap().1.enabled = enabled;
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+            assert_eq!(warns(&rep), enabled, "{format:?}: nested placement enabled {enabled}: {rep}");
+        }
+    }
 }
 
 /// #6340: FCP7 XML and FCPXML hold the reference's Pan direction. A VR Projection saved before

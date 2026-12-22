@@ -1013,7 +1013,7 @@ fn export_shared(
     warn_saved_fft_curves(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
-    warn_older_tone_curves(&project, report);
+    warn_older_tone_curves(&project, shared::ItemId(seq.0), report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1107,8 +1107,9 @@ fn read_reference_tones(project: &mut film::Project) {
 /// `REFERENCE_TONE` (saved before FilmCraft took those curves, or made from a built-in look, which
 /// keeps the curves it was designed with) that is on and has a tone control in use therefore looks
 /// different there; the values can't be converted, so say so. Disabled instances, switched-off
-/// Basic Correction and Creative sections and controls that are 0 throughout don't count.
-fn warn_older_tone_curves(project: &shared::Project, report: &mut crate::Report) {
+/// Basic Correction and Creative sections and controls that are 0 throughout don't count, and
+/// neither does a nested sequence that no enabled clip of the picture under `root` shows.
+fn warn_older_tone_curves(project: &shared::Project, root: shared::ItemId, report: &mut crate::Report) {
     let section_on = |e: &shared::EffectInstance, id: &str| !matches!(e.params.get(id).map(|p| &p.value), Some(shared::ParamValue::Bool(false)));
     let in_use = |e: &shared::EffectInstance, id: &str| {
         e.params.get(id).is_some_and(|p| {
@@ -1119,17 +1120,33 @@ fn warn_older_tone_curves(project: &shared::Project, report: &mut crate::Report)
             }
         })
     };
-    let older = project.items.values().filter_map(|item| if let shared::ItemKind::Sequence(seq) = &item.kind { Some(seq) } else { None }).any(|seq| {
-        seq.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.items).filter(|it| it.enabled).flat_map(|it| &it.effects).any(|e| {
-            e.enabled
-                && film::effect::has_reference_tone(&e.effect)
-                && !matches!(e.params.get(film::effect::REFERENCE_TONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)))
-                && film::effect::TONE_PARAMS.iter().any(|id| {
-                    let section = if *id == "faded_film" { "creative_on" } else { "basic_on" };
-                    section_on(e, section) && in_use(e, id)
-                })
-        })
-    });
+    let older_grade = |e: &shared::EffectInstance| {
+        e.enabled
+            && film::effect::has_reference_tone(&e.effect)
+            && !matches!(e.params.get(film::effect::REFERENCE_TONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)))
+            && film::effect::TONE_PARAMS.iter().any(|id| {
+                let section = if *id == "faded_film" { "creative_on" } else { "basic_on" };
+                section_on(e, section) && in_use(e, id)
+            })
+    };
+    let mut older = false;
+    let mut pending = vec![root];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match project.items.get(&id).map(|item| &item.kind) {
+            Some(shared::ItemKind::Sequence(seq)) => {
+                for clip in seq.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.items).filter(|it| it.enabled) {
+                    older |= clip.effects.iter().any(older_grade);
+                    pending.push(clip.item);
+                }
+            }
+            Some(shared::ItemKind::Subclip { parent, .. }) => pending.push(*parent),
+            _ => {}
+        }
+    }
     if older {
         report.warn(
             "Color Grading with the older tone curves (from a project saved before FilmCraft changed them, or from a built-in look) renders Exposure, Contrast, Highlights, Shadows, Whites, Blacks and Faded Film with those curves. This format keeps only the values, so those clips look different when the file is opened, in FilmCraft or in other applications.",
