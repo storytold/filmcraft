@@ -442,7 +442,8 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   requests (export batches and device callbacks give identical samples). Inserts that report
   latency delay their strip; each route into a bus gets a compensation delay and the graph is read
   ahead by its total latency. Graph state (DSP, delay lines) is cached per structure and continued by
-  sequential readers; other requests start fresh with a pre-roll (effect tails, ≤ 3 s). Tracks run
+  sequential readers; other requests start fresh with a pre-roll (effect tails, ≤ 3 s). With a Ducking
+  a render continues a state only while what the Ducking listens to is unchanged. Tracks run
   in parallel (rayon), buses in order. Mono tracks pan with the −3 dB constant-power law; stereo
   tracks and sends use balance. Solo keeps soloed and solo-safe strips plus everything feeding them
   or fed by them. 24 tracks × (EQ + Dynamics + Studio Reverb) + a compressed submix renders at

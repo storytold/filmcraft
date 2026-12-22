@@ -367,11 +367,20 @@ pub fn has_effects(item: &TrackItem) -> bool {
 }
 
 /// How many saved states one clip's chain (here) or one mixer graph (`mixer`) keeps, each waiting for its next
-/// sample; past that the one used longest ago goes. Every reader of a clip needs its own: playback and the meters
-/// each read its output, both sides of a crossfade read it again with handles, and each Ducking that listens to it
-/// reads it at its own look-ahead. With fewer states than readers, every block of every reader would build a new
-/// chain and run its whole pre-roll.
-pub(crate) const SAVED_STATES: usize = 16;
+/// sample; past that the one used longest ago goes.
+pub(crate) const SAVED_STATES: usize = 4;
+/// The same in a mix with a Ducking that listens to a track, and in what it reads. Every reader of a clip needs a state
+/// of its own: playback and the meters each read its output, both sides of a crossfade read it again with handles, and
+/// each Ducking that listens to it reads it at its own look-ahead. With fewer states than readers, every block of every
+/// reader would build a new chain and run its whole pre-roll.
+pub(crate) const DUCKED_STATES: usize = 16;
+
+/// Which saved chains of a clip a read goes on with, and how many of them are kept.
+pub(crate) struct SavedChains<'a> {
+    /// The clip's media source: another one has chains of its own.
+    pub source: Option<&'a SharedSource>,
+    pub states: usize,
+}
 
 struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
@@ -403,6 +412,13 @@ type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
 fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     static C: OnceLock<Mutex<HashMap<Key, Vec<Chain>>>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// How many effect chains of a clip are saved (for tests).
+#[cfg(test)]
+pub(crate) fn saved_chains(clip: filmcraft_project::ClipId) -> usize {
+    let c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    c.iter().filter(|(k, _)| k.0 == clip.0).map(|(_, v)| v.len()).sum()
 }
 
 fn structure_hash(item: &TrackItem) -> u64 {
@@ -449,7 +465,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, SavedChains { source: None, states: SAVED_STATES })
 }
 
 pub(crate) fn process_for_source(
@@ -458,13 +474,15 @@ pub(crate) fn process_for_source(
     n: usize,
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
-    source: Option<&SharedSource>,
+    saved: SavedChains<'_>,
 ) -> Vec<Vec<f32>> {
+    let SavedChains { source, states } = saved;
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-        c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.remove(i)))
+        // the newest: an older one at the same sample can hold the sound from before an edit
+        c.get_mut(&key).and_then(|v| v.iter().rposition(|ch| ch.next_out == a0).map(|i| v.remove(i)))
     };
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
@@ -495,9 +513,7 @@ pub(crate) fn process_for_source(
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
-    if v.len() > SAVED_STATES {
-        v.remove(0);
-    }
+    v.drain(..v.len().saturating_sub(states));
     if c.len() > 256 {
         c.clear();
     }
