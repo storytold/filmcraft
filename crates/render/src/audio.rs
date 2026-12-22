@@ -486,14 +486,18 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
 }
 
 /// The source channels (of `available`) a clip plays on a track of `w` channels (2 or 6), as
-/// [`raw_channels`] picks them: a six-channel fold-down, its [`source_pair`], or its [`source_51`]
-/// channels. Maintain Audio Pitch aligns its grains on these and stretches only these.
-pub(crate) fn played_channels(item: &TrackItem, available: usize, w: usize) -> Vec<usize> {
+/// [`raw_channels`] picks them: a six-channel fold-down (which leaves out the LFE), its [`source_pair`],
+/// or its [`source_51`] channels. Maintain Audio Pitch aligns its grains on these and stretches only
+/// these; Audio Gain measures their peak.
+pub fn played_channels(item: &TrackItem, available: usize, w: usize) -> Vec<usize> {
     let mut v = if w == 2 {
-        source_51_fold(item, available).unwrap_or_else(|| {
-            let (l, r) = source_pair(item, available);
-            vec![l, r]
-        })
+        match source_51_fold(item, available).as_deref() {
+            Some(&[l, r, c, _lfe, ls, rs]) => vec![l, r, c, ls, rs],
+            _ => {
+                let (l, r) = source_pair(item, available);
+                vec![l, r]
+            }
+        }
     } else {
         source_51(item, available)
     };
