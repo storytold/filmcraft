@@ -1052,10 +1052,11 @@ fn versioned_path(
                 let candidate = export_version::with_number(path, *number);
                 output_files(&s.project, seq, settings, &candidate).iter().all(|file| {
                     let key = queue_path_key(file);
-                    !version_taken(s, file)
+                    // before the look at the disk: an export seen as over has written its file, which that look then finds
+                    !running_export_writes(s, &key)
+                        && !version_taken(s, file)
                         && !claims.holds_file(&key)
                         && !s.export_queue.given.iter().any(|(given, _)| *given == key)
-                        && !running_export_writes(s, &key)
                 }) && !(queueing && claims.is_reserved(&s.project, seq, settings, &candidate))
             };
             let Some(number) = (first..=u32::MAX).take(VERSION_STEPS).find(free) else {
