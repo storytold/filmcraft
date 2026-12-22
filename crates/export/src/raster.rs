@@ -55,11 +55,20 @@ fn checked_size(img: &Image) -> Result<(u32, u32)> {
     if n == 0 || img.px.len() != n { Err(bad()) } else { Ok((w, h)) }
 }
 
+/// An empty buffer with room for `n` values, or an error where the allocation would abort.
+fn reserved<T>(n: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| ExportError::Encode("out of memory".into()))?;
+    Ok(v)
+}
+
 /// [`dpx`] of a linear picture over black: each component goes to its 10-bit code directly.
 pub(crate) fn dpx_linear(img: &Image) -> Result<Vec<u8>> {
     let (width, height) = checked_size(img)?;
     let code = |v: f32| (filmcraft_color::linear_to_srgb(v.clamp(0.0, 1.0)) * 1023.0).round() as u16;
-    let mut codes = vec![0u16; img.px.len() / 4 * 3];
+    let len = img.px.len() / 4 * 3;
+    let mut codes = reserved(len)?;
+    codes.resize(len, 0u16);
     codes.par_chunks_mut(img.w * 3).zip(img.px.par_chunks(img.w * 4)).for_each(|(o, s)| {
         for (o, p) in o.as_chunks_mut::<3>().0.iter_mut().zip(s.as_chunks::<4>().0) {
             *o = [code(p[0]), code(p[1]), code(p[2])];
@@ -99,33 +108,39 @@ pub(crate) fn exr(rgba: &[u8], w: u32, h: u32, alpha: bool, compression: ExrComp
     })
 }
 
-/// [`exr`] of a premultiplied linear picture: half floats straight from the compositor's.
+/// [`exr`] of a premultiplied linear picture: half floats straight from the compositor's. Written
+/// with the `exr` crate, which can compress on the calling thread: craft-exr's float writers start
+/// threads of their own, beyond the export's thread cap.
 pub(crate) fn exr_linear(img: &Image, alpha: bool, compression: ExrCompression) -> Result<Vec<u8>> {
-    use craft_exr::decode::{Compression, Window, f16};
-    use craft_exr::write::{Channel, Metadata, Part, RowSamples, write_scanlines_with_metadata};
-    let (width, height) = checked_size(img)?;
+    use exr::meta::attribute::Chromaticities;
+    use exr::prelude::{Compression, Encoding, ImageAttributes, Layer, LayerAttributes, SpecificChannels, Vec2, WritableImage, f16};
+    checked_size(img)?;
     let compression = match compression {
-        ExrCompression::None => Compression::None,
-        ExrCompression::Rle => Compression::Rle,
-        ExrCompression::Zips => Compression::Zip1,
-        ExrCompression::Zip => Compression::Zip16,
+        ExrCompression::None => Compression::Uncompressed,
+        ExrCompression::Rle => Compression::RLE,
+        ExrCompression::Zips => Compression::ZIP1,
+        ExrCompression::Zip => Compression::ZIP16,
     };
-    // in the order of a pixel's floats, so a channel's index is its place in the pixel
-    let channels = ["R", "G", "B", "A"].map(|name| Channel { name, sample: craft_exr::SampleType::F16 });
-    let data_window = Window { x: 0, y: 0, width, height };
-    let part = Part { name: None, data_window, channels: channels.get(..if alpha { 4 } else { 3 }).unwrap_or(&channels), compression };
-    let rec709 = [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.3127, 0.3290]];
-    let meta = Metadata { chromaticities: Some(rec709), ..Default::default() };
+    let encoding = Encoding { compression, ..Encoding::UNCOMPRESSED };
+    let size = (img.w, img.h);
+    let mut attributes = ImageAttributes::with_size(size);
+    attributes.chromaticities = Some(Chromaticities { red: Vec2(0.64, 0.33), green: Vec2(0.30, 0.60), blue: Vec2(0.15, 0.06), white: Vec2(0.3127, 0.3290) });
+    let pixels = img.px.as_chunks::<4>().0;
+    let at = |Vec2(x, y): Vec2<usize>| pixels.get(y * img.w + x).copied().unwrap_or_default().map(f16::from_f32);
     let mut out = std::io::Cursor::new(Vec::new());
-    write_scanlines_with_metadata(&mut out, data_window, &[part], &meta, |_, y, channel, row| {
-        let src = img.px.chunks_exact(img.w * 4).nth(y).unwrap_or_default();
-        let RowSamples::F16(row) = row else { return Ok(0) };
-        for (o, p) in row.iter_mut().zip(src.as_chunks::<4>().0) {
-            *o = f16::from_f32(p.get(channel).copied().unwrap_or(0.0));
-        }
-        Ok(row.len().min(src.len() / 4))
-    })
-    .map_err(|e| ExportError::Encode(format!("OpenEXR: {e}")))?;
+    let written = if alpha {
+        let channels = SpecificChannels::rgba(|p| <(f16, f16, f16, f16)>::from(at(p)));
+        let layer = Layer::new(size, LayerAttributes::default(), encoding, channels);
+        exr::prelude::Image::new(attributes, layer).write().non_parallel().to_buffered(&mut out)
+    } else {
+        let channels = SpecificChannels::rgb(|p| {
+            let [r, g, b, _] = at(p);
+            (r, g, b)
+        });
+        let layer = Layer::new(size, LayerAttributes::default(), encoding, channels);
+        exr::prelude::Image::new(attributes, layer).write().non_parallel().to_buffered(&mut out)
+    };
+    written.map_err(|e| ExportError::Encode(format!("OpenEXR: {e}")))?;
     Ok(out.into_inner())
 }
 
