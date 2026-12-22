@@ -750,6 +750,9 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
     let head = rest.get(..used)?;
     let head_digits: String = head.chars().filter(char::is_ascii_digit).collect();
+    if let Some(chain) = grouped_chain(rest) {
+        return Some(chain);
+    }
     // A number with thousands marks on either side is a quantity, never a phone-number or code
     // group: the hyphen starts a range, "1,000-2,000" → "one thousand to two thousand",
     // "900-1,100" → "nine hundred to one thousand one hundred". A zero-led number, and a right
@@ -861,6 +864,28 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
         return Some((words.into_iter().map(Token::Word).collect(), end));
     }
     None
+}
+
+/// `1,000-2,000-3,000`: three or more numbers in a row, one after the first with thousands marks, are
+/// a chain and no range. Every number but the last with its hyphen, so that what follows a hyphen in
+/// the chain isn't taken for the start of a range; the last is read on its own.
+fn grouped_chain(rest: &str) -> Option<(Vec<Token>, usize)> {
+    let (mut tokens, mut end, mut numbers, mut marks) = (Vec::new(), 0usize, 0usize, false);
+    loop {
+        let (value, digits, used) = grouped_integer(rest.get(end..)?)?;
+        if has_leading_zero_str(&digits) {
+            return None;
+        }
+        marks |= numbers > 0 && used > digits.len();
+        numbers += 1;
+        let after = rest.get(end + used..)?;
+        if !(after.starts_with('-') && peek(after, 1).is_some_and(|c| c.is_ascii_digit())) {
+            return (numbers > 2 && marks).then_some((tokens, end));
+        }
+        tokens.extend(english_cardinal(value).into_iter().map(Token::Word));
+        tokens.push(Token::Punct('-'));
+        end += used + 1;
+    }
 }
 
 /// Whether `s` (what follows a number) carries the number on: a digit, or a `,` `.` `/` `:`

@@ -255,6 +255,9 @@ fn a_hyphen_after_a_grouped_number_is_a_range() {
             assert!(!words(text, lang).contains(" to "), "{text}: {}", words(text, lang));
         }
         assert!(words("1,000-1/4", lang).ends_with("one quarter"));
+        // nor in a chain of them, wherever the thousands marks are
+        assert_eq!(words("1,000-2,000-3,000", lang), "one thousand - two thousand - three thousand");
+        assert_eq!(words("900-1,100-1,200th", lang), "nine hundred - one thousand one hundred - one thousand two hundredth");
         // a range that crosses a thousand, and one of percentages
         assert_eq!(words("900-1,100 people", lang), "nine hundred to one thousand one hundred people");
         assert_eq!(words("1,000-2,000%", lang), "one thousand to two thousand percent");
