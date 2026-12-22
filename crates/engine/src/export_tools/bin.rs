@@ -4,8 +4,8 @@ use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, 
 
 use super::{
     Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
-    default_export_dir, enqueue, expand_home, file_name, file_safe, json, only_new_default_dir, queue_list_json, range_param, sequence_files,
-    settings_from_params, sidecar_path,
+    caption_sidecar, default_export_dir, enqueue, expand_home, file_name, file_safe, json, only_new_default_dir, queue_list_json, range_param, sequence_files,
+    settings_from_params,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -232,7 +232,7 @@ impl OutputFiles {
             names.push(file_name(&settings.path).to_lowercase());
             None
         };
-        if let Some(sidecar) = caption_sidecar(project, sequence, settings) {
+        if let Some(sidecar) = caption_sidecar(project, sequence, settings, &settings.path) {
             names.push(file_name(&sidecar).to_lowercase());
         }
         Self { directory, names, stills }
@@ -248,13 +248,6 @@ impl OutputFiles {
                 || other.names.iter().any(|name| self.contains(name))
                 || self.stills.as_ref().zip(other.stills.as_ref()).is_some_and(|(a, b)| a.contains(&b.first) || b.contains(&a.first)))
     }
-}
-
-/// The caption sidecar an export of `sequence` writes beside its output, if any.
-pub(super) fn caption_sidecar(project: &Project, sequence: ItemId, settings: &ExportSettings) -> Option<String> {
-    let kind = settings.caption_sidecar.as_deref()?;
-    let format = filmcraft_captions::Format::from_name(kind)?;
-    project.sequence(sequence).is_some_and(|sequence| !sequence.caption_tracks.is_empty()).then(|| sidecar_path(&settings.path, kind, format))
 }
 
 /// Numbered stills form a contiguous range with a fixed-width number inside each filename.

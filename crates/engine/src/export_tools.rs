@@ -531,10 +531,10 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     // A packet on every frame is asked for a continuous stream, so the MCC is written with or
     // without a caption track (empty packets only, then); a sparse sidecar needs captions.
-    let track = q.caption_tracks.first();
-    if track.is_none() && !settings.caption_sidecar_every_frame {
+    if !has_sidecar(project, seq, settings) {
         return Ok(None);
     }
+    let track = q.caption_tracks.first();
     let format = filmcraft_captions::Format::from_name(kind)
         .ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt | scc | mcc | stl | ttml | dfxp")))?;
     let range = filmcraft_export::export_range(project, seq, settings).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -600,12 +600,18 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
     format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
 }
 
-/// Where the caption sidecar of an export to `path` goes, as [`write_sidecar`] writes it: beside the file, with the
+/// Whether an export of `seq` with a caption sidecar set writes one: a sequence without captions gets none, except an MCC with a
+/// packet on every frame.
+fn has_sidecar(project: &Project, seq: ItemId, settings: &ExportSettings) -> bool {
+    settings.caption_sidecar_every_frame || project.sequence(seq).is_some_and(|q| !q.caption_tracks.is_empty())
+}
+
+/// Where the caption sidecar of an export of `seq` to `path` goes, as [`write_sidecar`] writes it: beside the file, with the
 /// caption format's extension. `None` when the export writes none.
-fn settings_sidecar_path(settings: &ExportSettings, path: &str) -> Option<String> {
+fn caption_sidecar(project: &Project, seq: ItemId, settings: &ExportSettings, path: &str) -> Option<String> {
     let kind = settings.caption_sidecar.as_deref()?;
     let format = filmcraft_captions::Format::from_name(kind)?;
-    Some(sidecar_path(path, kind, format))
+    has_sidecar(project, seq, settings).then(|| sidecar_path(path, kind, format))
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
@@ -835,7 +841,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
-    let held = version_files(&settings, &version);
+    let held = version_files(&project, seq, &settings, &version);
     make_only_new(s, &mut settings, &version);
     let (id, sidecar) = spawn_export(s, project, seq, settings, format!("Export {}", file_name(&path)), crate::JobKind::Export, wait)?;
     keep_version_name(s, held);
@@ -883,18 +889,27 @@ pub const REPLACES_WARNING: &str = "replaces the existing file ";
 const SEQUENCE_VERSION: &str = "Version Number is for single files. An image sequence numbers its own files.";
 /// The most numbers tried past the highest version for one that is free.
 const VERSION_STEPS: usize = 10_000;
-/// The longest file name (bytes) the disks exports are written to take.
+/// The longest file name the disks exports are written to take, as [`name_length`] counts it.
 const MAX_FILE_NAME: usize = 255;
 
-/// Refuses `path` when its file name is too long with the version ending: said before anything starts, instead of an
-/// export that is reported as started and fails when its file is made.
-fn version_fits(cmd: &str, path: &str) -> Result<()> {
-    let bytes = file_name(path).len();
-    if bytes > MAX_FILE_NAME {
-        return Err(bad(
-            cmd,
-            format!("the file name is too long with its version number ({bytes} bytes, a name can have {MAX_FILE_NAME}): use a shorter name"),
-        ));
+/// The length of a file name as this system limits it, and what it counts: UTF-16 units on macOS and Windows, bytes
+/// elsewhere.
+fn name_length(name: &str) -> (usize, &'static str) {
+    if cfg!(any(target_os = "macos", windows)) { (name.encode_utf16().count(), "UTF-16 units") } else { (name.len(), "bytes") }
+}
+
+/// Refuses `files`, all an export writes, when the name of one is too long with the version ending: said before
+/// anything starts, instead of an export that is reported as started and fails when its file is made.
+fn version_fits(cmd: &str, files: &[String]) -> Result<()> {
+    for file in files {
+        let name = file_name(file);
+        let (length, unit) = name_length(&name);
+        if length > MAX_FILE_NAME {
+            return Err(bad(
+                cmd,
+                format!("the file name {name} is too long with its version number ({length} {unit}, a name can have {MAX_FILE_NAME}): use a shorter name"),
+            ));
+        }
     }
     Ok(())
 }
@@ -928,11 +943,11 @@ fn version_taken(s: &Session, path: &str) -> bool {
     std::fs::symlink_metadata(path).is_ok() || s.services.file_size(path).is_ok()
 }
 
-/// Every file an export of `settings` to `path` writes, beside `path` itself: its caption file and, for an OP-Atom
-/// MXF, the file of each sound channel.
-fn output_files(settings: &ExportSettings, path: &str) -> Vec<String> {
+/// Every file an export of `seq` with `settings` to `path` writes: `path` itself, its caption file when it writes one
+/// ([`caption_sidecar`]) and, for an OP-Atom MXF, the file of each sound channel.
+fn output_files(project: &Project, seq: ItemId, settings: &ExportSettings, path: &str) -> Vec<String> {
     let mut files = vec![path.to_string()];
-    files.extend(settings_sidecar_path(settings, path));
+    files.extend(caption_sidecar(project, seq, settings, path));
     files.extend(bin::opatom_audio_paths(path, settings));
     files
 }
@@ -956,6 +971,19 @@ fn folder_names(s: &Session, path: &str) -> std::io::Result<Vec<String>> {
         names.extend(entries.into_iter().filter(|entry| !entry.is_dir).map(|entry| file_name(&entry.name)));
     }
     Ok(names)
+}
+
+/// What the command asks for, with the Media setting where it does not say; `None` when the name gets no version ending
+/// ([`versioned_path`] has the rules).
+fn version_ask(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings) -> Result<Option<VersionAsk>> {
+    let sequence = settings.is_image_sequence();
+    Ok(match version_param(p, cmd)? {
+        Some(VersionAsk::Off) => None,
+        Some(_) if sequence => return Err(bad(cmd, SEQUENCE_VERSION)),
+        Some(ask) => Some(ask),
+        None if s.prefs.media.export_version_number && !sequence && str_p(p, "path").is_none_or(|x| is_folder(&expand_home(x))) => Some(VersionAsk::Automatic),
+        None => None,
+    })
 }
 
 /// `settings.path` with the version ending the command asks for, or `None` when it gets none.
@@ -982,14 +1010,7 @@ fn versioned_path(
     claims: &QueueClaims,
     queueing: bool,
 ) -> Result<Option<Versioned>> {
-    let sequence = settings.is_image_sequence();
-    let ask = match version_param(p, cmd)? {
-        Some(VersionAsk::Off) => return Ok(None),
-        Some(_) if sequence => return Err(bad(cmd, SEQUENCE_VERSION)),
-        Some(ask) => ask,
-        None if s.prefs.media.export_version_number && !sequence && str_p(p, "path").is_none_or(|x| is_folder(&expand_home(x))) => VersionAsk::Automatic,
-        None => return Ok(None),
-    };
+    let Some(ask) = version_ask(s, p, cmd, settings)? else { return Ok(None) };
     let path = settings.path.as_str();
     let name = file_name(path);
     let number = match ask {
@@ -1009,7 +1030,7 @@ fn versioned_path(
             // a number is free when every file the export writes is: its own, its caption file and the channel files of
             // an OP-Atom MXF, on disk, with the host, held by a queued export or given out before
             let free = |number: &u32| {
-                output_files(settings, &export_version::with_number(path, *number)).iter().all(|file| {
+                output_files(&s.project, seq, settings, &export_version::with_number(path, *number)).iter().all(|file| {
                     let key = queue_path_key(file);
                     !version_taken(s, file) && !claims.holds_file(&key) && !s.export_queue.given.iter().any(|(given, _)| *given == key)
                 })
@@ -1018,30 +1039,28 @@ fn versioned_path(
                 return Err(bad(cmd, format!("no free version number for {name} in its folder")));
             };
             let candidate = export_version::with_number(path, number);
-            version_fits(cmd, &candidate)?;
+            version_fits(cmd, &output_files(&s.project, seq, settings, &candidate))?;
             return Ok(Some(Versioned { path: candidate, number, automatic: true, warnings: Vec::new() }));
         }
     };
     let candidate = export_version::with_number(path, number);
-    version_fits(cmd, &candidate)?;
-    let written = file_name(&candidate);
-    if queueing && claims.paths.contains(&queue_path_key(&candidate)) {
-        return Err(bad(cmd, format!("another queued export writes {written}; choose another number")));
+    let files = output_files(&s.project, seq, settings, &candidate);
+    version_fits(cmd, &files)?;
+    if queueing && let Some(held) = files.iter().find(|file| claims.holds_file(&queue_path_key(file))) {
+        return Err(bad(cmd, format!("another queued export writes {}; choose another number", file_name(held))));
     }
-    // a sequence without captions writes no caption file ([`write_sidecar`]), so the one there stays
-    let captions = settings.caption_sidecar_every_frame || s.project.sequence(seq).is_some_and(|q| !q.caption_tracks.is_empty());
-    let unwritten = if captions { None } else { settings_sidecar_path(settings, &candidate) };
-    let warnings = output_files(settings, &candidate)
-        .iter()
-        .filter(|file| unwritten.as_ref() != Some(*file) && version_taken(s, file))
-        .map(|file| format!("{REPLACES_WARNING}{}", file_name(file)))
-        .collect();
+    let warnings = files.iter().filter(|file| version_taken(s, file)).map(|file| format!("{REPLACES_WARNING}{}", file_name(file))).collect();
     Ok(Some(Versioned { path: candidate, number, automatic: false, warnings }))
 }
 
 /// [`versioned_path`] for a command that writes one file: `settings.path` becomes the versioned
 /// path.
 fn version_single(s: &mut Session, p: &Value, cmd: &str, seq: ItemId, settings: &mut ExportSettings) -> Result<Option<Versioned>> {
+    // the queue's claims look at the disk: not made for an export without a version number, which a page asks about on
+    // every frame
+    if version_ask(s, p, cmd, settings)?.is_none() {
+        return Ok(None);
+    }
     let version = versioned_path(s, p, cmd, seq, settings, &QueueClaims::of(s, None), false)?;
     if let Some(version) = &version {
         settings.path.clone_from(&version.path);
@@ -1066,8 +1085,8 @@ fn keep_version_name(s: &mut Session, files: Vec<String>) {
 
 /// The files an export with `version` writes that its automatic number holds ([`output_files`]); none for a typed
 /// number or none.
-fn version_files(settings: &ExportSettings, version: &Option<Versioned>) -> Vec<String> {
-    version.as_ref().filter(|version| version.automatic).map(|version| output_files(settings, &version.path)).unwrap_or_default()
+fn version_files(project: &Project, seq: ItemId, settings: &ExportSettings, version: &Option<Versioned>) -> Vec<String> {
+    version.as_ref().filter(|version| version.automatic).map(|version| output_files(project, seq, settings, &version.path)).unwrap_or_default()
 }
 
 /// Queued exports were taken off the queue: nothing will write their names, so the automatic numbers they held are
@@ -1131,6 +1150,9 @@ pub struct QueueItem {
     /// caption file it wrote is its own to offer or to remove.
     #[serde(skip)]
     pub exclusive_run: bool,
+    /// The empty file made for the export that runs ([`create_only_new`]).
+    #[serde(skip)]
+    reserved: Option<Arc<std::fs::File>>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -1237,10 +1259,17 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
             // the file is the item's own now: a retry writes it again
             it.started |= it.status == QueueStatus::Done;
+            // a run that stopped before it wrote anything made no file: a retry makes one only where none is again
+            if let Some(file) = it.reserved.take()
+                && it.status != QueueStatus::Done
+                && remove_reserved(&it.settings.path, file)
+            {
+                it.started = false;
+            }
             // Only successful bin exports offer the previously reserved sidecar for download.
             // Failed and cancelled jobs release the file so a retry can use the same name.
             if (it.settings.exclusive_output || it.exclusive_run)
-                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
+                && let Some(sidecar) = caption_sidecar(&it.project, it.sequence, &it.settings, &it.settings.path)
             {
                 if it.status == QueueStatus::Done {
                     s.services.publish_export_sidecar(&sidecar);
@@ -1269,7 +1298,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         // this check. Once the item has made its file, the file there is its own, and a retry writes it again.
         let mut exclusive = false;
         if !it.started && s.export_queue.given.iter().any(|(_, item)| *item == Some(it.id)) {
-            let made = output_files(&settings, &settings.path).into_iter().find(|file| version_taken(s, file));
+            let made = output_files(&it.project, it.sequence, &settings, &settings.path).into_iter().find(|file| version_taken(s, file));
             match made.map_or_else(|| create_only_new(s, &mut settings), |file| Err(made_while_waiting(&file))) {
                 Ok(()) => exclusive = true,
                 Err(error) => {
@@ -1281,6 +1310,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             }
         }
         let in_memory = s.services.export_in_memory();
+        let reserved = settings.output_file.clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
         match spawn_export(s, it.project.clone(), it.sequence, settings, label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {
@@ -1291,11 +1321,12 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 // a host that holds the exports writes the file when the export is done (settled above)
                 x.started |= !(exclusive && in_memory);
                 x.exclusive_run = exclusive;
+                x.reserved = reserved;
             }
             Err(e) => {
-                if exclusive && !in_memory {
-                    // the empty file made for the export above, which never ran
-                    let _ = std::fs::remove_file(&it.settings.path);
+                if let Some(file) = reserved {
+                    // made for the export above, which never ran
+                    remove_reserved(&it.settings.path, file);
                 }
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Failed;
@@ -1311,6 +1342,15 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
 
 fn made_while_waiting(path: &str) -> String {
     format!("{} was made while the export waited in the queue; it is left as it is", file_name(path))
+}
+
+/// Remove the empty file [`create_only_new`] made at `path` for an export that wrote nothing; whether it was removed. A
+/// file with content, or another one that has the name since, stays.
+fn remove_reserved(path: &str, file: Arc<std::fs::File>) -> bool {
+    // asked of the name too: where `path_is_file` cannot tell two files apart, one with content is not ours
+    let empty = filmcraft_export::path_is_file(path, &file) && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0);
+    drop(file);
+    empty && std::fs::remove_file(path).is_ok()
 }
 
 /// The host makes an export's files in `dir` only where none is ([`ExportSettings::exclusive_output`]): on disk always
@@ -1506,7 +1546,7 @@ impl QueueClaims {
 
     fn add(&mut self, project: &Project, seq: ItemId, settings: &ExportSettings) {
         self.paths.push(queue_path_key(&settings.path));
-        self.files.extend(output_files(settings, &settings.path).iter().skip(1).map(|file| queue_path_key(file)));
+        self.files.extend(output_files(project, seq, settings, &settings.path).iter().skip(1).map(|file| queue_path_key(file)));
         self.stills.extend(Stills::of(project, seq, settings));
     }
 
@@ -1613,7 +1653,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
     for PendingExport { sequence, settings, source_item, version } in items {
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
-        for file in version_files(&settings, &version) {
+        for file in version_files(&project, sequence, &settings, &version) {
             s.export_queue.given.push((queue_path_key(&file), Some(id)));
         }
         let name = project.item(sequence).map(|i| i.name.clone()).unwrap_or_default();
@@ -1631,6 +1671,7 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             version_number: version.map(|version| version.number),
             started: false,
             exclusive_run: false,
+            reserved: None,
             project: project.clone(),
         });
         ids.push(id);
@@ -1716,12 +1757,16 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
         // a bin export keeps its files: a retry takes an unused name where the old one is gone or taken
         Some(bin::retry_path(s, it)?)
     } else {
-        // a cancelled or failed item let go of its file: if another item has it since, number this one
-        let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
+        // a cancelled or failed item let go of its files: if another item has one since, number this one
+        let claims = QueueClaims::of(s, Some(it.id));
         // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused
-        if renamed.is_some() && it.version_number.is_some() {
-            return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(&it.settings.path))));
+        if it.version_number.is_some()
+            && let Some(held) =
+                output_files(&it.project, it.sequence, &it.settings, &it.settings.path).iter().find(|file| claims.holds_file(&queue_path_key(file)))
+        {
+            return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(held))));
         }
+        let renamed = claims.free_path(s, &it.project, it.sequence, &it.settings);
         if renamed.is_some() {
             warnings.push(RENAMED_WARNING);
         }
@@ -1802,7 +1847,7 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
-    let held = version_files(&settings, &version);
+    let held = version_files(&project, seq, &settings, &version);
     make_only_new(s, &mut settings, &version);
     let (id, _) = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
     keep_version_name(s, held);
