@@ -488,8 +488,14 @@ impl ClipGesture {
         // the trim takes clips and transitions away but adds and reorders none, so both sequences are read side by side
         for (before, after) in seq.all_tracks().zip(over.all_tracks()) {
             let mut left = after.items.iter().peekable();
+            // the clips that begin or end elsewhere, or are gone
+            let mut moved: HashSet<ClipId> = HashSet::new();
             for was in &before.items {
-                match left.next_if(|it| it.id == was.id) {
+                let now = left.next_if(|it| it.id == was.id);
+                if now.is_none_or(|it| it.range() != was.range()) {
+                    moved.insert(was.id);
+                }
+                match now {
                     // a clip of the drag is drawn from its edited item even where it cannot move
                     Some(it) if trimmed.contains(&was.id) || (was.start, was.duration, was.source_in) != (it.start, it.duration, it.source_in) => {
                         self.spans.insert(it.id, (it.start, it.duration, None));
@@ -502,11 +508,12 @@ impl ClipGesture {
                     }
                 }
             }
-            // the transitions as the release leaves them: moved or shortened with their clips, or gone with a clip covered whole
+            // The transitions as the release leaves them: moved or shortened with their clips, or gone with a clip covered
+            // whole. One on a clip that moved counts as carried even where its own span stays: its cut may be elsewhere.
             let mut left = after.transitions.iter().peekable();
             for was in &before.transitions {
                 match left.next_if(|now| now.id == was.id) {
-                    Some(now) if (now.start, now.end()) != (was.start, was.end()) => {
+                    Some(now) if now.range() != was.range() || [was.from, was.to].into_iter().flatten().any(|c| moved.contains(&c)) => {
                         self.transitions.insert(was.id, (now.start, now.end(), before.id));
                     }
                     Some(_) => {}
@@ -642,7 +649,7 @@ mod tests {
         for (id, start, end, track) in spans(&seq) {
             match now.iter().find(|n| n.0 == id) {
                 Some(n) if (n.1, n.2, n.3) != (start, end, track) => assert_eq!(p.transition(id), Some((n.1, n.2, n.3)), "moved with its clip"),
-                Some(_) => assert_eq!(p.transition(id), None),
+                Some(_) => assert!(p.transition(id).is_none_or(|shown| shown == (start, end, track)), "in its place"),
                 None => assert!(p.transition(id).is_some_and(|(s, e, _)| e <= s), "gone with the clip covered whole"),
             }
         }
