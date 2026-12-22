@@ -21,7 +21,9 @@ fn add_gen(p: &mut Project, g: GeneratorSource) -> ItemId {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     )
@@ -229,6 +231,7 @@ fn effect_costs() {
         let cx = FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "00:00:00:00",
             clip_name: "x",
@@ -299,4 +302,22 @@ fn a_nests_audio_previews_follow_the_sound_of_its_sequence() {
     assert_ne!(by_frame(&video_segments(&p, outer), 30), by_frame(&picture, 30));
     assert_eq!(audio_hashes(&p, outer), audio, "a video effect inside the nest");
     assert_eq!(audio_hashes(&p, top), deep);
+}
+
+#[test]
+fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
+    let (mut p, _, ocean, seq) = setup();
+    let sub = p.add_item(
+        "sub",
+        Label::Iris,
+        ItemKind::Subclip { parent: ocean, range: TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), restrict_trims: false },
+        None,
+    );
+    place(&mut p, seq, 0, sub, 0, 24);
+    // a damaged project: the subclip names itself as its parent
+    if let Some(ItemKind::Subclip { parent, .. }) = p.item_mut(sub).map(|i| &mut i.kind) {
+        *parent = sub;
+    }
+    let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
+    assert_eq!(s, 1);
 }

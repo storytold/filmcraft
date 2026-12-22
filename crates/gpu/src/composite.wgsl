@@ -14,15 +14,16 @@ struct U {
     p0: vec4<f32>,   // opacity, kind (0 rgba8 srgb straight, 1 rgba16f premul linear, 2 yuv), taps, transfer (0 srgb, 1 linear, 2 pq, 3 hlg)
     p1: vec4<f32>,   // y_off y_scale c_off c_scale (code units)
     p2: vec4<f32>,   // kr kb code_scale footprint
-    p3: vec4<f32>,   // blend mode, alpha-plane scale (0: none), effect-source integer decimation, unused
+    p3: vec4<f32>,   // blend mode, alpha-plane scale (0: none), effect-source integer decimation, effect-source quarter turns
     // Colour management of HDR / wide-gamut Y'CbCr (`filmcraft_color::InputTransform`, #965):
     q0: vec4<f32>,   // on, curve (0 sdr, 1 linear, 2 pq, 3 hlg), HLG OOTF scale (0: none), reference white cd/m²
     q1: vec4<f32>,   // HLG OOTF luma weights, gamut matrix on
-    q2: vec4<f32>,   // gamut matrix row 0, tone mapping on
+    q2: vec4<f32>,   // gamut matrix row 0, tone mapping (0 off, 1 BT.2390, 2 BT.2446 A)
     q3: vec4<f32>,   // gamut matrix row 1, tone-mapping source peak cd/m²
     q4: vec4<f32>,   // gamut matrix row 2, tone-mapping target peak cd/m²
     q5: vec4<f32>,   // desaturation luma weights, desaturation on
-    q6: vec4<f32>,   // log decode table: lo, hi, entries, camera-gamut compression on
+    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), unused
+    q7: vec4<f32>,   // log decode table: lo, hi, entries, camera-gamut compression on
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -33,7 +34,7 @@ struct U {
 @group(0) @binding(4) var backdrop: texture_2d<f32>;
 // The alpha plane of a Y'CbCr source (ProRes 4444, ...); a dummy texture when `u.p3.y` is 0.
 @group(0) @binding(5) var tex3: texture_2d<f32>;
-// A log source's decode table (`filmcraft_color::GpuCurve::Lut`), `u.q6.z` entries in rows of
+// A log source's decode table (`filmcraft_color::GpuCurve::Lut`), `u.q7.z` entries in rows of
 // `LUT_ROW`: the same numbers `DecodeTable::lookup` interpolates, so the shader needs no log curve
 // formula of its own.
 @group(0) @binding(6) var lut_tex: texture_2d<f32>;
@@ -127,12 +128,33 @@ fn eetf(nits: f32, s: f32, d: f32) -> f32 {
     return pq1(e2 * smax) * 10000.0;
 }
 
-// `DecodeTable::lookup`: the table's domain (`q6.xy`) mapped to 0..entries-1 and interpolated.
+// BT.2446-1 (03/2021) §4.1 tables 2–3: BT.2020 1000-nit display light (203 nits = 1)
+// to relative SDR linear light (100-nit peak = 1), before the gamut matrix.
+fn bt2446a(rgb: vec3<f32>, white: f32) -> vec3<f32> {
+    let c = pow(clamp(rgb * (white / 1000.0), vec3(0.0), vec3(1.0)), vec3(1.0 / 2.4));
+    let y = dot(vec3(0.2627, 0.6780, 0.0593), c);
+    if y <= 0.0 { return vec3(0.0); }
+    let yp = log(1.0 + 12.259798 * y) / 2.5847368;
+    var yc = 0.5 * yp + 0.5;
+    if yp <= 0.7399 { yc = 1.0770 * yp; }
+    else if yp < 0.9909 { yc = -1.1510 * yp * yp + 2.7811 * yp - 0.6302; }
+    let sdr = (exp(yc * 1.7399323) - 1.0) / 4.696958;
+    let scale = sdr / (1.1 * y);
+    let cb = scale * (c.b - y) / 1.8814;
+    let cr = scale * (c.r - y) / 1.4746;
+    let luma = sdr - max(0.1 * cr, 0.0);
+    let r = luma + 1.4746 * cr;
+    let b = luma + 1.8814 * cb;
+    let g = (luma - 0.2627 * r - 0.0593 * b) / 0.6780;
+    return pow(max(vec3(r, g, b), vec3(0.0)), vec3(2.4));
+}
+
+// `DecodeTable::lookup`: the table's domain (`q7.xy`) mapped to 0..entries-1 and interpolated.
 fn lut_lookup(v: f32) -> f32 {
-    let entries = u32(u.q6.z);
+    let entries = u32(u.q7.z);
     if entries < 2u { return v; }
     let n = f32(entries - 1u);
-    let p = clamp((v - u.q6.x) / max(u.q6.y - u.q6.x, 1e-9), 0.0, 1.0) * n;
+    let p = clamp((v - u.q7.x) / max(u.q7.y - u.q7.x, 1e-9), 0.0, 1.0) * n;
     let i = min(u32(p), entries - 2u);
     let f = p - f32(i);
     return mix(lut_entry(i), lut_entry(i + 1u), f);
@@ -162,31 +184,34 @@ fn gamut_compress(c: vec3<f32>) -> vec3<f32> {
     return vec3(compress_channel(c.r, ach, s), compress_channel(c.g, ach, s), compress_channel(c.b, ach, s));
 }
 
-// Signal → working linear: `InputTransform::convert` (curve, HLG OOTF, gamut matrix, tone
-// mapping, gamut compression, desaturation into the working gamut). The CPU's decode tables clamp
-// the signal to 0..1; a log curve is one of those tables (`lut_lookup`).
+// Signal → working linear: `InputTransform::convert` (curve, HLG OOTF, BT.2446 A, gamut matrix,
+// BT.2390 tone mapping, gamut compression, desaturation into the working gamut). The CPU's decode
+// tables clamp the signal to 0..1; a log curve is one of those tables (`lut_lookup`).
 fn managed(rgb: vec3<f32>) -> vec3<f32> {
     let curve = u32(u.q0.y);
     let white = u.q0.w;
     // The CPU clamps inside each decode table: 0..1 for the curves it evaluates with a table of
-    // its own, and the log table's own domain (`q6.xy`, -0.1..1.1) for the one sampled here.
+    // its own, and the log table's own domain (`q7.xy`, -0.1..1.1) for the one sampled here.
     var v = clamp(rgb, vec3(0.0), vec3(1.0));
-    if curve == 4u { v = clamp(rgb, vec3(u.q6.x), vec3(u.q6.y)); }
+    if curve == 4u { v = clamp(rgb, vec3(u.q7.x), vec3(u.q7.y)); }
     var c = v;
     if curve == 0u { c = srgb_to_linear(v); }
     if curve == 2u { c = vec3(pq1(v.r), pq1(v.g), pq1(v.b)) * (10000.0 / white); }
     if curve == 3u { c = hlg_inv(v); }
     if curve == 4u { c = vec3(lut_lookup(v.r), lut_lookup(v.g), lut_lookup(v.b)); }
+    // HLG OOTF (BT.2100): exponent γ−1 is 0.2 for the 1000-nit reference display,
+    // ≈ −0.154 when the OOTF itself lands on the 100-nit SDR display (HlgSdr::Ootf).
     if u.q0.z > 0.0 {
         let ys = max(dot(u.q1.xyz, c), 0.0);
         var g = 0.0;
-        if ys > 0.0 { g = u.q0.z * pow(ys, 0.2); }
+        if ys > 0.0 { g = u.q0.z * pow(ys, u.q6.x); }
         c = c * g;
     }
+    if u.q2.w > 1.5 { c = bt2446a(c, white); }
     if u.q1.w > 0.5 {
         c = vec3(dot(u.q2.xyz, c), dot(u.q3.xyz, c), dot(u.q4.xyz, c));
     }
-    if u.q2.w > 0.5 {
+    if u.q2.w > 0.5 && u.q2.w < 1.5 {
         let m = max(max(c.r, c.g), c.b);
         if m > 0.0 {
             let nits = m * white;
@@ -199,7 +224,7 @@ fn managed(rgb: vec3<f32>) -> vec3<f32> {
             c = c * k;
         }
     }
-    if u.q6.w > 0.5 { c = gamut_compress(c); }
+    if u.q7.w > 0.5 { c = gamut_compress(c); }
     if u.q5.w > 0.5 {
         let mn = min(min(c.r, c.g), c.b);
         if mn < 0.0 {
@@ -228,8 +253,12 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
     let cs = u.p2.z;
     let yc = load4(tex0, p).r * cs;
     let cp = p * u.src.zw / u.src.xy;
-    let cb = load4(tex1, cp).r * cs;
-    let cr = load4(tex2, cp).r * cs;
+    let chroma = load4(tex1, cp);
+    let cb = chroma.r * cs;
+    var cr = chroma.g * cs;
+    if kind == 2u {
+        cr = load4(tex2, cp).r * cs;
+    }
     let y = (yc - u.p1.x) / u.p1.y;
     let b = (cb - u.p1.z) / u.p1.w;
     let r = (cr - u.p1.z) / u.p1.w;
@@ -412,9 +441,20 @@ fn linear_to_srgb(v: vec3<f32>) -> vec3<f32> {
 // coordinates can mix adjacent texels at a nominal pixel center, inventing alpha near zero.
 // Keep the regular transformed/minified layer path unchanged; only this source draw uses its
 // exact working-pixel position and the host's integer decimation.
+// The working image may be the source turned clockwise by `u.p3.w` quarter turns (display
+// rotation): its pixel is found on the source's decimated grid, as the CPU turns it after decimating.
 @fragment
 fn fs_fx_source(in: VOut) -> @location(0) vec4<f32> {
-    return layer_color(in.pos.xy * u.p3.z);
+    let p = in.pos.xy;
+    let size = u.m1.zw;
+    var s = p;
+    switch u32(u.p3.w) {
+        case 1u: { s = vec2(p.y, size.x - p.x); }
+        case 2u: { s = size - p; }
+        case 3u: { s = vec2(size.y - p.y, p.x); }
+        default: {}
+    }
+    return layer_color(s * u.p3.z);
 }
 
 // Blend modes that need the destination: written without fixed-function blending.
@@ -441,13 +481,13 @@ fn fs_blend(in: VOut) -> @location(0) vec4<f32> {
 @group(0) @binding(0) var accum: texture_2d<f32>;
 
 // The resolve pass's display transform (`filmcraft_color::OutputTransform`, #965): the sequence's
-// working linear → monitor. Same stages as `OutputTransform::apply`, in the same order: BT.2390
-// tone mapping (from an HDR working space), the working → target gamut matrix, then desaturation
+// working linear → monitor. Same stages as `OutputTransform::apply`, in the same order: tone
+// mapping (from an HDR working space), the working → target gamut matrix, then desaturation
 // into the target gamut. `a.x` is 0 for a plain sequence (the accumulator is already monitor
 // space) and the sRGB encode below is the whole transform.
 struct O {
-    a: vec4<f32>,   // on, target curve (0 sdr), tone mapping on, matrix on
-    b: vec4<f32>,   // desaturation on, tone source peak cd/m², tone target peak cd/m², reference white cd/m²
+    a: vec4<f32>,   // on, target curve (0 sdr), tone mapping (0 off, 1 BT.2390, 2 BT.2446 A, 3 HLG display), matrix on
+    b: vec4<f32>,   // desaturation on, tone source peak cd/m² (HLG: scale), target peak cd/m² (HLG: exponent), reference white cd/m²
     m0: vec4<f32>,  // matrix row 0, desaturation luma weight 0
     m1: vec4<f32>,  // matrix row 1, desaturation luma weight 1
     m2: vec4<f32>,  // matrix row 2, desaturation luma weight 2
@@ -466,7 +506,14 @@ fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 fn display(rgb: vec3<f32>) -> vec3<f32> {
     if disp.a.x < 0.5 { return rgb; }
     var c = rgb;
-    if disp.a.z > 0.5 {
+    if disp.a.z > 2.5 {
+        // `hlg_display_to_sdr`: the reference display's inverse OOTF, then the SDR display's OOTF
+        let l = c * disp.b.y;
+        let y = dot(vec3(0.2627, 0.6780, 0.0593), l);
+        if y > 0.0 { c = l * pow(y, disp.b.z); } else { c = vec3(0.0); }
+    } else if disp.a.z > 1.5 {
+        c = bt2446a(c, disp.b.w);
+    } else if disp.a.z > 0.5 {
         // `ToneMap::apply`: one scale from max(R,G,B), the EETF sampled in the PQ domain
         let m = max(max(c.r, c.g), c.b);
         if m > 0.0 {

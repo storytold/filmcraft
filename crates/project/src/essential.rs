@@ -431,7 +431,7 @@ impl EssentialSound {
             }
             if r.deess.on {
                 let a = r.deess.amount;
-                push("deesser", r.enabled, &[("threshold", f(-6.0 - a * 1.2)), ("reduction", f(a * 2.4))]);
+                push("deesser", r.enabled, &[("frequency", f(6000.0)), ("threshold", f(-6.0 - a * 1.2)), ("reduction", f(a * 2.4))]);
             }
             if r.reverb.on {
                 push("dereverb", r.enabled, &[("amount", f(r.reverb.amount * 10.0))]);
@@ -789,6 +789,7 @@ mod tests {
             essential: None,
             multicam: None,
             time_interpolation: Default::default(),
+            maintain_pitch: false,
             hold_filters: false,
             field_options: None,
             source_channels: Vec::new(),
