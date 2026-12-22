@@ -209,7 +209,8 @@ mod tests {
         assert!(close(pos(&seq, 0), (270.0, 1440.0)), "{:?}", pos(&seq, 0));
         let position = seq.video_tracks[0].items[0].effect("motion").unwrap().param("position").unwrap();
         assert_eq!(position.keyframes[0].value, ParamValue::Vec2(filmcraft_geom::Vec2::new(1080.0, 0.0)));
-        assert!(pos(&seq, 1).0.is_nan(), "automatic stays automatic");
+        let (x, y) = pos(&seq, 1);
+        assert!(x.is_nan() && y.is_nan(), "automatic stays automatic");
         assert_eq!((scale(&seq, 0), scale(&seq, 1)), (50.0, 50.0));
     }
 
