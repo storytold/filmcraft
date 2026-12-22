@@ -119,6 +119,11 @@ At most 100 files are read; the list says when more were left out.
 The switches and the choice are preferences: `guides.safeZone.program`, `guides.safeZone.source` (on or off
 for each monitor), `guides.safeZone.layout` (the id) and `guides.safeZone.strength` (how strong the fill is,
 10 to 100). Read them with `prefs.get` and set them with `prefs.set`. Without the window nothing is saved: a value
-set there lasts only for that session. To keep it, set it in the running app, for example with
-`filmcraft-cli --bridge 127.0.0.1:9886 exec prefs.set key=guides.safeZone.program value=true` for an app started
-with `filmcraft --control 9886` (see [agents.md](agents.md) for its token).
+set there lasts only for that session. To keep it, set it in the running app. The app and the command need the
+same token, 64 hex characters in `FILMCRAFT_CONTROL_TOKEN`, so start both from one shell:
+
+```sh
+export FILMCRAFT_CONTROL_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+filmcraft --control 9886 &
+filmcraft-cli --bridge 127.0.0.1:9886 exec prefs.set key=guides.safeZone.program value=true
+```
