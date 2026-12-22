@@ -1,5 +1,6 @@
 use super::format::{ExportSettings, Format};
 use super::{ExportError, ExrCompression, Result, raster};
+use filmcraft_render::Image;
 
 /// Encode straight sRGB RGBA8 pixels as a PNG file (thumbnails, previews).
 pub fn encode_png(rgba: Vec<u8>, w: u32, h: u32) -> Result<Vec<u8>> {
@@ -53,4 +54,22 @@ pub fn encode_still_with(format: Format, rgba: Vec<u8>, w: u32, h: u32, alpha: b
         _ => return Err(ExportError::Unsupported(format!("{} is not an image sequence", format.label()))),
     }
     Ok(out.into_inner())
+}
+
+/// Whether a still of `format` stores more than 8 bits per channel, so an image sequence encodes
+/// it from the float picture ([`encode_linear_still`]) instead of RGBA8.
+pub(crate) fn stores_above_8_bit(format: Format) -> bool {
+    matches!(format, Format::DpxSequence | Format::ExrSequence)
+}
+
+/// Encode a premultiplied linear picture (0..1) as a DPX or OpenEXR still at the format's own
+/// depth. The picture's buffer goes back to the pool.
+pub(crate) fn encode_linear_still(format: Format, img: Image, alpha: bool, compression: ExrCompression) -> Result<Vec<u8>> {
+    let data = match format {
+        Format::DpxSequence => raster::dpx_linear(&img),
+        Format::ExrSequence => raster::exr_linear(&img, alpha, compression),
+        _ => Err(ExportError::Unsupported(format!("{} stills are written from 8-bit pictures", format.label()))),
+    };
+    filmcraft_frame::pool::recycle_f32(img.px);
+    data
 }

@@ -81,7 +81,7 @@ pub enum Format {
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
     /// QuickTime, uncompressed video ([`ExportSettings::uncompressed_pixel_format`]: 8-bit 4:2:2
-    /// `2vuy`, 10-bit 4:2:2 `v210`, or 24-bit RGB `raw `) + PCM. All three use an 8-bit SDR render.
+    /// `2vuy`, 10-bit 4:2:2 `v210`, or 24-bit RGB `raw `) + PCM, from an SDR render.
     /// The sample entry's `colr` box signals limited-range BT.709 for `2vuy` and
     /// `v210`, or full-range sRGB for RGB24.
     #[serde(rename = "uncompressed", alias = "Uncompressed")]

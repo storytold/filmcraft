@@ -672,8 +672,10 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   (MaxCLL/MaxFALL 0 = unknown, they are not measured) plus the matching H.264 SEI. `sdr: true`
   exports the tone-mapped SDR picture instead; render previews always do.
 - **SDR export depth.** Encoders that code more than 8 bits (ProRes, APV, DNxHR HQX, on their own or
-  in MXF) get the composited picture as sRGB-encoded floats, so a 10-bit source keeps its codes in
-  the file. All other encoders get RGBA8. ProRes 4444 with alpha keeps an 8-bit alpha.
+  in MXF, and uncompressed `v210`) get the composited picture as sRGB-encoded floats, so a 10-bit
+  source keeps its codes in the file. All other encoders get RGBA8. ProRes 4444 with alpha keeps an
+  8-bit alpha. DPX and OpenEXR sequences are written from the compositor's linear float picture
+  (alpha included), limited to 0..1; the other image sequences are 8-bit.
 - **Monitors / display colour management.** The monitors are SDR (sRGB-encoded RGBA8 textures):
   HDR sequences are shown tone mapped. macOS EDR (extended-range `CAMetalLayer` output) is not
   wired up: HDR values above SDR white are never sent to the display. Dolby Vision per-frame

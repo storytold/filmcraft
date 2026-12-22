@@ -1,5 +1,5 @@
 //! SDR exports to encoders that code more than 8 bits keep what the compositor holds: a 10-bit ramp
-//! keeps its codes in the file. Encoders that code 8 bits still get RGBA8.
+//! keeps its codes in the file, and in the stills that store more than 8 bits. Encoders that code 8 bits still get RGBA8.
 
 use super::*;
 use crate::pipeline::{Pipeline, srgb_floats};
@@ -109,6 +109,83 @@ fn a_10_bit_ramp_keeps_its_codes_in_10_bit_files() {
     }
 }
 
+/// Uncompressed `v210` keeps them too. The words are unpacked here, because our reader hands a
+/// `v210` picture over in 8 bits.
+#[test]
+fn a_10_bit_ramp_keeps_its_codes_in_v210() {
+    let (p, seq, m) = ramp();
+    let s = ExportSettings { uncompressed_pixel_format: UncompressedPixelFormat::V210, ..settings(Format::Uncompressed, "v210.mov") };
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&s.path).unwrap();
+    let first = bytes.windows(4).position(|b| b == b"mdat").unwrap() + 4;
+    // rows are padded to 48 pixels (128 bytes); a word holds three samples, chroma and luma in turn
+    let row = &bytes[first..][..W.div_ceil(48) as usize * 128];
+    let samples = row.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).flat_map(|w| [w & 1023, w >> 10 & 1023, w >> 20 & 1023]);
+    let mut luma: Vec<u32> = samples.skip(1).step_by(2).take(W as usize).collect();
+    luma.sort_unstable();
+    luma.dedup();
+    assert!(luma.len() > 850, "{} of 877 luma codes", luma.len());
+}
+
+/// Distinct green levels in the one still an export of the ramp writes, each read by `green`.
+fn still_levels(mut s: ExportSettings, green: impl Fn(&str, &[u8]) -> Vec<u32>) -> usize {
+    let (p, seq, m) = ramp();
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(1)));
+    let path = export(&p, seq, &s, &m, &Progress::default()).unwrap().path;
+    let mut levels = green(&path, &std::fs::read(&path).unwrap());
+    assert_eq!(levels.len(), (W * H) as usize, "{path}");
+    levels.sort_unstable();
+    levels.dedup();
+    levels.len()
+}
+
+/// A DPX still stores 10 bits; an 8-bit stage before it leaves 256 levels.
+#[test]
+fn a_10_bit_ramp_keeps_its_levels_in_a_dpx_still() {
+    let levels = still_levels(settings(Format::DpxSequence, "still.dpx"), |_, bytes| {
+        let still = craft_dpx::decode(bytes, &craft_dpx::Limits::default()).unwrap();
+        still.codes.as_chunks::<3>().0.iter().map(|p| u32::from(p[1])).collect()
+    });
+    assert!(levels > 850, "{levels} of 877 levels");
+}
+
+/// An OpenEXR still stores half floats, whatever its compression.
+#[test]
+fn a_10_bit_ramp_keeps_its_levels_in_openexr_stills() {
+    for c in ExrCompression::ALL {
+        let s = ExportSettings { exr_compression: c, ..settings(Format::ExrSequence, &format!("still-{c:?}.exr")) };
+        let levels = still_levels(s, |path, bytes| {
+            let PixelData::RgbaF32(px) = filmcraft_media::still::exr::decode(path, bytes).unwrap().frame.data else { panic!("{path}: not float") };
+            px.as_chunks::<4>().0.iter().map(|p| p[1].to_bits()).collect()
+        });
+        assert!(levels > 850, "{c:?}: {levels} of 877 levels");
+    }
+}
+
+/// The picture stills are written from is the RGBA8 one with more precision, over black or with
+/// alpha, and the video limiter holds on it.
+#[test]
+fn linear_frames_are_the_rgba8_picture_with_more_precision() {
+    let half = |g: &GeneratorSource| -> filmcraft_media::SharedSource {
+        Arc::new(GeneratorSource::new(g.generator.clone(), W, H, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)))
+    };
+    let matte = project_of([1.0, 0.25, 0.0, 0.5], half);
+    for (what, (p, seq, m), alpha, limit) in
+        [("ramp", ramp(), false, false), ("over black", matte.clone(), false, false), ("straight", matte.clone(), true, false), ("limited", matte, true, true)]
+    {
+        let mut s = ExportSettings { alpha, ..settings(Format::ExrSequence, "a.exr") };
+        s.effects.video_limiter.enabled = limit;
+        s.effects.video_limiter.max_percent = 30.0;
+        let pipe = Pipeline::new(p, seq, &s, false).unwrap();
+        let eight = pipe.frame(0, &m).0;
+        let img = pipe.linear_frame(0, &m);
+        assert_eq!(img.px.len(), eight.len(), "{what}");
+        for (f, c) in img.to_rgba8().iter().zip(&eight) {
+            assert!(f.abs_diff(*c) <= 1, "{what}: {f} and {c}");
+        }
+    }
+}
+
 /// DNxHR HQ and the default MXF code 8 bits, so nothing about their frames changes.
 #[test]
 fn only_encoders_above_8_bit_get_float_frames() {
@@ -128,6 +205,9 @@ fn only_encoders_above_8_bit_get_float_frames() {
         (ExportSettings { mxf_video_codec: MxfVideoCodec::H264, ..settings(Format::MxfOp1a, "a.mxf") }, false),
         (settings(Format::H264, "a.mp4"), false),
         (settings(Format::Mjpeg, "a.mov"), false),
+        (ExportSettings { uncompressed_pixel_format: UncompressedPixelFormat::V210, ..settings(Format::Uncompressed, "a.mov") }, true),
+        (ExportSettings { uncompressed_pixel_format: UncompressedPixelFormat::Uyvy8, ..settings(Format::Uncompressed, "a.mov") }, false),
+        (ExportSettings { uncompressed_pixel_format: UncompressedPixelFormat::Rgb24, ..settings(Format::Uncompressed, "a.mov") }, false),
     ];
     for (s, float) in cases {
         let name = format!("{} {:?} {:?}", s.format.label(), s.dnx_profile, s.mxf_video_codec);
