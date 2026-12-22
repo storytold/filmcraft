@@ -647,7 +647,9 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             crate::export_tools::expand_home(path)
         }
         None => {
-            let dir = s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).unwrap_or_else(|| std::path::Path::new(""));
+            let dir = crate::export_tools::configured_export_dir(s)
+                .or_else(|| s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf))
+                .unwrap_or_default();
             let base = sanitize(&target.name);
             let candidate =
                 (1..=9999).map(|n| dir.join(format!("{base}.Still{n:03}.{ext}")).to_string_lossy().into_owned()).find(|p| s.services.file_size(p).is_err());
@@ -655,6 +657,8 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    // a written picture: from exact decoders only, like an export's
+    let provider = filmcraft_render::ExactSources(&provider);
     // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
     // render then leaves that clip out, so saving it would pass a blank or partial picture off as
     // the requested frame (#228). Report it instead and write nothing; a later call succeeds.
@@ -674,6 +678,11 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         u32::try_from(img.h).map_err(|_| bad("file.exportFrame", "image height exceeds limits"))?,
     );
     let bytes = filmcraft_export::still::encode(&img, format, depth).map_err(|e| EngineError::Other(e.to_string()))?;
+    // The folder may be missing (a preferred folder that was deleted or unmounted, as the dialog
+    // passes it as an explicit path); create it like video exports do.
+    if let Some(dir) = std::path::Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
+        let _ = std::fs::create_dir_all(dir);
+    }
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut out =
         json!({"path": path, "width": w, "height": h, "depth": depth, "target": if target.source { "source" } else { "program" }, "time": target.time.0});
@@ -702,10 +711,15 @@ fn poster_target(s: &Session, p: &Value) -> Option<(filmcraft_project::ItemId, T
 fn set_poster(s: &mut Session, p: &Value, clear: bool) -> Result<Value> {
     let (item, t) = poster_target(s, p).ok_or_else(|| EngineError::Other("open a clip in the Source monitor or select one in the Project panel".into()))?;
     let it = s.project.item(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
+    // only a Clear that names no item clears the Source monitor or Project panel clip's poster
+    if clear && p.get("item").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("clip.clearPosterFrame", "`item` must be an integer item id"));
+    }
     if matches!(it.kind, ItemKind::AdjustmentLayer { .. }) {
         return Err(EngineError::Other("adjustment layers have no poster frame".into()));
     }
-    let snapped = it.frame_rate().snap(t);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let snapped = s.project.item_rate(item).snap(t);
     s.edit(if clear { "Clear Poster Frame" } else { "Set Poster Frame" }, |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
         if clear {
@@ -797,7 +811,7 @@ pub fn commands() -> Vec<CommandSpec> {
             s.toast(if on { "Audio during scrubbing on" } else { "Audio during scrubbing off" });
             Ok(json!({"scrubAudio": on}))
         }),
-        // ---- graphics and titles
+        // ---- graphics
         spec("graphics.fontSizeUp", "Increase Font Size by One Unit", Some("Cmd+Alt+Right"), "{}", has_graphic, |s, _| font_size(s, 1.0)),
         spec("graphics.fontSizeDown", "Decrease Font Size by One Unit", Some("Cmd+Alt+Left"), "{}", has_graphic, |s, _| font_size(s, -1.0)),
         spec("graphics.fontSizeUp5", "Increase Font Size by Five Units", Some("Cmd+Alt+Shift+Right"), "{}", has_graphic, |s, _| font_size(s, 5.0)),

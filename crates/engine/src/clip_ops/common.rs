@@ -1,4 +1,5 @@
 use super::{BTreeSet, FrameRate, ItemId, ItemKind, MediaClip, Project, Session, Tick, TimeRange, TrackItem, Value, item_p, json};
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // helpers
@@ -32,13 +33,18 @@ pub struct SourceView {
 }
 
 impl SourceView {
+    /// Whether `t` is on the time ruler: a media time the Source monitor shows a frame at.
+    pub fn contains(&self, t: Tick) -> bool {
+        t >= self.start && t < self.end
+    }
+
     /// The marked Source span. Unset marks mean the beginning/end of the source; Out is inclusive.
     pub fn selected_range(&self) -> TimeRange {
         if self.start.0 < 0 || self.end <= self.start {
             return TimeRange::new(self.start, Tick::ZERO);
         }
         let start = self.mark_in.unwrap_or(self.start).clamp(self.start, self.end);
-        let end = self.mark_out.map(|o| Tick(o.0.saturating_add(self.rate.frame_duration().0))).unwrap_or(self.end).clamp(start, self.end);
+        let end = marked_end(self.mark_out, self.rate).unwrap_or(self.end).clamp(start, self.end);
         TimeRange::from_bounds(start, end)
     }
 
@@ -83,6 +89,7 @@ pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
                 if *restrict_trims { (range.start, range.end(), None, None) } else { (Tick::ZERO, full, Some(range.start), Some(range.end() - fd)) };
             SourceView { item, media: root, start, end, rate, mark_in: mi, mark_out: mo, markers, subclip: Some((*range, *restrict_trims)) }
         }
+        ItemKind::Script(_) => return None,
         _ => SourceView {
             item,
             media: item,
@@ -97,27 +104,10 @@ pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
     })
 }
 
-/// Frame rate of an item, resolving subclips to their media.
-pub(super) fn item_rate(p: &Project, id: ItemId) -> FrameRate {
-    match media_root(p, id) {
-        Some((_, m, _)) => m.frame_rate(),
-        None => p.item(id).map(|i| i.frame_rate()).unwrap_or_default(),
-    }
-}
-
 pub(super) fn items_p(s: &Session, p: &Value) -> Vec<ItemId> {
     match p.get("items").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect(),
         None => item_p(p, "item").map(|i| vec![i]).unwrap_or_else(|| s.state.project_selection.clone()),
-    }
-}
-
-/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`.
-pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
-    if s.history.undo.len() > n0 {
-        let (first, origin) = (s.history.undo[n0].1.clone(), s.history.undo[n0].2.clone());
-        s.history.undo.truncate(n0);
-        s.history.undo.push((label.to_string(), first, origin));
     }
 }
 
@@ -126,6 +116,9 @@ pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
 pub(super) fn used_items(p: &Project) -> BTreeSet<ItemId> {
     let mut used = BTreeSet::new();
     for it in p.items.values() {
+        if let ItemKind::Script(doc) = &it.kind {
+            used.extend(doc.slates.iter().flat_map(|slate| &slate.takes).filter_map(|take| take.source));
+        }
         if let ItemKind::Sequence(q) = &it.kind {
             for t in q.all_tracks() {
                 for i in &t.items {
@@ -186,18 +179,24 @@ pub(super) fn remove_items(p: &mut Project, ids: &[ItemId]) {
     }
 }
 
-/// Keyframe times of an effect instance shifted / scaled from clip `from` to clip `to` (media time).
-pub(super) fn retime_effect(e: &mut filmcraft_project::EffectInstance, from: &TrackItem, to: &TrackItem, scale: bool) {
+/// Where a media time of `from` falls in `to`: at the same distance from the clip's start, or with `scale` at the same
+/// part of its length.
+pub(super) fn retimed(from: &TrackItem, to: &TrackItem, scale: bool) -> impl Fn(Tick) -> Tick {
     let (f0, f1) = (from.source_in, from.source_out());
     let (t0, t1) = (to.source_in, to.source_out());
-    let map = |k: Tick| -> Tick {
+    move |k| {
         if scale && f1 > f0 {
             let r = (k - f0).0 as f64 / (f1 - f0).0 as f64;
             t0 + Tick((r * (t1 - t0).0 as f64).round() as i64)
         } else {
             t0 + (k - f0)
         }
-    };
+    }
+}
+
+/// Keyframe times of an effect instance shifted / scaled from clip `from` to clip `to` (media time).
+pub(super) fn retime_effect(e: &mut filmcraft_project::EffectInstance, from: &TrackItem, to: &TrackItem, scale: bool) {
+    let map = retimed(from, to, scale);
     for p in e.params.values_mut() {
         for k in &mut p.keyframes {
             k.time = map(k.time);
