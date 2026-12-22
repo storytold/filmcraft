@@ -2768,3 +2768,45 @@ fn a_typed_version_number_keeps_off_a_queued_caption_file() {
     let retried = s.execute("export.queue.retry", json!({"id": first}));
     assert!(retried.as_ref().is_err_and(|e| e.to_string().contains("clip_r2.srt is taken since")), "{retried:?}");
 }
+
+/// An output folder written with `..` behind a folder that is not there yet is the folder the export makes its files
+/// in: the versions there are counted, and a typed number names the file it replaces.
+#[test]
+fn a_version_number_sees_the_files_behind_a_folder_that_is_not_there_yet() {
+    let mut s = demo();
+    let dir = Scratch::new("version-unmade-folder");
+    std::fs::create_dir(dir.0.join("renders")).unwrap();
+    std::fs::write(dir.path("renders/clip_r1.wav"), b"keep").unwrap();
+    let through = dir.path("new/../renders/clip.wav");
+    let typed = s.execute("export.resolve", wav(through.clone(), json!({"versionNumber": 1}))).unwrap();
+    assert_eq!(typed["warnings"], json!(["replaces the existing file clip_r1.wav"]), "{typed}");
+    let out = s.execute("file.exportMedia", wav(through, json!({"versionNumber": true, "wait": true}))).unwrap();
+    assert_eq!(out["versionNumber"], json!(2), "{out}");
+    assert_eq!(files_in(&dir.0.join("renders")), ["clip_r1.wav", "clip_r2.wav"]);
+    assert_eq!(std::fs::read(dir.path("renders/clip_r1.wav")).unwrap(), b"keep");
+}
+
+/// A folder whose files cannot be listed may hold a higher version: the automatic number is refused with the reason,
+/// not counted from nothing.
+#[cfg(unix)]
+#[test]
+fn an_automatic_version_number_is_refused_in_a_folder_that_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut s = demo();
+    let dir = Scratch::new("version-unlisted");
+    let drop_box = dir.0.join("drop");
+    std::fs::create_dir(&drop_box).unwrap();
+    std::fs::write(drop_box.join("clip_r5.wav"), b"keep").unwrap();
+    std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o333)).unwrap();
+    // the superuser lists every folder
+    let unlisted = std::fs::read_dir(&drop_box).is_err();
+    let out = s.execute("export.resolve", wav(dir.path("drop/clip.wav"), json!({"versionNumber": true})));
+    std::fs::set_permissions(&drop_box, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if unlisted {
+        assert!(out.as_ref().is_err_and(|e| e.to_string().contains("the output folder cannot be read")), "{out:?}");
+    }
+    // a folder that is not there yet has no versions
+    let new = s.execute("export.resolve", wav(dir.path("new/clip.wav"), json!({"versionNumber": true}))).unwrap();
+    assert_eq!(new["versionNumber"], json!(1), "{new}");
+}

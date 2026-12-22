@@ -940,7 +940,17 @@ struct Versioned {
 /// Something has the name `path`: a file or folder on disk (a link that points nowhere too), or a
 /// file of the host.
 fn version_taken(s: &Session, path: &str) -> bool {
-    std::fs::symlink_metadata(path).is_ok() || s.services.file_size(path).is_ok()
+    // only the folder is resolved: a link at the name itself is looked at as the link it is
+    let on_disk = written_folder(s, path).join(file_name(path));
+    std::fs::symlink_metadata(on_disk).is_ok() || s.services.file_size(path).is_ok()
+}
+
+/// The folder an export to `path` writes to. On disk `new/../renders` is `renders` also while `new` is not there: the
+/// export makes `new`, but until then nothing is found through it. A host that holds the exports has its folders as
+/// they are written.
+fn written_folder(s: &Session, path: &str) -> PathBuf {
+    let dir = Path::new(path).parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if s.services.export_in_memory() { dir.to_path_buf() } else { bin::normalized_dir(dir) }
 }
 
 /// Every file an export of `seq` with `settings` to `path` writes: `path` itself, its caption file when it writes one
@@ -953,24 +963,32 @@ fn output_files(project: &Project, seq: ItemId, settings: &ExportSettings, path:
 }
 
 /// The names in the folder `path` is written to (the host's too): names only, the folder itself, all of them, as the
-/// highest version may be the last one listed. A listing that breaks off is an error for the same reason; a folder
-/// that cannot be listed at all (it may not be there yet) has no names.
+/// highest version may be the last one listed. A folder that is not there yet has no names. One that is there and cannot
+/// be listed, or whose listing breaks off, is an error for the same reason, except on a host that holds the exports,
+/// where the disk has no part.
 fn folder_names(s: &Session, path: &str) -> std::io::Result<Vec<String>> {
-    let dir = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let listed = std::fs::read_dir(dir);
+    let dir = written_folder(s, path);
+    let in_memory = s.services.export_in_memory();
+    let listed = std::fs::read_dir(&dir);
     // the host is asked where its files are not the disk's (it holds the exports itself) or the disk did not answer:
     // on a desktop the listing above has every name, and the host's would read the folder again and look at each file
-    let ask_host = listed.is_err() || s.services.export_in_memory();
+    let ask_host = listed.is_err() || in_memory;
     let mut names = Vec::new();
-    if let Ok(entries) = listed {
-        for entry in entries {
-            names.push(entry?.file_name().to_string_lossy().into_owned());
+    let mut unlisted = None;
+    match listed {
+        Ok(entries) => {
+            for entry in entries {
+                names.push(entry?.file_name().to_string_lossy().into_owned());
+            }
         }
+        Err(error) if !in_memory && error.kind() != std::io::ErrorKind::NotFound => unlisted = Some(error),
+        Err(_) => {}
     }
     if ask_host && let Some(Ok(entries)) = s.services.list_entries(&dir.to_string_lossy()) {
         names.extend(entries.into_iter().filter(|entry| !entry.is_dir).map(|entry| file_name(&entry.name)));
+        unlisted = None;
     }
-    Ok(names)
+    unlisted.map_or(Ok(names), Err)
 }
 
 /// What the command asks for, with the Media setting where it does not say; `None` when the name gets no version ending

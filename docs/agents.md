@@ -255,7 +255,8 @@ progress and stop it:
   `G08_r2.mov`): one more than the highest version of that name in the output folder, where the
   plain name counts as version 1, and never a name that is taken (a file, a queued export, or an
   export this session started), for every file the export writes: the file, its caption file
-  (`captionSidecar`) and the channel files of an OP-Atom MXF. A queued export with an automatic
+  (`captionSidecar`) and the channel files of an OP-Atom MXF. An output folder that is there and
+  cannot be listed is an error, as its highest version is not known. A queued export with an automatic
   number fails and leaves the file as it is when one of its files was made while it waited, also
   one made as the export opens it: it makes its files only where none is. That holds until the
   export has made its file; a retry after that writes its files again, over whatever is there by
