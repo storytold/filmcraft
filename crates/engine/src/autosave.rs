@@ -1363,8 +1363,9 @@ impl Worker {
                     && let Some(p) = &s.path
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
-                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    let document = crate::doc_path::document_of(p);
+                    let stored = crate::doc_path::project_for_document(&s.project, Some(&document), |x| s.media.follow(x));
+                    match filmcraft_format::atomic_write(Path::new(&document), &filmcraft_format::encode(&stored, false)) {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

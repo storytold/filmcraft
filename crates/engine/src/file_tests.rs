@@ -849,6 +849,16 @@ fn a_project_reached_through_a_link_keeps_the_media_beside_its_file() {
     s.execute("file.revert", json!({})).unwrap();
     assert_eq!(files(&s.project), clip, "file.revert");
 
+    // Media named through a linked folder stays beside the project written through a link in it.
+    std::os::unix::fs::symlink(&film, d.join("shortcut")).unwrap();
+    std::os::unix::fs::symlink("cut.fcproj", film.join("latest.fcproj")).unwrap();
+    let through = d.join("shortcut/latest.fcproj").to_string_lossy().to_string();
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": through})).unwrap();
+    assert_eq!(files(&t.project), [d.join("shortcut/clip.mp4").to_string_lossy()]);
+    t.execute("file.save", json!({})).unwrap();
+    assert_eq!(stored(&real), ["clip.mp4"], "saved through a link in a linked folder");
+
     let moved = d.join("moved");
     std::fs::rename(&film, &moved).unwrap();
     let mut s = Session::default();

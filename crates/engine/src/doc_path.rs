@@ -84,11 +84,31 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<String, NotFollo
     path.into_os_string().into_string().map_err(|_| NotFollowed::Refused(Refused::Invalid))
 }
 
-/// The document whose folder the relative media paths of the project at `path` start from: `path`
-/// as given or, for a symbolic link, the file it leads to. That file holds the paths and a save
-/// through the link writes it (#4005), so they are beside it, not beside the link.
+/// The file a project at `path` is read from and written to, whose folder its relative media paths
+/// start from: `path` as given or, for a symbolic link, the file it leads to. A save through the
+/// link writes that file (#4005), so its media is beside it, not beside the link. Reading or
+/// writing this path rather than `path` keeps the media paths and the file they are in together
+/// even if the link is pointed elsewhere meanwhile. A link that leads nowhere is returned as given.
 pub(crate) fn document_of(path: &str) -> String {
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { spelled_out(path) } else { path.to_string() }
+    let mut file = path.to_string();
+    let mut followed = 0;
+    while let Ok(target) = std::fs::read_link(&file) {
+        followed += 1;
+        match target.to_str().and_then(|target| resolve(target, Some(Path::new(&file))).ok()) {
+            // (the limit Linux has; a loop never ends)
+            Some(next) if followed <= 40 => file = next,
+            _ => return spelled_out(path),
+        }
+    }
+    if followed == 0 {
+        return file;
+    }
+    // Linked folders on the way keep their spelling, as the media beside the project has it. Where
+    // a `..` of the target leaves such a folder, the text names another file: spell it all out.
+    match (std::fs::canonicalize(&file), std::fs::canonicalize(path)) {
+        (Ok(named), Ok(real)) if named == real => file,
+        _ => spelled_out(path),
+    }
 }
 
 /// `file`, a path the media pool opens, in the spelling a record of a read keeps
@@ -134,8 +154,7 @@ fn foreign_root(path: &Path) -> bool {
 
 /// `p` with every media and proxy `File` path in its stored form for a document written to
 /// `document` (see `store_with_absolute`): paths beside the document are stored relative to its folder, so a
-/// project and its media move together between drives, shares and machines. Written through a
-/// symbolic link, the document is the file it leads to ([`document_of`]). `document` = None (a
+/// project and its media move together between drives, shares and machines. `document` = None (a
 /// document without a file) keeps the paths as they are.
 pub(crate) fn project_for_document<'p>(
     p: &'p Project,
@@ -147,7 +166,7 @@ pub(crate) fn project_for_document<'p>(
     if cfg!(target_arch = "wasm32") {
         return std::borrow::Cow::Borrowed(p);
     }
-    let Some(document) = document.filter(|d| !d.is_empty()).map(|d| PathBuf::from(document_of(d))) else {
+    let Some(document) = document.filter(|d| !d.is_empty()).map(PathBuf::from) else {
         return std::borrow::Cow::Borrowed(p);
     };
     let document = std::path::absolute(&document).unwrap_or(document);

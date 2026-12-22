@@ -16,8 +16,8 @@ pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_form
 }
 
 pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<Value> {
-    let mut source = read(&*s.services, path)?.project;
     let document = crate::doc_path::document_of(path);
+    let mut source = read(&*s.services, &document)?.project;
     crate::doc_path::absolutize(&mut source, Some(&document), crate::doc_path::FindMedia::of(s));
     // Use the source document's path policy for the same legacy-still repair as opening it.
     let source_media = MediaPool::default();
