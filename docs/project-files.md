@@ -655,7 +655,9 @@ files without the clip's name or fingerprint, at most 2,000 per clip are then op
 checked. Those that must be read whole for that (stills, and other formats without a streaming
 reader) also count by their bytes: once 256 MiB of them have been read for a clip, the search for it
 stops at the next one. When files are left unopened for either reason, `error` says so, and a search
-for one `item` that found nothing fails with it; choose a smaller folder.
+for one `item` that found nothing fails with it; choose a smaller folder. One kind of file is skipped
+without an `error`: a file over 64 MiB that would have to be read whole and whose name is a video's or
+not a media file's, unless it has the clip's name or fingerprint.
 
 A file of another frame size (the original of a proxy) links with `force`, or with `metadata` off
 and every other check that fails off too (`clipId` when the proxy has a recorded identity, since the
