@@ -120,6 +120,7 @@ fn consolidate_trims_to_used_ranges_with_handles() {
     let a = t.project.item(items[0]).unwrap().as_media().unwrap().clone();
     assert_eq!(a.info.duration, rate.tick_of(20), "a.mov now holds only the used range");
     assert_eq!(a.info.start_timecode, Some(3600 * 24 + 16), "from the copy's first frame");
+    assert!(!t.project.item(items[0]).unwrap().metadata.contains_key(crate::clip_ops::FILE_TC), "nothing kept of the file the copy was made of");
     t.execute("clip.modifyTimecode", json!({"item": items[0].0, "reset": true})).unwrap();
     assert_eq!(t.project.item(items[0]).unwrap().as_media().unwrap().info.start_timecode, Some(3600 * 24 + 16), "after a reset");
     for (k, f) in frames.iter().enumerate() {
