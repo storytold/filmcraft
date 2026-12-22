@@ -1670,6 +1670,8 @@ impl Session {
             self.state.selected_effect = None;
         }
         self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
+        // an earlier step of a jump in the History panel may have shown one that is gone again
+        self.events.retain(|e| !matches!(e, Event::OpenSequence(s) if p.sequence(*s).is_none()));
         if let Some(s) = self.state.active_sequence
             && p.sequence(s).is_none()
         {

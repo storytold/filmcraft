@@ -93,6 +93,13 @@ fn a_sequence_that_comes_back_is_shown_when_none_is() {
         assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![a], Some(a)), "{comes_back}");
         assert!(s.drain_events().contains(&Event::OpenSequence(a)), "{comes_back} opens the Timeline if it was closed");
     }
+    // a jump in the History panel undoes the deletion and then the making: nothing is left to show
+    s.execute("project.delete", json!({"items": [a.0]})).unwrap();
+    s.drain_events();
+    s.undo();
+    s.undo();
+    assert!(s.project.sequence(a).is_none());
+    assert!(!s.drain_events().contains(&Event::OpenSequence(a)));
 }
 
 #[test]
