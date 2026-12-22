@@ -203,11 +203,7 @@ pub(crate) fn start_shift(stamps: impl Iterator<Item = i64> + Clone, num: i64, d
     use filmcraft_time::Tick;
     let Some(first) = stamps.clone().min().filter(|&p| p > 0) else { return 0 };
     let start = Tick::from_rational(first, num, den);
-    let grid = rate.snap_nearest(start);
-    if grid.0.abs_diff(start.0) > MAX_START_SHIFT.0.unsigned_abs() {
-        return 0;
-    }
-    let shift = grid.to_rational_round(num, den).saturating_sub(first);
+    let shift = rate.snap_nearest(start).to_rational_round(num, den).saturating_sub(first);
     // how many units after its grid point each picture still sits; `None`: not a constant rate
     let late = stamps
         .map(|p| {
@@ -216,7 +212,9 @@ pub(crate) fn start_shift(stamps: impl Iterator<Item = i64> + Clone, num: i64, d
             (-1..=1).contains(&off).then_some(off)
         })
         .try_fold(0, |m, off| Some(off?.max(m)));
-    shift.saturating_sub(late.unwrap_or(0))
+    let shift = shift.saturating_sub(late.unwrap_or(0));
+    // what the pictures really move by, which a coarse unit rounds away from the distance to the grid
+    if Tick::from_rational(shift, num, den).0.unsigned_abs() > MAX_START_SHIFT.0.unsigned_abs() { 0 } else { shift }
 }
 
 /// A container's sync sample for `i` when leading pictures need the GOP before: `sync` is the

@@ -560,4 +560,6 @@ fn slow_pictures_starting_well_after_the_sound_keep_their_delay() {
         let at = |ms: i64| index_of(&src.video_frame(FrameRequest::full(Tick::from_rational(ms, 1, 1000))).unwrap());
         assert_eq!([at(1_390), at(1_410), at(2_390), at(2_410)], [0, 1, 1, 2], "{container}");
     }
+    // 22.5 ms from the grid, but a whole 40 ms unit of the track is too far
+    assert_eq!(crate::gop::start_shift([1, 3, 4].into_iter(), 1, 25, FrameRate::new(16, 1)), 0);
 }
