@@ -933,6 +933,21 @@ fn delete_after_a_caption_command_takes_only_its_captions() {
     }
 }
 
+/// Paste moves the playhead, which selects the clips it comes to when the selection follows it: only the captions are
+/// selected all the same.
+#[test]
+fn pasted_captions_are_all_that_is_selected_when_the_selection_follows_the_playhead() {
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "one", "seconds": 1.0, "durationSeconds": 1.0})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("sequence.selectionFollowsPlayhead", json!({"on": true})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 2.5})).unwrap();
+    assert!(!s.state.selection.is_empty(), "there are clips under the playhead");
+    let pasted = s.execute("edit.paste", json!({})).unwrap()["captions"].clone();
+    assert_eq!(json!(s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()), pasted);
+    assert!(s.state.selection.is_empty());
+}
+
 /// `toggle` takes a selected caption out of the selection and puts another in, leaving the other
 /// captions and the clip selection as they are.
 #[test]

@@ -403,7 +403,7 @@ pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             }
         }
     }
-    let ids = s.edit_sequence(if insert { "Paste Insert Captions" } else { "Paste Captions" }, |q, ctx, st| {
+    let ids = s.edit_sequence(if insert { "Paste Insert Captions" } else { "Paste Captions" }, |q, ctx, _| {
         let mut ids = Vec::new();
         for (tid, caps) in &by_track {
             if insert && let Some(tr) = q.caption_track_mut(*tid).filter(|t| !t.locked) {
@@ -411,10 +411,11 @@ pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             }
             ids.extend(edit::captions::overwrite_captions(q, *tid, caps, ctx)?);
         }
-        select_only(st, ids.clone());
         Ok(ids)
     })?;
+    // the playhead first: with Selection Follows Playhead it selects the clips it comes to
     s.set_playhead(at + span);
+    select_only(&mut s.state, ids.clone());
     Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
 
