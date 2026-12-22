@@ -846,7 +846,8 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             if n > 1 {
                 // a real shutter: the push and the turn as they are at each sample, and no blur of its own
                 let cameras: Vec<_> = sample_times(p, sh, n).into_iter().map(|q| (motion_camera_at(zoom, rot, q).map(turned), dissolve(q))).collect();
-                if n >= MAX_BLUR_SAMPLES {
+                // `cameras`, not `n`: a shutter too short to sample holds one
+                if cameras.len() >= MAX_BLUR_SAMPLES {
                     // each picture on its own, as they go different ways, and weighed as they mix
                     let one = |img: &Image, which: usize| {
                         let sample = |i: usize, x: f32, y: f32| {
@@ -854,7 +855,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                             let weight = if which == 0 { 1.0 - k } else { k };
                             if weight > 0.0 { scale4(pushed(img, at[which], x, y), weight) } else { [0.0; 4] }
                         };
-                        spread_samples((t.w, t.h), n, sample, |first, last, x, y| {
+                        spread_samples((t.w, t.h), cameras.len(), sample, |first, last, x, y| {
                             // the point of the picture that lies here in the middle, and where it is at the first and the last
                             let (z, s, co) = cameras[(first + last) / 2].0[which];
                             let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);

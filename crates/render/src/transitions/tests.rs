@@ -1808,6 +1808,20 @@ fn a_motion_camera_faster_than_its_samples_leaves_no_gaps() {
     assert_capped_streak("motion_camera", &[("motion_blur", 100.0), ("zoom", 200.0), ("rotation", 0.0)], (1920, 8, 1500), 2.0, &[0.3, 0.5, 0.7]);
 }
 
+/// A shutter too short to tell its samples apart takes one, however many a huge turn asks for.
+#[test]
+fn a_motion_camera_with_a_shutter_too_short_to_sample_draws_one_picture() {
+    let (column, _) = column_frames(1920, 8, 480);
+    let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
+    e.params.get_mut("rotation").unwrap().value = ParamValue::Float(10_000_000.0);
+    let mut sharp = e.clone();
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.1);
+    assert_eq!(blur_at(&Tx::new(&e, &column, &column, 0.5, 1.0, Some(200.0))).1, MAX_BLUR_SAMPLES);
+    let out = apply_framed(&e, &column, &column, 0.5, 1.0, Some(200.0));
+    assert!(mean_abs(&out, &apply_framed(&sharp, &column, &column, 0.5, 1.0, Some(200.0))) < 1e-3);
+}
+
 #[test]
 fn an_earthquake_faster_than_its_samples_leaves_no_gaps() {
     assert_capped_streak("earthquake", &[("motion_blur", 100.0), ("shake", 400.0)], (1200, 1000, 600), 12.0, &[0.35, 0.5, 0.65]);
