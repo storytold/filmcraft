@@ -83,7 +83,8 @@ pub enum Edge {
 pub enum TrimMode {
     Regular,
     Ripple,
-    /// A regular trim that goes past the clip beside it, which gives up what the edge covers (Option held).
+    /// A regular trim that goes past the clip beside it, which gives up what the edge covers. A clip covered whole goes,
+    /// and so does one that would keep less than a frame, which no later trim could work on.
     Overwrite,
 }
 

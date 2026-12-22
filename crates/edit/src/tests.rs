@@ -1803,8 +1803,6 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     assert_eq!(fx.seq, before);
 }
 
-/// Trim with Overwrite (Option held on an edge): the edge goes past the clip beside it and takes its place, on either
-/// side; a clip covered whole is removed; the media's end and the start of the sequence still stop it.
 /// An overwrite that would leave less than a frame of the clip beside it takes that clip whole: a remnant shorter than
 /// a frame could not be trimmed again.
 #[test]
@@ -1821,8 +1819,17 @@ fn an_overwrite_trim_leaves_no_clip_shorter_than_a_frame() {
     let mut n = fx.next;
     trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -half, &mut Fx::ctx(&mut n)).unwrap();
     fx.seq.check().unwrap();
+    // the same on the other side
+    let c = fx.put(v1, 20, 10, 40);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, b, Edge::Out, TrimMode::Overwrite, f(10) - half, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(10) - half);
+    assert!(fx.seq.find_item(c).is_none(), "half a frame of the clip after is no clip");
+    fx.seq.check().unwrap();
 }
 
+/// Trim with Overwrite (Option held on an edge): the edge goes past the clip beside it and takes its place, on either
+/// side; a clip covered whole is removed; the media's end and the start of the sequence still stop it.
 #[test]
 fn an_overwrite_trim_goes_over_the_clips_beside_it() {
     let mut fx = Fx::new();

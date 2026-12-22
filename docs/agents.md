@@ -383,6 +383,11 @@ Notes:
 - `timeline.move` takes linked partners along while Linked Selection is on: moving a picture
   clip moves its sound by the same offset (pass `"linked": false` to move only the listed clips).
   It returns `{"moved": [ids]}`, every clip that moved.
+- `timeline.trim` stops at the clip beside the edge. With `"overwrite": true` it goes over that clip,
+  as dragging an edge in the Timeline does: the clip gives up what the edge covers, and is removed
+  when it is covered whole or would keep less than a frame. `"clips": [ids]` trims a set by the same
+  amount; no clip of the set grows over another, and linked partners in it move together or stay as
+  they are. The reply's `delta` is how far the edge of `clip` moved, which can be less than asked.
 - Without a window, `filmcraft-cli run script.jsonl` (lines of `{"id":"…","params":{…}}`) runs the
   same commands headlessly. See §2b for the rest of the CLI.
 
