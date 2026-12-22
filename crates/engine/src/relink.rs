@@ -204,6 +204,8 @@ thread_local! {
     /// A change of the file a relink's candidate was opened from, run between its open and the
     /// link ([`relink`]).
     pub(crate) static CANDIDATE_OPENED: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
+    /// A change of a file [`renamed_others`] picked, run before it is opened again to be linked.
+    pub(crate) static RENAMED_PICKED: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
 }
 
 /// The result of checking one candidate file against a clip.
@@ -625,10 +627,8 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
         taken.insert(real(p));
         taken.insert(lexical(p));
     }
-    let file_size = |p: &str| std::fs::metadata(p).map(|m| m.len()).ok();
-    // per item: its recorded size, the file picked, whether its fingerprint matched, and every free file of its size
-    // it could be
-    let mut wants: Vec<(ItemId, u64, Option<(String, bool)>, BTreeSet<String>)> = Vec::new();
+    // per item: the file picked, as it was checked, and every free file of its size it could be
+    let mut wants: Vec<(ItemId, Option<Candidate>, BTreeSet<String>)> = Vec::new();
     // missing items with no recorded size: never linked here, but any file could be theirs
     let mut no_size: Vec<ItemId> = Vec::new();
     for m in scan(&s.project, &s.media, &*s.services) {
@@ -644,30 +644,32 @@ fn renamed_others(s: &Session, skip: ItemId, chosen: &str, folder: &Path, planne
             continue;
         };
         let Ok(found) = any_name_candidates(s, id, &index, o, true) else { continue };
-        let sized = |c: &&Candidate| file_size(&c.path) == Some(size);
+        let sized = |c: &&Candidate| c.identity().map(|i| i.size) == Some(size);
         let free: BTreeSet<String> = found.iter().filter(sized).filter(|c| !is_taken(&taken, &c.path)).map(|c| real(&c.path)).collect();
-        let fingerprint = found.iter().find(|c| c.identity_match == Some(true)).map(|c| (c.path.clone(), true));
-        let only = (complete && free.len() == 1).then(|| found.iter().find(|c| free.contains(&real(&c.path)))).flatten().map(|c| (c.path.clone(), false));
-        let pick = if plan.is_none() { fingerprint.or(only) } else { None };
-        wants.push((id, size, pick, free));
+        let fingerprint = found.iter().find(|c| c.identity_match == Some(true));
+        let only = (complete && free.len() == 1).then(|| found.iter().find(|c| free.contains(&real(&c.path)))).flatten();
+        let pick = if plan.is_none() { fingerprint.or(only).cloned() } else { None };
+        wants.push((id, pick, free));
     }
     // a file of the right size that another missing item could be is no certain answer
     let demand = |path: &str| {
         let r = real(path);
-        wants.iter().filter(|w| w.3.contains(&r)).count()
+        wants.iter().filter(|w| w.2.contains(&r)).count()
     };
+    #[cfg(test)]
+    crate::media_pool::run_seam(&RENAMED_PICKED);
     let mut out: Vec<Plan> = Vec::new();
-    for (id, size, pick, _) in &wants {
-        let Some((path, fingerprint)) = pick else { continue };
-        if !fingerprint && (demand(path) > 1 || no_size.iter().any(|u| check_candidate(s, *u, path, o).is_ok_and(|c| c.ok))) {
+    for (id, pick, _) in &wants {
+        let Some(pick) = pick else { continue };
+        let path = &pick.path;
+        if pick.identity_match != Some(true) && (demand(path) > 1 || no_size.iter().any(|u| check_candidate(s, *u, path, o).is_ok_and(|c| c.ok))) {
             continue;
         }
-        // opened again, to have the source the item reads; a file replaced since it was looked at is not the one chosen:
-        // the size is the one this open read, and a pick by fingerprint must match it again
+        // opened again, to have the source the item reads; a file replaced since it was looked at is not the one chosen,
+        // even where the new one is of the same size
         if let Ok(c) = check_candidate(s, *id, path, o)
             && c.ok
-            && (!fingerprint || c.identity_match == Some(true))
-            && c.identity().map(|i| i.size) == Some(*size)
+            && c.identity() == pick.identity()
         {
             out.push(Plan { item: *id, cand: c });
         }

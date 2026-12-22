@@ -383,6 +383,33 @@ fn another_items_proxy_is_not_linked_as_a_missing_original() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A file picked by its size and replaced by another of that size before it is linked is not the one that was checked.
+#[test]
+fn a_file_replaced_after_it_was_picked_by_size_is_not_linked() {
+    let root = tmp_dir("relink-replaced");
+    let (path, items) = saved_project(&root);
+    let media = root.join("Media");
+    let (one, two) = (media.join("one.mov"), media.join("two.mov"));
+    std::fs::rename(media.join("a.mov"), &one).unwrap();
+    std::fs::rename(media.join("b.mov"), &two).unwrap();
+    let mut s = open(&path);
+    set_identity(&mut s, items[1], |id| id.fingerprint ^= 1);
+    let file = two.clone();
+    crate::media_pool::set_seam(&crate::relink::RENAMED_PICKED, move || {
+        let mut bytes = std::fs::read(&file).unwrap();
+        let data = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+        bytes[data + 64] ^= 1;
+        std::fs::write(&file, bytes).unwrap();
+    });
+    let params = json!({"item": items[0].0, "path": one.to_string_lossy(), "match": {"fileName": false, "clipId": false}});
+    let r = s.execute("media.relink", params).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 1, "{r}");
+    // the file as it is now still passes: only the replacement stopped it
+    let params = json!({"item": items[1].0, "path": two.to_string_lossy(), "match": {"fileName": false, "clipId": false}});
+    assert_eq!(s.execute("media.relink", params).unwrap()["relinked"].as_array().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A clip whose link waits for a Script review is still missing: a renamed file that could be its own is not given to
 /// another clip by size.
 #[test]
