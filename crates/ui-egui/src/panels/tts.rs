@@ -10,19 +10,28 @@
 //!
 //! Automation ids: `tts.language`, `tts.voice`, `tts.hearVoice`, `tts.advanced` (twirl),
 //! `tts.pitch`, `tts.pace`, `tts.text`, `tts.addPause`, `tts.preview`, `tts.save`, `tts.new`,
-//! `tts.download`, `tts.download.confirm`, `tts.download.cancel`.
+//! `tts.download`, `tts.download.confirm`, `tts.download.cancel`, `tts.download.dismiss`.
 
-use egui::{Align2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use craft::behavior::IconId;
+use craft::theme::variant::{Emphasis, Tone};
+use craft::theme::{ControlSize, Variant};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, FieldLayout, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::display::{Icon, Progress, Shade, Text};
+use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
+use craft::ui::sections::{FooterEdge, Panel, Section};
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use craft::ui::value_drag::SliderThumb;
 use filmcraft_project::{ClipId, VocalPitch};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::theme::Tokens;
-
-const PAD: f32 = 14.0;
-const FOOTER_H: f32 = 48.0;
 
 /// What the panel is writing (UI state, serde so agents can read it).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +90,16 @@ impl TtsDraft {
 /// The natural voice package is downloaded.
 fn natural_installed() -> bool {
     filmcraft_engine::transcript::models_dir().as_deref().is_some_and(filmcraft_tts::catalog::installed)
+}
+
+/// This build can download and run the natural voices (`neural-voices` on the engine).
+fn natural_voices_available() -> bool {
+    filmcraft_engine::narration::natural_voices_available()
+}
+
+/// The panel offers the download only when this build includes the feature and the package is not installed.
+fn offer_natural_download(available: bool, installed: bool) -> bool {
+    available && !installed
 }
 
 /// State of job `id`: `None` while running, else its result.
@@ -203,11 +222,10 @@ enum Action {
     CancelDownload,
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, t.panel_bg);
+/// Show the narration editor in the panel's available room.
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let models = filmcraft_engine::transcript::models_dir();
+    let available = natural_voices_available();
     let voices = filmcraft_tts::voices_in(models.as_deref());
     let installed = models.as_deref().is_some_and(filmcraft_tts::catalog::installed);
     let busy = app.ui.tts.pending.is_some();
@@ -218,194 +236,133 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         .and_then(|id| app.session.jobs.iter().find(|j| j.id == id))
         .map(|j| (j.progress.fraction(), j.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()));
     let editing = app.ui.tts.loaded_from.map(|(c, _)| c);
-    let mut actions: Vec<Action> = Vec::new();
-    let auto = &mut app.auto;
+    let has_sequence = app.session.active_sequence().is_some();
+    let mut actions = Vec::new();
     let d = &mut app.ui.tts;
-
-    let body = Rect::from_min_max(pos2(rect.min.x + PAD, rect.min.y + 8.0), pos2(rect.max.x - PAD, rect.max.y - FOOTER_H));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("tts-body"));
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
-        ui.set_max_width(ui.available_width() - 6.0);
-        let w = ui.available_width();
-        // mode line: editing a clip, or writing a new narration
-        ui.horizontal(|ui| {
-            let mode = if editing.is_some() { "Editing the selected narration" } else { "New narration" };
-            ui.label(egui::RichText::new(mode).color(t.text_dim).size(11.5));
-            if editing.is_some() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let b = ui.small_button("New");
-                    auto.add("tts.new", visible(ui, b.rect), "New narration");
-                    if b.clicked() {
+    let natural = filmcraft_tts::catalog::find(&d.voice).is_some();
+    let can_say = filmcraft_tts::check_text(&d.text).is_ok() && (!natural || installed) && !busy;
+    let footer_action = std::cell::Cell::new(None);
+    let languages: Vec<_> = filmcraft_tts::LANGUAGES.iter().map(|(id, name)| Entry::new((*id).to_string(), crate::i18n::t(name).to_owned())).collect();
+    let mut voice_entries = Vec::new();
+    for (engine, heading) in [("neural", tl!("Natural voices")), ("basic", tl!("Basic voices (built in)"))] {
+        if engine == "neural" && !available {
+            continue;
+        }
+        voice_entries.push(Entry::heading(heading));
+        for v in voices.iter().filter(|v| v.language == d.language && v.engine == engine) {
+            let label = if v.engine == "neural" && !v.installed {
+                crate::i18n::fmt(tl!("{voice} (download)"), &[("voice", crate::i18n::t(v.name))])
+            } else {
+                crate::i18n::t(v.name).to_string()
+            };
+            voice_entries.push(Entry::new(v.id.to_string(), label).description(crate::i18n::t(v.description).to_owned()));
+        }
+    }
+    let pitches: Vec<_> = VocalPitch::ALL.into_iter().map(|p| Entry::new(p, crate::i18n::t(p.label()).to_owned())).collect();
+    // Production ended the scrolling form 10 px above Preview and Add to timeline, so the form's cut edge stands clear
+    // of them.
+    Panel::new(tl!("Text to Speech"))
+        .footer_edge(FooterEdge::Spaced)
+        .footer(|ui, _| {
+            Row::new().fill_width().show(ui, |ui, _| {
+                // While a narration is synthesized the button says so, its glyph kept and dimmed, as production's.
+                if Button::new(if busy { tl!("Synthesizing…") } else { tl!("Preview") }).icon(IconId::new("play_filled"))
+                    .enabled(can_say).sizing(Sizing::FillWidth).automation_key("tts.preview").show(ui).clicked() {
+                    footer_action.set(Some(false));
+                }
+                if Button::new(if editing.is_some() { tl!("Save") } else { tl!("Add to timeline") })
+                    .variant(Variant::PRIMARY).icon(IconId::new("plus")).enabled(can_say && has_sequence)
+                    .sizing(Sizing::FillWidth).automation_key("tts.save").show(ui).clicked() {
+                    footer_action.set(Some(true));
+                }
+            });
+        })
+        .show(ui, |ui, _| {
+            // The label groups stand a section apart, as production's form spaced them.
+            Stack::new().gap(Gap::Section).show(ui, |ui, _| {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    Text::new(if editing.is_some() { tl!("Editing the selected narration") } else { tl!("New narration") }).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                    if editing.is_some() && Button::new(tl!("New")).size(ControlSize::Sm).automation_key("tts.new").show(ui).clicked() {
                         actions.push(Action::New);
                     }
                 });
-            }
-        });
-        ui.add_space(6.0);
-        label(ui, &t, "Language");
-        let lang_name = filmcraft_tts::LANGUAGES.iter().find(|(id, _)| *id == d.language).map_or(d.language.as_str(), |(_, n)| n);
-        let cb = craft_ui::ComboBox::from_id_salt("tts-language").selected_text(lang_name).width(w).show_ui(ui, |ui| {
-            for (id, name) in filmcraft_tts::LANGUAGES {
-                if ui.selectable_label(d.language == *id, *name).clicked() {
-                    d.language = id.to_string();
+                Field::new(tl!("Language")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                    Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).sizing(Sizing::FillWidth).automation_key("tts.language").show(ui);
+                });
+                Field::new(tl!("Voice")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                    Select::new(tl!("Voice"), Bind::bound(&mut d.voice), &voice_entries).sizing(Sizing::FillWidth).automation_key("tts.voice").show(ui);
+                });
+                if !available {
+                    Text::new(tl!("Natural voices are not included in this build.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 }
-            }
-        });
-        auto.add("tts.language", visible(ui, cb.response.rect), "Language");
-        ui.add_space(10.0);
-        label(ui, &t, "Voice");
-        let voice_name = voices.iter().find(|v| v.id == d.voice).map_or(d.voice.as_str(), |v| v.name);
-        let cb = craft_ui::ComboBox::from_id_salt("tts-voice").selected_text(voice_name).width(w).show_ui(ui, |ui| {
-            for (engine, heading) in [("neural", "Natural voices"), ("basic", "Basic voices (built in)")] {
-                ui.label(egui::RichText::new(heading).color(t.text_faint).size(11.0));
-                for v in voices.iter().filter(|v| v.language == d.language && v.engine == engine) {
-                    let label = if v.engine == "neural" && !v.installed { format!("{} (download)", v.name) } else { v.name.to_string() };
-                    let r = ui.selectable_label(d.voice == v.id, label).on_hover_text(v.description);
-                    if r.clicked() {
-                        d.voice = v.id.to_string();
+                let natural = filmcraft_tts::catalog::find(&d.voice).is_some();
+                if natural && offer_natural_download(available, installed) {
+                    if let Some((frac, status)) = &download {
+                        let shown = Notice::new(Tone::Neutral, status.clone()).layout(NoticeLayout::Inline)
+                            .content(Progress::new(*frac), |_| {})
+                            .action(NoticeAction::new(tl!("Cancel")).part("cancel")).automation_key("tts.download").show(ui);
+                        if shown.action == Some(0) { actions.push(Action::CancelDownload); }
+                    } else if d.confirm_download {
+                        let mb = format!("{:.0}", filmcraft_tts::catalog::size() as f64 / 1e6);
+                        let message = crate::i18n::fmt(tl!("Download the natural voices? {mb} MB, once."), &[("mb", &mb)]);
+                        let detail = crate::i18n::fmt(tl!("From {source} and github.com/cmusphinx/cmudict (pronunciations). Licence: {licence}. Every file is checked against a pinned SHA-256."), &[("source", filmcraft_tts::catalog::SOURCE), ("licence", filmcraft_tts::catalog::LICENSE)]);
+                        let shown = Notice::new(Tone::Neutral, message).layout(NoticeLayout::Inline).content(Text::new(detail), |_| {})
+                            .action(NoticeAction::new(tl!("Download")).part("confirm"))
+                            .action(NoticeAction::new(tl!("Cancel")).part("dismiss")).automation_key("tts.download").show(ui);
+                        match shown.action { Some(0) => actions.push(Action::Download), Some(1) => d.confirm_download = false, _ => {} }
+                    } else {
+                        let mb = format!("{:.0}", filmcraft_tts::catalog::size() as f64 / 1e6);
+                        let label = crate::i18n::fmt(tl!("Download natural voices ({mb} MB)…"), &[("mb", &mb)]);
+                        let mut clicked = false;
+                        Notice::new(Tone::Neutral, tl!("Natural voices need a one-time download.")).layout(NoticeLayout::Inline)
+                            .content(Button::new(label).automation_key("tts.download"), |out| clicked = out.clicked()).show(ui);
+                        if clicked { d.confirm_download = true; }
                     }
                 }
-            }
-        });
-        auto.add("tts.voice", visible(ui, cb.response.rect), "Voice");
-        let natural = filmcraft_tts::catalog::find(&d.voice).is_some();
-        if natural && !installed {
-            ui.add_space(6.0);
-            egui::Frame::new().fill(t.field_bg).stroke(egui::Stroke::new(1.0, t.field_border)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
-                ui.set_width(w - 18.0);
-                match &download {
-                    Some((frac, status)) => {
-                        ui.label(egui::RichText::new(status).color(t.text).size(11.5));
-                        ui.add(egui::ProgressBar::new(*frac).show_percentage());
-                        let b = ui.small_button("Cancel");
-                        auto.add("tts.download.cancel", visible(ui, b.rect), "Cancel download");
-                        if b.clicked() {
-                            actions.push(Action::CancelDownload);
-                        }
-                    }
-                    None if d.confirm_download => {
-                        let mb = filmcraft_tts::catalog::size() as f64 / 1e6;
-                        ui.label(egui::RichText::new(format!("Download the natural voices? {mb:.0} MB, once.")).color(t.text).size(12.0).strong());
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "From {} and github.com/cmusphinx/cmudict (pronunciations). Licence: {}. Every file is checked against a pinned SHA-256.",
-                                filmcraft_tts::catalog::SOURCE,
-                                filmcraft_tts::catalog::LICENSE
-                            ))
-                            .color(t.text_dim)
-                            .size(11.0),
-                        );
-                        ui.horizontal(|ui| {
-                            let ok = ui.button("Download");
-                            auto.add("tts.download.confirm", visible(ui, ok.rect), "Download");
-                            let no = ui.button("Cancel");
-                            if ok.clicked() {
-                                actions.push(Action::Download);
-                            }
-                            if no.clicked() {
-                                d.confirm_download = false;
-                            }
+                if Button::new(tl!("Hear this voice")).variant(Variant::look(Emphasis::Ghost, Tone::Accent))
+                    .icon(IconId::new("play_filled")).enabled((!natural || installed) && !busy).automation_key("tts.hearVoice").show(ui).clicked() {
+                    actions.push(Action::Run("tts.preview", json!({"sample": true, "voice": d.voice, "pitch": d.pitch.id(), "pace": d.pace}), true));
+                }
+                // A disclosure within the form, unruled, as Export's sections (production drew both with one header).
+                Section::new(tl!("Advanced")).quiet_header().open(Bind::bound(&mut d.advanced_open)).automation_key("tts.advanced").show(ui, |ui, _| {
+                    Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
+                        Field::new(tl!("Vocal pitch")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                            Select::new(tl!("Vocal pitch"), Bind::bound(&mut d.pitch), &pitches).sizing(Sizing::FillWidth).automation_key("tts.pitch").show(ui);
                         });
-                    }
-                    None => {
-                        ui.label(egui::RichText::new("Natural voices need a one-time download.").color(t.text).size(11.5));
-                        let b = ui.button(format!("Download natural voices ({:.0} MB)…", filmcraft_tts::catalog::size() as f64 / 1e6));
-                        auto.add("tts.download", visible(ui, b.rect), "Download natural voices");
-                        if b.clicked() {
-                            d.confirm_download = true;
-                        }
-                    }
-                }
-            });
-        }
-        let voice_ready = !natural || installed;
-        ui.add_space(4.0);
-        let (r, resp) = ui.allocate_exact_size(vec2(130.0, 22.0), Sense::click());
-        let col = if resp.hovered() { t.accent_hover } else { t.accent };
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(14.0, 14.0)), Icon::Play, col);
-        ui.painter().text(pos2(r.min.x + 22.0, r.center().y), Align2::LEFT_CENTER, "Hear this voice", Tokens::semibold(12.0), col);
-        auto.add("tts.hearVoice", visible(ui, r), "Hear this voice");
-        if resp.clicked() && voice_ready && !busy {
-            actions.push(Action::Run("tts.preview", json!({"sample": true, "voice": d.voice, "pitch": d.pitch.id(), "pace": d.pace}), true));
-        }
-        ui.add_space(8.0);
-        let (hr, open) = crate::widgets::section_header(ui, egui::Id::unique("tts-advanced"), "Advanced", d.advanced_open, &t, true);
-        auto.add("tts.advanced", visible(ui, hr.rect), "Advanced");
-        d.advanced_open = open;
-        if open {
-            ui.add_space(4.0);
-            label(ui, &t, "Vocal pitch");
-            let cb = craft_ui::ComboBox::from_id_salt("tts-pitch").selected_text(d.pitch.label()).width(w).show_ui(ui, |ui| {
-                for p in VocalPitch::ALL {
-                    if ui.selectable_label(d.pitch == p, p.label()).clicked() {
-                        d.pitch = p;
-                    }
-                }
-            });
-            auto.add("tts.pitch", visible(ui, cb.response.rect), "Vocal pitch");
-            ui.add_space(10.0);
-            label(ui, &t, "Pace");
-            ui.spacing_mut().slider_width = w - 56.0;
-            let s = ui.add(egui::Slider::new(&mut d.pace, filmcraft_tts::MIN_PACE..=filmcraft_tts::MAX_PACE).step_by(0.05).fixed_decimals(2).suffix("×"));
-            auto.add("tts.pace", visible(ui, s.rect), "Pace");
-            let (r, _) = ui.allocate_exact_size(vec2(w - 56.0, 14.0), Sense::hover());
-            for (x, l) in [(0.0, "0.5×"), (1.0 / 3.0, "1×"), (1.0, "2×")] {
-                let px = r.min.x + 6.0 + (r.width() - 12.0) * x;
-                ui.painter().text(pos2(px, r.center().y), Align2::CENTER_CENTER, l, Tokens::ui(10.5), t.text_faint);
-            }
-        }
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Text").color(t.text).size(12.5).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (ir, i) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                icons::paint(ui.painter(), ir, Icon::Info, t.text_faint);
-                i.on_hover_text("Add pause inserts [pause 1s]. Change the number for a longer or shorter pause, e.g. [pause 500ms] or [pause 2s].");
-                let b = ui.small_button("Add pause");
-                auto.add("tts.addPause", visible(ui, b.rect), "Add pause");
-                if b.clicked() {
-                    if !d.text.is_empty() && !d.text.ends_with(' ') {
+                        // The caption above, then the slider and its number at the end of one line, the step's decimals ("1.00×")
+                        Field::new(tl!("Pace")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                            SliderField::new(tl!("Pace"), Bind::bound(&mut d.pace), filmcraft_tts::MIN_PACE..=filmcraft_tts::MAX_PACE)
+                                .step(0.05).unit("×").layout(SliderFieldLayout::Inline).field_decimals(FieldDecimals::Step).thumb(SliderThumb::Tab)
+                                .marks_labelled([(0.5, "0.5×"), (1.0, "1×"), (2.0, "2×")]).automation_key("tts.pace").show(ui);
+                        });
+                    });
+                });
+                Row::new().fill_width().show(ui, |ui, _| {
+                    Text::new(tl!("Text")).sizing(Sizing::FillWidth).show(ui);
+                    if Button::new(tl!("Add pause")).size(ControlSize::Sm).automation_key("tts.addPause").show(ui).clicked() {
+                        if !d.text.is_empty() && !d.text.ends_with(' ') { d.text.push(' '); }
+                        d.text.push_str(filmcraft_tts::script::PAUSE_MARKER);
                         d.text.push(' ');
                     }
-                    d.text.push_str(filmcraft_tts::script::PAUSE_MARKER);
-                    d.text.push(' ');
-                }
+                    Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("Add pause inserts [pause 1s]. Change the number for a longer or shorter pause, e.g. [pause 500ms] or [pause 2s].")).show(ui);
+                });
+                TextField::new(tl!("Text"), Bind::bound(&mut d.text)).lines(8).limit(filmcraft_tts::MAX_TEXT_BYTES).sizing(Sizing::FillWidth)
+                    .placeholder(tl!("Type what you want the voice to say")).automation_key("tts.text").show(ui);
             });
         });
-        ui.add_space(4.0);
-        let te = egui::TextEdit::multiline(&mut d.text)
-            .hint_text("Type what you want the voice to say")
-            .desired_width(w)
-            .desired_rows(8)
-            .char_limit(filmcraft_tts::MAX_TEXT_BYTES);
-        let r = crate::widgets::accessible_name(ui.add(te), "Text");
-        auto.add("tts.text", visible(ui, r.rect), "Text");
-    });
-
-    // footer: Preview | Save
-    let fy = rect.max.y - FOOTER_H + 10.0;
-    let half = (rect.width() - PAD * 2.0 - 10.0) / 2.0;
-    let natural = filmcraft_tts::catalog::find(&d.voice).is_some();
-    let can_say = filmcraft_tts::check_text(&d.text).is_ok() && (!natural || installed) && !busy;
-    let pr = Rect::from_min_size(pos2(rect.min.x + PAD, fy), vec2(half, 28.0));
-    if button(ui, &t, pr, Icon::Play, if busy { "Synthesizing…" } else { "Preview" }, false, can_say, "tts-preview").clicked() && can_say {
-        actions.push(Action::Run("tts.preview", d.params(), true));
-    }
-    auto.add("tts.preview", pr, "Preview");
-    let sr = Rect::from_min_size(pos2(pr.max.x + 10.0, fy), vec2(half, 28.0));
-    let can_save = can_say && app.session.active_sequence().is_some();
-    if button(ui, &t, sr, Icon::Plus, if editing.is_some() { "Save" } else { "Add to timeline" }, true, can_save, "tts-save").clicked() && can_save {
-        let mut p = d.params();
-        match editing {
-            Some(c) => {
-                p["clip"] = json!(c);
-                actions.push(Action::Run("tts.edit", p, false));
+    if let Some(save) = footer_action.get() {
+        let mut params = d.params();
+        if save {
+            if let Some(clip) = editing {
+                params["clip"] = json!(clip);
+                actions.push(Action::Run("tts.edit", params, false));
+            } else {
+                actions.push(Action::Run("tts.create", params, false));
             }
-            None => actions.push(Action::Run("tts.create", p, false)),
+        } else {
+            actions.push(Action::Run("tts.preview", params, true));
         }
     }
-    auto.add("tts.save", sr, "Save");
-
     for a in actions {
         match a {
             Action::New => {
@@ -431,35 +388,4 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
     }
-}
-
-/// The part of `r` the scroll area shows (what a click can reach).
-fn visible(ui: &egui::Ui, r: Rect) -> Rect {
-    r.intersect(ui.clip_rect())
-}
-
-fn label(ui: &mut egui::Ui, t: &Tokens, text: &str) {
-    ui.label(egui::RichText::new(text).color(t.text).size(12.5).strong());
-    ui.add_space(2.0);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn button(ui: &mut egui::Ui, t: &Tokens, r: Rect, icon: Icon, text: &str, primary: bool, active: bool, id: &str) -> egui::Response {
-    let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
-    let p = ui.painter();
-    let (bg, fg) = match (primary, active) {
-        (true, true) => (if resp.hovered() { t.accent_hover } else { t.accent }, egui::Color32::WHITE),
-        (_, false) => (t.field_bg, t.text_faint),
-        (false, true) => (if resp.hovered() { t.hover } else { t.field_bg }, t.text),
-    };
-    p.rect_filled(r, 4.0, bg);
-    if !primary {
-        p.rect_stroke(r, 4.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
-    }
-    let g = p.layout_no_wrap(text.to_string(), Tokens::semibold(12.5), fg);
-    let total = 18.0 + g.size().x;
-    let x0 = r.center().x - total / 2.0;
-    icons::paint(p, Rect::from_center_size(pos2(x0 + 7.0, r.center().y), vec2(14.0, 14.0)), icon, fg);
-    p.galley(pos2(x0 + 18.0, r.center().y - g.size().y / 2.0), g, fg);
-    resp
 }
