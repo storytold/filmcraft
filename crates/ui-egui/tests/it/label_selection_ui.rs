@@ -94,3 +94,25 @@ fn a_custom_colour_picked_on_a_selected_project_item_colours_every_selected_item
     assert_eq!(custom(&mut d, c), None, "an unselected item is untouched");
     assert_eq!(d.app().session.history.undo.len(), undo + 1, "one undo step for the whole selection");
 }
+
+#[test]
+fn a_label_picked_on_a_project_item_leaves_the_selected_timeline_clip_alone() {
+    let mut d = Driver::demo();
+    let [a, b, _] = three_items(&mut d);
+    let session = &d.app().session;
+    let sequence = session.project.sequence(session.state.active_sequence.unwrap()).unwrap();
+    let clip = sequence.video_tracks.iter().flat_map(|t| &t.items).next().expect("the demo timeline has a clip").id;
+    let clip_label = |d: &mut Driver| {
+        let session = &d.app().session;
+        session.project.sequence(session.state.active_sequence.unwrap()).unwrap().find_item(clip).unwrap().1.label
+    };
+    let before = clip_label(&mut d);
+    assert_ne!(before, Label::Forest, "the test label must be a new one");
+    d.exec("timeline.select", json!({"clips": [clip.0]}));
+    d.exec("project.select", json!({"items": [a, b]}));
+    d.frames(4);
+    assert!(d.app().session.state.selection.contains(&clip), "the clip is still selected in the timeline");
+    d.label_item(b, Label::Forest);
+    assert_eq!([d.item_label(a), d.item_label(b)], [Label::Forest; 2]);
+    assert_eq!(clip_label(&mut d), before, "the timeline clip was not a target of the Project panel's menu");
+}

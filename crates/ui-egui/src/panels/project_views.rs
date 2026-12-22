@@ -525,7 +525,8 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
 }
 
 /// The Label submenu: the user's label names and colours, then the custom colours, for `targets` (the selection when
-/// the menu was opened on a selected item, else that item).
+/// the menu was opened on a selected item, else that item). The command names them: without `items` it would also label
+/// the clips selected in the timeline.
 fn label_node(app: &FilmcraftApp, targets: &[u64]) -> Node {
     let prefs = &app.session.prefs.labels;
     let prefix = "project.itemMenu.label";
@@ -534,7 +535,10 @@ fn label_node(app: &FilmcraftApp, targets: &[u64]) -> Node {
         .map(|l| {
             Node::from(
                 Item::new(
-                    CommandRef::with_params("projectPanel.forItems", json!({"items": targets, "command": "edit.label", "params": {"label": l.name()}})),
+                    CommandRef::with_params(
+                        "projectPanel.forItems",
+                        json!({"items": targets, "command": "edit.label", "params": {"label": l.name(), "items": targets}}),
+                    ),
                     super::labels::menu_name(prefs, l),
                 )
                 .swatch(super::labels::rgba(prefs, l, None))
