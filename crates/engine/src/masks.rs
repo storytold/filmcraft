@@ -36,23 +36,25 @@ impl MaskSel {
     pub(crate) fn follow(self, before: &Sequence, now: &Sequence) -> Option<Self> {
         let Some((_, was)) = before.find_item(self.clip) else { return Some(self) };
         let (_, is) = now.find_item(self.clip)?;
-        let same_kind = |a: &EffectInstance, b: &EffectInstance| a.effect == b.effect && layer_uid(a) == layer_uid(b);
-        let effect = place_in(&was.effects, &is.effects, self.effect, same_kind)?;
-        let mask = place_in(&was.effects[self.effect].masks, &is.effects[effect].masks, self.mask, |_, _| true)?;
+        let effect = place_in(&was.effects, &is.effects, self.effect, |edited| match layer_uid(edited) {
+            0 => is.effects.get(self.effect).filter(|e| e.effect == edited.effect && was.effects.len() == is.effects.len()).map(|_| self.effect),
+            // a layer of a graphic is known by its id, wherever the change put it
+            uid => is.effects.iter().position(|e| layer_uid(e) == uid),
+        })?;
+        let (before, now) = (&was.effects[self.effect].masks, &is.effects[effect].masks);
+        let mask = place_in(before, now, self.mask, |_| (before.len() == now.len()).then_some(self.mask))?;
         Some(Self { effect, mask, ..self })
     }
 }
 
-/// Where the entry `index` of `before` is in `now`: the entry equal to it, or, when the change edited
-/// it, the one of its kind in the same turn (each layer of a graphic is a kind of its own). None when
-/// it is gone, or when one that cannot be told from it came or went.
-fn place_in<T: PartialEq>(before: &[T], now: &[T], index: usize, same_kind: impl Fn(&T, &T) -> bool) -> Option<usize> {
+/// Where the entry `index` of `before` is in `now`: where the one equal to it is. The change may have edited it, or one
+/// that was equal to it; then `edited` finds it. None when it is gone or cannot be told from others.
+fn place_in<T: PartialEq>(before: &[T], now: &[T], index: usize, edited: impl Fn(&T) -> Option<usize>) -> Option<usize> {
     let entry = before.get(index)?;
-    let edited = !now.contains(entry);
-    let alike = |list: &[T]| -> Vec<usize> { (0..list.len()).filter(|i| if edited { same_kind(&list[*i], entry) } else { list[*i] == *entry }).collect() };
-    let (was, is) = (alike(before), alike(now));
-    let turn = was.iter().position(|i| *i == index).filter(|_| was.len() == is.len())?;
-    is.get(turn).copied()
+    let equal = |list: &[T]| -> Vec<usize> { (0..list.len()).filter(|i| list[*i] == *entry).collect() };
+    let (was, is) = (equal(before), equal(now));
+    let turn = was.iter().position(|i| *i == index)?;
+    if was.len() == is.len() { is.get(turn).copied() } else { edited(entry) }
 }
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {

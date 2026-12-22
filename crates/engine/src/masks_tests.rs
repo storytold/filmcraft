@@ -645,6 +645,22 @@ fn the_selected_mask_stays_the_same_one_when_others_come_and_go() {
     assert_eq!(selected(&s), second, "a mask before it is removed");
     s.undo();
     assert_eq!(selected(&s), second, "and comes back");
+    // an edit of one of two equal masks
+    s.execute("masks.set", json!({"name": "Mask (1)"})).unwrap();
+    for _ in 0..2 {
+        s.execute("masks.translate", json!({"delta": [10, 0]})).unwrap();
+        assert_eq!(s.state.selected_mask.map(|m| m.mask), Some(1), "it was edited");
+    }
+    // the mask of an effect that took the place of another one of its kind, when that one comes back
+    s.edit_group("Replace", |s| {
+        s.execute("effects.remove", json!({"clip": clip.0, "index": blur}))?;
+        s.execute("effects.apply", json!({"effect": "gaussian_blur"}))?;
+        s.execute("masks.add", json!({"effect": "gaussian_blur", "shape": "rectangle"}))?;
+        s.execute("masks.add", json!({"effect": "gaussian_blur", "shape": "rectangle"}))
+    })
+    .unwrap();
+    s.undo();
+    assert_eq!(s.state.selected_mask, None, "its effect is gone");
     // its own effect, with another masked one in that place afterwards
     s.execute("masks.select", json!({"clip": clip.0, "effect": "gaussian_blur", "mask": 1})).unwrap();
     s.execute("effects.remove", json!({"clip": clip.0, "index": blur})).unwrap();
