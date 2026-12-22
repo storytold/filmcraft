@@ -668,3 +668,47 @@ fn relative_target_urls_are_percent_decoded() {
     let clip = &p.sequence(imp.sequences[0]).unwrap().video_tracks[0].items[0];
     assert_eq!(media_key(p, clip.item), "/proj/media/Clip A.mov");
 }
+
+/// An imported track gets a new id. A Ducking in the file listens to the tracks it listened to before, on a track and on
+/// the Mix; an entry that names no track of the file is dropped and reported, so it cannot hit another track.
+#[test]
+fn a_ducking_listens_to_the_same_tracks_after_a_round_trip() {
+    use filmcraft_project::TrackId;
+    use filmcraft_project::mixer::{ducking_listen, set_ducking_listen};
+    let (mut p, s) = project();
+    let q = p.sequence_mut(s).unwrap();
+    let (voice, music) = (q.audio_tracks[0].id, q.audio_tracks[1].id);
+    let mut duck = filmcraft_project::find_effect("ducking").unwrap().instance();
+    set_ducking_listen(&mut duck, &[voice]);
+    q.audio_tracks[1].effects.push(duck.clone());
+    set_ducking_listen(&mut duck, &[music, voice]);
+    q.master_effects.push(duck);
+    let lists = |imp: filmcraft_interchange::Imported| {
+        let mut target = Project::new("target");
+        while target.next_id < 5_000 {
+            target.alloc_id();
+        }
+        let id = filmcraft_interchange::merge_into(&mut target, imp, None)[0];
+        let q = target.sequence(id).unwrap();
+        let place = |list: Vec<TrackId>| list.into_iter().map(|id| q.audio_tracks.iter().position(|t| t.id == id)).collect::<Vec<_>>();
+        (place(ducking_listen(&q.audio_tracks[1].effects[0])), place(ducking_listen(&q.master_effects[0])))
+    };
+    let (imp, text, report) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(lists(imp), (vec![Some(0)], vec![Some(1), Some(0)]), "the voice, and the music and the voice");
+
+    // a file that does not say which track had which id
+    let (imp, report) = import(text.replace("filmcraft_track_id", "unknown").as_bytes(), Format::Otio, None).unwrap();
+    assert_eq!(lists(imp), (vec![], vec![]), "no guess");
+    assert!(report.mentions("Ducking"), "{report}");
+
+    // the id of a track that is gone, which is the id of the first imported track
+    let (imp, _, _) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    let taken = imp.project.sequence(only_seq(&imp)).unwrap().audio_tracks[0].id;
+    let q = p.sequence_mut(s).unwrap();
+    assert!(q.all_tracks().all(|t| t.id != taken), "the premise: no track of the exported sequence has it");
+    set_ducking_listen(&mut q.audio_tracks[1].effects[0], &[taken]);
+    let (imp, _, report) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    assert_eq!(lists(imp).0, vec![], "not the track that has this number now");
+    assert!(report.mentions("Ducking"), "{report}");
+}

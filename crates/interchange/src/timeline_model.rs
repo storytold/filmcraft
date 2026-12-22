@@ -270,6 +270,10 @@ fn to_transition(t: &film::Transition) -> Result<shared::Transition, serde_json:
         ext: None,
     })
 }
+/// The key of a track's metadata that holds the id it was exported with. The effects of a track or the Mix can name
+/// tracks by it (a Ducking), and an imported track gets another id.
+const TRACK_ID: &str = "filmcraft_track_id";
+
 fn to_track(t: &film::Track) -> Result<shared::Track, serde_json::Error> {
     Ok(shared::Track {
         id: shared::TrackId(t.id.0),
@@ -281,7 +285,8 @@ fn to_track(t: &film::Track) -> Result<shared::Track, serde_json::Error> {
         enabled: t.enabled,
         channels: to_channels(t.channels),
         ext: Some(
-            serde_json::json!({"sync_lock":t.sync_lock,"muted":t.muted,"solo":t.solo,"volume_db":t.volume_db,"pan":t.pan,"effects":t.effects}).to_string(),
+            serde_json::json!({"sync_lock":t.sync_lock,"muted":t.muted,"solo":t.solo,"volume_db":t.volume_db,"pan":t.pan,"effects":t.effects,TRACK_ID:t.id.0})
+                .to_string(),
         ),
     })
 }
@@ -355,7 +360,31 @@ fn from_track(t: &shared::Track, builder: &mut crate::common::Builder) -> Result
     out.transitions = t.transitions.iter().map(from_transition).collect::<Result<_, _>>()?;
     Ok(out)
 }
-fn from_sequence(seq: &shared::Sequence, ext: &shared::Ext, builder: &mut crate::common::Builder) -> Result<film::Sequence, serde_json::Error> {
+/// Point every Ducking of an imported sequence at the new ids of the tracks it listened to. An entry that names no audio
+/// track of the file is dropped with a warning: its number can be the new id of another track.
+fn restore_ducking(seq: &shared::Sequence, out: &mut film::Sequence, report: &mut crate::Report) {
+    use film::mixer::{DUCKING_EFFECT, ducking_listen, set_ducking_listen};
+    let new_id: std::collections::HashMap<film::TrackId, film::TrackId> =
+        seq.audio_tracks.iter().filter_map(|t| Some((film::TrackId(legacy_or_ext(&t.ext)?.get(TRACK_ID)?.as_u64()?), film::TrackId(t.id.0)))).collect();
+    let effects = out.video_tracks.iter_mut().chain(&mut out.audio_tracks).flat_map(|t| &mut t.effects).chain(&mut out.master_effects);
+    for effect in effects.filter(|e| e.effect == DUCKING_EFFECT) {
+        let old = ducking_listen(effect);
+        if old.is_empty() {
+            continue;
+        }
+        let new: Vec<_> = old.iter().filter_map(|id| new_id.get(id).copied()).collect();
+        if new.len() < old.len() {
+            report.warn("A Ducking listens to a track that is not in the file; that track was left out of its Listen To list.");
+        }
+        set_ducking_listen(effect, &new);
+    }
+}
+fn from_sequence(
+    seq: &shared::Sequence,
+    ext: &shared::Ext,
+    builder: &mut crate::common::Builder,
+    report: &mut crate::Report,
+) -> Result<film::Sequence, serde_json::Error> {
     let mut out = crate::common::empty_sequence(from_settings(&seq.settings));
     if let Some(meta) = legacy_or_ext(ext) {
         if let Some(settings) = meta.get("filmcraft_settings").or_else(|| meta.get("settings")).and_then(|v| serde_json::from_value(v.clone()).ok()) {
@@ -376,6 +405,7 @@ fn from_sequence(seq: &shared::Sequence, ext: &shared::Ext, builder: &mut crate:
     out.audio_tracks = seq.audio_tracks.iter().map(|t| from_track(t, builder)).collect::<Result<_, _>>()?;
     out.markers = seq.markers.iter().map(from_marker).collect::<Result<_, _>>()?;
     out.start_timecode = seq.start_timecode;
+    restore_ducking(seq, &mut out, report);
     Ok(out)
 }
 
@@ -587,7 +617,7 @@ fn report_surround71(project: &shared::Project, report: &mut crate::Report) {
     }
 }
 
-fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::Error> {
+fn from_project(project: &shared::Project, report: &mut crate::Report) -> Result<film::Project, serde_json::Error> {
     let mut builder = crate::common::Builder::new(&project.name);
     let mut out = film::Project::new(&project.name);
     out.root = from_bin(&project.root);
@@ -595,7 +625,7 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
     for (id, item) in &project.items {
         let kind = match &item.kind {
             shared::ItemKind::Media(m) => film::ItemKind::Media(Box::new(from_media(m, &item.ext)?)),
-            shared::ItemKind::Sequence(seq) => film::ItemKind::Sequence(std::sync::Arc::new(from_sequence(seq, &item.ext, &mut builder)?)),
+            shared::ItemKind::Sequence(seq) => film::ItemKind::Sequence(std::sync::Arc::new(from_sequence(seq, &item.ext, &mut builder, report)?)),
             shared::ItemKind::Subclip { parent, range } => film::ItemKind::Subclip { parent: film::ItemId(parent.0), range: *range, restrict_trims: false },
             shared::ItemKind::Uncarried { width, height, rate, duration, .. } => {
                 film::ItemKind::AdjustmentLayer { width: *width, height: *height, rate: *rate, duration: *duration }
@@ -924,7 +954,7 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     let result = craft_timeline::otio::import_with_report_limit(&normalized, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
-    let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    let mut project = from_project(&imported.project, report).map_err(|e| crate::Error::Other(e.to_string()))?;
     report_surround71(&imported.project, report);
     for id in &imported.sequences {
         merge_otio_palette(&mut project, imported.project.items.get(id).and_then(|item| legacy_or_ext(&item.ext)).as_ref(), report);
@@ -975,7 +1005,7 @@ fn import_shared(
 
 /// Convert a shared reader's result into FilmCraft's model, reporting what it has no place for.
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    let mut project = from_project(&imported.project, report).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
@@ -1609,7 +1639,7 @@ mod tests {
         report_surround71(&project, &mut report);
         let warnings: Vec<_> = report.warnings().map(|w| (w.message.contains("7.1"), w.count)).collect();
         assert_eq!(warnings, [(true, 2)], "{report}");
-        let converted = from_project(&project).unwrap();
+        let converted = from_project(&project, &mut report).unwrap();
         let tracks: Vec<_> = converted.items.values().filter_map(|i| i.as_sequence()).flat_map(|q| q.audio_tracks.iter().map(|t| t.channels)).collect();
         assert_eq!(tracks, [film::AudioChannels::Stereo, film::AudioChannels::Surround51, film::AudioChannels::Stereo]);
 
