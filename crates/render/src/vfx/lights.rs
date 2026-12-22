@@ -186,7 +186,7 @@ pub fn light_leaks(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let inten = fv(e, "intensity", cx) / 100.0;
     let scale = (fv(e, "scale", cx) / 100.0).max(0.05) * img.w.max(img.h) as f32 * 0.6;
     let dir = fv(e, "direction", cx).to_radians();
-    let t = (cx.seconds * fv(e, "speed", cx) as f64) as f32;
+    let t = (cx.running_seconds() * fv(e, "speed", cx) as f64) as f32;
     let seed = fv(e, "seed", cx).max(0.0) as u64;
     let mode = chv(e, "mode");
     let (dx, dy) = (dir.cos(), dir.sin());
@@ -223,7 +223,7 @@ fn light_leak_washes(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (sine, cosine) = direction.sin_cos();
     let (half_width, half_height) = (img.w as f32 * 0.5, img.h as f32 * 0.5);
     let size = half_width.max(half_height).max(1.0) * (fv(e, "scale", cx) / 100.0).clamp(0.1, 10.0);
-    let elapsed = cx.seconds * f64::from(fv(e, "speed", cx));
+    let elapsed = cx.running_seconds() * f64::from(fv(e, "speed", cx));
     let travel = (elapsed * 0.45).sin() as f32;
     let seed = fv(e, "seed", cx).max(0.0) as u64;
     let variation = if seed == 0 { 0.0 } else { (hash01(0, 0, 0, seed) - 0.5) * 0.5 };

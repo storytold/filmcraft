@@ -250,6 +250,7 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             px_scale: cx.px_scale,
             mask_scale: cx.mask_scale,
             seconds: cx.seconds + k * span,
+            before_start: cx.before_start,
             timecode: cx.timecode,
             clip_name: cx.clip_name,
             project: cx.project,
@@ -337,7 +338,7 @@ pub fn spin(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Wiggle: smooth random position / rotation / scale jitter.
 pub fn wiggle(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let t = cx.seconds * fv(e, "frequency", cx) as f64;
+    let t = cx.running_seconds() * fv(e, "frequency", cx) as f64;
     let seed = fv(e, "seed", cx).max(0.0) as u64;
     let amt = (fv(e, "amount", cx) * cx.px_scale) as f64;
     let dims = chv(e, "dimensions");
@@ -370,7 +371,7 @@ pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         s / norm * 1.6
     };
     let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
-    let t0 = cx.seconds;
+    let t0 = cx.running_seconds();
     let n = if blur > 0.0 { 5 } else { 1 };
     motion_blurred(img, n, |im, k| {
         let t = t0 + k * blur / fps;

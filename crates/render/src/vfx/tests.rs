@@ -14,6 +14,7 @@ fn cx() -> FxCtx<'static> {
         px_scale: 1.0,
         mask_scale: 1.0,
         seconds: 0.0,
+        before_start: 0.0,
         timecode: "01:00:00:00",
         clip_name: "clip",
         project: None,
@@ -1965,6 +1966,49 @@ mod pipeline {
             ti.effects.insert(i, e);
         }
         p.sequence_mut(seq).unwrap().video_tracks[track].items.push(ti);
+    }
+
+    /// A razor cut must not show: the piece after it goes on where the uncut clip would be.
+    #[test]
+    fn self_moving_effects_run_on_over_a_razor_cut() {
+        let mut p = Project::new("vfx");
+        let mut map = SourceMap::default();
+        let ocean = add(&mut p, &mut map, GeneratorSource::demo(DemoScene::OceanSunset));
+        let seq = p.new_sequence("s", SequenceSettings { width: 64, height: 36, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+        let r = FrameRate::FPS_24;
+        for (id, param) in [
+            ("strobe", None),
+            ("wave_warp", None),
+            ("wiggle", None),
+            ("camera_shake", None),
+            ("light_leaks", None),
+            ("lightning", None),
+            ("vr_digital_glitch", Some(("amplitude", 80.0))),
+        ] {
+            let mut e = inst(id);
+            if let Some((k, v)) = param {
+                setf(&mut e, k, v);
+            }
+            for (speed, reverse) in [(1.0, false), (2.0, false), (0.5, true)] {
+                p.sequence_mut(seq).unwrap().video_tracks[0].items.clear();
+                place(&mut p, seq, 0, ocean, vec![e.clone()]);
+                let item = |p: &mut Project, f: &dyn Fn(&mut TrackItem)| f(&mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0]);
+                item(&mut p, &|it| (it.speed, it.reverse) = (speed, reverse));
+                let frames = |p: &Project| [21, 26, 33].map(|f| render_sequence(p, seq, r.tick_of(f), RenderOptions::default(), &map));
+                let whole = frames(&p);
+                let cut = r.tick_of(20);
+                item(&mut p, &|it| {
+                    it.start = cut;
+                    it.duration -= cut;
+                    if !reverse {
+                        it.source_in = Tick((cut.0 as f64 * speed) as i64);
+                    }
+                });
+                for (a, b) in whole.iter().zip(&frames(&p)) {
+                    assert!(max_diff(a, b) < 0.01, "{id} at {speed}× (reversed: {reverse}) jumps at the cut");
+                }
+            }
+        }
     }
 
     #[test]

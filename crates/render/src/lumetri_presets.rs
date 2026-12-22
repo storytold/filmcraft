@@ -226,6 +226,7 @@ pub fn thumbnail(preset: &LumetriPreset, w: usize, h: usize) -> Image {
         px_scale: w as f32 / 1920.0,
         mask_scale: w as f32 / 1920.0,
         seconds: 0.0,
+        before_start: 0.0,
         timecode: "",
         clip_name: "",
         project: None,

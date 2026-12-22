@@ -517,8 +517,8 @@ pub fn lightning(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let outc = lin(cv(e, "outside", cx));
     let inc = lin(cv(e, "inside", cx));
     let mode = chv(e, "mode");
-    let strike = (cx.seconds * speed / 10.0).floor() as u64;
-    let mut rng = Rng(fv(e, "seed", cx).max(0.0) as u64 * 7919 + strike);
+    let strike = (cx.running_seconds() * speed / 10.0).floor() as i64 as u64;
+    let mut rng = Rng((fv(e, "seed", cx).max(0.0) as u64 * 7919).wrapping_add(strike));
     let main = bolt((s.x as f32, s.y as f32), (en.x as f32, en.y as f32), segs, amp, levels, damp, &mut rng);
     let mut lines: Vec<(Vec<(f32, f32)>, f32)> = vec![(main.clone(), width)];
     for i in 1..main.len().saturating_sub(1) {
