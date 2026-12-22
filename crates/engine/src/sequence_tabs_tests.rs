@@ -79,15 +79,18 @@ fn a_sequence_that_goes_leaves_the_timeline_on_one_with_a_tab() {
     assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![main], Some(main)));
 }
 
-/// Undo of a project's only sequence leaves the Timeline empty. Redo shows the sequence again, as when it was made.
+/// Undo of making a project's only sequence, or deleting it, leaves the Timeline empty. The step that brings the
+/// sequence back shows it again, as when it was made.
 #[test]
-fn a_sequence_made_again_is_shown_when_none_is() {
+fn a_sequence_that_comes_back_is_shown_when_none_is() {
     let mut s = Session::default();
     let a = ItemId(s.execute("file.newSequence", json!({})).unwrap()["sequence"].as_u64().unwrap());
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![], None));
-    s.execute("edit.redo", json!({})).unwrap();
-    assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![a], Some(a)));
+    for (goes, params, comes_back) in [("edit.undo", json!({}), "edit.redo"), ("project.delete", json!({"items": [a.0]}), "edit.undo")] {
+        s.execute(goes, params).unwrap();
+        assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![], None), "{goes}");
+        s.execute(comes_back, json!({})).unwrap();
+        assert_eq!((s.state.open_sequences.clone(), s.state.active_sequence), (vec![a], Some(a)), "{comes_back}");
+    }
 }
 
 #[test]

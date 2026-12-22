@@ -1589,13 +1589,6 @@ impl Session {
         self.close_held_pass();
         let step = self.history.redo.pop()?;
         let inverse = self.restore_history_step(step);
-        // with no sequence shown, one made again is shown, as when it was made
-        if self.state.active_sequence.is_none()
-            && let Some(id) = self.project.sequences().map(|i| i.id).find(|id| inverse.1.sequence(*id).is_none())
-        {
-            self.state.active_sequence = Some(id);
-            self.state.open_sequences.push(id);
-        }
         let label = inverse.0.clone();
         self.history.undo.push(inverse);
         Some(label)
@@ -1612,6 +1605,13 @@ impl Session {
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
+        // with no sequence shown, one that comes back is shown, as when it was made
+        if self.state.active_sequence.is_none()
+            && let Some(id) = self.project.sequences().map(|i| i.id).find(|id| cur.sequence(*id).is_none())
+        {
+            self.state.active_sequence = Some(id);
+            self.state.open_sequences.push(id);
+        }
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)
     }
