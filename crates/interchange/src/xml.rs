@@ -119,33 +119,8 @@ pub(crate) fn text<'a>(n: Node<'a, '_>) -> &'a str {
     n.text().map(str::trim).unwrap_or("")
 }
 
-/// Text of the element at `path` below `n`.
-pub(crate) fn path_text<'a>(n: Node<'a, '_>, path: &[&str]) -> Option<&'a str> {
-    let mut cur = n;
-    for p in path {
-        cur = child(cur, p)?;
-    }
-    Some(text(cur))
-}
-
 pub(crate) fn child_text<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(n, name).map(text)
-}
-
-pub(crate) fn child_i64(n: Node<'_, '_>, name: &str) -> Option<i64> {
-    child_text(n, name).and_then(|t| t.parse::<i64>().ok().or_else(|| t.parse::<f64>().ok().map(|f| f.round() as i64)))
-}
-
-pub(crate) fn child_f64(n: Node<'_, '_>, name: &str) -> Option<f64> {
-    child_text(n, name).and_then(|t| t.parse::<f64>().ok())
-}
-
-pub(crate) fn child_bool(n: Node<'_, '_>, name: &str) -> Option<bool> {
-    child_text(n, name).map(|t| t.eq_ignore_ascii_case("true") || t == "1")
-}
-
-pub(crate) fn bool_str(b: bool) -> &'static str {
-    if b { "TRUE" } else { "FALSE" }
 }
 
 /// Format an f64 compactly (no trailing zeros, no exponent for normal ranges).

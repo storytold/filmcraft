@@ -96,3 +96,56 @@ fn transition_drag_snaps_to_start_center_and_end_at_cut_and_commits_that_span() 
         assert!(!d.has("timeline.transitionDropPreview"));
     }
 }
+
+#[test]
+fn dropping_on_a_transition_keeps_its_span_and_undo_restores_its_settings() {
+    let mut d = harness("Glitch");
+    let clip = d.sequence().video_tracks[0].items[0].id;
+    d.exec("sequence.applyVideoTransition", json!({"clip":clip.0,"edge":"out","effect":"glass","frames":36,"reverse":true,"params":{"seed":19}}));
+    let id = d.sequence().video_tracks[0].transitions[0].id;
+    let rate = d.sequence().settings.frame_rate;
+    for placement in [json!({"align":"center"}), json!({"align":"start"}), json!({"align":"end"}), json!({"start":rate.tick_of(38).0})] {
+        let mut params = placement;
+        params["transition"] = json!(id.0);
+        d.exec("sequence.setTransition", params);
+        d.frames(2);
+        let old = d.sequence().video_tracks[0].transitions[0].clone();
+        let before = d.app().session.project.to_json();
+        let strip = d.rect(&format!("timeline.transition.{}", id.0));
+        let from = d.rect("effects.item.glitch").center();
+        d.pointer(from, Some(true));
+        d.pointer(from + vec2(0.0, 10.0), None);
+        d.pointer(strip.center(), None);
+        let preview = d.find_element("timeline.transitionDropPreview").unwrap();
+        let [left, _, width, _] = crate::support::rect_of(&preview);
+        assert!((left as f32 - strip.left()).abs() < 1.0 && (width as f32 - strip.width()).abs() < 1.0);
+        assert_eq!(d.app().session.project.to_json(), before);
+        d.pointer(strip.center(), Some(false));
+        d.frames(1);
+        let q = d.sequence();
+        let [new] = q.video_tracks[0].transitions.as_slice() else { panic!("expected one replacement") };
+        assert_eq!((new.start, new.duration, new.from, new.to), (old.start, old.duration, old.from, old.to));
+        assert_eq!(new.effect, filmcraft_project::find_effect("glitch").unwrap().instance());
+        assert!(!new.reverse);
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.app().session.project.to_json(), before);
+    }
+}
+
+#[test]
+fn transition_replacement_respects_track_kind_and_lock() {
+    let mut d = harness("Glitch");
+    let clip = d.sequence().audio_tracks[0].items[0].id;
+    d.exec("sequence.applyAudioTransition", json!({"clip":clip.0,"edge":"in","effect":"constant_power","frames":16}));
+    let old = d.sequence().audio_tracks[0].transitions[0].clone();
+    let params = |name| json!({"transition":old.id.0,"effect":name});
+    assert!(d.app().session.execute("sequence.setTransition", params("glitch")).is_err());
+    d.exec("timeline.setTrack", json!({"track":"A1","locked":true}));
+    assert!(d.app().session.execute("sequence.setTransition", params("constant_gain")).is_err());
+    assert_eq!(d.sequence().audio_tracks[0].transitions[0], old);
+    d.exec("timeline.setTrack", json!({"track":"A1","locked":false}));
+    d.exec("sequence.setTransition", params("constant_gain"));
+    let new = d.sequence().audio_tracks[0].transitions[0].clone();
+    assert_eq!(new.effect.effect, "constant_gain");
+    assert_eq!(new.range(), old.range());
+}

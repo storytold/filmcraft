@@ -66,111 +66,6 @@ fn video_codec(b: &BitmapInfo) -> (VCodec, String) {
     }
 }
 
-/// The bytes of a video properties header read: its fields up to `dwFrameHeightInLines`.
-const VPRP_BYTES: u64 = 32;
-
-/// A chunk of a RIFF list: (id, data offset, data size).
-type Chunk = ([u8; 4], u64, u64);
-
-/// The chunks of the RIFF list body `[from, to)`, read one 8-byte header at a time, as the demuxer
-/// walks them: a size is cut to the list's end, every step moves at least 8 bytes on, and a header
-/// that does not read ends the walk with its error.
-fn riff_chunks(r: &dyn filmcraft_media::reader::ByteReader, from: u64, to: u64) -> impl Iterator<Item = std::io::Result<Chunk>> + '_ {
-    let mut at = Some(from);
-    std::iter::from_fn(move || {
-        let here = at.take().filter(|a| a.checked_add(8).is_some_and(|e| e <= to))?;
-        let mut h = [0u8; 8];
-        if let Err(e) = r.read_at(here, &mut h) {
-            return Some(Err(e));
-        }
-        let [a, b, c, d, s0, s1, s2, s3] = h;
-        let data = here.saturating_add(8);
-        let size = u64::from(u32::from_le_bytes([s0, s1, s2, s3])).min(to.saturating_sub(data));
-        // chunks are padded to an even size
-        at = data.checked_add(size + (size & 1));
-        Some(Ok(([a, b, c, d], data, size)))
-    })
-}
-
-/// The first chunk of `[from, to)` that `f` turns into something.
-fn find_chunk<T>(
-    r: &dyn filmcraft_media::reader::ByteReader,
-    from: u64,
-    to: u64,
-    mut f: impl FnMut(Chunk) -> std::io::Result<Option<T>>,
-) -> std::io::Result<Option<T>> {
-    for c in riff_chunks(r, from, to) {
-        if let Some(t) = f(c?)? {
-            return Ok(Some(t));
-        }
-    }
-    Ok(None)
-}
-
-/// The body `[from, to)` of chunk `c` when it is a `container` (`RIFF` or `LIST`) of type `kind`.
-fn body_of(r: &dyn filmcraft_media::reader::ByteReader, (id, data, size): Chunk, container: &[u8; 4], kind: &[u8; 4]) -> std::io::Result<Option<(u64, u64)>> {
-    if id != *container || size < 4 {
-        return Ok(None);
-    }
-    let mut t = [0u8; 4];
-    r.read_at(data, &mut t)?;
-    Ok((t == *kind).then(|| (data.saturating_add(4), data.saturating_add(size))))
-}
-
-/// The OpenDML video properties header (`vprp`) of stream `stream`: a chunk of the stream's `strl`
-/// list, the `stream`-th in the `hdrl` header list (the order the demuxer numbers the streams in),
-/// in the first `RIFF AVI ` form that has one, found as the demuxer finds it. On the way only chunk
-/// headers are read, none that the demuxer did not read to open the file: padding and the index
-/// space writers reserve are skipped, not read. A read still being fetched (`WouldBlock`) is the
-/// error, so that the open is tried again once the bytes are there instead of keeping square
-/// pixels; any other failed read means there is no header.
-fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) -> std::io::Result<Option<Vec<u8>>> {
-    let find = || -> std::io::Result<Option<Vec<u8>>> {
-        let hdrl = find_chunk(r, 0, r.len(), |c| match body_of(r, c, b"RIFF", b"AVI ")? {
-            Some((from, to)) => find_chunk(r, from, to, |c| body_of(r, c, b"LIST", b"hdrl")),
-            None => Ok(None),
-        })?;
-        let Some((from, to)) = hdrl else { return Ok(None) };
-        let mut strls = 0usize;
-        let strl = find_chunk(r, from, to, |c| {
-            let Some(body) = body_of(r, c, b"LIST", b"strl")? else { return Ok(None) };
-            strls += 1;
-            Ok((strls > stream).then_some(body))
-        })?;
-        let Some((from, to)) = strl else { return Ok(None) };
-        find_chunk(r, from, to, |(id, data, size)| {
-            if id != *b"vprp" {
-                return Ok(None);
-            }
-            filmcraft_media::reader::read_range(r, data, usize::try_from(size.min(VPRP_BYTES)).unwrap_or(0)).map(Some)
-        })
-    };
-    match find() {
-        Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => Ok(None),
-        found => found,
-    }
-}
-
-/// The pixel aspect a video properties header declares (OpenDML AVI File Format Extensions 1.02,
-/// `VideoPropHeader`): `dwFrameAspectRatio` (bytes 20..24) is the frame's display width : height
-/// as two 16-bit halves, width in the high one (`0x00040003` is 4:3), for a frame of
-/// `dwFrameWidthInPixels` × `dwFrameHeightInLines` (bytes 24..32; the picture's `width` ×
-/// `height` where those are 0). `None` when it says nothing usable.
-fn vprp_par(vprp: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
-    let le32 = |at: usize| -> Option<u32> { Some(u32::from_le_bytes(vprp.get(at..at + 4)?.try_into().ok()?)) };
-    let aspect = le32(20)?;
-    let (x, y) = (u64::from(aspect >> 16), u64::from(aspect & 0xffff));
-    let w = le32(24).filter(|v| *v > 0).unwrap_or(width);
-    let h = le32(28).filter(|v| *v > 0).unwrap_or(height);
-    // pixel width : height = (x / y) / (w / h)
-    let (n, d) = (x * u64::from(h), y * u64::from(w));
-    if n == 0 || d == 0 {
-        return None;
-    }
-    let g = crate::mxf::gcd(n, d);
-    Some((u32::try_from(n / g).ok()?, u32::try_from(d / g).ok()?))
-}
-
 /// One picture of the video stream: its frame slot (in `scale / rate` units) and chunk.
 #[derive(Clone, Copy, Debug)]
 struct VFrame {
@@ -431,11 +326,8 @@ impl AviSource {
                 rate
             };
             let bitrate = (secs > 0.0).then(|| (vs.chunks.iter().map(|c| u64::from(c.size)).sum::<u64>() as f64 * 8.0 / secs) as u64);
-            let vprp = match vstream {
-                Some(i) => video_properties(&*bytes.0, i).map_err(|e| CodecError::Container(e.to_string()))?,
-                None => None,
-            };
-            let par = vprp.and_then(|p| vprp_par(&p, w, h)).unwrap_or((1, 1));
+            // Preserve pending reads so the media pool retries before caching square pixels.
+            let par = vs.pixel_aspect_ratio(&bytes).map_err(|e| CodecError::Container(e.to_string()))?.unwrap_or((1, 1));
             video = Some(VideoStreamInfo {
                 width: w,
                 height: h,
@@ -448,6 +340,8 @@ impl AviSource {
                 bitrate,
                 hdr: None,
                 color_assumed: Some(crate::stream_color::assumed(&[])),
+                dolby_vision: None,
+                dolby_vision_switches: false,
             });
             vcodec = codec;
         }
@@ -457,7 +351,13 @@ impl AviSource {
         for &s in &astreams {
             let Some(st) = file.streams.get(s) else { continue };
             let mut w = st.audio.clone().unwrap_or_default();
-            let Ok((sample_rate, channels)) = filmcraft_media::bounded_audio_dimensions(w.sample_rate, u32::from(w.channels)) else { continue };
+            let (sample_rate, channels) = match filmcraft_media::bounded_audio_dimensions(w.sample_rate, u32::from(w.channels)) {
+                Ok(dims) => dims,
+                Err(e) => {
+                    log::debug!("skipping audio stream {s}: {e:?}");
+                    continue;
+                }
+            };
             w.sample_rate = sample_rate;
             w.channels = u16::try_from(channels).unwrap_or(u16::MAX);
             let (codec, label) = audio_codec(&w);
@@ -526,6 +426,7 @@ impl AviSource {
             audio_streams,
             container: "AVI".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
         let mut vorder: Vec<usize> = (0..vframes.len()).collect();
@@ -575,8 +476,15 @@ impl AviSource {
                 // non-sequential access: reset and prime with the packet before (the bit reservoir)
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
                     d.reset();
-                    if let Some(prev) = i.checked_sub(1).and_then(|j| self.packet(a, j).ok()) {
-                        let _ = d.decode(&prev, 0);
+                    if let Some(j) = i.checked_sub(1) {
+                        match self.packet(a, j) {
+                            Ok(prev) => {
+                                if let Err(e) = d.decode(&prev, 0) {
+                                    log::debug!("audio stream {}: priming packet {j} failed: {e:?}", a.stream);
+                                }
+                            }
+                            Err(e) => log::debug!("audio stream {}: priming packet {j} unreadable: {e:?}", a.stream),
+                        }
                     }
                 }
                 let start = a.starts.get(i).copied().unwrap_or(0).max(0) as u64;
@@ -621,10 +529,21 @@ impl VideoSamples for AviVideo<'_> {
         self.src.read(self.stream, f.chunk)
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl AviVideo<'_> {
+    /// The stream's decoder, with `registered` making the one that goes through the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         let v = self.src.info.video.as_ref().ok_or_else(|| CodecError::Unsupported("no video stream".into()))?;
         let (w, h) = (v.width.min(u32::from(u16::MAX)) as u16, v.height.min(u32::from(u16::MAX)) as u16);
         match &self.src.vcodec {
-            VCodec::Jpeg => make_video_decoder(&SampleEntry::jpeg(w, h)),
+            VCodec::Jpeg => registered(&SampleEntry::jpeg(w, h)),
             VCodec::H264 => Ok(Box::new(crate::video::H264Decoder::annexb())),
             VCodec::Hevc => Ok(Box::new(crate::video::HevcDecoder::annexb())),
             VCodec::Raw(f) => Ok(Box::new(RawVideoDecoder::new(*f, v.width, v.height, self.src.bottom_up)?)),
@@ -789,11 +708,15 @@ mod aspect_tests {
     /// with `before` padding chunks ahead of its `hdrl` list and `reserved` bytes of padding in
     /// `hdrl` ahead of the stream's `strl` list. Also gives the offset of the header's frame aspect.
     fn avi_4x3(before: usize, reserved: usize) -> (Vec<u8>, u64) {
+        video_avi(before, reserved, false, Some(0x0004_0003))
+    }
+
+    fn video_avi(before: usize, reserved: usize, empty_first: bool, aspect: Option<u32>) -> (Vec<u8>, u64) {
         let le = |v: &mut [u8], at: usize, x: u32| v[at..at + 4].copy_from_slice(&x.to_le_bytes());
         let mut avih = vec![0u8; 56];
         le(&mut avih, 0, 33_367);
         le(&mut avih, 12, 0x10);
-        le(&mut avih, 24, 1);
+        le(&mut avih, 24, if empty_first { 2 } else { 1 });
         le(&mut avih, 32, 720);
         le(&mut avih, 36, 480);
         let mut strh = vec![0u8; 56];
@@ -814,23 +737,35 @@ mod aspect_tests {
         le(&mut vprp, 8, 30);
         le(&mut vprp, 12, 720);
         le(&mut vprp, 16, 525);
-        le(&mut vprp, 20, 0x0004_0003);
+        le(&mut vprp, 20, aspect.unwrap_or_default());
         le(&mut vprp, 24, 720);
         le(&mut vprp, 28, 480);
         le(&mut vprp, 32, 1);
         let mut strl = chunk(b"strh", &strh);
         strl.extend(chunk(b"strf", &strf));
         let vprp_in_strl = strl.len() + 8;
-        strl.extend(chunk(b"vprp", &vprp));
+
         let mut hdrl = chunk(b"avih", &avih);
         if reserved > 0 {
             hdrl.extend(chunk(b"JUNK", &vec![0; reserved]));
         }
+        if empty_first {
+            // A declared video stream with a different display aspect but no pictures.
+            let mut empty = strl.clone();
+            let mut wide = vprp.clone();
+            le(&mut wide, 20, 0x0010_0009);
+            empty.extend(chunk(b"vprp", &wide));
+            hdrl.extend(list(b"strl", &empty));
+        }
+        if aspect.is_some() {
+            strl.extend(chunk(b"vprp", &vprp));
+        }
         let strl_in_hdrl = hdrl.len() + 12;
         hdrl.extend(list(b"strl", &strl));
         // the picture is not decoded to open the file
-        let movi = chunk(b"00dc", &[0xff, 0xd8, 0xff, 0xd9]);
-        let mut index = b"00dc".to_vec();
+        let picture = if empty_first { b"01dc" } else { b"00dc" };
+        let movi = chunk(picture, &[0xff, 0xd8, 0xff, 0xd9]);
+        let mut index = picture.to_vec();
         index.extend_from_slice(&0x10u32.to_le_bytes());
         index.extend_from_slice(&4u32.to_le_bytes());
         index.extend_from_slice(&4u32.to_le_bytes());
@@ -858,6 +793,15 @@ mod aspect_tests {
             let (avi, _) = avi_4x3(before, reserved);
             let src = AviSource::open("aspect.avi", avi.into()).unwrap();
             assert_eq!(par(&src), (8, 9), "{before} chunks ahead of hdrl, {reserved} bytes reserved in it");
+        }
+    }
+
+    #[test]
+    fn pixel_aspect_belongs_to_the_stream_with_pictures() {
+        for (aspect, expected) in [(Some(0x0004_0003), (8, 9)), (None, (1, 1)), (Some(0x0004_0000), (1, 1)), (Some(3), (1, 1))] {
+            let (avi, _) = video_avi(0, 0, true, aspect);
+            let src = AviSource::open("streams.avi", avi.into()).unwrap();
+            assert_eq!(par(&src), expected, "second stream aspect {aspect:?}");
         }
     }
 

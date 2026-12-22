@@ -178,7 +178,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     }
     // read before the editor runs: its plot takes the clicks
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten());
-    let output = GraphEditor::new(crate::i18n::t(pd.label), Bind::bound(&mut range), &curves, &selected)
+    let output = GraphEditor::new(rows::param_label(pd), Bind::bound(&mut range), &curves, &selected)
         .layout(GraphLayout::Inline)
         .automation_key(format!("effectControls.{}.graph", pd.id))
         .show(ui);

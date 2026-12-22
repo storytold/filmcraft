@@ -195,7 +195,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     let source = Rows { shown: &shown };
     let label_prefs = &app.session.prefs.labels;
-    let time = |tick| filmcraft_time::format_time(tick, rate, drop, filmcraft_time::TimeDisplay::Timecode, 48000);
+    let display = super::time_display::current(app);
+    let time = |tick| filmcraft_time::format_time(tick, rate, drop, display, 48000);
     let out =
         List::<u64>::new(tl!("Markers")).selection(Bind::bound(&mut state.selection)).automation_key("markers.list").show_items(ui, &source, &mut |_, icx| {
             let m = shown[icx.at];

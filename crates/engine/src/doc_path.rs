@@ -249,7 +249,7 @@ fn store(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, No
 /// stored as it was. With it comes the absolute path of the file when the stored form is
 /// relative: the document keeps it as the fallback for a copy of the file that lands away from
 /// its media (#5568).
-fn store_with_absolute(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> (String, Option<String>) {
+pub(crate) fn store_with_absolute(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> (String, Option<String>) {
     let Ok(file) = follow(path) else { return (path.to_string(), None) };
     if !Path::new(&file).is_absolute() {
         return (path.to_string(), None);
@@ -438,6 +438,7 @@ mod tests {
                     audio_streams: vec![],
                     container: String::new(),
                     start_timecode: None,
+                    drop_frame_timecode: false,
                     file_size: None,
                 },
                 interpret: Default::default(),
@@ -484,6 +485,7 @@ mod tests {
             audio_streams: vec![],
             container: String::new(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let id = p.add_item(

@@ -1,7 +1,7 @@
 //! The HEVC availability probe of the NVENC backend: it opens one small encoder session, once. Its own
 //! test binary so that "first call" means a fresh process (driver load, Direct3D 11 device, NVENC
 //! session and encoder initialisation all included).
-#![cfg(target_os = "windows")]
+#![cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ fn the_probe_runs_once_and_registers_the_format() {
 
     // `register` makes `available(Hevc)` follow the probe; registering again changes nothing
     // (AMD AMF registers HEVC too, #880)
-    let amf = filmcraft_platform::amf::hevc_available();
+    let amf = crate::common::amf_hevc_available();
     assert!(!filmcraft_export::available(Format::Hevc) || first || amf);
     filmcraft_platform::register();
     filmcraft_platform::register();

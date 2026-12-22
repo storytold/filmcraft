@@ -130,7 +130,13 @@ fn open_with(app: &mut FilmcraftApp, ctx: &egui::Context, marker: &Marker, owner
         colors.push(c);
     }
     let colors = colors.into_iter().map(|c| (UiLabel::from(super::custom_colors::name(app, c)), c.0)).collect();
-    let format = TimeFormat::timecode(rate).drop_frame(drop);
+    let display = match owner {
+        Owner::Sequence(id) => app.session.project.sequence(filmcraft_project::ItemId(id)),
+        Owner::Source(_) => app.session.active_sequence(),
+    }
+    .map(|sequence| sequence.settings.display)
+    .unwrap_or_default();
+    let format = TimeFormat::timecode(rate).drop_frame(drop).display(display);
     let shown = craft::timeline::Marker {
         id: MarkerId(marker.id.0),
         start: marker.start,

@@ -1024,3 +1024,21 @@ fn applied_effects_render_the_same_before_or_after_the_intrinsic_ones() {
     }
     check(s, clip, "video clip");
 }
+
+#[test]
+fn graphic_navigation_follows_graphics_in_the_active_sequence_across_undo() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Navigation", "video":2, "audio":1})).unwrap();
+    let check = |s: &Session, expected| {
+        for command in ["graphics.selectNextGraphic", "graphics.selectPreviousGraphic"] {
+            assert_eq!(s.is_enabled(command), expected, "{command}");
+        }
+    };
+    check(&s, false);
+    s.execute("graphics.newText", json!({"text":"First"})).unwrap();
+    check(&s, true);
+    s.execute("edit.undo", json!({})).unwrap();
+    check(&s, false);
+    s.execute("edit.redo", json!({})).unwrap();
+    check(&s, true);
+}

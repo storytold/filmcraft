@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use filmcraft_project::{ClipId, Project};
+use filmcraft_project::ClipId;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -69,7 +69,7 @@ fn one_step(label: &str, cmd: &str, setup: impl Fn(&mut Session) -> Value) {
 /// `cmd`, run on what `setup` makes, fails part-way: the project and all of the history are as
 /// before it, with the history full and with a step to redo.
 fn fails_whole(cmd: &str, setup: impl Fn(&mut Session) -> Value) {
-    let steps = |h: &[(String, Arc<Project>, Option<String>)]| -> Vec<_> { h.iter().map(|h| (h.0.clone(), Arc::as_ptr(&h.1))).collect() };
+    let steps = |h: &[crate::HistoryStep]| -> Vec<_> { h.iter().map(|h| (h.0.clone(), Arc::as_ptr(&h.1))).collect() };
     for redo in [false, true] {
         let mut s = demo();
         let p = setup(&mut s);

@@ -21,7 +21,7 @@ use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use egui::{Pos2, Rect, vec2};
 use filmcraft_scopes::ScopeKind;
-use filmcraft_time::{Tick, TimeDisplay, format_time};
+use filmcraft_time::{Tick, format_time};
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
@@ -52,8 +52,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     let sf = if st.display == RefDisplay::Scopes { frame_signal(app, &ctx, "reference", frame, &sst, 3) } else { None };
     let (w, h) = (q.settings.width.max(1) as f32, q.settings.height.max(1) as f32);
-    let (tick, revision, ppp) = (rate.tick_of(frame), app.session.revision, ctx.pixels_per_point());
-    let tc = format_time(tick, rate, q.settings.drop_frame, TimeDisplay::Timecode, 48000);
+    let (tick, revision, ppp) = (rate.tick_of(frame), app.session.render_revision(), ctx.pixels_per_point());
+    let tc = format_time(tick, rate, q.settings.drop_frame, q.settings.display, 48000);
     let mut step = 0i64;
     let mut matched = false;
     let mut ganged = st.ganged;

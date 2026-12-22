@@ -125,7 +125,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
         let body = ui.available_rect_before_wrap();
-        match tab_of(&app.ui.text_tab) {
+        let tab = tab_of(&app.ui.text_tab);
+        if tab != TextTab::Graphics {
+            graphics::track_selection(app, ui);
+        }
+        match tab {
             TextTab::Captions => captions::show(app, ui, body),
             TextTab::Transcript => transcript::show(app, ui, body),
             TextTab::Graphics => graphics::show(app, ui, body),
@@ -185,9 +189,10 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
             // The times stand under the text as an inspector's rows, their names in a column before fields of their own
             // width, as production's.
             FieldGroup::new(tl!("Times")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                let format = TimeFormat::timecode(rate).drop_frame(df).display(seq.settings.display);
                 for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
                     Field::new(label).show(ui, |ui, _| {
-                        let out = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
+                        let out = TimecodeField::new(label, Bind::given(val), format)
                             .sizing(Sizing::Content)
                             .automation_key(format!("properties.caption.{edge}"))
                             .show(ui);

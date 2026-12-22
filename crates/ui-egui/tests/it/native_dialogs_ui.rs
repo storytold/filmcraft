@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc::channel};
 use crate::support::{Drive, builder, demo_session, driver, start};
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_ui_egui::{
     FilmcraftApp,
     framework::{HostServices, install_headless_with},
@@ -261,6 +261,7 @@ fn a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project() {
             dir.path().join("late.fcproj")
         };
         let mut d = Driver::new();
+        crate::support::allow_host_error_text(&d.harness.ctx);
         d.dirty();
         d.ok("ui.menu.invoke", json!({"id": "file.closeProject"}));
         d.frames(2);
@@ -353,6 +354,40 @@ fn attach_proxies_for_several_clips_pairs_the_picked_files_by_name() {
         let attached = d.app().session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
         assert_eq!(attached, Some(filmcraft_engine::project::MediaRef::File { path: proxy.to_string_lossy().into_owned() }), "clip {id}");
     }
+}
+
+#[test]
+fn attach_proxies_reports_the_unused_numbered_copy_and_undo_restores_all_three() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies-extra");
+    let extra = dir.path().join("P1031575_Proxy 2.wav");
+    write_wav(&extra);
+    let mut picked = vec![extra];
+    let mut ids = Vec::new();
+    for name in ["P1031574", "P1031575", "P1031576"] {
+        let source = dir.path().join(format!("{name}.wav"));
+        let proxy = dir.path().join(format!("{name}_Proxy.wav"));
+        write_wav(&source);
+        write_wav(&proxy);
+        ids.push(d.exec("file.import", json!({"paths":[source]}))["items"][0].as_u64().unwrap());
+        picked.push(proxy);
+    }
+    d.exec("project.select", json!({"items":ids}));
+    d.ok("ui.menu.invoke", json!({"id":"media.attachProxies"}));
+    d.frames(2);
+    d.answer(Picked::Paths(picked.clone()));
+    let proxy = |d: &mut Driver, id| d.app().session.project.item(filmcraft_engine::project::ItemId(id)).unwrap().as_media().unwrap().proxy.clone();
+    for (&id, path) in ids.iter().zip(&picked[1..]) {
+        assert_eq!(proxy(&mut d, id), Some(filmcraft_engine::project::MediaRef::File { path: path.to_string_lossy().into_owned() }));
+    }
+    assert!(d.harness.query_all_by_label("Attached proxies to 3 of 3 clips").any(|node| !node.accesskit_node().is_hidden()));
+    let warning = format!("Unused proxy: {}", picked[0].display());
+    assert!(!d.harness.get_by_label(&warning).accesskit_node().is_hidden());
+    d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+    d.frames(3);
+    assert!(d.harness.query_by_label(&warning).is_none());
+    d.exec("edit.undo", json!({}));
+    assert!(ids.iter().all(|&id| proxy(&mut d, id).is_none()));
 }
 
 /// Attach Proxies' pick answered after another project replaced the one it was opened for runs
@@ -584,4 +619,26 @@ fn a_pick_through_the_native_file_service_is_answered() {
     assert!(!d.app().pending_pick(), "the pick was answered");
     assert_eq!(d.app().session.project.items.len(), before + 1, "and the picked file imported");
     assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
+}
+
+#[test]
+fn file_menu_image_sequence_import_uses_the_shown_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in 1..=3 {
+        image::RgbaImage::from_pixel(16, 9, image::Rgba([n * 40, 0, 0, 255])).save(dir.path().join(format!("plate_{n:03}.png"))).unwrap();
+    }
+    let mut d = Driver::new();
+    let bin = d.exec("file.newBin", json!({"name": "Frames"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let requests = d.files.requests().len();
+    let before = d.app().session.project.items.len();
+    d.ok("ui.menu.invoke", json!({"id": "file.importImageSequence", "params": {}}));
+    d.wait_until("image sequence picker", |d| d.files.requests().len() > requests);
+    d.answer(Picked::Paths(vec![dir.path().join("plate_001.png")]));
+    d.wait_until("image sequence imported", |d| d.app().session.project.items.len() > before);
+    let project = &d.app().session.project;
+    let [filmcraft_project::BinEntry::Item(id)] = project.root.find_bin(filmcraft_project::BinId(bin)).unwrap().children.as_slice() else {
+        panic!("the imported image sequence belongs to the shown bin");
+    };
+    assert_eq!(project.item(*id).unwrap().as_media().unwrap().info.kind, filmcraft_media::MediaKind::ImageSequence);
 }

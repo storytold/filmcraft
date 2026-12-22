@@ -11,9 +11,9 @@ use std::sync::Arc;
 use super::media_ui::{make_movie, tmp_dir};
 use crate::support::{Drive, Launch, builder, driver, save_snapshot, with_snapshots};
 use filmcraft_engine::Session;
-use filmcraft_engine::project::SequenceSettings;
+use filmcraft_engine::project::{SequenceSettings, TrackKind};
 use filmcraft_media::DemoScene;
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
 const W: u32 = 320;
@@ -137,6 +137,7 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.click("program.multicam.angle.1");
     // live switching: play, press 2 then 4, stop → one undo step with the recorded cuts
     let undo_before = d.app().session.history.undo.len();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(2_000)); // one 24 fps frame per poll
     d.ok("ui.playback", json!({"action": "play"}));
     d.until("recording", |d| d.app().session.mcrec.active());
     // what the transport was doing at each step, for a failure's message
@@ -199,6 +200,52 @@ fn a_multicam_clip_is_labelled_by_its_angle_and_camera() {
 }
 
 #[test]
+fn replacing_a_multicam_audio_fade_across_picture_cuts_keeps_its_span() {
+    let (s, items) = session();
+    let mut d = super::timeline_transition_move_ui::zoomed(s);
+    d.exec("clip.createMulticam", json!({"items":items,"method":"in","audio":"switch"}));
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item":src.0}));
+    d.exec("source.overwrite", json!({}));
+    let clip = d.sequence().audio_tracks[0].items[0].id;
+    for edge in ["in", "out"] {
+        d.exec("sequence.applyAudioTransition", json!({"clip":clip.0,"edge":edge,"frames":40,"effect":"constant_power"}));
+    }
+    d.exec("multicam.audioFollowsVideo", json!({"enabled":true}));
+    d.exec("multicam.recordStart", json!({"frame":0}));
+    for (frame, camera) in [(12, 2), (24, 3), (84, 1)] {
+        d.exec("multicam.cut", json!({"frame":frame,"camera":camera,"videoOnly":true}));
+    }
+    d.exec("multicam.recordStop", json!({"frame":96}));
+    d.app().set_workspace("Effects");
+    d.app().ui.effects_search = "Constant Gain".to_string();
+    d.frames(2);
+    let audio = &d.sequence().audio_tracks[0];
+    let before = d.app().session.project.to_json();
+    assert_eq!(audio.transitions.len(), 2);
+    for (index, fraction) in [(0, 0.5), (1, 0.5), (0, 0.1)] {
+        let fade = &audio.transitions[index];
+        let strip = d.rect(&format!("timeline.transition.{}", fade.id.0));
+        // Both midpoints are on non-anchor pieces. Also drop near the start on the anchor.
+        let target = egui::pos2(strip.left() + fraction * strip.width(), strip.center().y);
+        let from = d.rect("effects.item.constant_gain").center();
+        d.pointer(from, Some(true));
+        d.pointer(from + egui::vec2(0.0, 10.0), None);
+        d.pointer(target, None);
+        let preview = d.find_element("timeline.transitionDropPreview").unwrap();
+        let [left, _, width, _] = crate::support::rect_of(&preview);
+        assert!((left as f32 - strip.left()).abs() < 1.0 && (width as f32 - strip.width()).abs() < 1.0);
+        d.pointer(target, Some(false));
+        d.frames(1);
+        let mut expected = audio.transitions.clone();
+        expected[index].effect = filmcraft_project::find_effect("constant_gain").unwrap().instance();
+        assert_eq!(d.sequence().audio_tracks[0].transitions, expected);
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.app().session.project.to_json(), before);
+    }
+}
+
+#[test]
 fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     let (s, items) = session();
     let mut d = Driver::new(s);
@@ -210,6 +257,7 @@ fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView"}));
     d.frames(2);
     let undo_before = d.app().session.history.undo.len();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(2_000)); // one 24 fps frame per poll
     d.ok("ui.playback", json!({"action": "play"}));
     d.until("recording", |d| d.app().session.mcrec.active());
     d.until("playhead past 0.3 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(7));
@@ -426,6 +474,46 @@ fn multicam_view_pages_beyond_sixteen_angles_and_edit_cameras() {
     let mc = d.app().session.project.sequence(filmcraft_engine::project::ItemId(src)).unwrap().multicam.clone().unwrap();
     assert!(!mc.cameras[1].enabled);
     assert_eq!(d.exec("multicam.grid", json!({}))["angles"], 19);
+}
+
+/// #4642: Clip ▸ Multi-Camera ▸ Enable shows whether the selected nested sequence clip is a
+/// multi-camera clip, so choosing it visibly turns multi-camera on or off.
+#[test]
+fn multicam_enable_menu_item_shows_its_checkmark() {
+    let (mut s, _) = session_empty();
+    let mut items = Vec::new();
+    for (k, hex) in ["#ff0000", "#0000ff"].iter().enumerate() {
+        let r = s.execute("file.newColorMatte", json!({"color": hex, "seconds": 4.0, "width": W, "height": H, "name": format!("Cam {}", k + 1)})).unwrap();
+        items.push(r["item"].as_u64().unwrap());
+    }
+    let mut p = (*s.project).clone();
+    let seq = s.state.active_sequence.unwrap();
+    let dur = FrameRate::FPS_24.tick_of(96);
+    for (k, it) in items.iter().enumerate() {
+        let v = p
+            .make_track_item(filmcraft_engine::project::ItemId(*it), TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, dur), FrameRate::FPS_24)
+            .unwrap();
+        p.sequence_mut(seq).unwrap().video_tracks[k].items.push(v);
+    }
+    s.project = Arc::new(p);
+    let ids: Vec<u64> = s.active_sequence().unwrap().all_tracks().flat_map(|t| &t.items).map(|i| i.id.0).collect();
+    s.execute("timeline.select", json!({"clips": ids})).unwrap();
+    s.execute("clip.nest", json!({"name": "Nest"})).unwrap();
+    let nest = s.active_sequence().unwrap().all_tracks().flat_map(|t| &t.items).find(|i| s.project.sequence(i.item).is_some()).map(|i| i.id).unwrap();
+    s.execute("timeline.select", json!({"clips": [nest.0]})).unwrap();
+    let mut d = Driver::new(s);
+    let checked = |d: &mut Driver| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|m| m["id"] == "clip.multicamEnable").expect("Enable in the menus")["checked"].clone()
+    };
+    assert_eq!(checked(&mut d), false, "a plain nest is not multi-camera yet");
+    d.ok("ui.menu.invoke", json!({"id": "clip.multicamEnable"}));
+    d.frames(2);
+    assert!(d.app().session.active_sequence().unwrap().find_item(nest).unwrap().1.multicam.is_some_and(|m| m.enabled));
+    assert_eq!(checked(&mut d), true, "Enable shows its checkmark once chosen");
+    d.ok("ui.menu.invoke", json!({"id": "clip.multicamEnable"}));
+    d.frames(2);
+    assert_eq!(checked(&mut d), false, "choosing it again turns multi-camera off");
 }
 
 /// #1362: with nothing selected in the Project panel, Create Multi-Camera Source Sequence works on

@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, mpsc::channel};
 
-use crate::support::{Drive, builder, demo_session, driver, start};
+use crate::support::{Drive, builder, demo_session, driver, painted_rects, start};
 use craft::window::Layout;
 use craft::window::desktop::{Desktop, DesktopKind};
 use craft::window::policy::{CaptionFamily, Captions, Decision, Frame, MacInset};
@@ -54,6 +54,11 @@ impl Driver {
     fn sent(&self, cmd: &egui::ViewportCommand) -> bool {
         self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(cmd))
     }
+
+    /// The modal scrim's painted colour at a point outside the centred dialog.
+    fn backdrop_sample(&self, point: egui::Pos2) -> Option<egui::Color32> {
+        painted_rects(&self.harness).iter().rev().find_map(|(rect, clip)| (clip.contains(point) && rect.rect.contains(point)).then_some(rect.fill))
+    }
 }
 
 /// The traffic lights take the start of an inset frame's bar: Home and the Import tab begin after their room, not
@@ -95,4 +100,39 @@ fn the_close_button_of_an_integrated_frame_closes_the_window_through_the_save_pr
     d.frames(2);
     let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
     assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"), "the save prompt asks: {dialogs}");
+}
+
+/// A window-close save prompt dims the editor behind it without changing its accessible choices or Cancel behavior.
+#[test]
+fn the_quit_prompt_shades_the_workspace_and_cancel_restores_it() {
+    let captions = Captions { family: CaptionFamily::Windows, layout: Layout::default() };
+    let mut d = Driver::framed(Some(Frame::Integrated(captions)));
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    d.frames(2);
+    let outside = egui::pos2(1570.0, 910.0);
+    let before = d.backdrop_sample(outside);
+    assert!(before.is_some(), "the workspace has a painted surface at the sample point");
+    assert_ne!(before, Some(egui::Color32::from_black_alpha(100)));
+
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    d.frames(1);
+    assert!(d.sent(&egui::ViewportCommand::CancelClose), "the dirty window stays open for the decision");
+    d.frames(2);
+    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"), "the save prompt asks: {dialogs}");
+    for label in ["Save", "Don't Save", "Cancel"] {
+        d.harness.get_by_role_and_label(Role::Button, label);
+    }
+    d.frames(2);
+    assert_eq!(
+        d.backdrop_sample(outside),
+        Some(egui::Color32::from_black_alpha(100)),
+        "the quit prompt paints its scrim across the workspace outside the centered dialog"
+    );
+
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "cancel"}));
+    d.frames(3);
+    assert!(d.app().session.is_dirty() && !d.app().quit_confirmed, "Cancel keeps the edited project open");
+    assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"));
+    assert_eq!(d.backdrop_sample(outside), before, "Cancel restores the same undimmed workspace sample");
 }

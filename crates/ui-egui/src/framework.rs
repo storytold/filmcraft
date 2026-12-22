@@ -44,6 +44,8 @@ pub(crate) fn fixed_overrides() -> Overrides {
 /// `ctx` unless the context has one. FilmCraft's own catalogs are not craft-i18n's, so the host carries none and the
 /// framework's words are English.
 fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
+    // Register before the runtime splits wheel input among scroll panes.
+    ctx.plugin_or_default::<crate::panels::timeline::HeaderWheel>();
     if Host::try_of_ctx(ctx).is_none() {
         // The 128 px app icon: the update dialogs show it beside the name, as production did.
         Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") })
@@ -96,7 +98,11 @@ pub fn install(ctx: &Context, app_id: &str, services: HostServices, frame: Decis
     let HostServices { files, clipboard } = services;
     install_host(ctx, files);
     let wake = ctx.clone();
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
+    // The main window opens on X11 wherever `prefer_x11` holds (`AppSpec::prefer_x11_for_drops`), XWayland included.
+    // `Backend::from_env` says Wayland whenever `WAYLAND_DISPLAY` is set, and the runtime then keeps floating panels
+    // inside the main window, though this X11 window reports its position and could give them OS windows of their own.
+    let backend = if craft::host::target::prefer_x11() { Backend::X11 } else { Backend::from_env() };
+    let spec = InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(SystemWindows))
         .system(SystemReader::start(move || wake.request_repaint()))
         .clipboard(clipboard)
         .app_id(app_id)
@@ -195,8 +201,16 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
         app.fired.extend(output.fired);
         // Paste and Paste Insert stay disabled while FilmCraft's own clipboard is empty, as the menu shows them, but
         // their keys still paste files or an image from the system clipboard in the Timeline and the Project panel
-        // (#611); `menus::route` tries the system clipboard first and otherwise says why nothing was pasted.
-        let pastes: Vec<_> = output.declined.into_iter().filter(|fired| menus::pastes_system_media(app, fired.command.id.as_ref())).collect();
+        // (#611); `menus::route` tries the system clipboard first and otherwise says why nothing was pasted. Ripple
+        // Delete is disabled with nothing selected, but its key still deletes the clip under the playhead when the
+        // preference asks for it (`keys::apply_key_rules`).
+        let pastes: Vec<_> = output
+            .declined
+            .into_iter()
+            .filter(|fired| {
+                menus::pastes_system_media(app, fired.command.id.as_ref()) || (fired.command.id == "edit.rippleDelete" && app.playhead_ripple_delete_enabled())
+            })
+            .collect();
         app.fired.extend(pastes);
         links::drain_open_requests(app, ctx, output.opened, output.open_failures);
         let mut commands = CommandInput::new();
