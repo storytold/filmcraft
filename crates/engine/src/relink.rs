@@ -240,6 +240,15 @@ impl Candidate {
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
 /// timecode and metadata) is skipped when a cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
+    check_candidate_memo(s, item, path, o, &mut RecordMemo::new())
+}
+
+/// What reading a candidate file gave (its record, with the content fingerprint), by path: a
+/// search that checks the same file for many items reads it once.
+pub type RecordMemo = std::collections::HashMap<String, std::result::Result<filmcraft_project::FileRecord, String>>;
+
+/// [`check_candidate`] taking the reads of earlier checks from `memo`, and adding its own.
+pub fn check_candidate_memo(s: &Session, item: ItemId, path: &str, o: &MatchOptions, memo: &mut RecordMemo) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
     let old = match &m.media {
@@ -259,7 +268,18 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     }
     // one open of the file gives its identity for the check, its record and, past the checks, the
     // source the item reads
-    let read = crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)));
+    // (a file read for an earlier item is not hashed again; it is opened again to read its media)
+    let read = match memo.get(path) {
+        Some(Ok(record)) => Ok((record.clone(), None)),
+        Some(Err(e)) => Err(e.clone()),
+        None => {
+            let read = crate::media_pool::Input::open(path, &*s.services)
+                .and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)))
+                .map_err(|e| e.to_string());
+            memo.insert(path.to_string(), read.as_ref().map(|(record, _)| record.clone()).map_err(Clone::clone));
+            read.map(|(record, input)| (record, Some(input)))
+        }
+    };
     let input = match read {
         Ok((record, input)) => {
             if let (Some(want), Some(id)) = (m.identity, record.identity) {
@@ -282,7 +302,11 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
+        let input = match input {
+            Some(input) => Ok(input),
+            None => crate::media_pool::Input::open(path, &*s.services),
+        };
+        match input.and_then(|input| s.media.open_input(path, input)).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -714,6 +738,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
     };
     let index = index_folder(Path::new(folder), 20_000);
     let mut out = Vec::new();
+    let mut memo = RecordMemo::new();
     for id in items {
         let Some(MediaRef::File { path }) = s.project.item(id).and_then(|i| i.as_media()).map(|m| m.media.clone()) else { continue };
         let fname = file_name(&path).to_ascii_lowercase();
@@ -725,7 +750,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 continue;
             }
             for f in paths {
-                if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
+                if let Ok(mut c) = check_candidate_memo(s, id, &f.to_string_lossy(), &o, &mut memo) {
                     // results are listed, not played: holding every candidate's decoder (and a
                     // decoded still for each alias of one image) kept them all in memory;
                     // relinking reopens the chosen file

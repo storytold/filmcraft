@@ -109,6 +109,23 @@ fn auto_relink_by_prefix_and_by_folder_search() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_candidate_checked_for_several_items_is_read_once() {
+    let root = tmp_dir("relink-memo");
+    let (path, items) = saved_project(&root);
+    let s = open(&path);
+    let candidate = root.join("Media").join("a.mov").to_string_lossy().into_owned();
+    let o = crate::relink::MatchOptions::default();
+    let mut memo = crate::relink::RecordMemo::new();
+    let first = crate::relink::check_candidate_memo(&s, items[0], &candidate, &o, &mut memo).unwrap();
+    assert_eq!(memo.len(), 1, "the file's record is kept");
+    let again = crate::relink::check_candidate_memo(&s, items[1], &candidate, &o, &mut memo).unwrap();
+    assert_eq!(memo.len(), 1, "a second item takes it from there");
+    assert_eq!(first.record, again.record);
+    assert!(first.record.is_some() && again.info.is_some(), "and still reads the media");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
