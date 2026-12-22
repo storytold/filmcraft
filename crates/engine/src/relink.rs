@@ -486,7 +486,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 }
                 m.info = info.clone();
             }
-            proj.shift_media_time(p.item, shift);
+            crate::remix::shift_media_time(proj, p.item, shift);
             for item in proj.items.values_mut() {
                 if let ItemKind::Script(doc) = &mut item.kind
                     && doc.slates.iter().flat_map(|slate| &slate.takes).any(|take| take.source.is_some_and(|source| users.contains(&source)))

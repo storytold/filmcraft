@@ -65,6 +65,11 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
                 let e = ranges.entry(target).or_insert((lo, hi));
                 e.0 = e.0.min(lo);
                 e.1 = e.1.max(hi);
+                // remixed music plays pieces from anywhere in the file
+                for piece in filmcraft_render::remix::Remix::of(ti).into_iter().flat_map(|r| r.pieces) {
+                    e.0 = e.0.min(piece.src);
+                    e.1 = e.1.max(piece.src + piece.len);
+                }
             }
         }
     }
@@ -374,7 +379,7 @@ fn execute(
                 bytes += rep.bytes;
                 notes.extend(rep.warnings);
                 // the clip now starts at the range start: shift its uses, take the new file's info
-                proj.shift_media_time(w.item, r.start);
+                crate::remix::shift_media_time(&mut proj, w.item, r.start);
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
                 let fname = Path::new(&w.out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();

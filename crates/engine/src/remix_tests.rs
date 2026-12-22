@@ -160,3 +160,54 @@ fn overlaps_are_refused_and_noise_cannot_be_remixed() {
     let err = s.execute("clip.remix.enable", json!({})).unwrap_err().to_string();
     assert!(err.contains("beat") || err.contains("short"), "{err}");
 }
+
+/// The file under a remixed clip can start elsewhere: a consolidated copy starts at the first part that is played, and a
+/// relink with Align Timecode can go to a recording that started earlier. The clip plays the same from either.
+#[test]
+fn remixed_music_plays_the_same_from_a_file_that_starts_elsewhere() {
+    let root = crate::media_test_util::tmp_dir("remix-files");
+    let (m, _) = music();
+    // a Broadcast WAV with `lead` samples of silence before the music, started `lead` before 01:00:00:00; not so loud that
+    // the copy, which has whole numbers for samples, would cut off its peaks
+    let write = |name: &str, lead: usize| {
+        let sound: Vec<f32> = (0..lead + m[0].len()).flat_map(|i| i.checked_sub(lead).map_or([0.0; 2], |i| [m[0][i] / 2.0, m[1][i] / 2.0])).collect();
+        let mut wav = crate::previews::write_wav_f32(&sound, SR);
+        let mut bext = vec![0u8; 602];
+        bext[338..346].copy_from_slice(&(3600 * u64::from(SR) - lead as u64).to_le_bytes());
+        let chunk = [b"bext".as_slice(), &(bext.len() as u32).to_le_bytes(), &bext].concat();
+        let size = u32::from_le_bytes(wav[4..8].try_into().unwrap()) + chunk.len() as u32;
+        wav[4..8].copy_from_slice(&size.to_le_bytes());
+        wav.splice(12..12, chunk);
+        let path = root.join(name);
+        std::fs::write(&path, wav).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let file = write("music.wav", 0);
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "remix", "audio": 1, "video": 1})).unwrap();
+    let music = s.execute("file.import", json!({"paths": [file]})).unwrap()["items"][0].clone();
+    let c = s.execute("timeline.place", json!({"item": music, "audioTrack": "A1", "seconds": 0.0})).unwrap()["clips"][0].clone();
+    let four = s.sequence_rate().snap(Tick::from_seconds_f64(4.0));
+    s.execute("timeline.trim", json!({"clip": c, "edge": "in", "mode": "regular", "delta": four.0})).unwrap();
+    s.execute("clip.remix", json!({"clip": c, "seconds": 12.0})).unwrap();
+    s.execute("file.save", json!({"path": root.join("p.fcproj").to_string_lossy()})).unwrap();
+    let mix = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, 17 * SR as usize, &provider).channels
+    };
+    let before = mix(&s);
+    let far = |s: &Session| mix(s)[0].iter().zip(&before[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+
+    let p = json!({"destination": root.join("Copy").to_string_lossy(), "mode": "consolidate", "handles": 0, "preset": "prores_hq", "wait": true});
+    let copy = s.execute("file.projectManager", p).unwrap();
+    assert_eq!(copy["files"][0]["trim"]["start"], json!(four.0), "the copy is cut: {copy}");
+    let mut opened = Session::default();
+    opened.execute("file.open", json!({"path": copy["project"]})).unwrap();
+    assert!(far(&opened) < 1e-3, "consolidated: off by {}", far(&opened));
+
+    let two = s.project.item_rate(ItemId(music.as_u64().unwrap())).tick_of(48);
+    let earlier = write("earlier.wav", two.to_units_floor(SR as i64) as usize);
+    s.execute("media.relink", json!({"item": music, "path": earlier, "alignTimecode": true, "force": true})).unwrap();
+    assert!(far(&s) < 1e-3, "relinked: off by {}", far(&s));
+    let _ = std::fs::remove_dir_all(&root);
+}
