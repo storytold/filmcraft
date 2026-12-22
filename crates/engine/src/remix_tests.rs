@@ -86,13 +86,17 @@ fn a_clip_that_replaces_remixed_music_plays_as_it_is() {
     let inter: Vec<f32> = (0..other[0].len()).flat_map(|i| [other[0][i], other[1][i]]).collect();
     let bytes: Arc<[u8]> = crate::previews::write_wav_f32(&inter, SR).into();
     let other_item = crate::commands::import_bytes(&mut s, "/other.wav", bytes, None).unwrap();
+    let remixed = item(&s, c);
     s.execute("clip.replaceFromBin", json!({"clips": [c.0], "item": other_item.0})).unwrap();
+    assert_eq!(item(&s, c).duration, remixed.duration);
     let n = item(&s, c).duration.to_units_floor(SR as i64) as usize;
     let provider = s.media.provider(s.project.clone(), s.services.clone());
     let mix = filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, n, &provider);
     let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(far(&mix.channels[0], &other[0]) < 1e-6, "off by {}", far(&mix.channels[0], &other[0]));
     assert!(s.execute("clip.remix.revert", json!({"clip": c.0})).is_err(), "there is nothing left to revert");
+    s.undo();
+    assert_eq!(item(&s, c), remixed);
 }
 
 #[test]
