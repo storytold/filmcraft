@@ -153,7 +153,7 @@ fn has_clips_or_captions(s: &Session) -> std::result::Result<(), String> {
 /// and either its clip is in the timeline selection or nothing else is selected (a genuine
 /// mask-only selection, e.g. from `masks.select`); a stale mask from another sequence never
 /// blocks copying a valid clip or caption selection here.
-fn active_selected_mask(s: &Session) -> Option<crate::masks::MaskSel> {
+pub(crate) fn active_selected_mask(s: &Session) -> Option<crate::masks::MaskSel> {
     let sel = s.state.selected_mask?;
     let seq = s.active_sequence()?;
     let (_, it) = seq.find_item(sel.clip)?;

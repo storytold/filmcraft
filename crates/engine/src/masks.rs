@@ -310,9 +310,26 @@ fn has_mask_clipboard(s: &Session) -> std::result::Result<(), String> {
     if s.state.mask_clipboard.is_none() { Err("mask clipboard is empty".into()) } else { Ok(()) }
 }
 
+/// Explicitly supplied `clip`/`effect` (and `mask`, where the command takes one) must be
+/// well-typed, as in `masks.remove`: a malformed selector is rejected instead of silently
+/// falling back to the selected clip/effect/mask. Omitted selectors keep their defaults.
+fn validate_selectors(p: &Value, cmd: &str, mask: bool) -> Result<()> {
+    if p.get("clip").is_some_and(|v| !v.is_u64()) {
+        return Err(bad(cmd, "`clip` must be an integer clip id"));
+    }
+    if p.get("effect").is_some_and(|v| !v.is_u64() && !v.is_string()) {
+        return Err(bad(cmd, "`effect` must be an effect index or id"));
+    }
+    if mask && p.get("mask").is_some_and(|v| !v.is_u64()) {
+        return Err(bad(cmd, "`mask` must be a mask index"));
+    }
+    Ok(())
+}
+
 /// The addressed mask, cloned. `clip`/`effect`/`mask` default to the selected mask, as in
 /// every `masks.*` command.
 fn resolve_mask(s: &Session, p: &Value) -> Result<(ClipId, usize, usize, Mask)> {
+    validate_selectors(p, "masks.copy", true)?;
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
     let mi = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask)).ok_or_else(|| bad("masks.copy", "need `mask`"))?;
@@ -354,16 +371,18 @@ fn paste_dest_effect(
     }
 }
 
-/// Where `masks.paste` lands when `clip` is not addressed: the selected mask's clip, else the
-/// selected effect's clip, else the timeline selection (`target_clip`). Effect Controls can
-/// select an effect on a clip the timeline selection no longer shows: that selected effect is
-/// the paste destination the user is looking at, and with an empty timeline selection it is
-/// the only destination there is. An explicit `clip` always wins.
+/// Where `masks.paste` lands when `clip` is not addressed: the active selected mask's clip,
+/// else the selected effect's clip, else the timeline selection (`target_clip`). Effect
+/// Controls can select an effect on a clip the timeline selection no longer shows: that
+/// selected effect is the paste destination the user is looking at, and with an empty
+/// timeline selection it is the only destination there is. A retained mask whose clip is no
+/// longer selected is not active (the same check Copy applies in `edit.copy`), so it does
+/// not override the clip Paste would otherwise land on. An explicit `clip` always wins.
 fn paste_target_clip(s: &Session, p: &Value) -> Result<ClipId> {
     if let Some(c) = clip_p(p, "clip") {
         return Ok(c);
     }
-    if let Some(sel) = s.state.selected_mask {
+    if let Some(sel) = crate::commands::active_selected_mask(s) {
         return Ok(sel.clip);
     }
     if let Some(eff) = &s.state.selected_effect
@@ -378,10 +397,11 @@ fn paste_target_clip(s: &Session, p: &Value) -> Result<ClipId> {
 /// Paste the copied mask onto an effect as an independent clone (one undo step), and select it:
 /// editing the copy never touches the original.
 pub(crate) fn paste(s: &mut Session, p: &Value) -> Result<Value> {
+    validate_selectors(p, "masks.paste", false)?;
     let mask = s.state.mask_clipboard.clone().ok_or_else(|| bad("masks.paste", "mask clipboard is empty"))?;
     let clip = paste_target_clip(s, p)?;
     let eff = p.get("effect").cloned();
-    let sel_mask = s.state.selected_mask;
+    let sel_mask = crate::commands::active_selected_mask(s);
     let sel_eff = s.state.selected_effect.clone();
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let (ei, mi) = s.edit("Paste Mask", move |pr, st| {

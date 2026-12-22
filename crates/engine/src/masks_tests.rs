@@ -771,3 +771,44 @@ fn paste_uses_the_selected_effect_clip_when_the_timeline_selection_is_elsewhere(
     assert_eq!(effect_masks(&s, clip_b, "invert").len(), 1);
     assert_eq!(effect_masks(&s, clip_a, "invert").len(), 1, "A is unchanged");
 }
+
+/// A retained mask whose clip is no longer selected does not decide the Paste
+/// destination either: Paste falls through to the selected clip, as Copy does.
+#[test]
+fn retained_mask_does_not_override_the_selected_clip_on_paste() {
+    let (mut s, clip_a) = demo();
+    let clip_b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"clip": clip_a.0, "effect": "invert", "shape": "ellipse"})).unwrap();
+    s.execute("masks.copy", json!({})).unwrap();
+    // B gets the same effect, then becomes the timeline selection; A's mask
+    // selection is retained and no effect is selected.
+    s.state.selection = vec![clip_b];
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.state.selected_effect = None;
+    s.state.selection = vec![clip_b];
+    assert!(s.state.selected_mask.is_some_and(|m| m.clip == clip_a), "the mask selection is retained");
+    let r = s.execute("masks.paste", json!({"effect": "invert"})).unwrap();
+    assert_eq!(r["clip"], clip_b.0, "Paste lands on the selected clip B, not retained A's mask clip");
+    assert_eq!(effect_masks(&s, clip_b, "invert").len(), 1);
+    assert_eq!(effect_masks(&s, clip_a, "invert").len(), 1, "A is unchanged");
+}
+
+/// Malformed explicit selectors are rejected instead of falling back to the
+/// selection (as `masks.remove` already does): `{"mask": "bad"}` must not copy
+/// the selected mask, and `{"effect": false}` must not paste onto Opacity.
+#[test]
+fn malformed_copy_and_paste_selectors_are_rejected() {
+    let (mut s, clip) = demo();
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"effect": "invert", "shape": "ellipse"})).unwrap();
+    for p in [json!({"mask": "bad"}), json!({"clip": "bad"}), json!({"effect": false})] {
+        assert!(s.execute("masks.copy", p).is_err(), "copy rejects {p}");
+        assert!(s.state.mask_clipboard.is_none(), "a rejected copy leaves the clipboard empty");
+    }
+    s.execute("masks.copy", json!({})).unwrap();
+    for p in [json!({"effect": false}), json!({"clip": "bad"})] {
+        assert!(s.execute("masks.paste", p).is_err(), "paste rejects {p}");
+    }
+    assert_eq!(effect_masks(&s, clip, "invert").len(), 1, "a rejected paste adds no mask");
+}
