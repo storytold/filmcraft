@@ -183,20 +183,21 @@ pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
     let plain = |c: Option<ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
     // Those `add_transition` takes away for `tr`, by the clip end they are on. The room one of them leaves is used
-    // only when it is at least a frame of that clip: with less, a centred transition would be left empty.
+    // only when it covered at least a frame of that clip and at least a frame is free: a transition that starts (or
+    // ends) on its cut had none there, and the two share the clip.
     let replaced = || track.transitions.iter().filter(|x| x.id != tr.id && x.range().overlaps(&tr.range()));
     let (old_head, old_tail) = (replaced().find(|x| x.from == tr.from), replaced().find(|x| x.to == tr.to));
     let (before, after) = neighbours(track, tr);
     let mut end = tr.end();
     if let (Some(x), Some(clip)) = (before, plain(tr.from)) {
-        if old_head.is_some_and(|old| x.end() <= old.start) && x.end() > out.start && x.end() <= clip.end() - frame {
+        if old_head.is_some_and(|old| x.end() <= old.start && old.start <= clip.end() - frame) && x.end() > out.start {
             out.start = x.end();
         } else if let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame) {
             out.start = clip.start + keep;
         }
     }
     if let (Some(x), Some(clip)) = (after, plain(tr.to)) {
-        if old_tail.is_some_and(|old| x.start >= old.end()) && x.start < end && x.start >= clip.start + frame {
+        if old_tail.is_some_and(|old| x.start >= old.end() && old.end() >= clip.start + frame) && x.start < end {
             end = x.start;
         } else if let Some(keep) = share(clip.duration, tr.end() - clip.start, clip.end() - x.start, frame) {
             end = clip.start + keep;

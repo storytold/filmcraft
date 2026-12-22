@@ -2192,16 +2192,18 @@ fn a_replacement_that_finds_no_room_shares_the_clip() {
     {
         // Centred, which replaces the one that is there. From the other side of the cut the new one does not overlap
         // it, so nothing is replaced and that round only checks that no empty transition is stored.
-        for align in ["center", if old.2 == "start" { "end" } else { "start" }] {
+        // The other fade covers the whole clip, or all but a frame: the old transition on the cut had no room in
+        // the clip either way, so a free frame beside it is not the room it left.
+        for (align, fade) in ["center", if old.2 == "start" { "end" } else { "start" }].into_iter().flat_map(|a| [(a, 30), (a, 19)]) {
             let (mut s, clips) = sound_clips(&lengths);
-            s.execute("sequence.applyAudioTransition", json!({"clip": clips[full.0], "edge": full.1, "frames": 30})).unwrap();
+            s.execute("sequence.applyAudioTransition", json!({"clip": clips[full.0], "edge": full.1, "frames": fade})).unwrap();
             s.execute("sequence.applyAudioTransition", json!({"clip": clips[old.0], "edge": old.1, "frames": 12, "align": old.2})).unwrap();
             assert_eq!(sound_fades(&s).len(), 2, "premise");
             s.execute("sequence.applyAudioTransition", json!({"clip": clips[old.0], "edge": old.1, "frames": 12, "align": align})).unwrap();
             let fades = sound_fades(&s);
-            assert!(fades.iter().all(|(start, end)| start < end), "{lengths:?} {align}: {fades:?}");
+            assert!(fades.iter().all(|(start, end)| start < end), "{lengths:?} {align} {fade}: {fades:?}");
             if align == "center" {
-                assert_eq!(fades, expected, "{lengths:?}");
+                assert_eq!(fades, expected, "{lengths:?} {fade}");
             }
         }
     }
