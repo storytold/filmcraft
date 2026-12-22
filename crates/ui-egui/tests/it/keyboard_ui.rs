@@ -361,6 +361,30 @@ fn the_step_keys_step_in_the_timeline_a_launch_focused_from_the_transport_bar_an
     assert_eq!(frame(&mut d), 25, "Right steps after a click on {tab}");
 }
 
+/// A clip opened in the Source monitor (a double-click in the Project panel) puts the focus on the monitor's
+/// picture, a canvas that takes the plain and Shift arrows as nudges of its content: the step keys did nothing there
+/// and Space played on. The picture now runs what the keymap binds an unused arrow to in its panel: Right steps the
+/// Source clip a frame, Shift+Left steps it back the "step many" count, and Up (Go to Previous Edit Point,
+/// application-wide) still reaches the sequence.
+#[test]
+fn the_step_keys_step_the_clip_the_source_monitors_picture_shows() {
+    let mut d = Driver::new();
+    let item = d.app().session.project.items.values().find(|i| matches!(i.kind, filmcraft_project::ItemKind::Media(_))).unwrap().id.0;
+    d.exec("source.open", json!({"item": item}));
+    d.frames(3);
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["label"], json!("Picture"), "the Source monitor's picture has the focus: {focus}");
+    let rate = filmcraft_engine::clip_ops::source_view(&d.app().session, filmcraft_project::ItemId(item)).unwrap().rate;
+    assert_eq!(d.app().session.state.source_playhead, filmcraft_time::Tick::ZERO);
+    d.key("Right");
+    assert_eq!(d.app().session.state.source_playhead, rate.tick_of(1), "Right steps the Source clip a frame");
+    d.key("Right");
+    d.key("Shift+Left");
+    let many = i64::from(d.app().session.prefs.playback.step_many_frames);
+    assert_eq!(d.app().session.state.source_playhead, rate.tick_of((2 - many).max(0)), "Shift+Left steps back the step-many count");
+    assert_eq!(d.ok("ui.inspect", json!({}))["keyboardFocus"]["label"], json!("Picture"), "the keys moved no focus");
+}
+
 #[test]
 fn new_keys_work_in_the_app() {
     let mut d = Driver::new();

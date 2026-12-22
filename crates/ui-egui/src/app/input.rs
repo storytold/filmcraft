@@ -91,14 +91,22 @@ impl FilmcraftApp {
 
     /// Import the files the window took: those the dock's windows and the window's drop veil
     /// reported last frame (`window_files`), which no panel's own target took. Files with a path
-    /// import into the bin; a by-reference page drop (a handle, no path and no bytes) goes to the
-    /// window intake as a dropped file, and the platform resolves the handle there.
+    /// import into the bin; into a project with no sequence yet, the clips among them go onto one,
+    /// which takes the keys, as the clips a launch opens do (a drop on the Program monitor is a way
+    /// to see the clip, and the empty Timeline's own target makes a sequence of a drop on it). A
+    /// by-reference page drop (a handle, no path and no bytes) goes to the window intake as a
+    /// dropped file, and the platform resolves the handle there.
     pub(super) fn handle_drops(&mut self, ctx: &egui::Context) {
         let (by_reference, with_path): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.window_files).into_iter().partition(|file| file.path.is_none() && file.bytes.is_none() && file.handle.is_some());
         let paths: Vec<String> = with_path.into_iter().filter_map(|file| file.path).map(|path| path.to_string_lossy().to_string()).collect();
         if !paths.is_empty() {
-            self.import_paths(ctx, paths);
+            let items = self.import_paths(ctx, paths);
+            match self.session.open_on_sequence(&items) {
+                Ok(Some(_)) => self.focus_panel(PanelKind::Timeline),
+                Ok(None) => {}
+                Err(e) => self.status(e.to_string()),
+            }
         }
         if let Some(intake) = &self.intake {
             intake.dropped(

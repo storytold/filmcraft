@@ -663,7 +663,9 @@ impl DropTarget<OsFiles> for EmptyTarget {
 }
 
 /// Makes the first sequence from a drop on the empty Timeline: project items in selection order in one
-/// undo step; files are imported, the first makes the sequence and the rest follow it back to back.
+/// undo step; files are imported, the first makes the sequence and the rest follow it back to back. The
+/// sequence made takes the keys: the drop was on the Timeline, and with nothing focused a step key goes
+/// nowhere.
 pub(crate) fn empty_apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: EmptyDrop) {
     match drop {
         EmptyDrop::Items(items) => {
@@ -680,6 +682,9 @@ pub(crate) fn empty_apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: Emp
             let items = browser_items(app, ctx, &paths);
             sequence_from(app, &items);
         }
+    }
+    if app.session.state.active_sequence.is_some() {
+        app.focus_panel(crate::dock::PanelKind::Timeline);
     }
 }
 
