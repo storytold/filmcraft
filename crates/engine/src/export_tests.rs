@@ -2280,6 +2280,24 @@ fn an_automatic_version_number_reads_the_whole_folder() {
     assert_eq!(out["versionNumber"], json!(43), "{out}");
 }
 
+/// A typed version number says every file the export replaces, not only the media: its caption file too, when the
+/// sequence has captions to write there.
+#[test]
+fn a_typed_version_number_names_the_caption_file_it_replaces() {
+    let mut s = demo();
+    let dir = Scratch::new("version-typed-sidecar");
+    std::fs::write(dir.path("clip_r7.srt"), b"old").unwrap();
+    let ask = |s: &mut Session, command: &str| {
+        s.execute(command, wav(dir.path("clip.wav"), json!({"versionNumber": 7, "captionSidecar": "srt", "wait": true}))).unwrap()["warnings"].clone()
+    };
+    assert_eq!(ask(&mut s, "export.resolve"), json!([]), "without captions no caption file is written");
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+    for command in ["export.resolve", "export.queue.add", "file.exportMedia"] {
+        assert_eq!(ask(&mut s, command), json!(["replaces the existing file clip_r7.srt"]), "{command}");
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    }
+}
+
 /// A queued export with an automatic version number is made only where no file is, which the browser cannot do in its
 /// project storage. Named by the app beside a project kept there, it goes to the downloads folder instead, as a bin
 /// export does, and is made there only where no file is.

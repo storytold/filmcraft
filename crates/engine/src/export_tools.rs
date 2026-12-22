@@ -798,7 +798,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
-    let version = version_single(s, p, cmd, &mut settings)?;
+    let version = version_single(s, p, cmd, seq, &mut settings)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -844,6 +844,8 @@ enum VersionAsk {
     Typed(u32),
 }
 
+/// How the warning about a file a typed version number replaces starts; the file's name follows.
+pub const REPLACES_WARNING: &str = "replaces the existing file ";
 const SEQUENCE_VERSION: &str = "Version Number is for single files. An image sequence numbers its own files.";
 /// The most numbers tried past the highest version for one that is free.
 const VERSION_STEPS: usize = 10_000;
@@ -882,8 +884,8 @@ struct Versioned {
     number: u32,
     /// The number was the next free one, not a typed one.
     automatic: bool,
-    /// A typed number names a file that is there.
-    warning: Option<String>,
+    /// The files that are there which the export with a typed number replaces, a warning for each.
+    warnings: Vec<String>,
 }
 
 /// Something has the name `path`: a file or folder on disk (a link that points nowhere too), or a
@@ -930,14 +932,22 @@ fn folder_names(s: &Session, path: &str) -> std::io::Result<Vec<String>> {
 ///   and one this session gave out before ([`ExportQueue::given`]: an export that has not written
 ///   its file yet). So an automatic number never writes over a file. `queueing`, it is made only where no file is
 ///   ([`only_new_queue_path`]).
-/// - `versionNumber: n`: that number as it is. On a file that is there the result carries a
+/// - `versionNumber: n`: that number as it is. For each file the export writes that is there the result carries a
 ///   warning, as the export replaces it; `queueing`, a file another queued export holds is refused.
 /// - No `versionNumber`: the Media setting switches the automatic number on where the app names the
 ///   file itself (no `path`, or a `path` that is only a folder). An image sequence is left alone.
 /// - `versionNumber: false`: never.
 ///
 /// An image sequence with `versionNumber` is refused: its stills are the name and digits.
-fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, claims: &QueueClaims, queueing: bool) -> Result<Option<Versioned>> {
+fn versioned_path(
+    s: &Session,
+    p: &Value,
+    cmd: &str,
+    seq: ItemId,
+    settings: &ExportSettings,
+    claims: &QueueClaims,
+    queueing: bool,
+) -> Result<Option<Versioned>> {
     let sequence = settings.is_image_sequence();
     let ask = match version_param(p, cmd)? {
         Some(VersionAsk::Off) => return Ok(None),
@@ -975,7 +985,7 @@ fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, 
             };
             let candidate = export_version::with_number(path, number);
             version_fits(cmd, &candidate)?;
-            return Ok(Some(Versioned { path: candidate, number, automatic: true, warning: None }));
+            return Ok(Some(Versioned { path: candidate, number, automatic: true, warnings: Vec::new() }));
         }
     };
     let candidate = export_version::with_number(path, number);
@@ -984,14 +994,21 @@ fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, 
     if queueing && claims.paths.contains(&queue_path_key(&candidate)) {
         return Err(bad(cmd, format!("another queued export writes {written}; choose another number")));
     }
-    let warning = version_taken(s, &candidate).then(|| format!("replaces the existing file {written}"));
-    Ok(Some(Versioned { path: candidate, number, automatic: false, warning }))
+    // a sequence without captions writes no caption file ([`write_sidecar`]), so the one there stays
+    let captions = settings.caption_sidecar_every_frame || s.project.sequence(seq).is_some_and(|q| !q.caption_tracks.is_empty());
+    let unwritten = if captions { None } else { settings_sidecar_path(settings, &candidate) };
+    let warnings = output_files(settings, &candidate)
+        .iter()
+        .filter(|file| unwritten.as_ref() != Some(*file) && version_taken(s, file))
+        .map(|file| format!("{REPLACES_WARNING}{}", file_name(file)))
+        .collect();
+    Ok(Some(Versioned { path: candidate, number, automatic: false, warnings }))
 }
 
 /// [`versioned_path`] for a command that writes one file: `settings.path` becomes the versioned
 /// path.
-fn version_single(s: &mut Session, p: &Value, cmd: &str, settings: &mut ExportSettings) -> Result<Option<Versioned>> {
-    let version = versioned_path(s, p, cmd, settings, &QueueClaims::of(s, None), false)?;
+fn version_single(s: &mut Session, p: &Value, cmd: &str, seq: ItemId, settings: &mut ExportSettings) -> Result<Option<Versioned>> {
+    let version = versioned_path(s, p, cmd, seq, settings, &QueueClaims::of(s, None), false)?;
     if let Some(version) = &version {
         settings.path.clone_from(&version.path);
     }
@@ -1020,7 +1037,7 @@ fn release_version_names(s: &mut Session, removed: &[QueueItem]) {
 
 /// A command's `warnings` with the one of its version number.
 fn with_version_warning(warnings: Vec<&'static str>, version: &Option<Versioned>) -> Vec<String> {
-    warnings.into_iter().map(String::from).chain(version.as_ref().and_then(|version| version.warning.clone())).collect()
+    warnings.into_iter().map(String::from).chain(version.iter().flat_map(|version| version.warnings.clone())).collect()
 }
 
 fn version_json(out: &mut Value, version: &Option<Versioned>) {
@@ -1520,10 +1537,10 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     for item in &mut items {
         // the version ending comes after the `_N` of several items; a versioned name is never one
         // the queue holds, so it is not numbered again
-        item.version = versioned_path(s, p, cmd, &item.settings, &claims, true)?;
+        item.version = versioned_path(s, p, cmd, item.sequence, &item.settings, &claims, true)?;
         if let Some(version) = &item.version {
             item.settings.path = version.path.clone();
-            warnings.extend(version.warning.clone());
+            warnings.extend(version.warnings.clone());
         } else {
             // a name used as it is that lands on a bin export's files is refused, not numbered; a versioned name is
             // another file, and is checked with the others below
@@ -1739,7 +1756,7 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, warnings) = range_with_warnings(s, &project, seq, q.get("range"), &q, cmd)?;
     settings.range = range;
     settings.path = output_path(s, &q, seq, &settings, None);
-    let version = version_single(s, &q, cmd, &mut settings)?;
+    let version = version_single(s, &q, cmd, seq, &mut settings)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -1763,7 +1780,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     settings.range = range;
     settings.path = output_path(s, p, seq, &settings, None);
     // the name an export with these parameters would write now; asking does not take the number
-    let version = version_single(s, p, cmd, &mut settings)?;
+    let version = version_single(s, p, cmd, seq, &mut settings)?;
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let range = filmcraft_export::export_range(&project, seq, &settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let (w, h, rate, sr) = (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);

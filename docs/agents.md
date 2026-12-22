@@ -263,8 +263,9 @@ progress and stop it:
   export with an automatic number that the app names itself goes to `/exports` instead, as a bin
   export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export whose file another queued export holds since
   is refused, not renamed
-  (the new name would lose its version ending). A number from 1 to 9999 is used as it is; on a file that is there
-  the result's `warnings` say `replaces the existing file <name>`. A name that already ends in a
+  (the new name would lose its version ending). A number from 1 to 9999 is used as it is; for each file the
+  export writes that is there (the file, its caption file, an OP-Atom channel file) the result's
+  `warnings` say `replaces the existing file <name>`. A name that already ends in a
   version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. The result names the
   final `path` and its `versionNumber`; `export.resolve` answers both without writing or taking
   the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version

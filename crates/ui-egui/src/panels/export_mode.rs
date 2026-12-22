@@ -216,7 +216,7 @@ pub(super) struct VersionPreview {
     /// The whole path.
     pub path: String,
     pub number: Option<u32>,
-    /// The name of the file a typed number would replace.
+    /// The names of the files a typed number would replace (the media, its caption file), as one text.
     pub replaces: Option<String>,
 }
 
@@ -251,10 +251,9 @@ pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<VersionPreview> 
         let resolved = session.execute("export.resolve", params).ok()?;
         let path = resolved["path"].as_str()?.to_owned();
         let number = resolved["versionNumber"].as_u64().and_then(|number| u32::try_from(number).ok());
-        let replaced = resolved["warnings"]
-            .as_array()
-            .is_some_and(|all| all.iter().filter_map(Value::as_str).any(|warning| warning.starts_with("replaces the existing file")));
-        let replaces = replaced.then(|| std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned())).flatten();
+        let warnings = resolved["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let replaced: Vec<&str> = warnings.filter_map(|warning| warning.strip_prefix(filmcraft_engine::export_tools::REPLACES_WARNING)).collect();
+        let replaces = (!replaced.is_empty()).then(|| replaced.join(", "));
         Some(VersionPreview { path, number, replaces })
     })
 }

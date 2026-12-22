@@ -851,6 +851,27 @@ fn version_number_toggle_names_the_export() {
     assert!(output(&mut d).ends_with("clip.png"), "{:?}", output(&mut d));
 }
 
+/// The page's warning under a typed version number names the file that is replaced: here only the caption file.
+#[test]
+fn a_typed_version_number_warns_of_the_caption_file_it_replaces() {
+    let mut d = Driver::new("version-caption-file");
+    d.exec("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello"}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    std::fs::write(d.path("clip_r7.srt"), b"earlier").unwrap();
+    d.click("export.versionNumber");
+    let export = &mut d.app().ui.export;
+    export.version_typed = Some(7);
+    export.settings.caption_sidecar = Some("srt".into());
+    d.wait_until("the warning", |d| d.has("export.versionNumber.warning"));
+    let warning = d.find_element("export.versionNumber.warning").unwrap()["label"].as_str().unwrap().to_string();
+    assert!(warning.contains("clip_r7.srt") && !warning.contains("clip_r7.wav"), "{warning}");
+}
+
 /// Quick Export follows the Media setting: its Version Number box starts ticked and the export
 /// takes the next free version of the name. Unticked, one export goes without; the next time the
 /// popover opens the box is as the setting says again.
