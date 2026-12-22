@@ -845,7 +845,7 @@ fn slip_delta_p(s: &Session, p: &Value) -> Tick {
 /// sequence does not hold stays, so the command answers it with its own error). With only locked
 /// clips the command is refused, as `timeline.trim` refuses a locked clip, so a locked track keeps
 /// its effects as they are while a mixed selection still changes its unlocked clips.
-pub(crate) fn unlocked_effect_targets(s: &Session, clips: &[ClipId]) -> Result<Vec<ClipId>> {
+pub fn unlocked_effect_targets(s: &Session, clips: &[ClipId]) -> Result<Vec<ClipId>> {
     let locked = |c: &ClipId| s.active_sequence().is_some_and(|q| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| tr.locked)));
     let open: Vec<ClipId> = clips.iter().copied().filter(|c| !locked(c)).collect();
     if open.is_empty() && !clips.is_empty() {
