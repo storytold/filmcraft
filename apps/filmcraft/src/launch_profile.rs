@@ -108,13 +108,17 @@ mod tests {
         for argv in [
             args(&["--version"]),
             args(&["-V"]),
-            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--", "--version"]),
-            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--", "-V"]),
             args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--version"]),
             args(&["--profile-root", absolute(), "--launch-profile", NIGHTLY_V1_CONTRACT, "-V"]),
         ] {
             let launch = parse_startup(BuildFlavor::NightlyV1, argv.clone()).unwrap();
             assert!(launch.is_version_query(), "{argv:?}");
+        }
+        for name in ["--version", "-V"] {
+            let literal = launch_arguments(Path::new(absolute()), &args(&[name]));
+            let launch = parse_startup(BuildFlavor::NightlyV1, literal).unwrap();
+            assert!(!launch.is_version_query());
+            assert_eq!(launch.passthrough_args_with_launcher_separator(), args(&["--", name]));
         }
         let file_named_version = parse_startup(BuildFlavor::NightlyV1, args(&["--", "--version"])).unwrap();
         assert!(!file_named_version.is_version_query());

@@ -735,6 +735,7 @@
 	Camera Angle Metadata	Metadata Sudut Kamera
 	Move source clips to Processed Clips bin	Pindahkan klip sumber ke bin Klip Terproses
 	Synchronized {n} clip group(s)	{n} grup klip disinkronkan
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} grup klip disinkronkan. {skipped} klip dibiarkan di tempatnya karena audionya tidak cocok.
 	Merged clip created	Klip gabungan dibuat
 	Multi-camera source sequence with {n} camera(s)	Sekuens sumber multi-kamera dengan {n} kamera
 	No multi-camera clip at the playhead	Tidak ada klip multi-kamera di kepala putar
@@ -3725,3 +3726,8 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 pass, target 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 pass, target 35 Mbps, AAC 320 kbps
+	Send to Export Queue	Kirim ke Antrean Ekspor
+	Select a bin in the Project panel	Pilih bin di panel Proyek
+	{added} added to the export queue	{added} ditambahkan ke antrean ekspor
+	{added} added to the export queue, {skipped} skipped: {details}	{added} ditambahkan ke antrean ekspor, {skipped} dilewati: {details}
+	bin must be a Project bin id, not {value}	Bin harus berupa ID bin Proyek, bukan {value}

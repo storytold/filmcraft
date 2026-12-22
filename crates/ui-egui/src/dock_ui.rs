@@ -17,8 +17,8 @@ use craft::ui::docking::{
     SourceKind, actions, move_actions,
 };
 use craft::ui::menu::PanelRow;
-use craft::ui::patterns::dock::DockArea;
-use craft::ui::runtime::commands::CommandScope;
+use craft::ui::patterns::dock::{DockArea, WindowEvents};
+use craft::ui::runtime::commands::{CommandScope, FirePhase, FireSource, Fired};
 use craft::ui::runtime::windows::ResizeEdge;
 use craft::ui::tabs::{DocumentTabsEvent, PanelTabLook};
 use egui::{Rect, Sense};
@@ -389,6 +389,9 @@ impl FilmcraftApp {
         }
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;
+        // Keys pressed in a floating window that nothing there took are the app's: the dock hands
+        // them over (a window runs no app input hook of its own), so run them as the main window's.
+        self.run_forwarded_keys(&ctx, output.window_events);
         self.dock_specs = specs;
         self.dock_id = Some(output.response.id);
         self.dock_windows = output.windows;
@@ -495,6 +498,43 @@ impl FilmcraftApp {
             self.ui.status = error.to_string();
         }
         closed.into_iter().filter(|panel| *panel != PanelKind::Timeline).map(Action::close).collect()
+    }
+
+    /// Runs the key presses a floating window left over through the app's command path: the press
+    /// of each chord bound to a command that runs now, once, with the phase the press has (a repeat
+    /// stays a repeat, so a transport command runs once per press as it does in the main window).
+    /// The dock gives each window's events with the modifiers held in it; a window whose text field
+    /// has the keys forwards nothing, so typing never reaches this. A frame's events replay once,
+    /// however many passes the dock runs in it: later passes get no new input, so only the first
+    /// pass runs them, and the frame marker held here (not egui temp storage) also stops a
+    /// repeated run of the body within that pass from running them again.
+    fn run_forwarded_keys(&mut self, ctx: &egui::Context, windows: Vec<WindowEvents<PanelKind>>) {
+        if windows.is_empty() || self.control_input_only || self.dialog_holds_input() {
+            return;
+        }
+        if ctx.current_pass_index() != 0 {
+            return;
+        }
+        let frame = ctx.cumulative_frame_nr();
+        if self.dock_forwarded_keys_frame == Some(frame) {
+            return;
+        }
+        self.dock_forwarded_keys_frame = Some(frame);
+        let platform = craft::keymap::egui::platform(ctx);
+        let layout = craft::keymap::Layout::new();
+        for window in windows {
+            for event in window.events {
+                let egui::Event::Key { pressed: true, repeat, .. } = &event else { continue };
+                let Some(input) = craft::keymap::KeyInput::from_egui(&event, platform) else { continue };
+                let run = layout.candidates(&input).into_iter().find_map(|chord| {
+                    let command = craft::ui::runtime::commands::holder(ctx, &chord)?;
+                    craft::ui::runtime::commands::resolve(ctx, command.clone()).enabled.then_some((command, chord))
+                });
+                let Some((command, chord)) = run else { continue };
+                let phase = if *repeat { FirePhase::Repeat } else { FirePhase::Press };
+                self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods));
+            }
+        }
     }
 }
 

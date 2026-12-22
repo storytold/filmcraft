@@ -12,16 +12,18 @@
 //!   prefix → the new one) and applies it to every other missing file, checking each one.
 //! - **Search.** [`search`] walks a folder for files named like the missing ones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ItemId, ItemKind, MediaIdentity, MediaRef, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
+use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
 /// Bytes hashed at each end of the file.
@@ -60,11 +62,20 @@ pub fn identity_of_bytes(b: &[u8]) -> MediaIdentity {
 
 /// Identity of a file, reading at most 2 MiB of it.
 pub fn identity_of(services: &dyn Services, path: &str) -> std::io::Result<MediaIdentity> {
-    let size = services.file_size(path)?;
+    identity_read(services.file_size(path)?, |offset, len| services.read_range(path, offset, len))
+}
+
+/// Identity of the bytes `reader` reads, reading at most 2 MiB of them: those of the file it holds
+/// open, whatever its path names by now.
+pub fn identity_of_reader(reader: &dyn filmcraft_media::ByteReader) -> std::io::Result<MediaIdentity> {
+    identity_read(reader.len(), |offset, len| filmcraft_media::reader::read_range(reader, offset, len))
+}
+
+/// Identity of `size` bytes, `read(offset, len)` giving up to `len` of them from `offset`.
+fn identity_read(size: u64, read: impl Fn(u64, usize) -> std::io::Result<Vec<u8>>) -> std::io::Result<MediaIdentity> {
     let n = FINGERPRINT_SPAN as u64;
-    let head = services.read_range(path, 0, FINGERPRINT_SPAN)?;
-    let tail =
-        if size > 2 * n { services.read_range(path, size - n, FINGERPRINT_SPAN)? } else { services.read_range(path, head.len() as u64, FINGERPRINT_SPAN)? };
+    let head = read(0, FINGERPRINT_SPAN)?;
+    let tail = read(if size > 2 * n { size - n } else { head.len() as u64 }, FINGERPRINT_SPAN)?;
     Ok(MediaIdentity { size, fingerprint: fingerprint(size, &head, &tail) })
 }
 
@@ -86,7 +97,8 @@ pub struct Missing {
     pub name: String,
     pub file_name: String,
     pub path: String,
-    /// `missing` (file not found), `offline` (made offline) or `proxyMissing` (only the proxy).
+    /// `missing` (file not found), `offline` (made offline), `proxyMissing` (only the proxy) or
+    /// `proxyStale` (the proxy was made from another file than the one the item reads now).
     pub status: &'static str,
     pub duration: i64,
     pub start_timecode: Option<i64>,
@@ -103,8 +115,9 @@ fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-/// Every media item whose file is missing (or that was made offline), in project order. A
-/// stored path the media pool does not follow ([`MediaPool::follow`]) counts as missing.
+/// Every media item whose file is missing (or that was made offline), or whose proxy is missing or
+/// stale, in project order. A stored path the media pool does not follow ([`MediaPool::follow`])
+/// counts as missing.
 pub fn scan(p: &Project, pool: &MediaPool, services: &dyn Services) -> Vec<Missing> {
     scan_items(p.items.values(), pool, services)
 }
@@ -123,6 +136,8 @@ pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_proje
             && !exists(pp)
         {
             "proxyMissing"
+        } else if m.proxy_is_stale() {
+            "proxyStale"
         } else {
             continue;
         };
@@ -142,7 +157,7 @@ pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_proje
 /// Rescan and remember the result. Returns the list.
 pub fn refresh(s: &mut Session) -> Vec<Missing> {
     let list = scan(&s.project, &s.media, &*s.services);
-    s.offline.missing = list.iter().filter(|m| m.status != "proxyMissing").map(|m| ItemId(m.item)).collect();
+    s.offline.missing = list.iter().filter(|m| matches!(m.status, "missing" | "offline")).map(|m| ItemId(m.item)).collect();
     list
 }
 
@@ -184,6 +199,13 @@ impl MatchOptions {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A change of the file a relink's candidate was opened from, run between its open and the
+    /// link ([`relink`]).
+    pub(crate) static CANDIDATE_OPENED: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
+}
+
 /// The result of checking one candidate file against a clip.
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -198,10 +220,21 @@ pub struct Candidate {
     pub score: u32,
     #[serde(skip)]
     pub info: Option<MediaInfo>,
+    /// The file as the check read it: where it was, its stamp and its identity, from the one open
+    /// [`Self::source`] reads (`MediaPool::open_input`). Linking records it as the item's record of
+    /// its original, so the record is of the candidate that passed the checks, whatever its path
+    /// names by the time the link is made.
     #[serde(skip)]
-    pub identity: Option<MediaIdentity>,
+    pub record: Option<FileRecord>,
     #[serde(skip)]
     pub source: Option<filmcraft_media::SharedSource>,
+}
+
+impl Candidate {
+    /// The candidate's identity, as its check read it.
+    pub fn identity(&self) -> Option<MediaIdentity> {
+        self.record.as_ref().and_then(|r| r.identity)
+    }
 }
 
 /// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
@@ -224,10 +257,12 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if o.extension && !ext_ok {
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
-    match identity_of(&*s.services, path) {
-        Ok(id) => {
-            c.identity = Some(id);
-            if let Some(want) = m.identity {
+    // one open of the file gives its identity for the check, its record and, past the checks, the
+    // source the item reads
+    let read = crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)));
+    let input = match read {
+        Ok((record, input)) => {
+            if let (Some(want), Some(id)) = (m.identity, record.identity) {
                 let same = want == id;
                 c.identity_match = Some(same);
                 if o.clip_id && !same {
@@ -238,14 +273,16 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                     });
                 }
             }
+            c.record = Some(record);
+            input
         }
         Err(e) => {
             c.problems.push(format!("can't read {path}: {e}"));
             return Ok(c);
         }
-    }
+    };
     if c.problems.is_empty() {
-        match s.media.open_file(path, &*s.services) {
+        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -327,6 +364,34 @@ struct Plan {
     cand: Candidate,
 }
 
+/// Keep Motion's Anchor Point on the same spot of the picture when media item `item` changes size
+/// from `from` to `to`. The anchor is measured in source pixels, so a number left as it was would
+/// pin another spot of the new picture to Position: the centre of a 960×540 proxy, (480, 270), is
+/// the top-left quarter of its 1920×1080 original. Scales the static value and every keyframe, in
+/// every clip that shows `item` (through subclips too). An "auto" (NaN) anchor stays auto.
+/// Position (sequence pixels) and Scale (relative to the source) do not depend on the source size
+/// and are left as they are.
+fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
+    if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
+        return;
+    }
+    let ((fw, fh), (tw, th)) = ((f64::from(from.0), f64::from(from.1)), (f64::from(to.0), f64::from(to.1)));
+    let shows: Vec<ItemId> = proj.items.keys().copied().filter(|&i| proj.resolve_media(i).is_some_and(|(media, _, _)| media == item)).collect();
+    let shown_in = |q: &filmcraft_project::Sequence| q.video_tracks.iter().flat_map(|t| t.items.iter()).any(|c| shows.contains(&c.item));
+    let seqs: Vec<ItemId> = proj.sequences().filter(|i| i.as_sequence().is_some_and(shown_in)).map(|i| i.id).collect();
+    for seq in seqs {
+        let Some(q) = proj.sequence_mut(seq) else { continue };
+        for clip in q.video_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).filter(|c| shows.contains(&c.item)) {
+            if let Some(anchor) = clip.effect_mut("motion").and_then(|m| m.param_mut("anchor")) {
+                anchor.map_values(|v| match v {
+                    ParamValue::Vec2(v) => ParamValue::Vec2(Vec2::new(v.x * tw / fw, v.y * th / fh)),
+                    other => other,
+                });
+            }
+        }
+    }
+}
+
 fn script_users(s: &Session, media: ItemId) -> Vec<ItemId> {
     s.project.items.keys().copied().filter(|source| s.project.resolve_media(*source).is_some_and(|(root, _, _)| root == media)).collect()
 }
@@ -334,6 +399,29 @@ fn script_users(s: &Session, media: ItemId) -> Vec<ItemId> {
 fn needs_script_review(s: &Session, media: ItemId, identity: Option<MediaIdentity>) -> bool {
     let users = script_users(s, media);
     s.project.items.values().filter_map(|item| item.as_script()).any(|doc| doc.unverified_marked_takes(&users, identity) > 0)
+}
+
+/// The Warp Stabilizer effects of clips that read one of `changed`'s media items: the footage
+/// behind them changes, so their analyses no longer describe what renders.
+fn stabilizer_clips(s: &Session, changed: &BTreeSet<ItemId>) -> Vec<(ItemId, ClipId, usize)> {
+    let mut out = Vec::new();
+    for item in s.project.items.values() {
+        let ItemKind::Sequence(seq) = &item.kind else { continue };
+        for track in seq.all_tracks() {
+            for it in &track.items {
+                let Some((root, _, _)) = s.project.resolve_media(it.item) else { continue };
+                if !changed.contains(&root) {
+                    continue;
+                }
+                for (i, e) in it.effects.iter().enumerate() {
+                    if e.effect == "warp_stabilizer" {
+                        out.push((item.id, it.id, i));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Apply planned relinks as one undo step.
@@ -344,7 +432,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         .iter()
         .map(|plan| {
             let sources = script_users(s, plan.item);
-            (sources, plan.cand.identity)
+            (sources, plan.cand.identity())
         })
         .collect();
     if plans.iter().zip(&script_sources).any(|(plan, (sources, identity))| {
@@ -361,15 +449,32 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
+    // Invalidate the stored analyses inside the same edit, so undo/redo cannot bring back a path
+    // that belongs to the old footage.
+    let changed: BTreeSet<ItemId> = plans.iter().map(|p| p.item).collect();
+    let stabilizers = stabilizer_clips(s, &changed);
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
+            let old_size = proj.source_size(p.item);
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
             m.media = MediaRef::File { path: p.cand.path.clone() };
             m.offline = false;
-            if p.cand.identity.is_some() {
-                m.identity = p.cand.identity;
+            if let Some(record) = &p.cand.record {
+                // The proxy is made from the new file if the records prove it was made from the
+                // file this link read, by identity and by stamp: its record then moves to that
+                // file, so a later change of the file shows by its stamp. Otherwise it keeps what
+                // it was made from, and is current again only on a file that record describes.
+                if let Some(origin) = m.proxy_made_from.as_mut()
+                    && origin.describes(record)
+                {
+                    *origin = record.clone();
+                }
+                if record.identity.is_some() {
+                    m.identity = record.identity;
+                }
+                m.last_read = Some(record.clone());
             }
             let mut shift = Tick::ZERO;
             if let Some(info) = &p.cand.info {
@@ -390,17 +495,38 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 }
             }
             if p.cand.info.is_some() {
-                // The item's size is now the file's own. Clips that came from an interchange import
-                // while the file was missing still have an "auto" (NaN) anchor waiting for it:
-                // centre it in the real picture. Points that are numbers are not touched.
-                proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
+                // The item's size is now the file's own. An anchor that is a number keeps its spot
+                // in the picture (the proxy's centre is the original's centre). Clips that came
+                // from an interchange import while the file was missing still have an "auto" (NaN)
+                // anchor waiting for it: centre it in the real picture. Points measured in the
+                // frame are not touched: one still "auto" in a saved project renders where it
+                // always did, which resolving it with today's default would move.
+                if let (Some(from), Some(to)) = (old_size, proj.source_size(p.item)) {
+                    rescale_anchors(proj, p.item, from, to);
+                }
+                proj.resolve_placed_anchors(|source| source.id == p.item);
+            }
+        }
+        for (seq, clip, effect) in &stabilizers {
+            if let Some(q) = proj.sequence_mut(*seq)
+                && let Some((_, it)) = q.find_item_mut(*clip)
+                && let Some(e) = it.effects.get_mut(*effect)
+            {
+                crate::stabilizer::clear_analysis(e);
             }
         }
         Ok(())
     })?;
+    // Stop analyses still running for those clips (their result can no longer be stored) and drop
+    // the render caches; a failed relink returns before this, leaving them untouched.
+    for (_, clip, effect) in &stabilizers {
+        crate::stabilizer::cancel(s, *clip, *effect);
+    }
+    filmcraft_render::vfx::clear_stabilizer_cache();
     for p in &plans {
         s.media.allow(&p.cand.path);
     }
+    s.note_reads(&plans.iter().map(|p| p.item).collect::<Vec<_>>());
     for (item, path, src) in sources {
         let raw = s.project.item(item).and_then(|it| it.as_media()).and_then(|clip| clip.interpret.raw);
         s.media.insert_reopened_file(item, &path, src, raw);
@@ -463,18 +589,25 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if c.source.is_none() {
         // Forced past a failed check: the file was never opened for its properties, so do it now
-        // and let the item take the new file's own info instead of keeping the old file's.
-        let Ok(src) = s.media.open_file(&path, &*s.services) else {
-            return Err(EngineError::Other(format!("{path} can't be opened")));
-        };
+        // and let the item take the new file's own info instead of keeping the old file's, and
+        // what that open read as its record. A file FilmCraft can't show is refused as the check
+        // refuses it, saying why.
+        let (src, record) = s
+            .media
+            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+            .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
+            .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
         c.info = Some(src.info().clone());
         c.source = Some(src);
+        c.record = Some(record);
     }
+    #[cfg(test)]
+    crate::media_pool::run_seam(&CANDIDATE_OPENED);
     let mut plans = vec![Plan { item, cand: c }];
     let mut needs_review = Vec::new();
     if o.relink_others {
         for plan in others(s, item, &old, &path, &o) {
-            if needs_script_review(s, plan.item, plan.cand.identity) {
+            if needs_script_review(s, plan.item, plan.cand.identity()) {
                 needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
             } else {
                 plans.push(plan);
@@ -524,7 +657,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut needs_review = Vec::new();
     plans.retain(|plan| {
-        if needs_script_review(s, plan.item, plan.cand.identity) {
+        if needs_script_review(s, plan.item, plan.cand.identity()) {
             needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
             false
         } else {
@@ -623,10 +756,7 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
 
 /// `media.makeOffline {items?, deleteFiles?}`.
 pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
-    let items: Vec<ItemId> = match p.get("items").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_u64).map(ItemId).collect(),
-        None => u64_p(p, "item").map(|i| vec![ItemId(i)]).unwrap_or_else(|| s.state.project_selection.clone()),
-    };
+    let items = target_items_p(p, "media.makeOffline")?.unwrap_or_else(|| s.state.project_selection.clone());
     let files: Vec<(ItemId, String)> = items
         .iter()
         .filter_map(|i| match s.project.item(*i).and_then(|it| it.as_media()).map(|m| &m.media) {
@@ -638,14 +768,8 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("media.makeOffline", "select file-based media items"));
     }
     let delete = bool_p(p, "deleteFiles").unwrap_or(false);
-    s.edit("Make Offline", |proj, _| {
-        for (i, _) in &files {
-            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
-                m.offline = true;
-            }
-        }
-        Ok(())
-    })?;
+    let ids: Vec<ItemId> = files.iter().map(|(i, _)| *i).collect();
+    mark_offline(s, "Make Offline", &ids)?;
     let mut deleted = Vec::new();
     if delete {
         for (id, path) in &files {
@@ -661,7 +785,28 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     refresh(s);
-    Ok(json!({"offline": files.iter().map(|f| f.0.0).collect::<Vec<_>>(), "deleted": deleted}))
+    Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted}))
+}
+
+/// Make the media `items` offline on purpose, as one undo step labelled `label`. Like every move
+/// of the flag, this lets go of what the pool holds for each item at once
+/// ([`crate::MediaPool::let_go`]), whether or not a view ever shows the slate: the file, which may
+/// change unseen while its media is offline, is not held open for it meanwhile. The item's
+/// offline record is written with the flag, so a job queued from an older snapshot cannot take
+/// the item's word on itself away from it.
+fn mark_offline(s: &mut Session, label: &str, items: &[ItemId]) -> Result<()> {
+    s.edit(label, |proj, _| {
+        for i in items {
+            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
+                m.offline = true;
+            }
+        }
+        Ok(())
+    })?;
+    for i in items {
+        s.media.let_go(*i, MediaPool::made_offline_status(&s.project, *i).map_or(OfflineChange::Clear, OfflineChange::Set));
+    }
+    Ok(())
 }
 
 fn status_json(s: &Session, id: ItemId) -> Option<Value> {
@@ -681,7 +826,11 @@ fn status_json(s: &Session, id: ItemId) -> Option<Value> {
         },
     };
     let proxy = match &m.proxy {
-        Some(MediaRef::File { path }) => json!({"path": path, "online": s.media.follow(path).is_ok_and(|file| s.services.file_size(&file).is_ok())}),
+        Some(MediaRef::File { path }) => json!({
+            "path": path,
+            "online": s.media.follow(path).is_ok_and(|file| s.services.file_size(&file).is_ok()),
+            "stale": m.proxy_is_stale(),
+        }),
         _ => Value::Null,
     };
     Some(json!({
@@ -839,20 +988,18 @@ pub fn commands() -> Vec<CommandSpec> {
 fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
     let ids: Vec<ItemId> = s.offline.missing.iter().copied().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| !m.offline)).collect();
     if !ids.is_empty() {
-        s.edit("Offline All", |proj, _| {
-            for i in &ids {
-                if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
-                    m.offline = true;
-                }
-            }
-            Ok(())
-        })?;
+        mark_offline(s, "Offline All", &ids)?;
     }
     s.offline.prompt = false;
     Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-/// After a project opens: find missing files and ask for them.
+/// After a project opens: find missing files and ask for them. Returns `file.open`'s
+/// `missingMedia`: how many items `media.findMissing` lists ([`refresh`]), whatever their status
+/// (`missing`, `offline` for media made offline on purpose, `proxyMissing`), except those listed
+/// only for a proxy out of date (`proxyStale`): that is no file missing, and one whose original is
+/// being read anew is out of date only until the read lands. The prompt and its message count only
+/// the `missing` ones.
 pub fn on_open(s: &mut Session) -> usize {
     let list = refresh(s);
     let refused: Vec<String> =
@@ -867,5 +1014,5 @@ pub fn on_open(s: &mut Session) -> usize {
     if missing > 0 {
         s.toast(format!("{missing} media file(s) are missing; File > Link Media… reconnects them"));
     }
-    list.len()
+    list.iter().filter(|m| m.status != "proxyStale").count()
 }

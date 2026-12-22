@@ -25,16 +25,21 @@ impl Driver {
         start(Driver { harness, tx })
     }
 
-    /// The frame due in the Program monitor: `shown` at the project's revision and the playhead.
+    /// The frame due in the Program monitor: `shown` at the project's render revision and the playhead.
     fn due(&self, shown: FrameKey) -> FrameKey {
         let s = &self.harness.state().session;
         let frame = s.active_sequence().unwrap().settings.frame_rate.frame_at(s.playhead());
-        FrameKey { frame, revision: s.revision, ..shown }
+        FrameKey { frame, revision: s.render_revision(), ..shown }
     }
 
     /// Wait (without a UI pass) until the frame workers have `key` ready.
     fn ready(&self, key: FrameKey) {
         wait_for(&format!("{key:?} to be rendered"), Duration::from_millis(5), || self.harness.state().frames.is_ready(&key));
+    }
+
+    /// Wait (without a UI pass) until the frame workers have finished every job asked for so far.
+    fn workers_idle(&self) {
+        wait_for("the frame workers to finish their jobs", Duration::from_millis(5), || self.harness.state().frames.pending_jobs() == 0);
     }
 
     /// The Program monitor at rest: the picture of the frame due is on screen.
@@ -108,6 +113,32 @@ fn program_monitor_follows_a_value_that_changes_every_pass() {
         before = due;
     }
     assert_eq!(d.settled().revision, before.revision, "at rest the picture is the frame due");
+}
+
+/// Changing the time display format (the menu on the time counters, Sequence Settings) changes the
+/// project but no picture: the Program monitor keeps the frame it has, where it used to render the
+/// same picture again for the new revision. A change of the picture still gets a new frame.
+#[test]
+fn program_monitor_keeps_its_frame_when_the_display_format_changes() {
+    let mut d = Driver::demo();
+    let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    let warm = d.settled();
+    let revision = d.harness.state().session.revision;
+    for (command, params) in [("sequence.settings", json!({"videoDisplay": "frames"})), ("edit.undo", json!({})), ("edit.redo", json!({}))] {
+        d.exec(command, params);
+        // long enough for the workers to finish a frame, had one been asked for
+        for _ in 0..20 {
+            d.frames(1);
+            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(d.harness.state().program_picture(), Some(warm), "{command}: the frame from before is the one shown");
+        }
+        assert!(d.harness.state().frames.is_ready(&d.due(warm)), "{command}: the frame due is cached");
+    }
+    assert!(d.harness.state().session.revision > revision, "the project did change");
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    assert_ne!(d.due(warm), warm, "a change of the picture asks for a new frame");
+    assert_ne!(d.settled(), warm);
 }
 
 /// The same for a scrub, backwards: every pass asks for an earlier frame, and no cached frame
@@ -185,6 +216,9 @@ fn a_newer_revision_keeps_the_frame_being_rendered() {
 #[test]
 fn queued_frames_do_not_poll_the_ui() {
     let mut d = Driver::demo();
+    // Wait for the server the app started with: replacing it cancels its running jobs, and
+    // their workers wake the UI as they finish, which would zero the delay this test reads.
+    wait_for("the startup frame jobs", Duration::from_millis(5), || d.harness.state().frames.pending_jobs() == 0);
     // a frame server with no workers keeps its queue: what a slow backlog looks like to the UI
     let (pool, services, previews) = {
         let s = &d.harness.state().session;
@@ -194,12 +228,22 @@ fn queued_frames_do_not_poll_the_ui() {
     d.exec("playhead.set", json!({"frame": 7}));
     d.frames(3);
     assert!(d.harness.state().frames.queue_len() > 0, "frames are queued");
-    // with nothing else going on the UI goes idle (no repaint asked for) instead of polling
-    let idle = (0..5).any(|_| {
+    // With nothing else going on the UI goes idle (no repaint asked for) instead of polling.
+    // Other background work of the harness (waveform peaks, thumbnails) can still wake it once,
+    // so ask for three idle passes in a row: a UI polling for its queued frames never gets one.
+    let mut idle = 0;
+    for _ in 0..50 {
         d.frames(1);
-        d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1)
-    });
-    assert!(idle, "the UI kept repainting while frames were queued");
+        if d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1) {
+            idle += 1;
+            if idle == 3 {
+                break;
+            }
+        } else {
+            idle = 0;
+        }
+    }
+    assert!(idle == 3, "the UI kept repainting while frames were queued");
 }
 
 /// #2438 review: when another project's media pool replaces the session's, the frame server is
@@ -276,11 +320,11 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
     d.exec("effects.apply", json!({"clips": [clip], "effect": "crop"}));
     d.exec("playhead.set", json!({"seconds": 1.0}));
     let at_rest = d.settled();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(800)); // match the 60 Hz drag
     d.harness.state_mut().play(1.0);
     let mut frames = std::collections::BTreeSet::new();
     let mut newest = at_rest.revision;
-    // Drag until five frames have shown, for up to ~10 s: on a busy CI runner the workers can take
-    // longer than a second and a half to finish frames. A picture held for the whole drag still fails.
+    // Drag for up to ten seconds of playback.
     for i in 0..600 {
         // one change and one UI pass, as a mouse move while dragging the value
         d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": (i % 30) as f64}));
@@ -290,8 +334,39 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
         if frames.len() >= 5 && newest > at_rest.revision {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        // Let the workers finish what this pass asked for before the next change: a change drops
+        // the queued jobs of the revision before and cancels the ones still rendering, so a host
+        // whose UI pass is slower than one frame render (the coverage build) would never show a
+        // frame. A fixed sleep only guessed at that time; the workers' own idle state is the signal.
+        d.workers_idle();
     }
     assert!(frames.len() >= 5, "the picture kept playing during the drag: frames shown {frames:?}");
     assert!(newest > at_rest.revision, "the picture showed the dragged value, not only the one from before");
+}
+
+/// #1673: a change made while a worker is still rendering the revision before it (the next pass of
+/// a drag, on a host where a UI pass is slower than a frame render) does not stop the Program
+/// monitor: the frame of the newest change is rendered and shown. The drag test waits for the
+/// workers between changes, so this is the case that keeps the overtaking path covered.
+#[test]
+fn a_change_made_while_a_frame_renders_is_shown() {
+    let mut d = Driver::demo();
+    let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "crop"}));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    let at_rest = d.settled();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 5.0}));
+    let first = d.due(at_rest);
+    assert_ne!(first.revision, at_rest.revision, "each change is a new revision");
+    // the worker has taken the first frame (or finished it): change again without waiting for it
+    wait_for("a worker to take the frame", Duration::from_micros(50), || d.harness.state().frames.queue_len() == 0);
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 6.0}));
+    let due = d.due(at_rest);
+    assert!(due.revision > first.revision, "the second change is a new revision: first {first:?}, second {due:?}");
+    // the picture moves on past the frame at rest before it settles on the newest change
+    wait_for("the Program monitor to show a frame of a change", Duration::from_millis(5), || {
+        d.frames(1);
+        d.harness.state().program_picture().is_some_and(|k| k.revision > at_rest.revision)
+    });
+    assert_eq!(d.settled().revision, due.revision, "the picture moved on to the newest change");
 }

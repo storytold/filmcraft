@@ -62,7 +62,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         let name = app.session.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
         inspector = inspector.target(item.0).header(tlf!("Clip: {name}", name));
     }
-    let fields = item.map(|item| metadata_fields(&app.session.project, item)).unwrap_or_default();
+    let fields = item.map(|item| metadata_fields(&app.session.project, item, |name| crate::i18n::t(name).to_owned())).unwrap_or_default();
     let prefs = &app.session.prefs.labels;
     let mut commit = None;
     inspector.show(ui, |ui, _| {
