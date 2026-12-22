@@ -74,6 +74,9 @@ pub struct ExportUi {
     pub version_number: Option<bool>,
     /// A typed version number, used for the next export only; `None` is the next free number.
     pub version_typed: Option<u32>,
+    /// `version_typed` when the running edit of the number began: Escape puts it back.
+    #[serde(skip)]
+    version_before_edit: Option<u32>,
     /// Quick Export's Version Number, for the next Quick Export only; `None` follows the setting.
     pub quick_version_number: Option<bool>,
     /// The line under Version Number that was announced last (a file is replaced, the number is refused): said once, not
@@ -112,12 +115,14 @@ impl craft::behavior::Codec for NonBlank {
 
 impl ExportUi {
     /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the preset
-    /// picker, the announced version line): a `ui.set` patch replaces the state through JSON, which leaves these out.
+    /// picker, the announced version line, the number from before an edit): a `ui.set` patch replaces the state
+    /// through JSON, which leaves these out.
     pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
         self.picker = old.picker;
         self.version_announced = old.version_announced;
+        self.version_before_edit = old.version_before_edit;
     }
 }
 
@@ -140,6 +145,7 @@ impl Default for ExportUi {
             range_for: None,
             version_number: None,
             version_typed: None,
+            version_before_edit: None,
             quick_version_number: None,
             version_announced: String::new(),
             queue_selection: Default::default(),

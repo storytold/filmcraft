@@ -875,6 +875,32 @@ fn a_typed_version_number_is_used_for_one_send_to_queue() {
     assert!(numbers[1].is_some() && numbers[1] != numbers[0], "{numbers:?}");
 }
 
+/// Escape in the number takes back what was typed: an automatic number is automatic again, and a typed one is the one
+/// from before the edit.
+#[test]
+fn escape_in_the_version_number_restores_it() {
+    let mut d = Driver::new("version-escape");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip"}}));
+    d.click("export.versionNumber");
+    let output = |d: &mut Driver| PathBuf::from(d.find_element("export.summary.output").unwrap()["label"].as_str().unwrap());
+    for before in [None, Some(5)] {
+        d.app().ui.export.version_typed = before;
+        d.frames(2);
+        let named = output(&mut d);
+        d.click("export.versionNumber.number");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.ok("ui.type", json!({"text": "7"}));
+        d.frames(2);
+        assert_eq!(d.app().ui.export.version_typed, Some(7), "premise: a number is used while it is typed");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
+        assert_eq!(d.app().ui.export.version_typed, before);
+        assert_eq!(output(&mut d), named);
+    }
+}
+
 /// Whether a polite live region of the frame says `text`.
 fn announced(d: &Driver, text: &str) -> bool {
     use egui_kittest::kittest::{By, NodeT as _, Queryable as _};

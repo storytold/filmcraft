@@ -2,6 +2,7 @@ use super::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, FilmcraftApp, Format, FrameRate, GpuRendering, H264Profile, HardwareEncoding,
     Multiplexer, MxfVideoCodec, Placement, SampleFormat, TextOverlay, UncompressedPixelFormat, apply_preset,
 };
+use craft::behavior::EditEvent;
 use craft::host::PickRequest;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, Link};
@@ -321,10 +322,17 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             .whole_only(true)
                             .derived(ex.version_typed.is_none())
                             .automation_key("export.versionNumber.number");
-                        match field.show(ui).value().copied() {
-                            Some(Some(number)) => ex.version_typed = Some(number as u32),
-                            Some(None) => ex.version_typed = None,
-                            None => {}
+                        for event in field.show(ui).events.iter() {
+                            match event {
+                                EditEvent::Begin { .. } => ex.version_before_edit = ex.version_typed,
+                                // not the event's own value from before: for an automatic number that is the number shown
+                                EditEvent::Cancel { reason, .. } if !reason.document_moved() => ex.version_typed = ex.version_before_edit,
+                                event => {
+                                    if let Some(number) = event.value() {
+                                        ex.version_typed = number.map(|number| number as u32);
+                                    }
+                                }
+                            }
                         }
                     }
                 });
