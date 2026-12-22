@@ -542,6 +542,12 @@ impl FxStage {
         self.created
     }
 
+    /// The buffers of the LUT tables held.
+    #[cfg(test)]
+    pub(crate) fn lut_tables(&self) -> Vec<wgpu::Buffer> {
+        self.luts.values().map(|(_, buf)| buf.clone()).collect()
+    }
+
     /// No working textures (or LUT tables) held.
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {

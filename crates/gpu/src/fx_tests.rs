@@ -899,6 +899,92 @@ fn lumetri_luts_match_cpu() {
     assert!(c.fx.as_ref().is_some_and(fx::FxStage::is_idle));
 }
 
+/// A combined LUT file with a range of its own on each table (`LUT_1D_INPUT_RANGE -0.1 1.2`,
+/// `LUT_3D_INPUT_RANGE 0.2 0.8`), as an Input LUT and as a Look: the GPU matches the CPU below, at,
+/// between and above the cube's boundaries.
+#[test]
+fn a_combined_lut_keeps_the_range_of_its_cube() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // the shaper is a straight line, so a signal `x` reaches the cube as (x + 0.1) / 1.3
+    let shaper = filmcraft_color::Lut1d { domain_min: [-0.1; 3], domain_max: [1.2; 3], data: vec![[0.0; 3], [1.0; 3]] };
+    let cube = |min: f32, max: f32| filmcraft_color::Lut3d {
+        domain_min: [min; 3],
+        domain_max: [max; 3],
+        ..filmcraft_color::Lut3d::from_fn(5, |c| [c[1] * 0.9 + 0.05, c[2].powf(1.4), c[0].powf(0.7)])
+    };
+    let mut project = filmcraft_project::Project::new("luts");
+    for (id, cube) in [("ranged", cube(0.2, 0.8)), ("unit", cube(0.0, 1.0))] {
+        let text = filmcraft_color::Lut { title: id.into(), shaper: Some(shaper.clone()), cube: Some(cube) }.to_cube();
+        assert_eq!(text.contains("LUT_3D_INPUT_RANGE"), id == "ranged");
+        project.luts.push(filmcraft_project::ProjectLut { id: id.into(), name: id.into(), source_path: None, format: "cube".into(), text: text.into() });
+    }
+    // SDR signals that reach the cube at 0.1, just below / at / just above 0.2, at 0.5, around 0.8 and at 0.9
+    let at: Vec<f32> = [0.1, 0.199, 0.2, 0.201, 0.5, 0.799, 0.8, 0.801, 0.9].iter().map(|v| v * 1.3 - 0.1).collect();
+    let (w, h) = (at.len() as u32, at.len() as u32);
+    let signals = (0..w * h).map(|i| (at[(i % w) as usize], at[(i / w) as usize]));
+    let px: Vec<f32> = signals.flat_map(|(x, y)| [x, y, (x + y) / 2.0].map(|v| half(filmcraft_color::srgb_to_linear(v))).into_iter().chain([1.0])).collect();
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    for working in [filmcraft_color::WorkingSpace::Rec709, filmcraft_color::WorkingSpace::Rec2100Hlg, filmcraft_color::WorkingSpace::Rec2100Pq] {
+        let cxl = FxCtx { project: Some(&project), working, ..cx(Tick::ZERO, 1.0) };
+        for pass in ["input_lut", "look_lut"] {
+            let graded = |lut: &str| {
+                let op = FxOp::eval(&effect("lumetri", &[(pass, ParamValue::Text(lut.into()))]), &cxl, w as usize, h as usize).expect("lumetri op");
+                assert!(op.gpu_ok(), "{working:?} {pass}: not GPU-capable");
+                let mut img = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+                op.apply(&mut img);
+                (op, img.px)
+            };
+            let (op, cpu) = graded("lib:ranged");
+            assert_ne!(cpu, graded("lib:unit").1, "{working:?} {pass}: the cube's range changes nothing");
+            let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
+            let (worst, flips) = compare(&cpu, &gpu);
+            eprintln!("{working:?} {pass}: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
+            assert!(worst <= EXACT * 10.0 && flips == 0.0, "{working:?} {pass}: {worst:.2e}, flips {flips:.4}");
+        }
+    }
+}
+
+/// A Push between two clips graded with the same LUT: the table outlives the steps the frame is
+/// composited in, so the next frame draws from the same buffer; a frame without LUTs releases it.
+#[test]
+fn a_push_keeps_its_lut_table_between_frames() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (64usize, 36usize);
+    let lut = effect("lumetri", &[("input_lut", ParamValue::Text("builtin:slog3-sgamut3cine-to-rec709".into()))]);
+    let plain = || PlanLayer::new(yuv_frame(w as u32, h as u32), Affine::IDENTITY, 1.0, Blend::Normal);
+    let graded = || {
+        let op = FxOp::eval(&lut, &cx(Tick::ZERO, 1.0), w, h).expect("lumetri op");
+        PlanLayer { fx: Some(Arc::new(LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops: vec![op] })), ..plain() }
+    };
+    let mut tables_after = |plan: &FramePlan| {
+        c.composite(plan);
+        c.fx.as_ref().expect("effect stage").lut_tables()
+    };
+    let push = |progress| FramePlan::Composite {
+        width: w,
+        height: h,
+        steps: vec![PlanStep::Transition {
+            inputs: [vec![graded()], vec![graded()]],
+            effect: find_effect("push").expect("push").instance(),
+            progress,
+            scale: 1.0,
+            blend: Blend::Normal,
+        }],
+    };
+    let first = tables_after(&push(0.25));
+    assert_eq!(first.len(), 1, "both clips share one table");
+    assert_eq!(tables_after(&push(0.5)), first, "the table was uploaded again");
+    assert!(tables_after(&FramePlan::Layers { width: w, height: h, layers: vec![plain()] }).is_empty());
+}
+
 /// Layers with effect chains in a composited plan — YUV and RGBA sources, a decimated working
 /// image, rotated / scaled placement, partial opacity and alpha, blend modes — match the CPU plan
 /// executor.
