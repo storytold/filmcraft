@@ -13,9 +13,13 @@ crate::support::driver!(pub(super) Driver);
 
 impl Driver {
     pub(super) fn pointer(&mut self, pos: Pos2, pressed: Option<bool>) {
+        self.pointer_with_modifiers(pos, pressed, Modifiers::NONE);
+    }
+
+    fn pointer_with_modifiers(&mut self, pos: Pos2, pressed: Option<bool>, modifiers: Modifiers) {
         self.harness.input_mut().events.push(Event::PointerMoved(pos));
         if let Some(pressed) = pressed {
-            self.harness.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            self.harness.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
         }
         self.frames(1);
     }
@@ -117,10 +121,11 @@ fn option_drag_copies_show_a_ghost_transition_with_the_copy() {
     let a_rect = d.rect(&format!("timeline.clip.{}", a0.id.0));
     let tr_rect = d.rect(&format!("timeline.transition.{}", tr0.id.0));
     let y = a_rect.center().y;
-    // hold Option for the whole drag, as the real drag does
-    d.harness.input_mut().events.push(Event::ModifiersChanged(Modifiers { alt: true, ..Default::default() }));
+    // The button events carry their own modifiers, including on release.
+    let option = Modifiers { alt: true, ..Default::default() };
+    d.harness.input_mut().events.push(Event::ModifiersChanged(option));
     let x0 = a_rect.left() + 110.0; // clear of the fade band and the edge zones
-    d.pointer(pos2(x0, y), Some(true));
+    d.pointer_with_modifiers(pos2(x0, y), Some(true), option);
     for i in 1..=6 {
         d.pointer(pos2(x0 + 20.0 * i as f32, y), None);
     }
@@ -128,7 +133,7 @@ fn option_drag_copies_show_a_ghost_transition_with_the_copy() {
     let ghost = d.rect(&format!("timeline.transition.{}.copy", tr0.id.0));
     assert_eq!(d.rect(&format!("timeline.transition.{}", tr0.id.0)), tr_rect, "the original transition stays at home");
     assert!((ghost.min.x - tr_rect.min.x) > 60.0, "ghost {ghost:?} did not follow the copy from {tr_rect:?}");
-    d.pointer(pos2(x0 + 140.0, y), Some(false));
+    d.pointer_with_modifiers(pos2(x0 + 140.0, y), Some(false), option);
     d.harness.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     d.frames(1);
     let q1 = d.sequence();
@@ -184,4 +189,28 @@ fn dragging_a_clip_to_another_track_carries_its_fade_in_the_preview() {
     assert!(v2t.items.iter().any(|i| i.id == a0.id), "the clip landed on V2");
     let (a1, tr1) = (v2t.items.iter().find(|i| i.id == a0.id).unwrap(), &v2t.transitions[0]);
     assert_eq!(tr1.start.0 - tr0.start.0, a1.start.0 - a0.start.0, "the committed transition moved with the clip");
+}
+
+/// A clip's volume line goes with it while it is dragged, also onto another track (it stayed at the clip's old time).
+#[test]
+fn a_clip_dragged_to_another_track_takes_its_volume_line_along() {
+    let mut d = zoomed(demo_session());
+    d.app().ui.timeline.time.points_per_second = 12.0;
+    d.frames(2);
+    let clip = d.sequence().audio_tracks[0].items[0].id;
+    let row = d.rect("timeline.track.A2.locked").center().y;
+    let key = format!("timeline.clip.{}", clip.0);
+    let (home, line_home) = (d.rect(&key), d.rect(&format!("{key}.volume")));
+    let press = home.left_top() + egui::vec2(home.width() / 3.0, 8.0);
+    d.pointer(press, None);
+    d.pointer(press, Some(true));
+    for step in 1..=6 {
+        d.pointer(pos2(press.x + 4.0 * step as f32, press.y + (row - press.y) * step as f32 / 6.0), None);
+    }
+    d.frames(2);
+    let (clip_now, line) = (d.rect(&key), d.rect(&format!("{key}.volume")));
+    assert!(clip_now.center().y > home.bottom(), "premise: the drag shows the clip on A2");
+    assert!(clip_now.left() - home.left() > 10.0, "premise: the drag shows the clip later");
+    let lag = (line.left() - clip_now.left()) - (line_home.left() - home.left());
+    assert!(lag.abs() < 2.0, "the line {line:?} goes with its clip {clip_now:?}");
 }

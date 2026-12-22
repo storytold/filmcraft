@@ -19,6 +19,8 @@ pub(crate) enum RowContent {
     Heading(TrackKind),
     /// An effect's group row.
     Group { effect: usize },
+    /// A disclosure for parameters sharing a group within this effect.
+    ParamGroup { effect: usize, group: &'static str },
     /// The button opening an effect's custom editor.
     CustomSetup { effect: usize },
     /// The mask creation tools for an effect.
@@ -85,12 +87,47 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
         }
+        // Emit each group at its first member. Extensions can append more members after other groups.
+        let mut seen = std::collections::HashSet::new();
         for pd in &def.params {
-            param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
+            let Some(group) = pd.group else {
+                param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
+                continue;
+            };
+            if !e.params.contains_key(pd.id) || !seen.insert(group) {
+                continue;
+            }
+            let open = !app.ui.collapsed_fx.contains(&group_key(clip, idx, group));
+            let content = RowContent::ParamGroup { effect: idx, group };
+            b.infos.push(
+                PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, None, None, false), crate::i18n::t(group).to_owned())
+                    .depth(1)
+                    .automation_key(format!("effectControls.{}.group.{}", e.effect, pd.id)),
+            );
+            b.content.push(content);
+            b.lanes.push(LaneKeys::default());
+            if open {
+                for member in def.params.iter().filter(|p| p.group == Some(group)) {
+                    param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd: member }, mt);
+                }
+            }
         }
         if crate::panels::masks::maskable(e) {
             crate::panels::masks::mask_rows(app, b, clip, it, idx, e, mt);
         }
+    }
+}
+
+fn group_key(clip: ClipId, idx: usize, group: &str) -> String {
+    format!("group:{}:{idx}:{group}", clip.0)
+}
+
+/// Keep the visible property name first, including when the group heading has scrolled away.
+pub(super) fn param_label(pd: &filmcraft_project::ParamDef) -> String {
+    let label = crate::i18n::t(pd.label);
+    match pd.group {
+        Some(group) => format!("{label} ({})", crate::i18n::t(group)),
+        None => label.to_owned(),
     }
 }
 
@@ -105,7 +142,7 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let pkey = mask.map_or_else(|| pd.id.to_owned(), |m| format!("mask{m}.{}", pd.id));
     let graph = graph_key(clip, idx, &pkey);
     let graphable = is_graphable(&param.value);
-    let enabled = mask.is_some() || !super::keys::uniform_scale_ignores(it, e, pd.id, mt);
+    let enabled = mask.is_some() || !super::keys::param_disabled(it, e, pd.id, mt);
     let animated = param.is_animated();
     let open = app.ui.expanded_fx.contains(&graph);
     let navigator = (pd.animatable && animated)
@@ -115,10 +152,9 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let row = PropertyRowInfo::new(
         key,
         RowKind::property(pd.animatable.then_some(animated), (animated && graphable).then_some(open), navigator, mask.is_none()),
-        crate::i18n::t(pd.label).to_owned(),
+        param_label(pd),
     )
-    // A mask's properties stand at its effect's property indent, as production's did, under the mask's own row.
-    .depth(1)
+    .depth(if pd.group.is_some() { 2 } else { 1 })
     .enabled(enabled)
     .bounds(craft::timeline::time::TimeRange::new(craft::timeline::time::Tick(it.start.0), craft::timeline::time::Tick(it.duration.0)))
     .automation_key(format!("effectControls.{}.{pkey}", e.effect));
@@ -178,14 +214,41 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let Some(def) = effect.def() else { return };
     let mut save = false;
     let mut clear = false;
+    let mut reset = false;
+    let mut apply_preset: Option<String> = None;
+    let fx_id = effect.effect.clone();
+    let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
     Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
+        // Presets that configure this effect: choosing one replaces this instance's settings in
+        // place instead of adding a duplicate effect below it.
+        Menu::submenu_row_keyed(ui, tl!("Apply Preset"), format!("effectControls.effect.{fx_id}.applyPreset"), true, None, |ui, _| {
+            if presets.is_empty() {
+                let _ = MenuItem::new(tl!("No Presets for This Effect")).show(ui);
+            }
+            for name in &presets {
+                let item = MenuItem::new(crate::i18n::t(name).to_owned()).automation_key(format!("effectControls.effect.{fx_id}.applyPreset.{name}"));
+                if item.show(ui).ran {
+                    apply_preset = Some(name.clone());
+                }
+            }
+        });
+        reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
         if !def.intrinsic {
+            ui.separator();
             clear = MenuItem::new(tl!("Clear")).show(ui).ran;
         }
     });
     if save {
         crate::panels::presets::open_save(app, ui.ctx(), clip.0, vec![*idx], def.name);
+    }
+    if let Some(name) = apply_preset
+        && let Err(err) = app.session.execute("presets.applyEffect", json!({"clip": clip.0, "index": idx, "preset": name}))
+    {
+        app.ui.status = err.to_string();
+    }
+    if reset && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx})) {
+        app.ui.status = err.to_string();
     }
     if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
         app.ui.status = err.to_string();
@@ -220,6 +283,16 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 RowEvent::Pressed => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
                 _ => None,
             },
+            RowContent::ParamGroup { effect, group } => {
+                if let RowEvent::Open(open) = event {
+                    let key = group_key(clip, *effect, group);
+                    app.ui.collapsed_fx.retain(|k| k != &key);
+                    if !open {
+                        app.ui.collapsed_fx.push(key);
+                    }
+                }
+                None
+            }
             RowContent::MaskGroup { effect, mask } => match event {
                 RowEvent::Open(open) => {
                     let key = format!("mask:{}:{effect}:{mask}", clip.0);
@@ -272,6 +345,129 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
             && let Err(err) = app.session.execute(name, args)
         {
             app.ui.status = err.to_string();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_vr_gradients_keep_inactive_points_visible_and_protect_their_keys() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let mut old = filmcraft_project::find_effect("vr_color_gradients").unwrap().instance();
+        let start = item.start;
+        let mid = item.effect_time_at(start + Tick::from_seconds_f64(0.5));
+        old.params.remove("point_count");
+        for ids in &filmcraft_project::effect::VR_GRADIENT_POINTS[3..] {
+            for &id in ids {
+                old.params.remove(id);
+            }
+        }
+        item.effects = vec![old];
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        let enabled = |app: &mut FilmcraftApp, id: &str| {
+            let (_, item, _) = super::super::selected_clips(app).remove(0);
+            let mut rows = RowsBuild::default();
+            effect_rows(app, &mut rows, clip, &item, Tick::ZERO);
+            let index = rows.content.iter().position(|row| matches!(row, RowContent::Param { param, .. } if *param == id)).unwrap();
+            rows.infos[index].enabled
+        };
+        assert!(enabled(&mut app, "point_count"));
+        assert!(enabled(&mut app, "c3"));
+        assert!(!enabled(&mut app, "p4_lon"));
+        assert!(app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[0].param("point_count").is_none());
+        let count = |app: &mut FilmcraftApp, value: &str| {
+            app.session.execute("effects.setParam", json!({"clip":clip.0,"effect":0,"param":"point_count","value":value})).unwrap();
+        };
+        count(&mut app, "8");
+        assert!(enabled(&mut app, "p8_lon"));
+        for (time, value) in [(start, 20.0), (start + Tick::from_seconds_f64(1.0), 80.0)] {
+            let params = json!({"clip":clip.0,"effect":0,"param":"p4_lon","value":value,"keyframe":true,"time":time.0});
+            app.session.execute("effects.setParam", params).unwrap();
+        }
+        let midpoint = |app: &FilmcraftApp| app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[0].f64_at("p4_lon", mid);
+        count(&mut app, "1");
+        assert!(!enabled(&mut app, "p8_lon"));
+        assert!(!enabled(&mut app, "c2"));
+        assert!(enabled(&mut app, "p1_lat"));
+        assert!(super::super::select_all_keyframes(&mut app));
+        assert!(app.ui.keyframe_selection.is_empty());
+        assert_eq!(midpoint(&app), 50.0);
+        app.session.execute("effects.resetParam", json!({"clip":clip.0,"effect":0,"param":"point_count"})).unwrap();
+        assert!(enabled(&mut app, "c3"));
+        assert!(!enabled(&mut app, "c4"));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert!(!enabled(&mut app, "c3"));
+        app.session.execute("edit.redo", json!({})).unwrap();
+        assert!(enabled(&mut app, "c3"));
+        count(&mut app, "8");
+        assert_eq!(midpoint(&app), 50.0);
+        assert!(super::super::select_all_keyframes(&mut app));
+        assert_eq!(app.ui.keyframe_selection.len(), 2);
+        assert!(app.ui.keyframe_selection.iter().all(|k| k.param == "p4_lon"));
+    }
+
+    #[test]
+    fn folding_one_group_keeps_every_other_property_and_its_row_key() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut item = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        for def in filmcraft_project::effect_defs().iter().filter(|d| d.params.iter().any(|p| p.group.is_some())) {
+            item.effects = vec![def.instance()];
+            let build = |app: &mut FilmcraftApp| {
+                let mut rows = RowsBuild::default();
+                effect_rows(app, &mut rows, item.id, &item, Tick::ZERO);
+                rows
+            };
+            let open = build(&mut app);
+            let mut group = None;
+            let mut headings = std::collections::HashSet::new();
+            let mut params = std::collections::HashSet::new();
+            for row in &open.content {
+                match *row {
+                    RowContent::ParamGroup { group: name, .. } => {
+                        assert!(headings.insert(name), "{} repeats {name}", def.id);
+                        group = Some(name);
+                    }
+                    RowContent::Param { param, mask: None, .. } => {
+                        assert!(params.insert(param));
+                        let pd = def.param(param).unwrap();
+                        if pd.group.is_some() {
+                            assert_eq!(pd.group, group, "{}.{param}", def.id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(params.len(), def.params.len(), "{}", def.id);
+            for name in headings {
+                app.ui.collapsed_fx.push(group_key(item.id, 0, name));
+                let folded = build(&mut app);
+                app.ui.collapsed_fx.clear();
+                let expected: Vec<_> = open
+                    .infos
+                    .iter()
+                    .zip(&open.content)
+                    .filter_map(|(info, row)| {
+                        if let RowContent::Param { param, mask: None, .. } = row
+                            && def.param(param).unwrap().group == Some(name)
+                        {
+                            return None;
+                        }
+                        Some(info.key)
+                    })
+                    .collect();
+                assert_eq!(folded.infos.iter().map(|r| r.key).collect::<Vec<_>>(), expected, "{} / {name}", def.id);
+            }
         }
     }
 }

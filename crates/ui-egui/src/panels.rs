@@ -2,6 +2,7 @@
 //! `crate::drag::DragPayload`.
 
 pub(crate) mod about;
+mod attributes_dialog;
 pub mod audio_fx_editor;
 pub mod caption_export;
 pub mod caption_import;
@@ -17,6 +18,8 @@ pub mod essential_sound;
 pub mod events;
 pub mod export_mode;
 pub mod eyedropper;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod folder_recovery;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
@@ -44,6 +47,7 @@ pub(crate) mod monitor_transport;
 pub mod monitor_view;
 pub mod motion_path;
 pub mod multicam;
+pub(crate) mod new_project;
 pub mod notes;
 pub mod panel_state;
 pub mod presets;
@@ -64,12 +68,14 @@ pub(crate) mod shortcuts;
 pub mod slip_monitor;
 pub mod speech_model;
 pub mod text;
+pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;
 pub mod timeline_volume;
 pub mod tools;
 pub(crate) mod track_dialogs;
+pub mod transcript_export;
 pub mod transform_handles;
 pub mod transition_controls;
 pub mod trim_monitor;

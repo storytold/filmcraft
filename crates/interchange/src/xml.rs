@@ -13,7 +13,9 @@ pub(crate) fn escape(s: &str) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             '\'' => o.push_str("&apos;"),
-            c if (c as u32) < 0x20 && !matches!(c, '\n' | '\r' | '\t') => {}
+            '\r' => o.push_str("&#13;"),
+            c if (c as u32) < 0x20 && !matches!(c, '\n' | '\t') => {}
+            '\u{fffe}' | '\u{ffff}' => {}
             c => o.push(c),
         }
     }
@@ -117,33 +119,8 @@ pub(crate) fn text<'a>(n: Node<'a, '_>) -> &'a str {
     n.text().map(str::trim).unwrap_or("")
 }
 
-/// Text of the element at `path` below `n`.
-pub(crate) fn path_text<'a>(n: Node<'a, '_>, path: &[&str]) -> Option<&'a str> {
-    let mut cur = n;
-    for p in path {
-        cur = child(cur, p)?;
-    }
-    Some(text(cur))
-}
-
 pub(crate) fn child_text<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(n, name).map(text)
-}
-
-pub(crate) fn child_i64(n: Node<'_, '_>, name: &str) -> Option<i64> {
-    child_text(n, name).and_then(|t| t.parse::<i64>().ok().or_else(|| t.parse::<f64>().ok().map(|f| f.round() as i64)))
-}
-
-pub(crate) fn child_f64(n: Node<'_, '_>, name: &str) -> Option<f64> {
-    child_text(n, name).and_then(|t| t.parse::<f64>().ok())
-}
-
-pub(crate) fn child_bool(n: Node<'_, '_>, name: &str) -> Option<bool> {
-    child_text(n, name).map(|t| t.eq_ignore_ascii_case("true") || t == "1")
-}
-
-pub(crate) fn bool_str(b: bool) -> &'static str {
-    if b { "TRUE" } else { "FALSE" }
 }
 
 /// Format an f64 compactly (no trailing zeros, no exponent for normal ranges).
@@ -265,6 +242,30 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         // A declaration after a CDATA section and a processing instruction is still found.
         assert!(parse("<?pi <!DOCTYPE a> ?><!DOCTYPE x [<!ENTITY a \"b\">]><x/>").is_err());
+    }
+
+    #[test]
+    fn text_carriage_return_roundtrip() {
+        let mut w = XmlWriter::new(None);
+        w.open("a", &[]);
+        w.text("v", "x\r\ny\rz");
+        let s = w.finish();
+        assert!(s.contains("x&#13;\ny&#13;z"));
+        let d = parse(&s).unwrap();
+        assert_eq!(child_text(d.root_element(), "v"), Some("x\r\ny\rz"));
+    }
+
+    #[test]
+    fn drops_xml_noncharacters_so_output_parses() {
+        let mut w = XmlWriter::new(None);
+        w.open("a", &[("name", "p\u{fffe}q\u{ffff}r")]);
+        w.text("b", "x\u{fffe}y\u{ffff}z");
+        w.close();
+        let s = w.finish();
+        let d = parse(&s).expect("output must be well-formed");
+        let a = d.root_element();
+        assert_eq!(a.attribute("name"), Some("pqr"));
+        assert_eq!(child_text(a, "b"), Some("xyz"));
     }
 
     #[test]
