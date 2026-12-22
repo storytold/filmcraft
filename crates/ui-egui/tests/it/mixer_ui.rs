@@ -482,6 +482,19 @@ fn the_ducking_slot_says_what_it_listens_to_and_its_menu_changes_it() {
     // a muted track is not heard (as `mixer.inspect` says with `active: false`): the slot says so too
     d.exec("mixer.setStrip", json!({"strip": "A1", "muted": true}));
     assert_eq!(described(&mut d, "No track to listen to: A1 (muted)"), 1, "all listened tracks muted");
+    // and its row in Listen To says so in its text; the row of a heard track does not
+    d.click(&slot_key);
+    d.click(&format!("{slot_key}.listen"));
+    let row = |d: &mut Driver, track: &str| {
+        let e = d.find_element(&format!("{slot_key}.listen.{track}")).unwrap_or_else(|| panic!("a row for {track}"));
+        e["label"].as_str().unwrap_or_default().to_string()
+    };
+    let (muted, heard) = (row(&mut d, "A1"), row(&mut d, "A3"));
+    assert!(muted.starts_with("A1 ") && muted.ends_with("(muted)"), "the row of the muted track says so: {muted}");
+    assert!(heard.starts_with("A3 ") && !heard.contains("muted"), "the row of a heard track does not: {heard}");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
     d.exec("mixer.setStrip", json!({"strip": "A1", "muted": false}));
     assert_eq!(described(&mut d, "Listens to A1"), 1, "heard again");
     assert_eq!(described(&mut d, "muted"), 0);
