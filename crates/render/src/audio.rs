@@ -172,12 +172,8 @@ pub(crate) fn track_input_at(
 
 /// `item` lengthened to cover `[t0, t1)` with its media timing unchanged: the part before its in
 /// point and after its out point plays the source's handles (silent where the source has none).
-/// Remixed clips have no linear media to extend and stay as they are.
 fn with_handles(item: &TrackItem, t0: Tick, t1: Tick) -> TrackItem {
     let mut ext = item.clone();
-    if crate::remix::is_remixed(item) {
-        return ext;
-    }
     let head = (item.start - t0).max(Tick::ZERO);
     let tail = (t1 - item.end()).max(Tick::ZERO);
     ext.start = item.start - head;

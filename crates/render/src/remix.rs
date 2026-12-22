@@ -137,15 +137,27 @@ pub fn is_remixed(item: &TrackItem) -> bool {
 /// Audio of a remixed clip for clip-relative timeline samples `[rel0, rel0 + n)` at rate `sr`,
 /// reading the media through `read(media_sample, len)`. `None` when the clip is not remixed (the
 /// caller then reads the media linearly). Speed and reverse do not apply to remixed clips.
+///
+/// The plan starts at the In point that the clip had when it was remixed, so after a cut or a trim each part of it is
+/// still at its place on the timeline. Past its ends the media plays on, as in any clip.
 pub fn read(item: &TrackItem, read: &dyn Fn(i64, usize) -> Option<AudioBuffer>, rel0: i64, n: usize, sr: u32) -> Option<AudioBuffer> {
     if !is_remixed(item) {
         return None;
     }
     let rm = Remix::of(item)?;
-    if rm.pieces.is_empty() {
-        return None;
-    }
-    let plan = rm.plan_at(sr);
+    let begin = rm.pieces.first()?.src;
+    // the plan does not follow the clip's speed and direction, but an edit moves the clip's ends by them
+    let moved = if item.reverse { begin + rm.len() - item.source_out() } else { item.source_in - begin };
+    let moved = Tick(((moved.0 as f64 / item.speed.abs()).round() as i64).clamp(Tick::MIN.0, Tick::MAX.0));
+    // (dividing by the speed can miss the tick on which the plan starts by a few; a sample has millions of them)
+    let origin = (item.start - moved + Tick(1000)).to_units_floor(sr as i64);
+    let mut rel0 = rel0 + item.start.to_units_floor(sr as i64) - origin;
+    let mut plan = rm.plan_at(sr);
+    let (before, after) = ((-rel0).max(0), (rel0 + n as i64 - plan.len()).max(0));
+    plan.pieces.last_mut()?.len += after;
+    plan.pieces[0].len += before;
+    plan.pieces[0].src -= before;
+    rel0 += before;
     let channels = read(plan.pieces[0].src, 1).map(|b| b.channel_count()).unwrap_or(2).max(1);
     let mut rd = |s: i64, len: usize| -> Vec<Vec<f32>> {
         let mut b = read(s, len).map(|b| b.channels).unwrap_or_default();
