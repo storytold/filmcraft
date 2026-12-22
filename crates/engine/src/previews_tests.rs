@@ -420,7 +420,8 @@ fn an_audio_segment_too_long_for_a_wav_fails_the_job() {
         Ok(())
     })
     .unwrap();
-    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+    s.execute("sequence.renderAudio", json!({"wait": true})).expect_err("a waited job that fails is an error");
+    let v = json!({"job": s.jobs.last().unwrap().id});
     assert!(job_error(&s, &v).contains("too long"));
     let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
 }
@@ -439,8 +440,8 @@ fn an_unwritable_preview_folder_fails_the_audio_job() {
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
-    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
-    let e = job_error(&s, &v);
+    s.execute("sequence.renderAudio", json!({"wait": true})).expect_err("a waited job that fails is an error");
+    let e = job_error(&s, &json!({"job": s.jobs.last().unwrap().id}));
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!e.is_empty());
     assert!(!s.previews.audio_segments(&s.project, s.state.active_sequence.unwrap()).iter().any(|g| s.previews.has_audio(&g.hash)));

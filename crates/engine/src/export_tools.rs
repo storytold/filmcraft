@@ -699,6 +699,15 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     Ok(id)
 }
 
+/// A job the command waited for must not report success when it failed (#6811).
+pub(crate) fn waited_job_error(s: &Session, id: u64) -> Result<()> {
+    let Some(v) = s.jobs.iter().find(|j| j.id == id).map(crate::Job::to_json) else { return Ok(()) };
+    match v["result"]["error"].as_str() {
+        Some(e) => Err(EngineError::Other(format!("{} failed: {e}", v["label"].as_str().unwrap_or("job")))),
+        None => Ok(()),
+    }
+}
+
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
 /// job failed with an error instead of killing its thread and leaving the job "running" forever.
 /// The panic hook has already logged where it happened.
@@ -1417,6 +1426,9 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
     let (id, _) = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
+    if wait {
+        waited_job_error(s, id)?;
+    }
     let used = preset.map(|x| x.name).unwrap_or(name);
     s.export_queue.quick_preset = Some(used.clone());
     let mut out = json!({"job": id, "preset": used, "warnings": warnings});

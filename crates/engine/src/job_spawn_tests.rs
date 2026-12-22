@@ -142,3 +142,16 @@ fn a_read_anew_whose_thread_is_refused_fails() {
     assert!(t.pending_reads.is_empty(), "the job left the pending list");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// #6811: a command that waited for its job fails when the job did.
+#[test]
+fn a_waited_quick_export_that_fails_is_an_error() {
+    let mut s = demo();
+    let root = tmp_dir("waited-export-fails");
+    let file = root.join("not-a-folder");
+    std::fs::write(&file, b"x").unwrap();
+    let r = s.execute("export.quick", json!({"path": file.join("out.mov").to_string_lossy(), "wait": true}));
+    let e = r.expect_err("nothing was written").to_string();
+    assert!(e.contains("failed"), "{e}");
+    let _ = std::fs::remove_dir_all(&root);
+}
