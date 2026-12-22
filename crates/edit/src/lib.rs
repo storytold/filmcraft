@@ -176,6 +176,46 @@ pub fn shift_track_from(track: &mut Track, at: Tick, delta: Tick) {
     track.sort();
 }
 
+/// `[n]`: the time the first `n` spans cover, for 0 to all of them.
+fn closed_before(spans: &[TimeRange]) -> Vec<Tick> {
+    let mut closed = Vec::with_capacity(spans.len() + 1);
+    let mut total = Tick::ZERO;
+    closed.push(total);
+    for s in spans {
+        total += s.duration;
+        closed.push(total);
+    }
+    closed
+}
+
+/// Close `spans` (in time order, apart, and holding no items on this track) in one pass: the same
+/// as [`shift_track_from`] for each of them from the last to the first.
+fn close_spans(track: &mut Track, spans: &[TimeRange]) {
+    let closed = closed_before(spans);
+    let ending_by = |t: Tick| spans.partition_point(|s| s.end() <= t);
+    for i in &mut track.items {
+        i.start -= closed[ending_by(i.start)];
+    }
+    for tr in &mut track.transitions {
+        let mut n = ending_by(tr.start);
+        if tr.from.is_none() {
+            let end = tr.end();
+            n = n.max(spans.partition_point(|s| s.end() < end));
+        }
+        tr.start -= closed[n];
+    }
+    track.sort();
+}
+
+/// The last of `spans` (in time order and apart) that holds an item of the track, by position.
+fn last_occupied(track: &Track, spans: &[TimeRange]) -> Option<usize> {
+    let over = |i: &TrackItem| {
+        let n = spans.partition_point(|s| s.start < i.end()).checked_sub(1)?;
+        spans[n].overlaps(&i.range()).then_some(n)
+    };
+    track.items.iter().filter_map(over).max()
+}
+
 /// Open a gap of `dur` at `at` (splitting an item that spans `at`).
 pub fn insert_track_gap(track: &mut Track, at: Tick, dur: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) {
     split_track_at(track, at, ctx, links);
@@ -490,7 +530,9 @@ fn ripple_delete_spans(seq: &Sequence, items: &HashSet<ClipId>) -> Vec<TimeRange
     let mut spans = Vec::new();
     for r in merged(deleted) {
         let mut at = r.start;
-        for k in kept.iter().filter(|k| k.overlaps(&r)) {
+        // `kept` is in time order and apart, so the ones over `r` are next to each other
+        let first = kept.partition_point(|k| k.end() <= r.start);
+        for k in kept[first..].iter().take_while(|k| k.start < r.end()) {
             if k.start > at {
                 spans.push(TimeRange::from_bounds(at, k.start));
             }
@@ -551,24 +593,24 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
     }
     let mut work = seq.clone();
     delete_items(&mut work, items);
-    for span in spans.iter().rev() {
-        // the gap actually closable: from span.start to the next material on affected tracks
-        for tr in work.all_tracks_mut() {
-            if tr.locked {
-                continue;
-            }
-            let on_affected = affected.contains(&tr.id);
-            if !on_affected && !tr.sync_lock {
-                continue;
-            }
-            if !on_affected && !track_range_empty(tr, *span) {
-                return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
-            }
-            shift_track_from(tr, span.end(), -span.duration);
+    // Material on a sync-locked track in a stretch that closes refuses the edit; the message names
+    // the first such track of the last such stretch.
+    let mut conflict: Option<(usize, TrackId)> = None;
+    for tr in work.all_tracks().filter(|t| !t.locked && t.sync_lock && !affected.contains(&t.id)) {
+        if let Some(n) = last_occupied(tr, &spans)
+            && conflict.is_none_or(|(last, _)| n > last)
+        {
+            conflict = Some((n, tr.id));
         }
-        for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
-            captions::extract_range(ct, *span);
-        }
+    }
+    if let Some((_, id)) = conflict {
+        return Err(EditError::SyncLockConflict(track_label(seq, id)));
+    }
+    for tr in work.all_tracks_mut().filter(|t| !t.locked && (t.sync_lock || affected.contains(&t.id))) {
+        close_spans(tr, &spans);
+    }
+    for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        captions::extract_ranges(ct, &spans);
     }
     *seq = work;
     Ok(spans)
