@@ -225,7 +225,8 @@ impl TrackItem {
             return 0.0;
         }
         let first = if self.reverse { -self.source_out().seconds() } else { self.source_in.seconds() };
-        first / speed
+        // a speed next to nothing: far enough, and still a number the effects can count with
+        (first / speed).clamp(-1e9, 1e9)
     }
     /// Media time consumed by the item (the source out point).
     pub fn source_out(&self) -> Tick {

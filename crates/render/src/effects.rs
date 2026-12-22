@@ -43,9 +43,11 @@ pub struct FxCtx<'a> {
 
 impl FxCtx<'_> {
     /// The clock of effects that move by themselves (Wave Warp, Strobe, Camera Shake…). It counts from
-    /// the source, not from the clip start, so that such an effect runs on over a razor cut.
+    /// the source, not from the clip start, so that such an effect runs on over a razor cut. Whole
+    /// nanoseconds: the two parts round differently on each side of a cut, which must not put a frame
+    /// on the other side of a flash.
     pub(crate) fn running_seconds(&self) -> f64 {
-        self.before_start + self.seconds
+        ((self.before_start + self.seconds) * 1e9).round() / 1e9
     }
 }
 
