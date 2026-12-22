@@ -65,10 +65,13 @@ pub fn used_ranges(p: &Project, seqs: &[ItemId]) -> (BTreeMap<ItemId, (Tick, Tic
                 let e = ranges.entry(target).or_insert((lo, hi));
                 e.0 = e.0.min(lo);
                 e.1 = e.1.max(hi);
-                // remixed music plays pieces from anywhere in the file
-                for piece in filmcraft_render::remix::Remix::of(ti).into_iter().flat_map(|r| r.pieces) {
-                    e.0 = e.0.min(piece.src);
-                    e.1 = e.1.max(piece.src + piece.len);
+                // remixed music plays pieces from anywhere in the file, and half a crossfade more of them where two meet
+                if let Some(r) = filmcraft_render::remix::Remix::of(ti) {
+                    let more = |meets: bool| if meets { Tick((r.xfade.0 + 1) / 2) } else { Tick::ZERO };
+                    for (i, piece) in r.pieces.iter().enumerate() {
+                        e.0 = e.0.min(piece.src - more(i > 0));
+                        e.1 = e.1.max(piece.src + piece.len + more(i + 1 < r.pieces.len()));
+                    }
                 }
             }
         }

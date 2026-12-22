@@ -211,3 +211,32 @@ fn remixed_music_plays_the_same_from_a_file_that_starts_elsewhere() {
     assert!(far(&s) < 1e-3, "relinked: off by {}", far(&s));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Where two pieces of a remix meet, both are read for half a crossfade more. A consolidated file has that part too.
+#[test]
+fn the_media_a_remix_uses_reaches_over_its_crossfades() {
+    let (m, _) = music();
+    let (mut s, c) = session(&m, None);
+    s.execute("clip.remix", json!({"clip": c.0, "seconds": 12.0})).unwrap();
+    // the same two seconds twice, so they begin and end at a joint; at half speed the clip itself spans just them
+    let at = Tick::from_seconds_f64;
+    let mut p = (*s.project).clone();
+    let seq = s.state.active_sequence.unwrap();
+    let it = p.sequence_mut(seq).unwrap().find_item_mut(c).unwrap().1;
+    let mut r = filmcraft_render::remix::Remix::of(it).unwrap();
+    r.pieces = vec![filmcraft_render::remix::TickPiece { src: at(10.0), len: at(2.0) }; 2];
+    r.store(it);
+    (it.source_in, it.duration, it.speed) = (at(10.0), at(4.0), 0.5);
+    let it = it.clone();
+    let read = std::cell::Cell::new((i64::MAX, i64::MIN));
+    let source = |start: i64, n: usize| {
+        let (first, end) = read.get();
+        read.set((first.min(start), end.max(start + n as i64)));
+        None
+    };
+    filmcraft_render::remix::read(&it, &source, 0, 4 * SR as usize, SR);
+    let (first, end) = crate::project_manager::used_ranges(&p, &[seq]).0[&it.item];
+    let (read_first, read_end) = read.get();
+    assert!(read_first < at(10.0).to_units_floor(SR as i64) && read_end > at(12.0).to_units_floor(SR as i64), "reads {read_first} to {read_end}");
+    assert!(first <= Tick::from_units(read_first, SR as i64) && end >= Tick::from_units(read_end, SR as i64), "{first:?} to {end:?}");
+}
