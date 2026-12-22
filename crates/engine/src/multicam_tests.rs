@@ -942,6 +942,24 @@ fn overlapping_multicam_fades_use_the_later_transition_in_the_overlap() {
     check(&s);
 }
 
+/// A camera that plays backwards in the source sequence, and a multi-camera clip that shows it from frame 24 to 84 of
+/// 96: what that cuts off the camera's end is the start of its media.
+#[test]
+fn flattening_shows_the_same_frames_of_a_reversed_camera() {
+    let (mut s, _, src, edit) = mc_session("camera1");
+    let mut p = (*s.project).clone();
+    p.sequence_mut(src).unwrap().video_tracks[0].items[0].reverse = true;
+    let clip = &mut p.sequence_mut(edit).unwrap().video_tracks[0].items[0];
+    (clip.source_in, clip.duration) = (FrameRate::FPS_24.tick_of(24), FrameRate::FPS_24.tick_of(60));
+    let clip = clip.id.0;
+    s.project = std::sync::Arc::new(p);
+    let before = [0, 59].map(|f| frame(&mut s, f));
+    s.execute("clip.multicamFlatten", json!({"clips": [clip]})).unwrap();
+    for (f, was) in [0, 59].into_iter().zip(before) {
+        assert!(psnr(&was, &frame(&mut s, f)) > 45.0, "frame {f} shows another one of the camera's");
+    }
+}
+
 #[test]
 fn flatten_replaces_with_camera_clips() {
     let (mut s, items, _, _) = mc_session("switch");

@@ -226,15 +226,12 @@ pub fn flatten_items(outer: &TrackItem, source_track: &Track, ctx: &mut EditCtx,
     let mut out = Vec::new();
     for ni in source_track.items.iter().filter(|i| i.start < s1 && i.end() > s0) {
         let mut it = ni.clone();
-        if it.start < s0 {
-            let cut = s0 - it.start;
-            it.source_in += Tick((cut.0 as f64 * it.speed.abs()).round() as i64);
-            it.duration -= cut;
-            it.start = s0;
-        }
-        if it.end() > s1 {
-            it.duration = s1 - it.start;
-        }
+        // a reversed clip ends at its source In, so there it is the cut at the end that moves the In
+        let (head, tail) = ((s0 - it.start).max(Tick::ZERO), (it.end() - s1).max(Tick::ZERO));
+        let media = if it.reverse { tail } else { head };
+        it.source_in += Tick((media.0 as f64 * it.speed.abs()).round() as i64);
+        it.start += head;
+        it.duration -= head + tail;
         if it.duration <= Tick::ZERO {
             continue;
         }
