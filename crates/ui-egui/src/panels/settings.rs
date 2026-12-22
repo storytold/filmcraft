@@ -18,7 +18,9 @@ use craft::theme::{Mode, ModeChoice, Rgba, Srgba, ThemeId};
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
-use craft::ui::choice::{Checkbox, Swatch};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::choice::Checkbox;
+use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
@@ -889,6 +891,8 @@ impl PreferencesDraft for SettingsModel<'_> {
     fn differs(&self) -> bool {
         let mut changes = Map::new();
         diff("", &self.app.session.prefs.to_value(), &self.draft.values, &mut changes);
+        // OK never writes the hidden-card flag (see `save`), so a difference in it is not a change to save.
+        changes.remove("general.hideDemoProject");
         !changes.is_empty() || !self.draft.selection.is_empty() || self.draft.save_pending
     }
 
@@ -999,8 +1003,9 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     let mut changes = Map::new();
     diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
     // The saved theme selection is the theme store's, kept current while the dialog is open: the
-    // draft's copy is the one from when it opened.
-    changes.retain(|key, _| !settings::is_last_suite_key(key));
+    // draft's copy is the one from when it opened. So is its copy of Home's hidden Demo project card, which no page
+    // shows: the trash can on the card (`home.hideDemoProject`), `prefs.set` and a reset of all settings change it.
+    changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {
@@ -1096,16 +1101,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
                 .show(ui, &mut model)
         },
     );
-    let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
+    // A sidebar click changes the selection for the next pass. output.page still names the page drawn this pass.
+    draft.page.clone_from(&state.selected);
     draft.window = state;
-    if let Some(page) = page {
-        draft.page = page;
-    }
-    if let Some(request) = pick {
+    if let Some(request) = output.pick_color {
         draft.picking = Some(ColorPick::new(request));
     }
-    if closed {
+    if output.closed.is_some() {
         return false;
     }
     app.ui.settings = Some(draft);

@@ -36,11 +36,12 @@ fn subclip_plan(s: &Session, p: &Value) -> Result<(ItemId, TimeRange, String, La
     })
 }
 
-/// The Make Subclip dialog's defaults: `{name, startFrame, endFrame, fps}` (media frames).
+/// The Make Subclip dialog's opening values in source frames and exact ticks.
 pub fn subclip_defaults(s: &Session, p: &Value) -> Option<Value> {
     let (parent, range, base, _) = subclip_plan(s, p).ok()?;
     let rate = s.project.item_rate(parent);
-    Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()), "fps": rate.as_f64()}))
+    Some(json!({"name": format!("{base}.Subclip"), "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()),
+        "start": range.start.0, "end": range.end().0, "fps": rate.as_f64(), "rateNum": rate.num, "rateDen": rate.den}))
 }
 
 pub(super) fn make_subclip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -214,6 +215,10 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"items": out}))
 }
 
+/// The metadata field in which Modify Timecode keeps the file's own start beside the one the user
+/// set, for its reset and for what must tell the two apart (a proxy's timecode track).
+pub(crate) const FILE_TC: &str = "File Timecode";
+
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")
         .or_else(|| s.state.project_selection.iter().copied().find(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some()))
@@ -221,8 +226,10 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let m = s.project.item(item).and_then(|i| i.as_media()).ok_or_else(|| bad("clip.modifyTimecode", "not a media clip"))?;
     let rate = m.frame_rate();
     let reset = bool_p(p, "reset").unwrap_or(false);
+    // in the media's own count, as the Metadata panel and the dialog show it
+    let drop_frame = m.info.drop_frame_timecode;
     let frame = if let Some(tc) = str_p(p, "timecode") {
-        Some(parse_timecode(tc, rate, false, 0).map_err(|e| bad("clip.modifyTimecode", format!("timecode: {e:?}")))?)
+        Some(parse_timecode(tc, rate, drop_frame, 0).map_err(|e| bad("clip.modifyTimecode", format!("timecode: {e:?}")))?)
     } else {
         p.get("frame").and_then(Value::as_i64)
     };
@@ -233,7 +240,6 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     if frame.is_some_and(|f| f < 0) {
         return Err(bad("clip.modifyTimecode", "timecode must not be negative"));
     }
-    const FILE_TC: &str = "File Timecode";
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);
