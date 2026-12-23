@@ -470,6 +470,21 @@ mod tests {
         }
     }
 
+    /// Making media offline ends its sound: the block after it is silent, and waits for nothing to be opened.
+    #[test]
+    fn the_next_block_is_silent_after_media_is_made_offline() {
+        let (mut session, files, item, seq_id) = proxied_playback();
+        let mut mixes = mixes(&session, seq_id, item);
+        for (name, mix) in &mut mixes {
+            assert!(is_proxy(&mix_buffer(mix, 0, &files)), "{name}: the first block must come from the proxy");
+        }
+
+        session.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+        for (name, mix) in &mut mixes {
+            assert_eq!(mix_buffer(mix, FRAMES as i64, &files), [0.0; FRAMES * CHANNELS], "{name}: the next block must be silent");
+        }
+    }
+
     /// Media linked to a file without sound is silent, as in a sequence: that is no failure to decode.
     #[test]
     fn a_source_without_sound_is_silent() {

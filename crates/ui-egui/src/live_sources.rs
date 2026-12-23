@@ -219,6 +219,10 @@ struct Block<'a> {
 }
 
 impl Block<'_> {
+    fn made_offline(&self, item: ItemId) -> bool {
+        self.project.resolve_media(item).is_some_and(|(_, media, _)| media.offline)
+    }
+
     fn play(&self, item: ItemId) -> Option<Playing> {
         let key = self.pool.picture_key(self.project, item)?;
         let last = self.playing.get(&item);
@@ -236,12 +240,13 @@ impl Block<'_> {
             (Ok(source), ..) => (source?, true),
             // What opened need not be what the pool has open now: it gives the original for a proxy that is missing.
             (Err(NotOpen), Some(opened), _) => (opened.clone(), true),
-            (Err(NotOpen), None, Some(last)) => {
+            (Err(NotOpen), None, Some(last)) if !self.made_offline(item) => {
                 self.closed.lock().unwrap_or_else(PoisonError::into_inner).push((item, key));
                 return Some(last.clone());
             }
             // An item not heard in the last block has nothing to play on from: its file opens here, as at every cut.
-            (Err(NotOpen), None, None) => open_source(self.pool, self.project, (item, key), self.services)?,
+            // Media made offline has no file to wait for: it is silent at once.
+            (Err(NotOpen), None, _) => open_source(self.pool, self.project, (item, key), self.services)?,
         };
         let key = is_asked.then_some(key);
         let is_open = |open: Option<SharedSource>| open.is_some_and(|open| Arc::ptr_eq(&open, &source));
