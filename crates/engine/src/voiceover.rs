@@ -195,12 +195,14 @@ pub struct VoiceOver {
 }
 
 impl VoiceOver {
+    /// There is a take: being captured, or stopped and waiting for another try to save it.
     pub fn recording(&self) -> bool {
         self.rec.is_some()
     }
-    /// The take has stopped but is not saved yet: the save failed and waits for another try.
-    pub fn stopped(&self) -> bool {
-        self.pending_stop.is_some()
+    /// The take is being captured. One whose save failed has stopped: only an explicit stop or
+    /// discard acts on it, playback has nothing to do with it any more.
+    pub fn capturing(&self) -> bool {
+        self.rec.is_some() && self.pending_stop.is_none()
     }
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
         self.input.get_or_insert_with(|| Box::new(SyntheticInput::clicks()))
@@ -210,7 +212,7 @@ impl VoiceOver {
 /// While recording, post the input's peaks since the last call to the live mixer's input meter
 /// (the UI calls this once per frame before reading the meters).
 pub fn post_input_meter(s: &mut Session) {
-    if !s.voiceover.recording() {
+    if !s.voiceover.capturing() {
         return;
     }
     let Some(input) = s.voiceover.input.as_mut() else { return };
@@ -427,33 +429,49 @@ pub(crate) fn media_dir(s: &Session, p: &Value, fallback: &str) -> Result<String
     Ok(base.join(fallback).to_string_lossy().into_owned())
 }
 
-/// `<dir>/<base> <n>.wav` with the first `n` used by neither a project item nor an existing file;
-/// an error once `n` passes 99 999 (bounded: `file_size` is a filesystem call per try).
-pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<String> {
+/// The paths `<dir>/<base> <n>.wav` whose `n` is used by neither a project item nor an existing
+/// file, up to 99 999 (bounded: `file_size` is a filesystem call per try).
+fn free_wav_paths(s: &Session, dir: &str, base: &str) -> impl Iterator<Item = String> {
     let names: std::collections::HashSet<String> = s.project.items.values().map(|i| i.name.clone()).collect();
-    for k in 1..=99_999u32 {
+    (1..=99_999u32).filter_map(move |k| {
         let file = format!("{base} {k}.wav");
         let path = std::path::Path::new(dir).join(&file).to_string_lossy().into_owned();
-        if !names.contains(&file) && s.services.file_size(&path).is_err() {
-            return Ok(path);
-        }
-    }
-    Err(EngineError::Other(format!("{dir}: no free file name for \"{base} <n>.wav\"")))
+        (!names.contains(&file) && s.services.file_size(&path).is_err()).then_some(path)
+    })
 }
 
-/// Write a take to the next free WAV of the recording folder: its path and the file's bytes.
+fn no_free_wav_path(dir: &str, base: &str) -> EngineError {
+    EngineError::Other(format!("{dir}: no free file name for \"{base} <n>.wav\""))
+}
+
+/// The first of [`free_wav_paths`]; an error when there is none.
+pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<String> {
+    free_wav_paths(s, dir, base).next().ok_or_else(|| no_free_wav_path(dir, base))
+}
+
+/// Write a take to the next free WAV of the recording folder: its path and the file's bytes. A name
+/// that another editor sharing the folder took since it was looked up is passed over: that file
+/// may hold the only copy of a take. (Hosts without exclusive writes, the browser's private
+/// storage, can only replace.)
 fn write_take(s: &Session, p: &Value, samples: &[f32], rate: u32) -> Result<(String, Vec<u8>)> {
     let dir = record_dir(s, p)?;
-    let path = unique_wav_path(s, &dir, &s.prefs.voice_over.name)?;
+    let base = &s.prefs.voice_over.name;
     if !cfg!(target_arch = "wasm32") {
         std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
     }
     let bytes = write_wav_f32(samples, rate);
     if bytes.is_empty() {
-        return Err(EngineError::Other(format!("{path}: the recording could not be encoded")));
+        return Err(EngineError::Other(format!("{dir}: the recording could not be encoded")));
     }
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok((path, bytes))
+    let exclusive = s.services.exclusive_writes(&dir);
+    for path in free_wav_paths(s, &dir, base) {
+        match if exclusive { s.services.write_file_new(&path, &bytes) } else { s.services.write_file(&path, &bytes) } {
+            Ok(()) => return Ok((path, bytes)),
+            Err(e) if exclusive && e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(EngineError::Other(format!("{path}: {e}"))),
+        }
+    }
+    Err(no_free_wav_path(&dir, base))
 }
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {

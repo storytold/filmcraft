@@ -103,7 +103,8 @@ fn an_audio_input_error_stops_the_take_and_places_no_clip() {
     let (mut s, track, index) = demo();
     s.voiceover.input = Some(Box::new(FailedInput));
     s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
-    let dir = tmp("input-error");
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("takes").to_string_lossy().into_owned();
 
     let error = s.execute("audio.voiceover.stop", json!({"time":sec(1.0),"dir":dir})).unwrap_err().to_string();
 
@@ -112,7 +113,6 @@ fn an_audio_input_error_stops_the_take_and_places_no_clip() {
     assert!(!s.voiceover.recording(), "a failed device must not leave a false Recording state");
     assert!(track_clips(&s, index).is_empty(), "a failed input must not place a clip");
     assert!(error.contains(&only_wav(&dir).0), "{error}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A device that captured `captured` and then failed, as an unplugged microphone does.
@@ -168,7 +168,8 @@ fn a_take_cut_short_by_an_input_failure_is_saved_up_to_the_failure() {
     let captured = [vec![0.1; 24_000], vec![0.5; 12_000]].concat();
     s.voiceover.input = Some(Box::new(UnpluggedInput { channels: 1, captured }));
     s.execute("audio.voiceover.start", json!({"track":track,"time":sec(1.0),"preroll":0.5})).unwrap();
-    let dir = tmp("unplugged");
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("takes").to_string_lossy().into_owned();
     std::fs::write(&dir, b"not a directory").unwrap();
     let error = s.execute("audio.voiceover.stop", json!({"time":sec(3.0),"dir":dir})).unwrap_err().to_string();
     assert!(error.contains("no longer available"), "{error}");
@@ -183,7 +184,6 @@ fn a_take_cut_short_by_an_input_failure_is_saved_up_to_the_failure() {
     assert!(error.contains("no longer available") && error.contains(&path), "the failure says where the audio is: {error}");
     assert!(!s.voiceover.recording());
     assert!(track_clips(&s, index).is_empty(), "a cut-short take is not placed as if it were whole");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -192,7 +192,8 @@ fn a_take_that_filled_the_input_buffer_is_saved() {
     // so many channels that the timeline outruns what the input may hold within 30 seconds
     s.voiceover.input = Some(Box::new(UnpluggedInput { channels: 256, captured: vec![0.5; 48_000] }));
     s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
-    let dir = tmp("full-buffer");
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("takes").to_string_lossy().into_owned();
 
     let error = s.execute("audio.voiceover.stop", json!({"time":sec(30.0),"dir":dir})).unwrap_err().to_string();
 
@@ -200,7 +201,68 @@ fn a_take_that_filled_the_input_buffer_is_saved() {
     let (path, samples) = only_wav(&dir);
     assert_eq!(samples.len(), 48_000);
     assert!(error.contains(&path), "{error}");
-    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A recording folder where another editor takes the first name this one is about to write.
+#[derive(Default)]
+struct SharedFolder {
+    raced: std::sync::Mutex<Option<String>>,
+}
+
+impl SharedFolder {
+    const OTHER: &'static [u8] = b"the other editor's take";
+
+    fn race(&self, path: &str) {
+        self.raced.lock().unwrap().get_or_insert_with(|| {
+            std::fs::write(path, Self::OTHER).unwrap();
+            path.to_string()
+        });
+    }
+}
+
+impl crate::Services for SharedFolder {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.race(path);
+        crate::FsServices.write_file(path, data)
+    }
+
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.race(path);
+        crate::FsServices.write_file_new(path, data)
+    }
+
+    fn exclusive_writes(&self, dir: &str) -> bool {
+        crate::FsServices.exclusive_writes(dir)
+    }
+}
+
+#[test]
+fn a_take_never_replaces_one_that_took_its_name_meanwhile() {
+    for input_fails in [true, false] {
+        let (mut s, track, _) = demo();
+        let folder = std::sync::Arc::new(SharedFolder::default());
+        s.services = folder.clone();
+        if input_fails {
+            s.voiceover.input = Some(Box::new(UnpluggedInput { channels: 1, captured: vec![0.5; 12_000] }));
+        }
+        s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        let stopped = s.execute("audio.voiceover.stop", json!({"time":sec(1.0),"dir":dir.path().to_string_lossy()}));
+
+        let other = folder.raced.lock().unwrap().clone().unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), SharedFolder::OTHER, "the other editor's take is still there");
+        std::fs::remove_file(&other).unwrap();
+        let (path, samples) = only_wav(&dir.path().to_string_lossy());
+        assert!(samples.len() >= 12_000 && samples[0] == 0.5, "this take is whole under the next name");
+        let told = stopped.map_or_else(|e| e.to_string(), |r| r["path"].as_str().unwrap().to_string());
+        assert!(told.contains(&path), "{told}");
+        assert!(!s.voiceover.recording());
+    }
 }
 
 #[test]
