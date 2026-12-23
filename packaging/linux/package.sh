@@ -245,12 +245,11 @@ if has appimage; then
   cp -R "$STAGE" "$APPDIR"
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
-    # AppRun is a script here, not a symlink: it registers the Nightly's .desktop entry and icons
-    # in $XDG_DATA_HOME before launching, so Wayland compositors resolve the window's app_id to our
-    # icon (logic in packaging/linux/apprun-test.sh). Stable keeps its plain symlink below and, as
-    # before, installs nothing on start. The desktop id and the channel line below follow: a
-    # Nightly AppImage must start the app with the Launcher's private profile, not stable's folders
-    # (AppRun's tail does the exec).
+    # This AppRun registers the Nightly's .desktop entry and icons in $XDG_DATA_HOME before
+    # launching, so Wayland compositors resolve the window's app_id to our icon (logic in
+    # packaging/linux/apprun-test.sh). Stable's AppRun below installs nothing on start. The desktop
+    # id and the channel line below follow: a Nightly AppImage must start the app with the
+    # Launcher's private profile, not stable's folders (AppRun's tail does the exec).
     install -Dm755 "$HERE/AppRun" "$APPDIR/AppRun"
     awk -v old_id="$APP_ID" -v new_id="$APPIMAGE_ID" '
       $0 == "DESK_ID=" old_id { print "DESK_ID=" new_id; next }
@@ -282,7 +281,7 @@ if has appimage; then
     cp "$NIGHTLY_ICON" "$APPDIR/$APPIMAGE_ID.png"
     ln -s "$APPIMAGE_ID.png" "$APPDIR/.DirIcon"
   else
-    ln -s usr/bin/filmcraft "$APPDIR/AppRun"
+    install -Dm755 "$HERE/AppRun-stable" "$APPDIR/AppRun"
     cp "$HERE/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
     cp "$ROOT/assets/app-icon/hicolor/256x256/apps/$APP_ID.png" "$APPDIR/$APP_ID.png"
     ln -s "$APP_ID.png" "$APPDIR/.DirIcon"

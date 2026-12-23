@@ -1,0 +1,22 @@
+#!/bin/sh
+# FilmCraft AppImage entry point, stable channel (installed as AppRun by package.sh). It installs
+# nothing on the host: it only picks the app or, as packaging/linux/AppRun does, the bundled CLI.
+
+set -u
+
+APPDIR="$(dirname "$(readlink -f "$0")")"
+
+# `FilmCraft.AppImage --cli <args>`, or a symlink to it named filmcraft-cli, runs the command-line tool.
+run_cli() {
+  unset ARGV0
+  exec "$APPDIR/usr/bin/filmcraft-cli" "$@"
+}
+if [ "${1-}" = --cli ]; then
+  shift
+  run_cli "$@"
+fi
+case "${ARGV0-}" in
+  filmcraft-cli | */filmcraft-cli) run_cli "$@" ;;
+esac
+
+exec "$APPDIR/usr/bin/filmcraft" "$@"

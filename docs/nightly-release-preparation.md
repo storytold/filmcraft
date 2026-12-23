@@ -260,7 +260,7 @@ ArtCraft Launcher's private root reads everything after its `--` as literal file
 | Format | Shape |
 |---|---|
 | deb/rpm | GUI in `/usr/lib/filmcraft-nightly/filmcraft`, launcher at `/usr/bin/filmcraft-nightly`, CLI at `/usr/bin/filmcraft-nightly-cli` |
-| AppImage | `AppRun` is a script (never a symlink): desktop integration plus the profile launch; `package.sh` switches its `DESK_ID` and `CHANNEL` for Nightly |
+| AppImage | `AppRun` is a script (never a symlink): desktop integration plus the profile launch, or the bundled CLI for `--cli`; `package.sh` switches its `DESK_ID` and `CHANNEL` for Nightly |
 | Arch handoff | `bin/filmcraft-nightly` launcher, GUI in `bin/.filmcraft-nightly/` |
 | Flatpak | GUI in `/app/libexec/filmcraft`, launcher in `/app/bin/filmcraft`; the Nightly bundle id is the only `FLATPAK_ID` the fence accepts |
 | distro tar | `filmcraft` launcher beside `filmcraft-bin`, and `install.sh` installs both |
