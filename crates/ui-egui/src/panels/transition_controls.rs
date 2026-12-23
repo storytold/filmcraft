@@ -431,7 +431,9 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     let Some((ruler, lane)) = output else { return };
     if ruler.playhead.events.iter().any(|event| event.value().is_some()) {
         app.stop_for_scrub();
-        app.session.set_playhead(playhead.max(Tick::ZERO));
+        // only this span shows: a scrub past either end stops on its first or last whole frame
+        let first = rate.snap(view_range.start + rate.frame_duration() - Tick(1));
+        app.session.set_playhead(playhead.clamp(first, view_range.end() - Tick(1)));
     }
     let Some(edit) = lane.edit else { return };
     // a Begin names its gesture's kind by the value it starts from; a Cancel by the value it restores
