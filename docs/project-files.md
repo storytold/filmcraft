@@ -342,6 +342,11 @@ survive a sudden power loss. Failures before the rename remove the temp file and
 untouched. A directory-sync failure after the rename is treated as best-effort: the new file remains
 published, and the old file is no longer present at the target path.
 
+On Windows the rename is refused while another program has the file open, as a virus scanner or a
+sync client does for a moment. FilmCraft then tries the rename again for less than half a second. It
+doesn't wait for a read-only file, and it stops if the file changed meanwhile, so that what the other
+program wrote is kept. If the file stays open, the save fails and the old file is untouched.
+
 An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
 exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
 and a crash in between leaves that empty file. One left in a project folder doesn't stop later saves.
