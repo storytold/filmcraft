@@ -30,7 +30,9 @@ fn cache_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     let mut out = Vec::new();
     let mut add = |folder: &Path, ours: fn(&str) -> bool| {
         for (e, md) in entries(folder) {
-            if md.is_file() && ours(&e.file_name().to_string_lossy()) {
+            let ours = md.is_file() && ours(&e.file_name().to_string_lossy());
+            // a project can be saved under any name
+            if ours && crate::project_import::holds_project(&e.path()).is_ok_and(|project| !project) {
                 out.push((e.path(), md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
             }
         }
@@ -54,14 +56,16 @@ pub fn cache_usage(dir: &Path) -> (u64, usize) {
     (f.iter().map(|x| x.1).sum(), f.len())
 }
 
-/// Remove files under `dir`, skipping anything inside `keep`; returns (files, bytes) removed.
-fn remove_files(files: &[(PathBuf, u64, std::time::SystemTime)], keep: Option<&Path>) -> (usize, u64) {
+/// Remove `files` of the cache `dir`, skipping anything inside `keep`; returns (files, bytes) removed.
+/// Skipped too: a file whose folder became a link since it was listed.
+fn remove_files(dir: &Path, files: &[(PathBuf, u64, std::time::SystemTime)], keep: Option<&Path>) -> (usize, u64) {
+    let in_place = |p: &Path| p.ancestors().skip(1).take_while(|a| a.starts_with(dir)).all(cleanable);
     let mut n = (0usize, 0u64);
     for (p, len, _) in files {
         if keep.is_some_and(|k| p.starts_with(k)) {
             continue;
         }
-        if std::fs::remove_file(p).is_ok() {
+        if in_place(p) && std::fs::remove_file(p).is_ok() {
             n.0 += 1;
             n.1 += len;
         }
@@ -113,7 +117,7 @@ pub fn enforce_policy(dir: &Path, prefs: &MediaCachePrefs, keep: Option<&Path>, 
         "olderThan" => {
             let max_age = std::time::Duration::from_secs(prefs.older_than_days as u64 * 86_400);
             let old: Vec<_> = files.into_iter().filter(|f| now.duration_since(f.2).is_ok_and(|a| a > max_age)).collect();
-            remove_files(&old, keep)
+            remove_files(dir, &old, keep)
         }
         "exceedsSize" => {
             let limit = prefs.max_size_gb as u64 * 1_000_000_000;
@@ -130,7 +134,7 @@ pub fn enforce_policy(dir: &Path, prefs: &MediaCachePrefs, keep: Option<&Path>, 
                 total -= f.1;
                 doomed.push(f);
             }
-            remove_files(&doomed, keep)
+            remove_files(dir, &doomed, keep)
         }
         _ => (0, 0),
     };
@@ -145,7 +149,7 @@ pub fn clean(dir: &Path, keep: Option<&Path>) -> (usize, u64) {
         return (0, 0);
     }
     let files = cache_files(dir);
-    let r = remove_files(&files, keep);
+    let r = remove_files(dir, &files, keep);
     prune_empty_dirs(dir, keep);
     r
 }
@@ -183,5 +187,34 @@ impl Session {
         let mut next = self.prefs.clone();
         next.note_recent(&p);
         let _ = self.set_prefs(next);
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::*;
+
+    /// The folder of listed files, or one it is in, becomes a link before they are removed.
+    #[test]
+    fn files_reached_through_a_link_made_after_the_listing_stay() {
+        let base = crate::media_test_util::tmp_dir("cache-swapped");
+        let hash = "0a".repeat(16);
+        for level in 1..=3 {
+            let (dir, theirs) = (base.join("cache"), base.join("theirs"));
+            let file = previews_root(&dir).join("untitled-1-a").join(format!("{hash}.mov"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"theirs").unwrap();
+            let files = cache_files(&dir);
+            assert_eq!(files.len(), 1);
+            let swapped = file.ancestors().nth(level).unwrap();
+            std::fs::rename(swapped, &theirs).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&theirs, swapped).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(swapped).arg(&theirs).output().unwrap().status.success());
+            assert_eq!(remove_files(&dir, &files, None), (0, 0));
+            assert!(file.is_file(), "a file was deleted through the link {}", swapped.display());
+            std::fs::remove_dir_all(&base).unwrap();
+        }
     }
 }
