@@ -811,14 +811,14 @@ impl FolderFiles {
 pub(crate) const ANY_NAME_LIMIT: usize = 2000;
 
 /// How many bytes such a search reads of files that have to be read whole to be opened (stills, and other formats without
-/// a streaming reader), per item: past them it opens no other such file. The item's own file, known by its fingerprint,
-/// does not count.
+/// a streaming reader), per item: a file that would take it past them is left out before any of it is read. The item's own
+/// file, known by its fingerprint, does not count.
 pub(crate) const ANY_NAME_WHOLE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// `named`, the files checked because they have the item's name, and the files of any other name that pass every check as
 /// the new file of `item`. A renamed or moved file keeps its size, so the files of the recorded size are opened first and,
 /// where one passes, no others are; only otherwise are the other media files. The error says that files
-/// were left unopened, because there were more than [`ANY_NAME_LIMIT`] or because [`ANY_NAME_WHOLE_BYTES`] were read; what
+/// were left unopened, because there were more than [`ANY_NAME_LIMIT`] or because of [`ANY_NAME_WHOLE_BYTES`]; what
 /// was found until then is given with it.
 fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Vec<Candidate>, o: &MatchOptions) -> (Vec<Candidate>, Option<EngineError>) {
     let mut found = named;
@@ -837,26 +837,26 @@ fn any_name_candidates(s: &Session, item: ItemId, files: &FolderFiles, named: Ve
             if filmcraft_media::is_importable(f) && !video { u64::MAX } else { crate::media_pool::PROBE_WHOLE_FILE_MAX }
         };
         let mut passed = Vec::new();
+        let mut left_out = false;
         for f in files {
             let max = max_whole(Path::new(&f.path));
-            let mut used_up = false;
             let checked = check_candidate_whole_if(s, item, &f.path, o, &mut |len| {
                 if len > max {
                     return false;
                 }
-                used_up = read_whole >= ANY_NAME_WHOLE_BYTES;
-                if !used_up {
-                    read_whole = read_whole.saturating_add(len);
+                // by its size, before any of it is read
+                let total = read_whole.saturating_add(len);
+                if total > ANY_NAME_WHOLE_BYTES {
+                    left_out = true;
+                    return false;
                 }
-                !used_up
+                read_whole = total;
+                true
             });
-            if used_up {
-                return (passed, Some(left()));
-            }
             // results are listed, not played: the decoder is opened again for the file chosen
             passed.extend(checked.ok().filter(|c| c.ok).map(|c| Candidate { source: None, ..c }));
         }
-        (passed, None)
+        (passed, left_out.then(left))
     };
     let too_many = |n: usize| (n > ANY_NAME_LIMIT).then(left);
     let size = m.identity.map(|i| i.size);

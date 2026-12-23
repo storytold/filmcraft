@@ -506,8 +506,8 @@ fn a_search_for_any_name_reads_only_so_many_bytes_of_files_whole() {
     let (media, sounds) = (root.join("Media"), root.join("Sounds"));
     std::fs::create_dir_all(&media).unwrap();
     std::fs::create_dir_all(&sounds).unwrap();
-    // three of these use up the limit
-    let size = crate::relink::ANY_NAME_WHOLE_BYTES / 3 + 1;
+    // three of these fit in the limit, a fourth does not
+    let size = crate::relink::ANY_NAME_WHOLE_BYTES / 3;
     let of_size = |file: std::path::PathBuf, start: &[u8]| {
         std::fs::write(&file, start).unwrap();
         std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(size).unwrap();
@@ -543,6 +543,31 @@ fn a_search_for_any_name_reads_only_so_many_bytes_of_files_whole() {
     let (found, r) = searched(&mut s, &sounds, item, &loose);
     assert_eq!(found, []);
     assert!(r["results"][0].get("error").is_none(), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A picture larger than all a search may read is left out by its size, not read first and counted afterwards. The
+/// search says so, and still finds the picture beside it.
+#[test]
+fn a_search_for_any_name_does_not_read_a_huge_picture() {
+    let root = tmp_dir("relink-huge-picture");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    // a picture of one pixel, once as it is and once with more zeros after it than a search reads
+    let mut bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bmp.resize(58, 0);
+    std::fs::write(media.join("photo.bmp"), &bmp).unwrap();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [media.join("photo.bmp").to_string_lossy()]})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap());
+    std::fs::remove_file(media.join("photo.bmp")).unwrap();
+    std::fs::write(media.join("a huge one.bmp"), &bmp).unwrap();
+    std::fs::OpenOptions::new().write(true).open(media.join("a huge one.bmp")).unwrap().set_len(crate::relink::ANY_NAME_WHOLE_BYTES * 2).unwrap();
+    bmp.push(0);
+    std::fs::write(media.join("small.bmp"), &bmp).unwrap();
+    let (found, r) = searched(&mut s, &media, item, &json!({"fileName": false, "clipId": false, "extension": false}));
+    assert_eq!(found, [("small.bmp".to_string(), true)]);
+    assert_no_count(&r);
     let _ = std::fs::remove_dir_all(&root);
 }
 
