@@ -283,9 +283,13 @@ impl ByteReader for BlobReader {
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "read past end of file"))?;
         let (c0, c1) = (offset / CHUNK, (end - 1) / CHUNK);
         let last = (self.size.max(1) - 1) / CHUNK;
+        // What is here counts as used even when the read has to wait for the rest: it would be among
+        // the first to go as that arrives, and a read of many chunks might never get them together.
         let missing: Vec<u64> = FS.with(|fs| {
-            let fs = fs.borrow();
-            (c0..=c1).filter(|c| !fs.chunks.contains_key(&(self.id, *c))).collect()
+            let mut fs = fs.borrow_mut();
+            fs.clock += 1;
+            let t = fs.clock;
+            (c0..=c1).filter(|c| fs.chunks.get_mut(&(self.id, *c)).map(|(_, used)| *used = t).is_none()).collect()
         });
         if let Some(e) = FS.with(|fs| missing.iter().find_map(|c| fs.borrow().failed.get(&(self.id, *c)).cloned())) {
             return Err(io::Error::other(format!("file read failed: {e}")));
@@ -297,14 +301,11 @@ impl ByteReader for BlobReader {
             return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing[0]));
         }
         let complete = FS.with(|fs| {
-            let mut fs = fs.borrow_mut();
-            fs.clock += 1;
-            let t = fs.clock;
+            let fs = fs.borrow();
             let mut pos = 0usize;
             for c in c0..=c1 {
                 // Present (checked above); evicted in between would be a bug, reported as an error.
-                let Some((d, used)) = fs.chunks.get_mut(&(self.id, c)) else { return false };
-                *used = t;
+                let Some((d, _)) = fs.chunks.get(&(self.id, c)) else { return false };
                 let a = if c == c0 { (offset - c * CHUNK) as usize } else { 0 };
                 let n = (d.len() - a).min(buf.len() - pos);
                 buf[pos..pos + n].copy_from_slice(&d[a..a + n]);
@@ -485,6 +486,39 @@ impl Services for WebServices {
 
     fn home_dir(&self) -> Option<String> {
         Some("/files".into())
+    }
+}
+
+#[cfg(test)]
+mod chunk_cache_tests {
+    use super::*;
+
+    /// A read of several chunks that waits for one of them keeps the others, however old they are.
+    #[test]
+    fn a_read_that_waits_keeps_the_chunks_it_has() {
+        const ID: u32 = u32::MAX;
+        let kept = CACHE_BUDGET as u64 / CHUNK;
+        // more than the cache holds, the oldest first, and chunk 1 is missing
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            let chunk: Arc<[u8]> = vec![0; CHUNK as usize].into();
+            fs.chunks = (0..=kept + 1).filter(|c| *c != 1).map(|c| ((ID, c), (chunk.clone(), c))).collect();
+            fs.clock = kept + 1;
+            fs.recount();
+        });
+        let reader = BlobReader { id: ID, size: (kept + 2) * CHUNK };
+        let mut two = vec![0; 2 * CHUNK as usize];
+        assert_eq!(reader.read_at(0, &mut two).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(filmcraft_media::pending::take());
+        let here = FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.evict();
+            let here = [0, 2, kept + 1].map(|c| fs.chunks.contains_key(&(ID, c)));
+            fs.chunks.clear();
+            fs.recount();
+            here
+        });
+        assert_eq!(here, [true, false, true]);
     }
 }
 
