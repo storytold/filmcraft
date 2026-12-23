@@ -159,8 +159,7 @@ pub fn geometry(b: &[u8]) -> Option<(u32, u32, Orientation)> {
 }
 
 pub fn decode(name: &str, b: &[u8]) -> Result<Raster> {
-    let s = decode_frame(name, b, |_, _| false)?;
-    Ok(Raster { width: s.frame.width, height: s.frame.height, rgba: s.frame.to_rgba8(), has_alpha: s.has_alpha, orientation: s.orientation })
+    Ok(decode_frame(name, b, |_, _| false)?.into_raster())
 }
 
 /// [`decode`], keeping 16 bits per channel of a 16-bit document when `deep` (given the picture's

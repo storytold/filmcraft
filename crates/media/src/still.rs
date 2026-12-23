@@ -108,6 +108,16 @@ impl StillFrame {
         let bits = if matches!(self.frame.data, PixelData::Rgba16(_)) { 16 } else { 8 };
         format!("{} {bits}-bit", if self.has_alpha { "RGBA" } else { "RGB" })
     }
+
+    /// At 8 bits per channel; an 8-bit frame hands over its buffer.
+    pub fn into_raster(self) -> Raster {
+        let (width, height) = (self.frame.width, self.frame.height);
+        let rgba = match self.frame.data {
+            PixelData::Rgba8(px) => Arc::unwrap_or_clone(px),
+            _ => self.frame.to_rgba8(),
+        };
+        Raster { width, height, rgba, has_alpha: self.has_alpha, orientation: self.orientation }
+    }
 }
 
 impl From<Raster> for StillFrame {

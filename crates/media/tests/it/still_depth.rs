@@ -60,16 +60,19 @@ fn stills_above_8_bit_keep_their_levels() {
     }
 }
 
-/// Every frame of a sequence, not only the first one, which is decoded when it is opened.
+/// Every frame of a sequence, not only the first one, which is decoded when it is opened. The second
+/// frame runs from white to black, so the first one shown in its place is noticed.
 #[test]
 fn image_sequences_above_8_bit_keep_their_levels() {
-    let bytes = encoded(rgb16(), ImageFormat::Png);
-    let loader: FrameLoader = Arc::new(move |_: &str| Ok(bytes.clone()));
+    let (first, second) = (encoded(rgb16(), ImageFormat::Png), encoded(rgb16().fliph(), ImageFormat::Png));
+    let loader: FrameLoader = Arc::new(move |path: &str| Ok(if path == "a1.png" { first.clone() } else { second.clone() }));
     let s = ImageSequenceSource::new("a1.png", vec![Some("a1.png".into()), Some("a2.png".into())], FrameRate::FPS_24, loader).unwrap();
     assert_eq!(s.info().video.as_ref().unwrap().pixel_format, "RGB 16-bit");
     assert_eq!(levels(&s), W as usize);
     let second = s.video_frame(FrameRequest::full(FrameRate::FPS_24.tick_of(1))).unwrap();
-    assert!(matches!(second.data, PixelData::Rgba16(_)), "{}", second.format_label());
+    let PixelData::Rgba16(px) = &second.data else { panic!("{}", second.format_label()) };
+    let green: Vec<u16> = px.as_chunks::<4>().0.iter().take(W as usize).map(|p| p[1]).collect();
+    assert_eq!(green, (0..W).rev().map(code).collect::<Vec<_>>());
 }
 
 #[test]

@@ -106,8 +106,7 @@ pub fn geometry(bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
 
 /// Decode the first image element of a DPX file to straight-alpha RGBA8, top row first.
 pub fn decode(name: &str, bytes: &[u8]) -> Result<Raster> {
-    let s = decode_frame(name, bytes, |_, _| false)?;
-    Ok(Raster { width: s.frame.width, height: s.frame.height, rgba: s.frame.to_rgba8(), has_alpha: s.has_alpha, orientation: s.orientation })
+    Ok(decode_frame(name, bytes, |_, _| false)?.into_raster())
 }
 
 /// [`decode`], keeping 16 bits per channel when the element stores more than 8 and `deep` (given the
