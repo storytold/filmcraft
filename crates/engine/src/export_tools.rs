@@ -1026,12 +1026,10 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         };
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
-        if !Arc::ptr_eq(&it.media, &s.media) {
-            // Only the open project's files are looked at for changes: one of these may have changed, or come back, since
-            // the last export.
-            it.media.clear();
-        }
-        let provider = it.media.full_res_provider(it.project.clone(), s.services.clone());
+        // Only the open project's files are looked at for changes. An export of a closed project opens its files anew, as
+        // they may have changed or come back since, and they close when it ends.
+        let media = if Arc::ptr_eq(&it.media, &s.media) { it.media.clone() } else { Arc::new(it.media.unopened()) };
+        let provider = media.full_res_provider(it.project.clone(), s.services.clone());
         match spawn_export(s, provider, it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {
                 let x = &mut s.export_queue.items[i];

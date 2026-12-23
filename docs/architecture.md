@@ -814,8 +814,8 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
   of the project; a sequence queues as itself. A bin item that fails or is cancelled removes the
   caption sidecar it wrote, and its retry picks another name when the old one is now occupied.
   An item keeps to the media of the project it was queued in after another one opens
-  (`ExportQueue::close_media`): it holds none of those files open, and reads them as they are
-  when its export starts.
+  (`ExportQueue::close_media`): it keeps none of those files open, and its export opens them
+  anew when it starts.
   `export.queue.start` encodes ready items one after another as
   ordinary jobs, advanced by `Session::poll_persistence` / `pump_jobs` (or synchronously with
   `wait`). Cancel, retry, reorder, remove and clear work per item. The queue is session state, not

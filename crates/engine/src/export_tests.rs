@@ -1405,8 +1405,7 @@ fn a_queued_export_reads_the_media_of_the_project_it_was_queued_in() {
         assert_eq!(item["status"], "done", "{command}: {item}");
         assert!(s.media.offline_status(open).is_none(), "{command}: the open project's clip is not offline");
         assert!(std::sync::Arc::ptr_eq(&s.media.cached(open).unwrap(), &source), "{command}: and it keeps its own source");
-        assert!(s.export_queue.items[0].media.offline_status(queued).is_some(), "{command}: the queued project's clip is the missing one");
-        assert_eq!(item["offlineMedia"].as_array().unwrap().len(), 1, "{command}: and the export says so: {item}");
+        assert_eq!(item["offlineMedia"].as_array().unwrap().len(), 1, "{command}: the queued project's clip is the missing one: {item}");
     }
 }
 
@@ -1416,7 +1415,7 @@ fn a_queued_export_of_a_closed_project_reads_the_files_as_they_are_when_it_start
     let dir = Scratch::new("queue-closed");
     let (mut s, queued) = queued_sound(&dir);
     let (file, away) = (dir.path("queued.wav"), dir.path("away.wav"));
-    let mut export = |s: &mut Session, command: &str| {
+    let export = |s: &mut Session, command: &str| {
         let id = queue(s)[0]["id"].clone();
         s.execute(command, json!({"id": id, "start": true, "wait": true})).unwrap();
         let item = &queue(s)[0];
@@ -1449,6 +1448,26 @@ fn an_export_in_the_queue_does_not_keep_the_files_of_a_closed_project_open() {
     assert_eq!(queue(&mut s).len(), 1, "the premise: the export is still listed");
     assert!(media.upgrade().is_none(), "the media goes with its project");
     assert_eq!(s.export_queue.items[0].media.open_sources(), 0, "and the export opens none until it runs");
+}
+
+/// An export reads numbered stills through the media pool instead of a copy of its own.
+#[test]
+fn an_export_of_a_closed_project_closes_its_numbered_stills_when_it_ends() {
+    let dir = Scratch::new("queue-stills");
+    for n in 1..=3 {
+        image::RgbImage::from_pixel(64, 36, image::Rgb([80 * n, 0, 0])).save(dir.path(&format!("still{n}.png"))).unwrap();
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [dir.path("still1.png")], "imageSequence": true})).unwrap();
+    s.execute("file.newSequence", json!({"fps": 24, "width": 64, "height": 36})).unwrap();
+    s.execute("timeline.place", json!({"item": r["items"][0], "videoTrack": "V1", "frame": 0})).unwrap();
+    s.execute("export.queue.add", json!({"preset": "Match Source – Adaptive Low Bitrate", "path": dir.path("out.mp4"), "range": "entire"})).unwrap();
+    open_empty_project(&mut s, &dir);
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let item = &queue(&mut s)[0];
+    assert_eq!(item["status"], "done", "{item}");
+    assert!(item["offlineMedia"].as_array().unwrap().is_empty(), "{item}");
+    assert_eq!(s.export_queue.items[0].media.open_sources(), 0);
 }
 
 #[test]
