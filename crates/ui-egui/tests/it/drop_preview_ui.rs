@@ -54,9 +54,13 @@ impl Driver {
     /// [`Self::drag_to_track`] with `modifiers` held: each preview's rect by its id, and how many
     /// "Insert" tags are painted.
     fn drag_bands(&mut self, from: egui::Pos2, track: &str, modifiers: egui::Modifiers) -> (BTreeMap<String, egui::Rect>, usize) {
-        let row = self.rect(&format!("timeline.track.{track}.target"));
+        let y = self.rect(&format!("timeline.track.{track}.target")).center().y;
+        self.drag_bands_at(from, y, track, modifiers)
+    }
+    /// [`Self::drag_bands`] to the height `y`, which the snapshot calls `place`.
+    fn drag_bands_at(&mut self, from: egui::Pos2, y: f32, place: &str, modifiers: egui::Modifiers) -> (BTreeMap<String, egui::Rect>, usize) {
         let panel = self.rect("panel.Timeline");
-        let to = egui::pos2(panel.min.x + self.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+        let to = egui::pos2(panel.min.x + self.harness.state().ui.timeline.header_w + 60.0, y);
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
         self.send(egui::Event::PointerMoved(from));
         self.send(button(from, true));
@@ -67,7 +71,7 @@ impl Driver {
         self.frames(2);
         let shown = self.ids("timeline.dropPreview.").into_iter().map(|id| (id.clone(), self.rect(&id))).collect();
         let tags = painted_texts(&self.harness).iter().filter(|t| t.galley.text() == "Insert").count();
-        self.snapshot(&format!("drop-preview-over-{track}"));
+        self.snapshot(&format!("drop-preview-over-{place}"));
         self.send(button(to, false));
         self.send(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         self.frames(4);
@@ -77,8 +81,14 @@ impl Driver {
     /// in a bin of their own that the Project panel lists. The sequence being edited stays open, with
     /// the nest toggle and A1's source patch off. Returns the new sequence and the row of `item`.
     fn beside_a_sequence(&mut self, name: &str, item: ItemId, picture: Option<f64>, sound: Option<f64>) -> (ItemId, egui::Pos2) {
+        let made = self.closed_sequence(name, 24, item, picture, sound);
+        (made, self.listed_together(&[item, made], item))
+    }
+    /// A new sequence `name` at `fps` that holds `picture` / `sound` seconds of `item`'s streams; the
+    /// sequence being edited stays open.
+    fn closed_sequence(&mut self, name: &str, fps: u32, item: ItemId, picture: Option<f64>, sound: Option<f64>) -> ItemId {
         let edited = self.harness.state().session.state.active_sequence.expect("a sequence is open");
-        self.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": name, "width": 1280, "height": 720, "fps": 24}}));
+        self.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": name, "width": 1280, "height": 720, "fps": fps}}));
         let made = self.harness.state().session.state.active_sequence.expect("the new sequence is open");
         for (seconds, video) in [(picture, true), (sound, false)] {
             if let Some(seconds) = seconds {
@@ -88,6 +98,11 @@ impl Driver {
             }
         }
         self.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": edited.0}}));
+        made
+    }
+    /// `items` in a bin of their own that the Project panel lists, with the nest toggle and A1's source
+    /// patch off. Returns the row of `dragged`.
+    fn listed_together(&mut self, items: &[ItemId], dragged: ItemId) -> egui::Pos2 {
         self.ok("engine.execute", json!({"command": "sequence.nestSequences", "params": {"on": false}}));
         self.ok("engine.execute", json!({"command": "timeline.setTargeting", "params": {"track": "A1", "sourcePatch": false}}));
         self.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Dropped"}}));
@@ -95,12 +110,11 @@ impl Driver {
             let p = &self.harness.state().session.project;
             p.root.children.iter().find_map(|e| if let BinEntry::Bin(b) = e { (b.name == "Dropped").then_some(b.id) } else { None }).expect("the new bin")
         };
-        self.ok("engine.execute", json!({"command": "project.moveToBin", "params": {"items": [item.0, made.0], "bin": bin.0}}));
+        self.ok("engine.execute", json!({"command": "project.moveToBin", "params": {"items": items.iter().map(|i| i.0).collect::<Vec<_>>(), "bin": bin.0}}));
         self.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin.0, "how": "inPlace"}}));
         self.ok("ui.set", json!({"timeline": {"pps": 10.0, "scroll": 0.0}}));
         self.frames(4);
-        let row = self.rect(&format!("project.item.{}", item.0));
-        (made, row.center())
+        self.rect(&format!("project.item.{}", dragged.0)).center()
     }
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 0, &format!("{name}.png"));
@@ -330,14 +344,71 @@ fn a_clip_after_an_unnested_sequence_previews_at_the_end_of_what_is_placed() {
     assert_eq!(clips.len(), 2);
     assert_eq!(clips[0].duration, filmcraft_time::Tick::from_seconds_f64(1.0), "the sequence goes first");
     assert_eq!(clips[1].start, clips[0].end(), "the next clip follows the picture");
+    assert_v1_bands_are_its_clips(&d, &shown, 10.0);
+}
+
+/// The bands "V1" and "V1.2" of a drop stand where the two clips now on V1 are, at `pps` pixels a second.
+fn assert_v1_bands_are_its_clips(d: &Driver, shown: &BTreeMap<String, egui::Rect>, pps: f32) {
+    let clips = &d.harness.state().session.active_sequence().unwrap().video_tracks[0].items;
+    assert_eq!(clips.len(), 2);
     let origin = shown["timeline.dropPreview.V1"].min.x;
     for (clip, name) in clips.iter().zip(["V1", "V1.2"]) {
         let band = shown[&format!("timeline.dropPreview.{name}")];
-        let x = |t: filmcraft_time::Tick| origin + (t - clips[0].start).seconds() as f32 * 10.0;
-        assert!(
-            (band.min.x - x(clip.start)).abs() < 1.0 && (band.max.x - x(clip.end())).abs() < 1.0,
-            "{name} shows {band:?}, its clip starts at {}",
-            x(clip.start)
-        );
+        let x = |t: filmcraft_time::Tick| origin + (t - clips[0].start).seconds() as f32 * pps;
+        let (from, to) = (x(clip.start), x(clip.end()));
+        assert!((band.min.x - from).abs() < 1.0 && (band.max.x - to).abs() < 1.0, "{name} shows {band:?}, its clip runs {from} to {to}");
+    }
+}
+
+/// #4916: what follows a sequence dropped as its clips goes from where they end, also between two
+/// frames, and one dropped as one clip with nothing in it takes one frame: each band is where its clip
+/// lands, to the frame.
+#[test]
+fn the_clip_after_a_sequence_previews_on_the_frame_it_lands_on() {
+    let secs = |frames: f64| Some(frames / 60.0);
+    // 62 and 64 frames at 60 fps are 24.8 and 25.6 frames of the 24 fps sequence being edited
+    for (nested, first, second) in [(false, secs(62.0), secs(64.0)), (true, None, secs(60.0))] {
+        let mut d = Driver::demo();
+        let (item, _) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+        let first = d.closed_sequence("0 first", 60, item, first, None);
+        let second = d.closed_sequence("1 second", 60, item, second, None);
+        let from = d.listed_together(&[first, second], second);
+        d.ok("engine.execute", json!({"command": "sequence.nestSequences", "params": {"on": nested}}));
+        d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [first.0, second.0]}}));
+        d.ok("ui.set", json!({"timeline": {"pps": 100.0, "scroll": 0.0}}));
+        d.frames(4);
+        let (shown, _) = d.drag_bands(from, "V1", egui::Modifiers::NONE);
+        assert_eq!(shown.keys().cloned().collect::<BTreeSet<_>>(), previews(&["V1", "V1.2"]), "nested {nested}");
+        assert_v1_bands_are_its_clips(&d, &shown, 100.0);
+    }
+}
+
+/// #4916: dropped past the outer track, a sequence with clips of one kind and the clip after it
+/// preview and fill one new track of each kind, and no empty track is added.
+#[test]
+fn an_unnested_sequence_dropped_past_the_outer_track_previews_each_new_track() {
+    for above in [true, false] {
+        let mut d = Driver::demo();
+        let (item, _) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+        let (picture, sound) = if above { (None, Some(1.0)) } else { (Some(1.0), None) };
+        let (made, from) = d.beside_a_sequence("0 one kind", item, picture, sound);
+        d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [made.0, item.0]}}));
+        d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 24, "audioTrackHeight": 24}}));
+        d.frames(6);
+        let count = {
+            let q = d.harness.state().session.active_sequence().unwrap();
+            assert_eq!(q.video_tracks.len(), q.audio_tracks.len());
+            q.video_tracks.len()
+        };
+        let y = if above { d.rect(&format!("timeline.track.V{count}")).min.y - 6.0 } else { d.rect(&format!("timeline.track.A{count}")).max.y + 6.0 };
+        let shown: BTreeSet<String> = d.drag_bands_at(from, y, if above { "new-video" } else { "new-audio" }, egui::Modifiers::NONE).0.into_keys().collect();
+        let new = count + 1;
+        // above: A1's patch is off, so the clip leaves its sound out
+        let expected = if above { vec![format!("A{new}"), format!("V{new}.2")] } else { vec![format!("V{new}"), format!("V{new}.2"), format!("A{new}.2")] };
+        assert_eq!(shown, previews(&expected.iter().map(String::as_str).collect::<Vec<_>>()), "above {above}");
+        let q = d.harness.state().session.active_sequence().unwrap();
+        assert_eq!((q.video_tracks.len(), q.audio_tracks.len()), (new, new), "above {above}: one new track of each kind");
+        assert_eq!(q.video_tracks[count].items.len(), if above { 1 } else { 2 }, "above {above}");
+        assert_eq!(q.audio_tracks[count].items.len(), 1, "above {above}");
     }
 }

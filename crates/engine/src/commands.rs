@@ -1492,20 +1492,52 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(v)) => Ok(*v),
         _ => Err(bad("timeline.place", format!("`{key}` must be a boolean"))),
     };
-    let (video, audio) = (stream_flag("video")?, stream_flag("audio")?);
+    let (mut video, mut audio) = (stream_flag("video")?, stream_flag("audio")?);
     if !video && !audio {
         return Err(bad("timeline.place", "enable video, audio, or both"));
     }
     let at = sequence_time_p(s, p, "", "timeline.place")?.unwrap_or(s.playhead());
-    if crate::sequence_tools::wants_new_track(p) {
+    let full = full_duration(s, pi);
+    let (mi, mo) = match &pi.kind {
+        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
+        ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
+        _ => (None, None),
+    };
+    let sin = sin_param.or(mi).unwrap_or_default();
+    let dur = match dur_param {
+        Some(d) => d,
+        None => mo.unwrap_or(full) - sin,
+    };
+    let mut p = std::borrow::Cow::Borrowed(p);
+    if crate::sequence_tools::wants_new_track(&p) {
         // a track that is named (not `"new"`) has to exist
         for key in ["track", "audioTrack"] {
             if !p.get(key).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("new")) {
-                track_p(s, p, key, "timeline.place")?;
+                track_p(s, &p, key, "timeline.place")?;
             }
         }
-        return crate::sequence_tools::place_on_new_tracks(s, p);
+        // the kinds this placement has something of: a sequence that edits in as its clips may have
+        // clips of one kind only
+        let (vlanes, alanes) = s.placement_lanes(item, TimeRange::new(sin, dur), video, audio);
+        let (with_video, with_audio) = (vlanes > 0, alanes > 0);
+        // a "new" track it has nothing for is not added, when what it does have is given a track too
+        for (key, other, flag, unused, on) in
+            [("track", "audioTrack", "video", !with_video && with_audio, &mut video), ("audioTrack", "track", "audio", !with_audio && with_video, &mut audio)]
+        {
+            let is_new = p.get(key).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("new"));
+            if unused && is_new && p.get(other).is_some_and(|v| !v.is_null()) {
+                *on = false;
+                if let Some(o) = p.to_mut().as_object_mut() {
+                    o.remove(key);
+                    o.insert(flag.into(), json!(false));
+                }
+            }
+        }
+        if crate::sequence_tools::wants_new_track(&p) {
+            return crate::sequence_tools::place_on_new_tracks(s, &p, (with_video, with_audio));
+        }
     }
+    let p = &*p;
     let tg = s.targeting();
     let (has_video, has_audio) = s.project.source_streams(item);
     let is_audio = |t: TrackId| s.active_sequence().is_some_and(|q| q.audio_tracks.iter().any(|x| x.id == t));
@@ -1533,17 +1565,6 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("audio").is_some() && audio && has_audio && a.is_none() {
         return Err(bad("timeline.place", "no audio destination: add or enable an audio track"));
     }
-    let full = full_duration(s, pi);
-    let (mi, mo) = match &pi.kind {
-        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
-        ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
-        _ => (None, None),
-    };
-    let sin = sin_param.or(mi).unwrap_or_default();
-    let dur = match dur_param {
-        Some(d) => d,
-        None => mo.unwrap_or(full) - sin,
-    };
     // The clip goes on the frame grid: its start and its end (`time + duration`) each snap to the
     // nearest frame, so a sub-frame `time` never pushes the end past the one asked for and the
     // sequence never ends between frames (#1101).
@@ -1605,7 +1626,8 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
     let mut at = sequence_time_p(s, p, "", "timeline.place")?.unwrap_or(s.playhead());
     s.edit_group("Place Clips", |s| {
         let mut placed = Vec::new();
-        // "new" adds a track for the first item that has the stream; the rest follow it on that track
+        // "new" adds a track for the first item that has something for it (`place_one` adds none for an
+        // item that has not); the rest follow it on that track
         let mut base = p.clone();
         for (item, video, audio) in ids {
             let mut one = base.clone();
@@ -1621,15 +1643,6 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
                 }
                 o.insert("item".into(), json!(item.0));
                 o.insert("time".into(), json!(at.0));
-                // an item with no use for a "new" track of one kind leaves it to a later one
-                let (has_video, has_audio) = s.project.source_streams(item);
-                let on = |key: &str| o.get(key).and_then(Value::as_bool).unwrap_or(true);
-                let (with_video, with_audio) = (has_video && on("video"), has_audio && on("audio"));
-                for (key, used, other) in [("track", with_video, with_audio), ("audioTrack", with_audio, with_video)] {
-                    if !used && other && o.get(key).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("new")) {
-                        o.remove(key);
-                    }
-                }
             }
             let r = place_one(s, &one)?;
             let clips: Vec<ClipId> = r["clips"].as_array().map(|a| a.iter().filter_map(|c| c.as_u64().map(ClipId)).collect()).unwrap_or_default();
@@ -1678,14 +1691,14 @@ impl Session {
         (usize::from(video && has_video), audio_lanes)
     }
 
-    /// How long placing `item` (its `range`) takes on the timeline, from the drop point to the end
-    /// of its last clip: all of `range`, but with the nest toggle off a sequence ends with the last
-    /// of its clips of the kinds placed ([`Self::placement_lanes`] has the same `video` / `audio`).
-    pub fn placement_duration(&self, item: ItemId, range: TimeRange, video: bool, audio: bool) -> Tick {
-        let Some(q) = self.edits_in_as_clips(item) else { return range.duration };
+    /// With the nest toggle off, how far into `range` the last clip of sequence `item` ends, of the
+    /// kinds placed ([`Self::placement_lanes`] has the same `video` / `audio`): what comes next goes
+    /// there. `None` for an item placed as one clip, which takes all of `range`.
+    pub fn placed_clips_duration(&self, item: ItemId, range: TimeRange, video: bool, audio: bool) -> Option<Tick> {
+        let q = self.edits_in_as_clips(item)?;
         let placed = [(video, &q.video_tracks), (audio, &q.audio_tracks)];
         let clips = placed.into_iter().filter(|(on, _)| *on).flat_map(|(_, tracks)| tracks.iter().flat_map(|t| &t.items));
-        clips.filter_map(|it| edit::through::clip_item_to(it, range)).map(|c| c.end() - range.start).max().unwrap_or(Tick::ZERO)
+        clips.filter_map(|it| edit::through::clip_item_to(it, range)).map(|c| c.end() - range.start).max().or(Some(Tick::ZERO))
     }
 
     /// The sequence `item`, when the nest toggle is off and it edits in as its clips (a multi-camera

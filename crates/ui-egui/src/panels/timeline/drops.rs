@@ -152,8 +152,7 @@ fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: T
                     let at = i.saturating_add(lane);
                     seq.tracks(kind).get(at).map(|t| DropBand::new(range, part(letter, at.saturating_add(1))).track(lane_id(t.id)))
                 }
-                None => (lane == 0 && matches!(dest, Dest::New(k) if *k == kind))
-                    .then(|| DropBand::new(range, part(letter, seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
+                None => (lane == 0).then(|| DropBand::new(range, part(letter, seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
             };
             if let Some(band) = band {
                 bands.push(if bands.is_empty() && cmd { band.tag(tl!("Insert").to_string()) } else { band });
@@ -175,7 +174,8 @@ pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<Drop
 }
 
 /// The duration the item takes as a drop, and the source range placement counts lanes over. A
-/// Project clip goes in from its In mark to its Out mark, as `timeline.place` takes it.
+/// Project clip goes in from its In mark to its Out mark, as `timeline.place` takes it; an empty
+/// sequence has no length ([`landed`] gives it its one frame).
 fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
     let rate = seq.settings.frame_rate;
     let still = app.session.prefs.timeline.still_duration(rate);
@@ -184,7 +184,7 @@ fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<Source
     }
     let media = app.session.project.item(item).and_then(|i| i.as_media());
     let is_still = media.is_some_and(|m| m.info.kind == filmcraft_media::MediaKind::Still);
-    let full = app.session.project.item(item).map(|i| i.duration()).filter(|d| d.0 > 0 && !is_still).unwrap_or(still);
+    let full = app.session.project.item(item).map(|i| i.duration()).filter(|d| !is_still && (d.0 > 0 || media.is_none())).unwrap_or(still);
     let start = media.and_then(|m| m.mark_in).unwrap_or(Tick::ZERO);
     let end = media.and_then(|m| filmcraft_project::marked_end(m.mark_out, m.frame_rate())).unwrap_or(full);
     let range = TimeRange::from_bounds(start, end.max(start));
@@ -209,10 +209,11 @@ fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemI
         let (video, audio) = (video && source.is_none_or(|s| s.video), audio && source.is_none_or(|s| s.audio));
         let lanes = app.session.placement_lanes(item, range, video, audio);
         // the next item starts where the previous clip ended: a sequence dropped as its clips may end
-        // before its own end, when what runs longest is left out
-        let dur = app.session.placement_duration(item, range, video, audio).min(dur);
-        let range = landed(rate, cursor, dur);
-        cursor = range.end();
+        // before its own end, when what runs longest is left out, and between two frames
+        let clips = app.session.placed_clips_duration(item, range, video, audio);
+        let whole = landed(rate, cursor, dur);
+        let range = clips.map_or(whole, |clips| landed(rate, cursor, clips.min(dur)));
+        cursor = clips.map_or(whole.end(), |clips| whole.start + clips.min(whole.duration));
         // one Insert tag for the whole drop
         all_bands.extend(bands(seq, &dest, lanes, range, spot.cmd && all_bands.is_empty(), n));
     }

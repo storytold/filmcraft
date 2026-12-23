@@ -430,13 +430,13 @@ fn placement_lanes_are_the_tracks_a_placement_fills() {
         let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(demo).unwrap();
         q.audio_tracks.iter_mut().for_each(|t| t.items.truncate(1));
         let range = full(&s, demo);
-        let duration = s.placement_duration(demo, range, video, audio);
+        let duration = s.placed_clips_duration(demo, range, video, audio).expect("it edits in as its clips");
         s.execute("timeline.place", json!({"item":demo.0,"track":"V1","audioTrack":"A1","time":0,"video":video,"audio":audio})).unwrap();
         let rate = s.sequence_rate();
         assert_eq!(rate.snap_nearest(duration), rate.snap_nearest(s.active_sequence().unwrap().duration()), "video {video}, audio {audio}");
-        assert_eq!(s.placement_duration(demo, range, false, false), Tick::ZERO);
+        assert_eq!(s.placed_clips_duration(demo, range, false, false), Some(Tick::ZERO));
         s.execute("sequence.nestSequences", json!({"on": true})).unwrap();
-        assert_eq!(s.placement_duration(demo, range, video, audio), range.duration, "nested, it is one clip");
+        assert_eq!(s.placed_clips_duration(demo, range, video, audio), None, "nested, it is one clip");
     }
     // nested, the same sequence is one clip per kind
     let mut s = setup();
