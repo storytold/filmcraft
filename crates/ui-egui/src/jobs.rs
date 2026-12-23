@@ -104,6 +104,16 @@ pub fn running_export(app: &FilmcraftApp) -> Option<&Job> {
     })
 }
 
+/// Whether an export has finished its file but not reported its result yet.
+pub fn export_settling(session: &filmcraft_engine::Session) -> bool {
+    use filmcraft_engine::JobKind;
+    session.jobs.iter().any(|job| {
+        matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue)
+            && job.progress.finished.load(std::sync::atomic::Ordering::Relaxed)
+            && job.result.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+    })
+}
+
 /// Cancels a job.
 pub fn cancel(job: &Job) {
     job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
