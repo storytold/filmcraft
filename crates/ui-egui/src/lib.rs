@@ -463,6 +463,8 @@ pub struct FilmcraftApp {
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
+    /// The compositor while it is being built in the background; `gpu` is `None` until then.
+    pub(crate) gpu_build: Option<GpuBuild>,
     /// Preview render job being watched (job id, where to start playing when it completes).
     watched_render: Option<(u64, Tick)>,
     /// Running jobs' texts in the export queue and the Progress panel as last shown.
@@ -479,6 +481,16 @@ pub struct FilmcraftApp {
     pub(crate) unrestored_layout: Option<dock::SavedWorkspace>,
     /// The app's workspaces: built with `.edits(WorkspaceEdits::UntilSaved)`.
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
+}
+
+/// A GPU compositor being built on another thread (`app/gpu.rs`).
+pub(crate) struct GpuBuild {
+    pub(crate) render_state: eframe::egui_wgpu::RenderState,
+    /// As [`GpuState::broken`]: a device error during the build fails it.
+    pub(crate) broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The compositor when it is done; disconnected without one if the build failed.
+    pub(crate) built: std::sync::mpsc::Receiver<filmcraft_gpu::GpuCompositor>,
+    pub(crate) resident_nv12: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 pub struct GpuState {
