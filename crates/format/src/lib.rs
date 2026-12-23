@@ -60,9 +60,7 @@ use filmcraft_project::{Project, ProjectView};
 #[cfg(test)]
 use serde_json::Value;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use atomic::atomic_write_new_like;
-pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow, atomic_write_with};
+pub use atomic::{atomic_write, atomic_write_new, atomic_write_new_private, atomic_write_no_follow, atomic_write_with};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
 

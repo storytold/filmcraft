@@ -152,21 +152,23 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
 }
 
-/// [`atomic_write_new`] for a copy of the file `like`: on Unix the new file gets its access mode, so a
-/// copy of a private file is private too. It is owner-only until it has that mode: who opened it before
-/// could go on reading it.
+/// [`atomic_write_new`] for a file that on Unix only its owner may read and write (`0600`), from before
+/// anything is written: a copy of a file that may be private. It never takes that file's access mode,
+/// which could let in the group or the access list a new file gets from its folder. On Windows the file
+/// has the permissions the folder gives.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn atomic_write_new_like(path: &Path, like: &Path, data: &[u8]) -> io::Result<()> {
-    let permissions = fs::metadata(like)?.permissions();
+pub fn atomic_write_new_private(path: &Path, data: &[u8]) -> io::Result<()> {
     create_new_with(path, 0o600, |file| {
-        if cfg!(unix) {
-            file.set_permissions(permissions)?;
-        }
         file.write_all(data)?;
         sync_file(file, path)
     })?;
     sync_dir(&parent_dir(path));
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn atomic_write_new_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    atomic_write_new(path, data)
 }
 
 /// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
@@ -518,16 +520,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_file_staged_owner_only_is_so_before_anything_is_written() {
+    fn a_private_new_file_is_its_owners_alone() {
         use std::os::unix::fs::PermissionsExt;
-        let d = tmpdir("private-stage");
-        let mut mode = 0;
-        create_new_with(&d.join("kept.fcproj"), 0o600, |file| {
-            mode = file.metadata()?.permissions().mode() & 0o777;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(mode, 0o600);
+        let d = tmpdir("private-new");
+        let p = d.join("kept.fcproj");
+        atomic_write_new_private(&p, b"kept").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"kept");
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         fs::remove_dir_all(&d).unwrap();
     }
 
