@@ -1054,19 +1054,20 @@ fn instance(p: &Project, clip: ClipId) -> Option<&TrackItem> {
     })
 }
 
-/// The clips a command names, before it runs, to tell afterwards which it changed. Empty without source graphics.
-pub fn named_clips_before(s: &Session, params: &Value) -> Vec<(ClipId, SourceGraphic)> {
+/// The clips a command names, before it runs, to tell afterwards which it changed; one that doesn't exist has no
+/// layers but still counts as named. Empty without source graphics.
+pub fn named_clips_before(s: &Session, params: &Value) -> Vec<(ClipId, Option<SourceGraphic>)> {
     if s.project.source_graphics.is_empty() {
         return Vec::new();
     }
-    crate::commands::clips_in_params(params).into_iter().filter_map(|clip| Some((clip, shared_part(instance(&s.project, clip)?)))).collect()
+    crate::commands::clips_in_params(params).into_iter().map(|clip| (clip, instance(&s.project, clip).map(shared_part))).collect()
 }
 
 /// After an edit command: copy the edited instance of a source graphic to the shared layers and
 /// every other instance (in the same undo step). `named` holds the clips the command named, if any, as they
 /// were before it ([`named_clips_before`]): another instance that already differs from the master must not
 /// be mistaken for one of them, and the edited clip already holds the new layers in place.
-pub fn sync_source_graphics(s: &mut Session, named: &[(ClipId, SourceGraphic)]) {
+pub fn sync_source_graphics(s: &mut Session, named: &[(ClipId, Option<SourceGraphic>)]) {
     if s.project.source_graphics.is_empty() {
         return;
     }
@@ -1078,7 +1079,7 @@ pub fn sync_source_graphics(s: &mut Session, named: &[(ClipId, SourceGraphic)]) 
         // the first named clip the command changed decides the new layers, even when another instance
         // differs from the master for an unrelated, earlier edit. One it left as it was
         // (it may only have selected it) wasn't edited: the others keep their own.
-        let edited = |(clip, before): &(ClipId, SourceGraphic)| instance(p, *clip).is_some_and(|t| t.item == item && shared_part(t) != *before);
+        let edited = |(clip, before): &(ClipId, Option<SourceGraphic>)| instance(p, *clip).is_some_and(|t| t.item == item && Some(shared_part(t)) != *before);
         let source = named.iter().find(|clip| edited(clip)).map(|(clip, _)| *clip);
         if !named.is_empty() {
             changed = source.and_then(|clip| instance(p, clip)).map(shared_part);
