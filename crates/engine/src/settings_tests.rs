@@ -665,6 +665,9 @@ fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
         s.execute("file.saveCopy", json!({"path": p.to_string_lossy()})).unwrap();
     }
     s.execute("file.saveAs", json!({"path": film.to_string_lossy()})).unwrap();
+    // so could one of the oldest version, which has no format id
+    let oldest = unsaved.join(format!("{}.mov", "0d".repeat(16)));
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../format/tests/fixtures/v1-minimal.fcproj"), &oldest).unwrap();
 
     let (hash, key) = ("0a".repeat(16), "0123456789abcdef-0123456789abcdef");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 86_400);
@@ -674,7 +677,7 @@ fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
         path
     };
-    let mut foreign = vec![film];
+    let mut foreign = vec![film, oldest];
     foreign.extend(named_as_ours);
     for p in &foreign {
         std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
@@ -685,6 +688,9 @@ fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
             cache.join("Footage").join(format!("{hash}.mov")),
             unsaved.join(format!("{hash}.fcproj")),
             unsaved.join(format!("{hash}-cut.mov")),
+            unsaved.join(format!("{hash}-+3-5.mov")),
+            unsaved.join(format!("{hash}.wav.+12-0.part")),
+            transcripts.join(format!(".{key}.json.12-+0.tmp")),
             unsaved.join("exports").join(format!("{hash}.mov")),
             // a saved project whose Scratch Disks are in the cache
             cache.join("Previews").join("Film").join(format!("{hash}.mov")),

@@ -94,8 +94,9 @@ fn file_name(key: &Key) -> Option<String> {
 /// Whether [`store`] makes files of this name: an entry, or the temporary file it is written to
 /// (`.<entry>.<process>-<count>.tmp`).
 pub(crate) fn is_entry_name(name: &str) -> bool {
+    use crate::previews::number;
     let is_hash = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    let is_job = |s: &str| s.split_once('-').is_some_and(|(process, count)| process.parse::<u32>().is_ok() && count.parse::<u64>().is_ok());
+    let is_job = |s: &str| s.split_once('-').is_some_and(|(process, count)| number::<u32>(process).is_some() && number::<u64>(count).is_some());
     let is_entry = |s: &str| s.strip_suffix(".json").and_then(|s| s.split_once('-')).is_some_and(|(file, key)| is_hash(file) && is_hash(key));
     match name.strip_prefix('.').and_then(|s| s.strip_suffix(".tmp")) {
         Some(tmp) => tmp.rsplit_once('.').is_some_and(|(entry, job)| is_entry(entry) && is_job(job)),
