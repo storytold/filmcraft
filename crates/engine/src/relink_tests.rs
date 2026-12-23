@@ -111,12 +111,13 @@ fn auto_relink_by_prefix_and_by_folder_search() {
 
 /// Cameras name the first clip of every card alike (`C0001.MP4`), and a timeline read from an XML
 /// file records no identity of its media. The folder search and the dialog's Search keep each clip
-/// on its own card, and Relink Others does not give the linked file to the clips of other cards.
+/// on its own card, and Relink Others does not give the linked file to the clips of other cards,
+/// nor to one whose name differs in letter case only where that names the same file.
 #[test]
 fn same_named_clips_of_several_cards_relink_to_their_own_card() {
     let root = tmp_dir("relink-cards");
     let cards = ["A001", "A002", "A003"];
-    let on_card = |top: &str, card: &str| root.join(top).join(card).join("CLIP").join("C0001.MP4");
+    let on_card = |top: &str, card: &str| root.join(top).join(card).join("CLIP").join(if card == "A003" { "c0001.mp4" } else { "C0001.MP4" });
     for (card, scene) in cards.into_iter().zip([DemoScene::Aurora, DemoScene::CityNight, DemoScene::Dunes]) {
         std::fs::create_dir_all(on_card("Cards", card).parent().unwrap()).unwrap();
         let movie = root.join("movie.mp4");

@@ -551,6 +551,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
 fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
+    // the same file has one real path, also spelled in another letter case where that names it
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let is_new = |p: &Path| p == Path::new(new) || real(p).is_some_and(|r| real(Path::new(new)) == Some(r));
     let mut out = Vec::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
@@ -566,7 +569,7 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
         if let Some(d) = &new_dir {
             let beside = d.join(&m.file_name);
             // the file just linked is not that of an item that read another file of the same name
-            if beside != Path::new(new) || m.path == old {
+            if m.path == old || !is_new(&beside) {
                 tries.push(beside.to_string_lossy().into_owned());
             }
         }
