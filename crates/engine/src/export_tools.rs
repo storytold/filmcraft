@@ -13,7 +13,8 @@
 //! - **Queue** (session state, not saved with the project). `export.queue.add` snapshots the
 //!   project and resolves the settings; `export.queue.start` encodes the ready items one after
 //!   another as ordinary background jobs ([`crate::Job`], visible in `jobs.list`); the frontend's
-//!   per-frame [`Session::poll_persistence`] (or `export.queue.list`) advances it.
+//!   per-frame [`Session::poll_persistence`] (or a look at `export.queue.list`, `jobs.list` or
+//!   `events.list`) advances it.
 //! - **Quick Export** (`export.quick`): the active sequence with a preset (the last one used,
 //!   initially Match Source – Adaptive High Bitrate) to the Default Output Folder preference
 //!   (`general.defaultOutputFolder`) when set, else a default path next to the project.
@@ -913,10 +914,20 @@ impl ExportQueue {
     }
 }
 
+/// Whether the queue has yet to settle the item that job `id` encodes. The job's end is not told
+/// before that: settling can add to its report, and whoever has read the end does not look again.
+pub(crate) fn unsettled(s: &Session, id: u64) -> bool {
+    s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding && i.job == Some(id))
+}
+
 /// A `jobs.list` entry: [`crate::Job::to_json`], plus `offlineMedia` for an export job, so callers
 /// that poll an export (the bridge, MCP long exports) can report it like `file.exportMedia` does.
 pub(crate) fn job_json(s: &Session, j: &crate::Job) -> Value {
     let mut v = j.to_json();
+    if unsettled(s, j.id) {
+        v["finished"] = json!(false);
+        v["result"] = Value::Null;
+    }
     if s.export_offline.contains_key(&j.id) {
         v["offlineMedia"] = offline_media_json(s, j.id);
     }

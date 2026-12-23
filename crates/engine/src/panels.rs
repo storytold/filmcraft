@@ -109,7 +109,7 @@ impl EventLog {
 pub fn log_jobs(s: &mut Session) {
     let mut out = Vec::new();
     for j in &s.jobs {
-        let finished = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let finished = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|_| !crate::export_tools::unsettled(s, j.id));
         let known = s.log.jobs.get(&j.id).copied();
         if known.is_none() {
             out.push((Level::Info, format!("Started: {}", j.label)));
@@ -146,6 +146,7 @@ pub fn log_jobs(s: &mut Session) {
 }
 
 fn events_list(s: &mut Session, p: &Value) -> Result<Value> {
+    crate::export_tools::pump_queue(s, false);
     log_jobs(s);
     let min = str_p(p, "level").and_then(Level::from_name).unwrap_or(Level::Info);
     let since = u64_p(p, "since").unwrap_or(0);

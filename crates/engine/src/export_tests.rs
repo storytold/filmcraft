@@ -1200,6 +1200,33 @@ fn a_bin_job_leaves_a_caption_file_that_took_the_place_of_its_own() {
 }
 
 #[test]
+fn whoever_reads_that_a_bin_job_ended_reads_that_its_caption_file_was_replaced() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-told"));
+    let mut s = Session::default();
+    let (bin, _) = captioned_bin(&mut s);
+    for reader in ["jobs.list", "events.list"] {
+        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+        let sidecar = Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("srt").to_string_lossy().to_string();
+        s.execute("export.queue.start", json!({})).unwrap();
+        std::fs::write(&sidecar, b"captions from somewhere else").unwrap();
+        let job = s.jobs.last().unwrap();
+        let (id, result) = (job.id, job.result.clone());
+        while result.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // the log can look at the jobs when the queue has not looked at them since this one ended
+        crate::panels::log_jobs(&mut s);
+        let told = s.execute(reader, json!({})).unwrap();
+        let told = match reader {
+            "jobs.list" => told.as_array().unwrap().iter().find(|j| j["id"] == id).unwrap()["result"]["warnings"].to_string(),
+            _ => told["entries"].to_string(),
+        };
+        assert!(told.contains(&json!(sidecar).to_string().replace('"', "")), "{reader}: {told}");
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    }
+}
+
+#[test]
 fn a_download_host_offers_the_caption_file_a_bin_job_wrote_and_no_other() {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
