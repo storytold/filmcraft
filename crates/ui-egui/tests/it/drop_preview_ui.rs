@@ -217,20 +217,30 @@ fn an_unpatched_audio_track_leaves_out_the_sound_of_each_clip_with_a_picture_onl
 }
 
 /// Several clips dropped together preview where each one lands: end to end, a clip with In and Out
-/// marks as long as its marked part, and one Insert tag for the whole drop while Cmd is held.
+/// marks as long as its marked part (at least one frame), and one Insert tag for the whole drop while
+/// Cmd is held.
 #[test]
 fn several_clips_preview_end_to_end_where_they_land() {
-    for (modifiers, tags) in [(egui::Modifiers::NONE, 0), (egui::Modifiers::COMMAND, 1)] {
+    for (modifiers, tags, short) in [(egui::Modifiers::NONE, 0, false), (egui::Modifiers::COMMAND, 1, false), (egui::Modifiers::NONE, 0, true)] {
         let mut d = Driver::demo();
+        if short {
+            // one marked source frame is less than half a frame of this sequence
+            d.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": "Slow", "width": 1280, "height": 720, "fps": 10}}));
+        }
         let (first, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
         let second = {
             let p = &d.harness.state().session.project;
             p.items.values().find(|i| i.id != first && i.as_media().is_some() && p.source_streams(i.id) == (true, true)).expect("another one").id
         };
         let mark = filmcraft_time::Tick::from_seconds_f64(2.0).0;
-        d.ok("engine.execute", json!({"command": "project.setMarks", "params": {"item": first.0, "in": mark, "out": 2 * mark}}));
+        // short: one source frame for the first, an Out mark before the In mark for the second
+        let marks = if short { vec![(first, mark, mark), (second, 2 * mark, mark)] } else { vec![(first, mark, 2 * mark)] };
+        for (item, mark_in, mark_out) in marks {
+            d.ok("engine.execute", json!({"command": "project.setMarks", "params": {"item": item.0, "in": mark_in, "out": mark_out}}));
+        }
+        let pps = if short { 100.0 } else { 10.0 };
         d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [first.0, second.0]}}));
-        d.ok("ui.set", json!({"timeline": {"pps": 10.0, "scroll": 0.0}}));
+        d.ok("ui.set", json!({"timeline": {"pps": pps, "scroll": 0.0}}));
         d.frames(4);
         let (shown, tagged) = d.drag_bands(from, "V1", modifiers);
         assert_eq!(shown.keys().cloned().collect::<BTreeSet<_>>(), previews(&["V1", "A1", "V1.2", "A1.2"]), "{modifiers:?}");
@@ -244,7 +254,7 @@ fn several_clips_preview_end_to_end_where_they_land() {
             let letter = if kind == TrackKind::Video { 'V' } else { 'A' };
             for (clip, suffix) in clips.iter().zip(["", ".2"]) {
                 let band = shown[&format!("timeline.dropPreview.{letter}1{suffix}")];
-                let x = |t: filmcraft_time::Tick| origin + (t - clips[0].start).seconds() as f32 * 10.0;
+                let x = |t: filmcraft_time::Tick| origin + (t - clips[0].start).seconds() as f32 * pps;
                 assert!(
                     (band.min.x - x(clip.start)).abs() < 1.0 && (band.max.x - x(clip.end())).abs() < 1.0,
                     "{letter}1{suffix} shows {band:?}, its clip runs {} to {}",

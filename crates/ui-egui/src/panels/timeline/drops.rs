@@ -10,7 +10,7 @@ use craft::timeline::{TrackId as LaneId, TrackKind as LaneKind};
 use craft::ui::runtime::drag::{DropMark, DropTarget, OsFiles};
 use egui::{Pos2, Rect};
 use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackKind};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -179,8 +179,15 @@ fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<Source
     let full = app.session.project.item(item).map(|i| i.duration()).filter(|d| d.0 > 0 && !is_still).unwrap_or(still);
     let start = media.and_then(|m| m.mark_in).unwrap_or(Tick::ZERO);
     let end = media.and_then(|m| filmcraft_project::marked_end(m.mark_out, m.frame_rate())).unwrap_or(full);
-    let range = if end > start { TimeRange::new(start, end - start) } else { TimeRange::new(Tick::ZERO, full) };
+    let range = TimeRange::from_bounds(start, end.max(start));
     (range.duration, range)
+}
+
+/// Where `timeline.place` puts a clip of `dur` dropped at `at`: its start and its end each snap to
+/// the frame grid, and it fills at least one frame.
+fn landed(rate: FrameRate, at: Tick, dur: Tick) -> TimeRange {
+    let start = rate.snap_nearest(at);
+    TimeRange::from_bounds(start, rate.snap_nearest(at + dur).max(start + rate.frame_duration()))
 }
 
 /// Previews every track each dropped item fills, laid out end to end as [`place_items`] places them.
@@ -192,13 +199,11 @@ fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemI
     for (n, (item, video, audio)) in kept(app, seq, &dest, items, source).into_iter().enumerate() {
         let (dur, range) = spans(app, seq, item, source);
         let lanes = app.session.placement_lanes(item, range, video && source.is_none_or(|s| s.video), audio && source.is_none_or(|s| s.audio));
-        // `timeline.place` snaps each clip's start and end to the frame grid, and the next item
-        // starts where the previous clip ended
-        let start = rate.snap_nearest(cursor);
-        let end = rate.snap_nearest(start + dur);
-        cursor = end;
+        // the next item starts where the previous clip ended
+        let range = landed(rate, cursor, dur);
+        cursor = range.end();
         // one Insert tag for the whole drop
-        all_bands.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), spot.cmd && all_bands.is_empty(), n));
+        all_bands.extend(bands(seq, &dest, lanes, range, spot.cmd && all_bands.is_empty(), n));
     }
     (!all_bands.is_empty()).then_some(DropPreview::Bands(all_bands))
 }
@@ -470,12 +475,10 @@ fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[Strin
         let Some((lanes, dur)) = file_lanes_and_duration(app, seq, path, reuse_known) else {
             continue;
         };
-        // `timeline.place` snaps each clip's start and end to the frame grid, and the next file
-        // starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
-        let start = rate.snap_nearest(cursor);
-        let end = rate.snap_nearest(start + dur);
-        cursor = end;
-        all_bands.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), false, file));
+        // The next file starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
+        let range = landed(rate, cursor, dur);
+        cursor = range.end();
+        all_bands.extend(bands(seq, &dest, lanes, range, false, file));
     }
     if all_bands.is_empty() { files_placeholder(seq, spot, paths.len()) } else { DropPreview::Bands(all_bands) }
 }
