@@ -373,6 +373,38 @@ fn a_chunk_full_of_headers_costs_no_more_than_the_scan_limit() {
     }
 }
 
+/// Reading every chunk's header and looking for frames in the chunks share one limit: a stream that
+/// needs both needs what the headers alone take and the bytes searched besides. Below what the
+/// headers take, no chunk is read.
+#[test]
+fn chunk_headers_and_the_search_for_frames_share_the_scan_limit() {
+    let (asc, units) = aac(48_000);
+    let frames = adts(&asc, &units);
+    let padding = 50;
+    let padded: Vec<Vec<u8>> = frames.iter().map(|f| [&f[..], &vec![0; padding]].concat()).collect();
+    // the least limit that settles how the frames of `chunks` lie, and what is read just below it
+    let least = |chunks: &[Vec<u8>]| {
+        let bytes = avi_bytes(0xFF, 48_000, 2, &[], chunks);
+        let reader = Arc::new(Counted(MemReader(bytes), AtomicU64::new(0)));
+        let src = crate::Src(reader.clone());
+        let file = craft_media::avi::open(&src).unwrap();
+        let settles = |limit: u64| crate::avi::one_adts_frame_a_chunk(&file, &src, 0, &file.streams[0], limit).unwrap() == Some(true);
+        let (mut below, mut enough) = (0, 1 << 30);
+        assert!(!settles(below) && settles(enough));
+        while enough - below > 1 {
+            let limit = (below + enough) / 2;
+            *(if settles(limit) { &mut enough } else { &mut below }) = limit;
+        }
+        reader.1.store(0, Ordering::Relaxed);
+        assert!(!settles(below));
+        (enough, reader.1.load(Ordering::Relaxed))
+    };
+    let (headers, read) = least(&frames);
+    assert_eq!(read, 0, "chunks read below the limit their headers need");
+    let (both, _) = least(&padded);
+    assert!(both >= headers + (padding * frames.len()) as u64, "{both} for headers and search, {headers} for headers");
+}
+
 /// Chunks smaller than a header, which a hostile file can list by the million, are read a time or
 /// two each, not once more for every chunk whose header would run on into them.
 #[test]

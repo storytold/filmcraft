@@ -198,6 +198,12 @@ fn adts_header(b: &[u8]) -> Option<AdtsHeader> {
     AdtsHeader::parse(b.get(..ADTS_HEADER_MAX).unwrap_or(b)).ok()
 }
 
+/// What a chunk counts for in [`scan_budget`] before its header is read: that header, and what is
+/// kept of the chunk while frames are looked for. At most four times the bytes any chunk with a
+/// frame in it takes in its file, so only an index that lists chunks over and over, or a stream of
+/// millions of them, passes the budget here.
+const ADTS_CHUNK_COST: usize = 96;
+
 /// What looking for the end of a frame counts for in [`scan_budget`]: a read elsewhere in the file
 /// takes far longer than its few bytes, and a hostile chunk can look like a header at every few.
 const ADTS_END_COST: usize = 1 << 10;
@@ -280,7 +286,7 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
     }
     // ADTS frames say where they end: each is found, unless every chunk holds one
     let scan = if adts {
-        match found_while_loading(bytes, || one_adts_frame_a_chunk(file, bytes, s, st))? {
+        match found_while_loading(bytes, || one_adts_frame_a_chunk(file, bytes, s, st, scan_budget(bytes)))? {
             Some(one) => !one,
             None => return Ok(past_scan()),
         }
@@ -295,9 +301,9 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
 /// Whether each chunk of ADTS stream `s` is one packet: the one frame it starts with, padded or not,
 /// or a frame lost (the chunk empty, damaged, cut short or unreadable), whose place it keeps. So it
 /// is unless the stream holds a whole frame anywhere else. Every chunk's header is read, as the
-/// first chunks don't tell how many frames a later one holds. `None` when looking for those frames
-/// takes more than is scanned at open.
-fn one_adts_frame_a_chunk(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream) -> crate::Result<Option<bool>> {
+/// first chunks don't tell how many frames a later one holds. `None` when that takes more than
+/// `budget`: those headers and the search for the frames count towards the one limit.
+pub(crate) fn one_adts_frame_a_chunk(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, budget: u64) -> crate::Result<Option<bool>> {
     /// A chunk that holds bytes: its index, where it starts in the one stream they make, its size,
     /// and where its first bytes lie in `firsts`.
     struct Held {
@@ -306,10 +312,17 @@ fn one_adts_frame_a_chunk(file: &AviFile, bytes: &crate::Src, s: usize, st: &Str
         size: usize,
         first: usize,
     }
+    let budget = std::cell::Cell::new(budget);
+    let spend = |n: usize| budget.get().checked_sub(n as u64).map(|left| budget.set(left)).is_some();
+    let holding = || st.chunks.iter().enumerate().filter(|(_, c)| c.size > 0);
+    let held = holding().count();
+    if !spend(held.saturating_mul(ADTS_CHUNK_COST)) {
+        return Ok(None);
+    }
     // `firsts` has a header's worth of each chunk, one read a chunk: a shorter chunk is there whole,
     // so what follows it there is what follows it in the stream
-    let (mut chunks, mut firsts, mut total) = (Vec::with_capacity(st.chunks.len()), Vec::new(), 0usize);
-    for (k, c) in st.chunks.iter().enumerate().filter(|(_, c)| c.size > 0) {
+    let (mut chunks, mut firsts, mut total) = (Vec::with_capacity(held), Vec::new(), 0usize);
+    for (k, c) in holding() {
         let size = c.size as usize;
         chunks.push(Held { k, at: total, size, first: firsts.len() });
         extend_at_open(&mut firsts, file, bytes, s, (k, 0, size.min(ADTS_HEADER_MAX)))?;
@@ -326,8 +339,6 @@ fn one_adts_frame_a_chunk(file: &AviFile, bytes: &crate::Src, s: usize, st: &Str
         out.extend_from_slice(first(i + 1));
         Ok(out)
     };
-    let budget = std::cell::Cell::new(scan_budget(bytes));
-    let spend = |n: usize| budget.get().checked_sub(n as u64).map(|left| budget.set(left)).is_some();
     // the header each chunk starts with, and where the chunks that start with one start
     let heads: Vec<Option<AdtsHeader>> = (0..chunks.len()).map(|i| adts_header(first(i))).collect();
     let starts: Vec<usize> = chunks.iter().zip(&heads).filter(|(_, h)| h.is_some()).map(|(c, _)| c.at).collect();
