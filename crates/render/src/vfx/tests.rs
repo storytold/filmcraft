@@ -2518,7 +2518,7 @@ fn a_larger_twirl_radius_twists_a_wider_area() {
 /// #6375: an off-centre Twirl leaves the frame transparent where it pulls from outside the picture.
 #[test]
 fn twirl_is_transparent_where_it_samples_beyond_the_frame() {
-    let img = solid(128, 72, [0.5, 0.5, 0.5]);
+    let img = picture(128, 72);
     let mut e = inst("twirl");
     setf(&mut e, "angle", 180.0);
     setf(&mut e, "radius", 60.0);
