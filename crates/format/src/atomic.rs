@@ -64,8 +64,8 @@ fn replace_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>, pa
     let path = target.as_path();
     // `rename` replaces the inode, so a new staging file must inherit an existing project's
     // access mode instead of silently broadening a private file to the process default.
-    let permissions = match fs::metadata(path) {
-        Ok(meta) => Some(meta.permissions()),
+    let target = match fs::metadata(path) {
+        Ok(meta) => Some(meta),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(with_stage(e, "reading destination metadata for", path)),
     };
@@ -74,13 +74,13 @@ fn replace_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>, pa
         {
             // closed before the rename
             let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| with_stage(e, "creating staging file", &tmp))?;
-            if let Some(permissions) = permissions.as_ref() {
-                f.set_permissions(permissions.clone()).map_err(|e| with_stage(e, "setting permissions on", &tmp))?;
+            if let Some(target) = target.as_ref() {
+                f.set_permissions(target.permissions()).map_err(|e| with_stage(e, "setting permissions on", &tmp))?;
             }
             write(&mut f).map_err(|e| with_stage(e, "writing staging file", &tmp))?;
             sync_file(&f, &tmp)?;
         }
-        while_held_open(path, || fs::rename(&tmp, path), pause).map_err(|e| with_stage(e, "publishing project to", path))
+        while_held_open(path, target.as_ref().map(version), || fs::rename(&tmp, path), pause).map_err(|e| with_stage(e, "publishing project to", path))
     })();
     if let Err(e) = r {
         let _ = fs::remove_file(&tmp);
@@ -101,27 +101,37 @@ const HELD_OPEN_PAUSES: [Duration; 6] = [
     Duration::from_millis(150),
 ];
 
+/// What tells one content of a file from another without reading it: its length and the time it was
+/// last written.
+type Version = (u64, Option<SystemTime>);
+
+fn version(meta: &fs::Metadata) -> Version {
+    (meta.len(), meta.modified().ok())
+}
+
 /// Run `publish`, which moves a staged file to `path`, again after each pause while Windows refuses
 /// it because another program has one of the two files open. Virus scanners, search indexers and
 /// sync clients open a file for a moment just after it changed.
 ///
 /// A read-only file or a folder at `path` gives the same error code but stays refused, so it is not
-/// tried again. Neither is a file that changed during the pause: the program that had it open wrote
-/// it, and this save must not replace what it wrote.
-fn while_held_open(path: &Path, mut publish: impl FnMut() -> io::Result<()>, mut pause: impl FnMut(Duration)) -> io::Result<()> {
+/// tried again. Neither is a file that is no longer `before`, as it was when this save began (`None`:
+/// there was none): the program that had it open wrote it, and this save must not replace what it
+/// wrote. The check is best effort: a write that leaves the length and the time as they were is not
+/// noticed, nor is one that comes between the check and the rename right after it.
+fn while_held_open(path: &Path, before: Option<Version>, mut publish: impl FnMut() -> io::Result<()>, mut pause: impl FnMut(Duration)) -> io::Result<()> {
     let mut result = publish();
-    if !is_held_open(&result) {
+    if !is_held_open(&result) || fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.permissions().readonly()) {
         return result;
     }
-    let target = fs::symlink_metadata(path).ok();
-    if target.as_ref().is_some_and(|m| !m.is_file() || m.permissions().readonly()) {
-        return result;
-    }
-    let version = |m: fs::Metadata| -> (u64, Option<SystemTime>) { (m.len(), m.modified().ok()) };
-    let before = target.map(version);
     for duration in HELD_OPEN_PAUSES {
         pause(duration);
-        if fs::symlink_metadata(path).ok().map(version) != before {
+        let now = match fs::symlink_metadata(path) {
+            Ok(meta) => Some(version(&meta)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            // what is there is not known
+            Err(_) => break,
+        };
+        if now != before {
             break;
         }
         result = publish();
@@ -151,12 +161,12 @@ fn with_stage(error: io::Error, action: &str, path: &Path) -> io::Error {
 /// The staged file is owner-only (`0600`), since this is used for private application state.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_write_no_follow(path: &Path, data: &[u8]) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {}
+    let before = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => Some(version(&metadata)),
         Ok(_) => return Err(io::Error::other("the destination must be a regular file, not an alias or directory")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
-    }
+    };
     let tmp = temp_path(path);
     let r = (|| {
         let mut options = OpenOptions::new();
@@ -172,7 +182,7 @@ pub fn atomic_write_no_follow(path: &Path, data: &[u8]) -> io::Result<()> {
             f.sync_all()?;
         }
         // `rename` replaces whatever entry holds the name (a link itself, never its target).
-        while_held_open(path, || fs::rename(&tmp, path), std::thread::sleep)
+        while_held_open(path, before, || fs::rename(&tmp, path), std::thread::sleep)
     })();
     if let Err(e) = r {
         let _ = fs::remove_file(&tmp);
@@ -259,8 +269,10 @@ fn publish_new(
         }
         _ => Ok(()),
     };
-    match (while_held_open(path, publish, pause), staged) {
+    match (while_held_open(path, None, publish, pause), staged) {
         (Err(e), Some(file)) if is_unsupported(&e) => publish_claimed(file, path),
+        // Another program took the name while the staged file was held open.
+        (result, _) if is_held_open(&result) && fs::symlink_metadata(path).is_ok() => Err(io::ErrorKind::AlreadyExists.into()),
         (result, _) => result,
     }
 }
@@ -680,6 +692,26 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn what_a_program_wrote_before_the_first_refusal_is_not_replaced() {
+        let d = tmpdir("written-while-staging");
+        let p = d.join("a.fcproj");
+        fs::write(&p, b"old").unwrap();
+        let held = std::cell::RefCell::new(None);
+        let stage_while_they_write = |f: &mut File| {
+            let mut file = hold_open(&p);
+            file.write_all(b"theirs")?;
+            file.sync_all()?;
+            *held.borrow_mut() = Some(file);
+            f.write_all(b"new")
+        };
+        assert!(replace_with(&p, stage_while_they_write, |_| drop(held.take())).is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "temp file left behind");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_read_only_file_or_a_folder_is_not_waited_for() {
         let d = tmpdir("not-held");
@@ -698,11 +730,24 @@ mod tests {
                 attempts += 1;
                 Err(io::Error::from_raw_os_error(5))
             };
-            assert!(while_held_open(path, refused, |_| panic!("waited for {path:?}")).is_err());
+            assert!(while_held_open(path, None, refused, |_| panic!("waited for {path:?}")).is_err());
             assert_eq!(attempts, 1, "{path:?}");
         }
         fs::set_permissions(&read_only, writable).unwrap();
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_that_cannot_be_looked_at_is_not_taken_for_a_free_one() {
+        let mut attempts = 0;
+        let refused = || {
+            attempts += 1;
+            Err(io::Error::from_raw_os_error(5))
+        };
+        // no file can have this name, so looking at it is an error other than `NotFound`
+        let error = while_held_open(Path::new("a\0b"), None, refused, |_| {}).unwrap_err();
+        assert_eq!((attempts, error.raw_os_error()), (1, Some(5)));
     }
 
     #[cfg(windows)]
@@ -724,6 +769,22 @@ mod tests {
         publish_new(staged, &p, held_at_first, |_| {}).unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"complete");
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "staging file remained after publication");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_taken_while_the_staged_file_was_held_open_is_reported_as_taken() {
+        let d = tmpdir("taken-meanwhile");
+        let p = d.join("auto-save.fcproj");
+        let mut staged = tempfile::NamedTempFile::new_in(&d).unwrap();
+        staged.write_all(b"ours").unwrap();
+        // a sharing violation
+        let held = |file: tempfile::NamedTempFile, _: &Path| Err(tempfile::PersistError { error: io::Error::from_raw_os_error(32), file });
+        let error = publish_new(staged, &p, held, |_| fs::write(&p, b"theirs").unwrap()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&p).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "staging file remained");
         fs::remove_dir_all(&d).unwrap();
     }
 
