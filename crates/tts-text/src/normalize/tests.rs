@@ -259,6 +259,8 @@ fn a_hyphen_after_a_grouped_number_is_a_range() {
         assert_eq!(words("1,000-2,000-3,000", lang), "one thousand - two thousand - three thousand");
         assert_eq!(words("900-1,100-1,200th", lang), "nine hundred - one thousand one hundred - one thousand two hundredth");
         assert_eq!(words("5-1,000-2,000-15-3", lang), "five - one thousand - two thousand - fifteen - three");
+        assert_eq!(words("5-1,000-2,000-15-3-4 and 3-4", lang), "five - one thousand - two thousand - fifteen - three - four and three to four");
+        assert_eq!(words("-5-1,000-2,000", lang), "minus five - one thousand - two thousand");
         // a range that crosses a thousand, and one of percentages
         assert_eq!(words("900-1,100 people", lang), "nine hundred to one thousand one hundred people");
         assert_eq!(words("1,000-2,000%", lang), "one thousand to two thousand percent");

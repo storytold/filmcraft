@@ -61,6 +61,8 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
     }
     let mut out: Vec<Token> = Vec::new();
     let mut pos = 0usize;
+    // where the hyphen after a number read by `chained_number` is
+    let mut chain_hyphen: Option<usize> = None;
     while pos < text.len() {
         if !text.is_char_boundary(pos) {
             pos += 1;
@@ -94,7 +96,10 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                 && text.get(..pos).and_then(|before| before.chars().next_back()).is_none_or(starts_negative_number) =>
             {
                 pos += 1;
-                if let Some((tokens, used)) = parse_number_cluster(rest.get(1..).unwrap_or(""), lang) {
+                let number = rest.get(1..).unwrap_or("");
+                let chained = chained_number(false, number);
+                chain_hyphen = chained.as_ref().map(|(_, used)| pos + used);
+                if let Some((tokens, used)) = chained.or_else(|| parse_number_cluster(number, lang)) {
                     pos += used;
                     out.push(Token::Word("minus".into()));
                     out.extend(tokens);
@@ -120,16 +125,20 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     None => out.push(Token::Punct(c)),
                 }
             }
-            _ if c.is_ascii_digit() => match chained_number(text.get(..pos).unwrap_or(""), rest).or_else(|| parse_number_cluster(rest, lang)) {
-                Some((tokens, used)) => {
-                    pos += used;
-                    out.extend(tokens);
+            _ if c.is_ascii_digit() => {
+                let chained = chained_number(chain_hyphen.is_some_and(|h| h + 1 == pos), rest);
+                chain_hyphen = chained.as_ref().map(|(_, used)| pos + used);
+                match chained.or_else(|| parse_number_cluster(rest, lang)) {
+                    Some((tokens, used)) => {
+                        pos += used;
+                        out.extend(tokens);
+                    }
+                    None => {
+                        pos += c.len_utf8();
+                        out.push(Token::Punct(c));
+                    }
                 }
-                None => {
-                    pos += c.len_utf8();
-                    out.push(Token::Punct(c));
-                }
-            },
+            }
             '.' if peek(rest, 1).is_some_and(|c| c.is_ascii_digit()) => {
                 // A decimal with no integer part: ".5" → "point five".
                 pos += 1;
@@ -864,16 +873,13 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
 }
 
 /// The number at the start of `rest` when it is one of a chain with thousands marks, read alone:
-/// in `1,000-2,000-3,000` no two neighbours are a range. `before` is the text up to it, which tells
-/// the last pair of a chain from a range. Looks two numbers ahead at most, so that a long chain
-/// isn't gone through again for each of its numbers.
-fn chained_number(before: &str, rest: &str) -> Option<(Vec<Token>, usize)> {
-    let digit = |c: char| c.is_ascii_digit();
-    let previous = before.strip_suffix('-').filter(|b| b.ends_with(digit));
-    let mut marks = previous.is_some_and(|b| b.trim_end_matches(digit).ends_with(','));
-    let (mut at, mut first) = (0usize, None);
+/// in `1,000-2,000-3,000` no two neighbours are a range. `in_chain`: the number before it was one,
+/// which tells the last pair of a chain from a range. Looks two numbers ahead at most, so that a
+/// long chain isn't gone through again for each of its numbers.
+fn chained_number(in_chain: bool, rest: &str) -> Option<(Vec<Token>, usize)> {
+    let (mut marks, mut at, mut first) = (in_chain, 0usize, None);
     // the last pair of a chain is two numbers, any other place in it has three
-    for n in 0..if previous.is_some() { 2 } else { 3 } {
+    for n in 0..if in_chain { 2 } else { 3 } {
         if n > 0 {
             rest.get(at..)?.strip_prefix('-')?;
             at += 1;
@@ -883,7 +889,7 @@ fn chained_number(before: &str, rest: &str) -> Option<(Vec<Token>, usize)> {
             return None;
         }
         // thousands marks on the first number alone leave the chain to the digit groups
-        marks |= used > digits.len() && (previous.is_some() || n > 0);
+        marks |= n > 0 && used > digits.len();
         at += used;
         first.get_or_insert((value, used));
     }
