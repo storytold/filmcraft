@@ -730,19 +730,17 @@ impl MkvSource {
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
                     let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
                     d.reset();
+                    st.last_decoded = None;
                     let from = if a.preroll > 0 {
                         a.starts.partition_point(|&x| x <= pk_start.saturating_sub(a.preroll)).saturating_sub(1)
                     } else {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        match self.read(ti, j) {
-                            Ok(prev) => {
-                                if let Err(e) = d.decode(&prev, 0) {
-                                    log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
-                                }
-                            }
-                            Err(e) => log::debug!("track {ti}: audio priming packet {j} unreadable: {e:?}"),
+                        if let Some(prev) = crate::audio::beside(self.read(ti, j), format_args!("track {ti}: audio priming packet {j}"))?
+                            && let Err(e) = d.decode(&prev, 0)
+                        {
+                            log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
                         }
                     }
                 }

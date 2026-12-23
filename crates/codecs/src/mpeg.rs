@@ -659,8 +659,9 @@ impl MpegSource {
         let dec = st.dec.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
         if st.last.is_none_or(|l| l + 1 != i) {
             dec.reset();
-            if i > 0
-                && let Ok(prev) = read(i - 1)
+            st.last = None;
+            if let Some(j) = i.checked_sub(1)
+                && let Some(prev) = crate::audio::beside(read(j), format_args!("audio stream {}: priming unit {j}", a.stream))?
             {
                 let _ = dec.decode(&prev);
             }
@@ -674,7 +675,7 @@ impl MpegSource {
                 let hi = b1.div_ceil(g) * g;
                 let mut d = read(i)?;
                 if hi > b1
-                    && let Ok(next) = read(i + 1)
+                    && let Some(next) = crate::audio::beside(read(i + 1), format_args!("audio stream {}: unit {}", a.stream, i + 1))?
                 {
                     d.extend_from_slice(&next);
                 }

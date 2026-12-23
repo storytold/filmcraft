@@ -476,15 +476,12 @@ impl AviSource {
                 // non-sequential access: reset and prime with the packet before (the bit reservoir)
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
                     d.reset();
-                    if let Some(j) = i.checked_sub(1) {
-                        match self.packet(a, j) {
-                            Ok(prev) => {
-                                if let Err(e) = d.decode(&prev, 0) {
-                                    log::debug!("audio stream {}: priming packet {j} failed: {e:?}", a.stream);
-                                }
-                            }
-                            Err(e) => log::debug!("audio stream {}: priming packet {j} unreadable: {e:?}", a.stream),
-                        }
+                    st.last_decoded = None;
+                    if let Some(j) = i.checked_sub(1)
+                        && let Some(prev) = crate::audio::beside(self.packet(a, j), format_args!("audio stream {}: priming packet {j}", a.stream))?
+                        && let Err(e) = d.decode(&prev, 0)
+                    {
+                        log::debug!("audio stream {}: priming packet {j} failed: {e:?}", a.stream);
                     }
                 }
                 let start = a.starts.get(i).copied().unwrap_or(0).max(0) as u64;

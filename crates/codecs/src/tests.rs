@@ -398,6 +398,11 @@ impl FetchingOnce {
     pub(crate) fn failing(bytes: Arc<[u8]>, at: u64, error: fn() -> std::io::Error) -> Self {
         Self { bytes, at, fetched: AtomicBool::new(false), error }
     }
+
+    /// The next read at `at` fails again, as when the chunk has made room for others.
+    pub(crate) fn drop_chunk(&self) {
+        self.fetched.store(false, Ordering::Relaxed);
+    }
 }
 
 impl ByteReader for FetchingOnce {

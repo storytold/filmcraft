@@ -742,6 +742,20 @@ pub(crate) fn cache_packet<P: PacketBytes>(packets: &mut HashMap<usize, Arc<P>>,
     }
 }
 
+/// A packet (`what`) that another one is decoded with, or None to decode that one without it when it
+/// can't be read. One that is still loading is an error: a packet decoded without it would be kept,
+/// while the caller asks again once it is there.
+pub(crate) fn beside<T>(read: Result<T>, what: std::fmt::Arguments) -> Result<Option<T>> {
+    match read {
+        Ok(packet) => Ok(Some(packet)),
+        Err(e) if filmcraft_media::pending::is_set() => Err(e),
+        Err(e) => {
+            log::debug!("{what} unreadable: {e:?}");
+            Ok(None)
+        }
+    }
+}
+
 /// Most samples (all channels together) a standalone ADTS file decodes into memory: 4 GiB of f32,
 /// about three hours of 48 kHz stereo. Longer files are refused rather than allocated.
 const MAX_ADTS_SAMPLES: usize = 1 << 30;

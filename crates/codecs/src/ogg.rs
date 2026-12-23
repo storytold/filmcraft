@@ -129,15 +129,13 @@ impl OggSource {
         if st.last_decoded.is_none_or(|l| l + 1 != i) {
             let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
             d.reset();
+            st.last_decoded = None;
             let from = timing.starts.partition_point(|&x| x <= timing.starts[i].saturating_sub(OPUS_PRE_ROLL as i64)).saturating_sub(1);
             for j in from..i {
-                match read(j) {
-                    Ok(prev) => {
-                        if let Err(e) = d.decode(&prev, 0) {
-                            log::debug!("stream {}: audio priming packet {j} failed: {e:?}", self.stream);
-                        }
-                    }
-                    Err(e) => log::debug!("stream {}: audio priming packet {j} unreadable: {e:?}", self.stream),
+                if let Some(prev) = crate::audio::beside(read(j), format_args!("stream {}: audio priming packet {j}", self.stream))?
+                    && let Err(e) = d.decode(&prev, 0)
+                {
+                    log::debug!("stream {}: audio priming packet {j} failed: {e:?}", self.stream);
                 }
             }
         }
@@ -405,5 +403,24 @@ mod cut_tests {
         let retried = src.audio(960, 960, 48_000).unwrap();
         let fresh = OggSource::open("fresh.opus", bytes).unwrap().audio(960, 960, 48_000).unwrap();
         assert_eq!(retried.channels, fresh.channels, "the retry decodes from reset state, like a fresh source");
+    }
+
+    /// A read whose pre-roll is still being fetched fails, and decodes all of the pre-roll when it is
+    /// asked again.
+    #[test]
+    fn a_seek_waits_for_its_pre_roll() {
+        let bytes: Arc<[u8]> = opus_file(30).into();
+        let whole = OggSource::open("whole.opus", bytes.clone()).unwrap();
+        let packet = whole.file.read_packet(&whole.bytes, 0, 12).unwrap();
+        let at = bytes.windows(packet.len()).position(|w| w == packet).unwrap() as u64;
+        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
+        // opening reads the start of every packet
+        assert!(OggSource::open_reader("late.opus", reader.clone()).is_err());
+        let late = OggSource::open_reader("late.opus", reader.clone()).unwrap();
+        reader.drop_chunk();
+        let _ = filmcraft_media::pending::take();
+        assert!(late.audio(20 * 960, 960, 48_000).is_err(), "read without a part of its pre-roll");
+        assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
+        assert_eq!(late.audio(20 * 960, 960, 48_000).unwrap().channels, whole.audio(20 * 960, 960, 48_000).unwrap().channels);
     }
 }
