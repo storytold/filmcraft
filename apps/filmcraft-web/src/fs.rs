@@ -17,7 +17,7 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use filmcraft_engine::Services;
+use filmcraft_engine::{FileMark, Services, StagedSidecar};
 use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
 use wasm_bindgen_futures::JsFuture;
 
@@ -389,7 +389,7 @@ impl Services for WebServices {
         Ok(())
     }
 
-    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> io::Result<()> {
+    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> io::Result<StagedSidecar> {
         if path.starts_with("/opfs/") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
         }
@@ -398,9 +398,15 @@ impl Services for WebServices {
             if fs.entries.contains_key(path) {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
-            fs.entries.insert(path.to_owned(), Entry::Mem(Arc::from(data)));
-            Ok(())
+            let held: Arc<[u8]> = Arc::from(data);
+            fs.entries.insert(path.to_owned(), Entry::Mem(held.clone()));
+            Ok(StagedSidecar { path: path.to_owned(), mark: Some(FileMark::Held(held)) })
         })
+    }
+
+    fn sidecar_is_staged(&self, sidecar: &StagedSidecar) -> bool {
+        let Some(FileMark::Held(staged)) = &sidecar.mark else { return false };
+        FS.with(|fs| matches!(fs.borrow().entries.get(&sidecar.path), Some(Entry::Mem(now)) if Arc::ptr_eq(now, staged)))
     }
 
     fn publish_export_sidecar(&self, path: &str) {
@@ -535,6 +541,19 @@ mod exclusive_write_tests {
         assert_eq!(*downloads.borrow(), [(path.to_owned(), b"retry".to_vec())]);
         host.remove_file(path).unwrap();
         FS.with(|fs| fs.borrow_mut().on_write = None);
+    }
+
+    #[test]
+    fn a_caption_sidecar_is_told_from_the_same_captions_written_again() {
+        let host = WebServices;
+        let path = "/exports/replaced-caption-test.srt";
+        FS.with(|fs| fs.borrow_mut().on_write = None);
+        let staged = host.stage_export_sidecar(path, b"caption").unwrap();
+        assert!(host.sidecar_is_staged(&staged));
+        host.write_file(path, b"caption").unwrap();
+        assert!(!host.sidecar_is_staged(&staged));
+        host.remove_file(path).unwrap();
+        assert!(!host.sidecar_is_staged(&staged));
     }
 
     #[test]

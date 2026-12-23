@@ -285,7 +285,9 @@ name is already in use. Video formats require picture and audio-only formats req
 Open **Export** and choose **Start Queue** to render the jobs. If a file appears at a queued
 destination before FilmCraft writes it, the job reports a conflict. **Retry** picks another
 name when the old destination is occupied. A job that fails or is cancelled removes the caption
-sidecar it wrote (in the browser, a sidecar already offered as a download cannot be recalled).
+sidecar it wrote (in the browser, a sidecar already offered as a download cannot be recalled). If
+that file was changed or replaced during the export, FilmCraft leaves it alone, and the `warnings` in
+the `result` of a job that succeeds say so.
 Choose another destination for any individual queue export whose output would overlap a queued
 bin export. The status bar names each skipped item and the reason.
 

@@ -190,6 +190,22 @@ pub enum EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
+/// A caption file an exclusive export wrote ([`Services::stage_export_sidecar`]), kept until the export ends.
+#[derive(Clone, Debug)]
+pub struct StagedSidecar {
+    pub path: String,
+    /// `None` where the host could not tell: the file is then never taken for the export's.
+    pub mark: Option<FileMark>,
+}
+
+/// What tells a file the app wrote from one that has taken its path since.
+#[derive(Clone, Debug)]
+pub enum FileMark {
+    Stamp(filmcraft_project::FileStamp),
+    /// The very bytes a host without a file system holds for the file, not a copy: equal content is not enough.
+    Held(Arc<[u8]>),
+}
+
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
@@ -221,8 +237,16 @@ pub trait Services: Send + Sync {
     }
     /// Reserve a new sidecar for a queued export. Download hosts can hold its bytes until the
     /// media succeeds. Native filesystems create it exclusively now.
-    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
-        self.write_file_new(path, data)
+    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> std::io::Result<StagedSidecar> {
+        self.write_file_new(path, data)?;
+        let stamp = self.file_stamp(path).ok().flatten();
+        Ok(StagedSidecar { path: path.to_string(), mark: stamp.map(FileMark::Stamp) })
+    }
+    /// Whether the file at a staged sidecar's path is still the one that was staged. Anyone can write
+    /// there while the export runs, and the export must neither remove nor publish their file.
+    fn sidecar_is_staged(&self, sidecar: &StagedSidecar) -> bool {
+        let Some(FileMark::Stamp(staged)) = &sidecar.mark else { return false };
+        self.file_stamp(&sidecar.path).is_ok_and(|now| now.as_ref() == Some(staged))
     }
     /// Offer a staged sidecar for download after the media succeeds.
     fn publish_export_sidecar(&self, _path: &str) {}

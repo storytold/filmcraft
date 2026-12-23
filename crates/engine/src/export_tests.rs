@@ -1084,34 +1084,39 @@ fn bin_destination_lists_existing_outputs_at_the_exact_virtual_path() {
     assert_eq!(queued["items"][0]["path"], "/exports/new/../renders/Shot_2.wav");
 }
 
+/// A bin holding one sequence with a caption, and that sequence.
+fn captioned_bin(s: &mut Session) -> (Value, Value) {
+    let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [clip]})).unwrap()["sequence"].clone();
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.125, "text": "Shot caption"})).unwrap();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [sequence], "name": "Shots"})).unwrap()["bin"].clone();
+    (bin, sequence)
+}
+
+/// A bin holding one clip, which has no captions.
+fn clip_bin(s: &mut Session) -> Value {
+    let bin = s.execute("file.newBin", json!({"name": "Clips"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Clip", "width": 64, "height": 36, "seconds": 0.25})).unwrap();
+    bin
+}
+
 #[test]
 fn a_job_that_does_not_start_discards_only_the_exclusive_caption_sidecar_it_wrote() {
-    use std::collections::BTreeSet;
-    use std::sync::{Arc, Mutex};
-    #[derive(Default)]
-    struct Files(Mutex<BTreeSet<String>>);
-    impl crate::Services for Files {
-        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
-        }
-        fn write_file(&self, path: &str, _data: &[u8]) -> std::io::Result<()> {
-            self.0.lock().unwrap().insert(path.to_string());
-            Ok(())
-        }
-        fn remove_file(&self, path: &str) -> std::io::Result<()> {
-            self.0.lock().unwrap().remove(path).then_some(()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
-        }
-    }
-    let files = Arc::new(Files::default());
-    let s = Session::new(files.clone());
-    for path in ["bin.srt", "single.srt"] {
-        crate::Services::write_file(&*files, path, b"caption").unwrap();
-    }
-    crate::export_tools::discard_sidecar(&s, false, Some("single.srt"));
-    crate::export_tools::discard_sidecar(&s, true, None);
-    assert_eq!(files.0.lock().unwrap().len(), 2, "an ordinary export's sidecar is not this job's to remove");
-    crate::export_tools::discard_sidecar(&s, true, Some("bin.srt"));
-    assert_eq!(files.0.lock().unwrap().iter().collect::<Vec<_>>(), ["single.srt"]);
+    use crate::export_tools::REFUSE_NEXT_SPAWN;
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-no-start"));
+    let mut s = Session::default();
+    let (bin, sequence) = captioned_bin(&mut s);
+    let single = dir.0.join("Single.wav");
+    REFUSE_NEXT_SPAWN.set(true);
+    s.execute("file.exportMedia", json!({"sequence": sequence, "path": single, "format": "wav", "captionSidecar": "srt"})).unwrap_err();
+    assert!(single.with_extension("srt").exists(), "an ordinary export's sidecar is not this job's to remove");
+
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+    REFUSE_NEXT_SPAWN.set(true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let job = &queue(&mut s)[0];
+    assert_eq!(job["status"], "failed", "{job}");
+    assert!(!Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("srt").exists());
 }
 
 #[test]
@@ -1120,10 +1125,7 @@ fn ordinary_queue_add_refuses_a_bin_jobs_reserved_movie_stills_or_sidecars() {
     let destination = dir.0.join("renders");
     let alias = dir.0.join("new/../renders");
     let mut s = Session::default();
-    let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
-    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [clip]})).unwrap()["sequence"].clone();
-    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.125, "text": "Shot caption"})).unwrap();
-    let bin = s.execute("file.newBinFromSelection", json!({"items": [sequence], "name": "Shots"})).unwrap()["bin"].clone();
+    let (bin, _) = captioned_bin(&mut s);
     let add_bin = |s: &mut Session, format: &str| {
         s.execute("export.queue.addBin", json!({"bin": bin, "path": destination, "format": format, "captionSidecar": "srt"})).unwrap()["items"][0]["path"]
             .as_str()
@@ -1151,6 +1153,107 @@ fn ordinary_queue_add_refuses_a_bin_jobs_reserved_movie_stills_or_sidecars() {
     let atom = add_bin(&mut s, "mxf-opatom");
     let companion = &filmcraft_export::opatom_audio_paths(&atom, 2)[0];
     conflict(&mut s, json!({"path": companion, "format": "mxf-op1a"}));
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    // an MCC with a packet on every frame is written without captions too
+    let clips = clip_bin(&mut s);
+    let added = s.execute("export.queue.addBin", every_frame_mcc(json!({"bin": clips, "path": destination, "format": "prores"}))).unwrap();
+    let movie = Path::new(added["items"][0]["path"].as_str().unwrap());
+    conflict(&mut s, every_frame_mcc(json!({"path": movie.with_extension("wav"), "format": "wav"})));
+}
+
+/// `params` of an export with an MCC that has a packet on every frame.
+fn every_frame_mcc(mut params: Value) -> Value {
+    params.as_object_mut().unwrap().extend(json!({"captionSidecar": "mcc", "captionSidecarEveryFrame": true, "fps": 29.97}).as_object().unwrap().clone());
+    params
+}
+
+#[test]
+fn a_bin_job_leaves_a_caption_file_that_took_the_place_of_its_own() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-replaced"));
+    let mut s = Session::default();
+    let (bin, _) = captioned_bin(&mut s);
+    for status in ["failed", "done"] {
+        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+        let media = Path::new(added["items"][0]["path"].as_str().unwrap()).to_path_buf();
+        if status == "failed" {
+            std::fs::write(&media, b"another writer").unwrap();
+        }
+        s.execute("export.queue.start", json!({})).unwrap();
+        // the queue settles the job at its next look, so this comes before that however fast the job is
+        let sidecar = media.with_extension("srt");
+        assert!(sidecar.exists());
+        std::fs::write(&sidecar, b"captions from somewhere else").unwrap();
+        s.execute("export.queue.start", json!({"wait": true})).unwrap();
+        let job = &queue(&mut s)[0];
+        assert_eq!(job["status"], status, "{job}");
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"captions from somewhere else");
+        let told = job["result"]["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().unwrap().contains("Shot")));
+        assert_eq!(told, status == "done", "{job}");
+        if status == "failed" {
+            let retried = s.execute("export.queue.retry", json!({"id": job["id"], "start": true, "wait": true})).unwrap();
+            assert_eq!(retried["items"][0]["status"], "done", "{retried}");
+            assert_eq!(std::fs::read(&sidecar).unwrap(), b"captions from somewhere else");
+        }
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    }
+}
+
+#[test]
+fn a_download_host_offers_the_caption_file_a_bin_job_wrote_and_no_other() {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    /// Files in memory, each with the number of the write that made it as its time.
+    #[derive(Default)]
+    struct Downloads {
+        files: Mutex<BTreeMap<String, u64>>,
+        writes: std::sync::atomic::AtomicU64,
+        offered: Mutex<Vec<String>>,
+        /// Written over the caption file as the media arrives.
+        replaces: Mutex<Option<String>>,
+    }
+    impl crate::Services for Downloads {
+        fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn write_file(&self, path: &str, _data: &[u8]) -> std::io::Result<()> {
+            let n = self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.files.lock().unwrap().insert(path.to_string(), n);
+            Ok(())
+        }
+        fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            if let Some(replaced) = self.replaces.lock().unwrap().take_if(|replaced| replaced != path) {
+                self.write_file(&replaced, data)?;
+            }
+            self.write_file(path, data)
+        }
+        fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+            let written = *self.files.lock().unwrap().get(path).ok_or(std::io::ErrorKind::NotFound)?;
+            Ok(Some(filmcraft_project::FileStamp { size: 0, modified: written.into() }))
+        }
+        fn exclusive_writes(&self, _dir: &str) -> bool {
+            true
+        }
+        fn export_in_memory(&self) -> bool {
+            true
+        }
+        fn publish_export_sidecar(&self, path: &str) {
+            self.offered.lock().unwrap().push(path.to_string());
+        }
+    }
+    let host = Arc::new(Downloads::default());
+    let mut s = Session::new(host.clone());
+    let bin = clip_bin(&mut s);
+    for replaced in [false, true] {
+        let added = s.execute("export.queue.addBin", every_frame_mcc(json!({"bin": bin, "path": "/exports", "format": "wav"}))).unwrap();
+        let mcc = Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("mcc").to_string_lossy().to_string();
+        *host.replaces.lock().unwrap() = replaced.then(|| mcc.clone());
+        let done = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+        assert_eq!(done["items"][0]["status"], "done", "{done}");
+        let offered = std::mem::take(&mut *host.offered.lock().unwrap());
+        assert_eq!(offered, if replaced { vec![] } else { vec![mcc] });
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    }
 }
 
 #[test]
@@ -1184,10 +1287,7 @@ fn bin_exports_keep_files_created_after_enqueue_and_retry_to_a_free_name() {
 fn a_bin_job_keeps_a_foreign_caption_sidecar_and_removes_its_own_when_it_fails() {
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar"));
     let mut s = Session::default();
-    let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
-    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [clip]})).unwrap()["sequence"].clone();
-    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.125, "text": "Caption from the shot"})).unwrap();
-    let bin = s.execute("file.newBinFromSelection", json!({"items": [sequence], "name": "Shots"})).unwrap()["bin"].clone();
+    let (bin, _) = captioned_bin(&mut s);
     let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
     let sidecar = Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("srt");
     std::fs::write(&sidecar, b"already here").unwrap();
@@ -1195,14 +1295,20 @@ fn a_bin_job_keeps_a_foreign_caption_sidecar_and_removes_its_own_when_it_fails()
     assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
     assert_eq!(std::fs::read(sidecar).unwrap(), b"already here");
 
-    // the job writes its sidecar, then finds its media name taken: the sidecar goes with it
-    s.execute("export.queue.clear", json!({"all": true})).unwrap();
-    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
-    let media = added["items"][0]["path"].as_str().unwrap();
-    std::fs::write(media, b"another writer").unwrap();
-    let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
-    assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
-    assert!(!Path::new(media).with_extension("srt").exists());
+    // the job writes its sidecar, then finds its media name taken: the sidecar goes with it, also one
+    // that is written without captions
+    let clips = clip_bin(&mut s);
+    for (ext, params) in [("srt", json!({"bin": bin, "captionSidecar": "srt"})), ("mcc", every_frame_mcc(json!({"bin": clips})))] {
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+        let mut params = params;
+        params.as_object_mut().unwrap().extend(json!({"path": dir.0, "format": "wav"}).as_object().unwrap().clone());
+        let added = s.execute("export.queue.addBin", params).unwrap();
+        let media = added["items"][0]["path"].as_str().unwrap();
+        std::fs::write(media, b"another writer").unwrap();
+        let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+        assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
+        assert!(!Path::new(media).with_extension(ext).exists());
+    }
 }
 
 #[test]
