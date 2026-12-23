@@ -5,6 +5,9 @@
 //! Automation ids: `<field>.display.<id>` in the menu of `<field>` (`timeline.timecode`,
 //! `program.timecode`, `source.timecode`), e.g. `timeline.timecode.display.frames`. The menu runs
 //! `sequence.settings {"videoDisplay": "<id>"}`, so it is one undo step, as in the dialog.
+//! The Timeline's menu also has `timeline.timecode.display.samples`: its ruler and current time
+//! count in audio samples, a view option (`ui.set {"timeline": {"audioSamples": true}}`) that
+//! leaves the sequence setting, the other panels and the undo history alone.
 
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::menu::{Menu, MenuItem};
@@ -55,17 +58,32 @@ fn leave_untyped(ui: &egui::Ui, field: &egui::Response, open: bool) {
     ctx.data_mut(|d| d.insert_temp(id, state));
 }
 
-/// The rows of that menu: the video display formats, the sequence's own one marked.
+/// The rows of that menu: the video display formats, the sequence's own one marked. The Timeline's menu adds Audio
+/// Samples, its own view option (`app.ui.timeline.audio_samples`), which a video format turns off again.
 fn rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str) {
+    let timeline = key == "timeline.timecode";
+    let samples = timeline && app.ui.timeline.audio_samples;
     let now = current(app);
     for format in TimeDisplay::VIDEO {
-        let row = MenuItem::new(t(format.label())).radio_mark(format == now).automation_key(format!("{key}.display.{}", format.id()));
+        let row = MenuItem::new(t(format.label())).radio_mark(!samples && format == now).automation_key(format!("{key}.display.{}", format.id()));
+        if !row.show(ui).ran {
+            continue;
+        }
+        if timeline {
+            app.ui.timeline.audio_samples = false;
+        }
         // the format it is in already is no edit
-        if row.show(ui).ran
-            && format != now
+        if format != now
             && let Err(e) = app.session.execute("sequence.settings", json!({"videoDisplay": format.id()}))
         {
             app.ui.status = e.to_string();
+        }
+    }
+    if timeline {
+        let format = TimeDisplay::AudioSamples;
+        let row = MenuItem::new(t(format.label())).radio_mark(samples).automation_key(format!("{key}.display.{}", format.id()));
+        if row.show(ui).ran {
+            app.ui.timeline.audio_samples = true;
         }
     }
 }

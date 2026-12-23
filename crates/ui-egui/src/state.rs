@@ -218,6 +218,10 @@ pub struct TimelineView {
     pub show_video_names: bool,
     #[serde(default = "yes")]
     pub show_audio_names: bool,
+    /// Audio Samples in the Display Format menu of the Timeline's current time (#5163): the Timeline counts its times in
+    /// samples of the sequence's audio rate. A view option, so not the sequence setting and no undo step.
+    #[serde(default)]
+    pub audio_samples: bool,
     /// Follow during playback (page scroll).
     pub follow: bool,
     /// Audio tracks showing track keyframes instead of clip keyframes: track id → lane
@@ -327,6 +331,7 @@ impl Default for TimelineView {
             show_waveforms: true,
             show_video_names: true,
             show_audio_names: true,
+            audio_samples: false,
             follow: true,
             track_lanes: Default::default(),
         }

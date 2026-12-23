@@ -340,7 +340,12 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn format(&self) -> TimeFormat {
-        TimeFormat::timecode(self.seq.settings.frame_rate).drop_frame(self.seq.settings.drop_frame).display(self.seq.settings.display)
+        let settings = &self.seq.settings;
+        let format = TimeFormat::timecode(settings.frame_rate).drop_frame(settings.drop_frame);
+        match self.app.ui.timeline.audio_samples {
+            true => TimeFormat { sample_rate: ct::SampleRate::new(settings.sample_rate), ..format.display(ct::TimeDisplay::AudioSamples) },
+            false => format.display(settings.display),
+        }
     }
 
     fn playhead(&self) -> Tick {
