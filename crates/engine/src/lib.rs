@@ -783,6 +783,7 @@ pub struct SteppedJob {
     pub exporter: filmcraft_export::SteppedExport,
     pub provider: media_pool::PoolProvider,
     pub outcome: export_tools::ExportOutcome,
+    pub(crate) settings: filmcraft_export::ExportSettings,
     /// The files it writes.
     pub(crate) output: export_tools::OutputClaims,
     /// Its last step found media still loading.

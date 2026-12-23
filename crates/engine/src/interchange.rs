@@ -43,6 +43,9 @@ fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
     };
     for number in 1..=1_000 {
         let candidate = if number == 1 { path.to_owned() } else { format!("{folder}{stem} ({number}){extension}") };
+        if !crate::export_tools::name_is_free(s, &candidate) {
+            continue;
+        }
         match s.services.write_file_new(&candidate, wav) {
             Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

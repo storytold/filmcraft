@@ -2166,6 +2166,61 @@ fn a_file_still_being_exported_is_not_exported_to_again() {
     assert!(!refused(&mut s, "0.png") && refused(&mut s, "1.png"), "only the first one is cancelled");
 }
 
+/// A command that picks the name of a new file itself passes over what an export has yet to write.
+#[test]
+fn new_files_are_not_named_like_what_an_export_will_write() {
+    let dir = Scratch::new("new-names");
+    let (mut s, _host, files, seq) = exports_that_wait(&dir, 1, &[]);
+    s.path = Some(dir.path("project.fcproj"));
+    let clip = *s.project.items.iter().find(|(_, item)| item.as_media().is_some()).unwrap().0;
+    let sequence = s.project.item(seq).unwrap().name.clone();
+    let extracted = format!("{} Audio Extracted.wav", files[0].file_stem().unwrap().to_string_lossy());
+    for (format, name) in [
+        (filmcraft_export::Format::PngSequence, format!("{sequence}.Still.png")),
+        (filmcraft_export::Format::Wav, "Take 1.wav".into()),
+        (filmcraft_export::Format::Wav, extracted.clone()),
+        (filmcraft_export::Format::Wav, "Cut_2.wav".into()),
+    ] {
+        start_advanced(&mut s, seq, filmcraft_export::ExportSettings { format, path: dir.path(&name), ..Default::default() });
+    }
+
+    let frame = s.execute("file.exportFrame", json!({"sequence": seq.0})).unwrap();
+    assert_eq!(frame["path"], dir.path(&format!("{sequence}.Still004.png")), "after the four stills of the sequence");
+    assert_eq!(crate::voiceover::unique_wav_path(&s, &dir.path(""), "Take").unwrap(), dir.path("Take 2.wav"));
+    let audio = s.execute("clip.extractAudio", json!({"items": [clip.0]})).unwrap();
+    assert_ne!(audio["extracted"][0]["path"], dir.path(&extracted));
+    assert!(!std::path::Path::new(&dir.path(&extracted)).exists());
+    for queued in ["Cut.wav", "Cut_3.wav"] {
+        let r = s.execute("export.queue.add", json!({"sequence": seq.0, "format": "wav", "path": dir.path("Cut.wav")})).unwrap();
+        assert_eq!(r["items"].as_array().unwrap().last().unwrap()["path"], dir.path(queued));
+    }
+}
+
+/// The bin's exports are named apart from one that runs outside the queue too, whose file is in no
+/// listing yet.
+#[test]
+fn bin_names_avoid_what_an_export_outside_the_queue_will_write() {
+    let dir = Scratch::new("bin-running");
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 1, &[]);
+    s.services = std::sync::Arc::new(crate::FsServices);
+    let name = s.project.item(seq).unwrap().name.clone();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [seq.0], "name": "Cuts"})).unwrap()["bin"].clone();
+    start_advanced(
+        &mut s,
+        seq,
+        filmcraft_export::ExportSettings { format: filmcraft_export::Format::Wav, path: dir.path(&format!("{name}.wav")), ..Default::default() },
+    );
+    let mut named = || {
+        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav"})).unwrap();
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+        let path = added["items"][0]["path"].as_str().unwrap().to_string();
+        s.stepped[0].outcome.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        path
+    };
+    assert_eq!(named(), dir.path(&format!("{name}_2.wav")));
+    assert_eq!(named(), dir.path(&format!("{name}.wav")), "a cancelled one lets go of its file");
+}
+
 /// A single frame is not exported to a still that an image sequence has yet to write either.
 #[test]
 fn a_frame_is_not_exported_to_a_still_of_a_sequence_that_waits() {

@@ -430,7 +430,7 @@ pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<Stri
     for k in 1..=99_999u32 {
         let file = format!("{base} {k}.wav");
         let path = std::path::Path::new(dir).join(&file).to_string_lossy().into_owned();
-        if !names.contains(&file) && s.services.file_size(&path).is_err() {
+        if !names.contains(&file) && crate::export_tools::name_is_free(s, &path) {
             return Ok(path);
         }
     }

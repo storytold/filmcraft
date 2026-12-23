@@ -94,7 +94,7 @@ fn extract_each(s: &mut Session, p: &Value) -> Result<Value> {
         let bytes = filmcraft_media::wav::write_wav16(&inter, ch as u16, sr);
         let mut path = std::path::Path::new(&dir).join(format!("{stem} Audio Extracted.wav"));
         let mut k = 2;
-        while s.services.file_size(&path.to_string_lossy()).is_ok() {
+        while !crate::export_tools::name_is_free(s, &path.to_string_lossy()) {
             path = std::path::Path::new(&dir).join(format!("{stem} Audio Extracted {k}.wav"));
             k += 1;
         }

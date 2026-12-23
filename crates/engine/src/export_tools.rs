@@ -654,16 +654,26 @@ pub fn spawn_export(
     started.map(|id| (id, sidecar))
 }
 
-/// Refuse to export to `path` where a stepped export `holds` it. That one goes on after this command:
-/// it would replace what this one writes, and the host might hand over one of the two twice.
+/// Whether a stepped export `holds` its output against another. It goes on after the command that asks:
+/// it would replace what that one writes, and the host might hand over one of the two twice.
+fn exporting(s: &Session, holds: impl Fn(&OutputClaims) -> bool) -> bool {
+    s.stepped.iter().any(|job| !job.cancelled() && holds(&job.output))
+}
+
+/// Whether a new file can be named `path`: neither a file nor an export that has yet to write it has
+/// the name. For commands that pick a name themselves.
+pub(crate) fn name_is_free(s: &Session, path: &str) -> bool {
+    s.services.file_size(path).is_err() && !exporting(s, |output| output.writes(path))
+}
+
 fn refuse_if_exporting(s: &Session, path: &str, holds: impl Fn(&OutputClaims) -> bool) -> Result<()> {
-    if s.stepped.iter().any(|job| !job.cancelled() && holds(&job.output)) {
+    if exporting(s, holds) {
         return Err(EngineError::Other(format!("{path} is still being exported: wait for that export to end, or cancel it")));
     }
     Ok(())
 }
 
-/// [`refuse_if_exporting`] for a single file.
+/// Refuse to write the file `path`, which the user named, where a stepped export has yet to write it.
 pub(crate) fn refuse_file_if_exporting(s: &Session, path: &str) -> Result<()> {
     refuse_if_exporting(s, path, |output| output.writes(path))
 }
@@ -716,8 +726,8 @@ pub(crate) fn start_stepped(s: &mut Session, project: Arc<Project>, seq: ItemId,
     let mut exporter = filmcraft_export::SteppedExport::new(project, seq, settings, &job.progress).map_err(|e| EngineError::Other(e.to_string()))?;
     exporter.set_batch(1);
     let outcome = ExportOutcome::new(s, &job);
-    let stepped_at = web_time::Instant::now();
-    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome, output, waiting: false, stepped_at, asked_last: 0 });
+    let (settings, stepped_at) = (settings.clone(), web_time::Instant::now());
+    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome, settings, output, waiting: false, stepped_at, asked_last: 0 });
     s.jobs.push(job);
     Ok(())
 }
@@ -1086,7 +1096,7 @@ fn queue_path_key(path: &str) -> String {
 /// system: its listing is searched, and for a host that cannot list, the first still is checked
 /// at every padding width.
 fn output_occupied(s: &Session, path: &str, format: filmcraft_export::Format) -> bool {
-    let there = |f: &str| Path::new(f).exists() || s.services.file_size(f).is_ok();
+    let there = |f: &str| Path::new(f).exists() || !name_is_free(s, f);
     if !format.is_image_sequence() {
         return there(path);
     }

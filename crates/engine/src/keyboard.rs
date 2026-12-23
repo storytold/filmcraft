@@ -651,8 +651,9 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
                 .or_else(|| s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf))
                 .unwrap_or_default();
             let base = sanitize(&target.name);
-            let candidate =
-                (1..=9999).map(|n| dir.join(format!("{base}.Still{n:03}.{ext}")).to_string_lossy().into_owned()).find(|p| s.services.file_size(p).is_err());
+            let candidate = (1..=9999)
+                .map(|n| dir.join(format!("{base}.Still{n:03}.{ext}")).to_string_lossy().into_owned())
+                .find(|p| crate::export_tools::name_is_free(s, p));
             candidate.ok_or_else(|| bad("file.exportFrame", "choose a path: all default still names already exist"))?
         }
     };

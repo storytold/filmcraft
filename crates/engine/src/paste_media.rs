@@ -23,7 +23,7 @@ pub fn save_pasted_image(s: &mut Session, png: &[u8]) -> Result<String> {
     let path = (1..=99_999u32)
         .map(|k| format!("Pasted Image {k}.png"))
         .map(|file| (std::path::Path::new(&dir).join(&file).to_string_lossy().into_owned(), file))
-        .find(|(path, file)| !names.contains(file) && s.services.file_size(path).is_err())
+        .find(|(path, file)| !names.contains(file) && crate::export_tools::name_is_free(s, path))
         .map(|(path, _)| path)
         .ok_or_else(|| EngineError::Other(format!("{dir}: no free file name for \"Pasted Image <n>.png\"")))?;
     if !cfg!(target_arch = "wasm32") {
