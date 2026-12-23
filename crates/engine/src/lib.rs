@@ -82,6 +82,7 @@ pub mod transcript_export;
 pub mod transcript_long;
 pub mod transcript_search;
 pub mod trim;
+pub mod user_files;
 pub mod voiceover;
 
 use std::sync::Arc;
@@ -743,6 +744,8 @@ pub struct Session {
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
     pub caption_style_presets: captions::CaptionStyleLibrary,
+    /// Files of the user that could not be read whole since the app started, for the frontend to tell the user.
+    pub unread_files: Vec<user_files::UnreadFile>,
     /// Caption style copied for use on another track in this session.
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
@@ -919,6 +922,7 @@ impl Session {
             transcript_revisions: Default::default(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
+            unread_files: Vec::new(),
             caption_style_clipboard: None,
             export_presets: Default::default(),
             template_library: None,
@@ -978,6 +982,8 @@ impl Session {
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
+        let unread = [&self.presets.unread, &self.presets.unread_index, &self.export_presets.unread];
+        self.unread_files.extend(unread.into_iter().flatten().cloned());
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
@@ -2031,6 +2037,8 @@ mod transcript_tests;
 mod trim_tests;
 #[cfg(test)]
 mod unreadable_targets_tests;
+#[cfg(test)]
+mod user_files_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]

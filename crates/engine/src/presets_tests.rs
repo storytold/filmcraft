@@ -374,7 +374,7 @@ fn export_and_import_go_through_host_services() {
     assert!(s2.execute("presets.import", json!({"path": "/exports/missing.prfpset"})).is_err());
 }
 
-const SAMPLE_PRFPSET_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+pub(crate) const SAMPLE_PRFPSET_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PremiereData Version="3">
 	<Tree ObjectID="1">
 		<RootBin ObjectRef="2"/>
@@ -521,7 +521,8 @@ fn unreadable_user_presets_are_backed_up_with_unique_names() {
     assert_eq!(std::fs::read(&unreadable_0).unwrap(), b"original-backup");
     // New backup was stored at .1
     assert_eq!(std::fs::read(&unreadable_1).unwrap(), b"corrupt-data-1");
-    assert!(!main_file.exists());
+    // The file stays until a save replaces it: another window may have just saved it
+    assert_eq!(std::fs::read(&main_file).unwrap(), b"corrupt-data-1");
 
     // Another failure should roll to .2
     std::fs::write(&main_file, b"corrupt-data-2").unwrap();
