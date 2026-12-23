@@ -19,7 +19,7 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
     if !input.is_empty() {
         fresh.push((INPUT_METER, input));
     }
-    let live = app.playback.playing || app.session.voiceover.recording() || app.scrub.is_open();
+    let live = app.playback.playing || app.session.voiceover.capturing() || app.scrub.is_open();
     let (level_fall, peak_fall) = if live { (20.0, 6.0) } else { (360.0, 360.0) };
     let dt = dt.clamp(0.0, 0.1);
     for meter in app.meters.values_mut().flatten() {
