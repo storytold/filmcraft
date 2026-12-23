@@ -1041,11 +1041,32 @@ fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "item": item.0}))
 }
 
+/// What the instances of a source graphic share: `t`'s layers and graphic settings.
+fn shared_part(t: &TrackItem) -> SourceGraphic {
+    SourceGraphic { layers: t.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect(), meta: t.graphic.as_deref().cloned() }
+}
+
+/// The clip with this id, in any sequence.
+fn instance(p: &Project, clip: ClipId) -> Option<&TrackItem> {
+    p.sequences().find_map(|q| match &q.kind {
+        ItemKind::Sequence(sq) => sq.find_item(clip).map(|(_, t)| t),
+        _ => None,
+    })
+}
+
+/// The clips a command names, before it runs, to tell afterwards which it changed. Empty without source graphics.
+pub fn named_clips_before(s: &Session, params: &Value) -> Vec<(ClipId, SourceGraphic)> {
+    if s.project.source_graphics.is_empty() {
+        return Vec::new();
+    }
+    crate::commands::clips_in_params(params).into_iter().filter_map(|clip| Some((clip, shared_part(instance(&s.project, clip)?)))).collect()
+}
+
 /// After an edit command: copy the edited instance of a source graphic to the shared layers and
-/// every other instance (in the same undo step). `edited` lists the clips the command named, if any:
-/// another instance that already differs from the master must not be mistaken for one of them, and
-/// the edited clip already holds the new layers in place.
-pub fn sync_source_graphics(s: &mut Session, edited: &[ClipId]) {
+/// every other instance (in the same undo step). `named` holds the clips the command named, if any, as they
+/// were before it ([`named_clips_before`]): another instance that already differs from the master must not
+/// be mistaken for one of them, and the edited clip already holds the new layers in place.
+pub fn sync_source_graphics(s: &mut Session, named: &[(ClipId, SourceGraphic)]) {
     if s.project.source_graphics.is_empty() {
         return;
     }
@@ -1053,30 +1074,22 @@ pub fn sync_source_graphics(s: &mut Session, edited: &[ClipId]) {
     let items: Vec<ItemId> = p.source_graphics.keys().copied().collect();
     for item in items {
         let master = p.source_graphics[&item].clone();
-        let layers_of = |t: &TrackItem| t.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect::<Vec<_>>();
-        let differs = |t: &TrackItem| layers_of(t) != master.layers || t.graphic.as_deref().cloned() != master.meta;
-        let snapshot = |t: &TrackItem| SourceGraphic { layers: layers_of(t), meta: t.graphic.as_deref().cloned() };
-        let find = |clip: ClipId| {
-            p.sequences().find_map(|q| match &q.kind {
-                ItemKind::Sequence(sq) => sq.find_item(clip).map(|(_, t)| t),
-                _ => None,
-            })
-        };
         let mut changed: Option<SourceGraphic> = None;
-        // the first named clip that changed decides the new layers, even when another instance
-        // differs from the master for an unrelated, earlier edit. One that matches the master
-        // wasn't edited (the command may only have selected it): the others keep their own.
-        let source = edited.iter().copied().find(|c| find(*c).is_some_and(|t| t.item == item && differs(t)));
-        if !edited.is_empty() {
-            changed = source.and_then(find).map(snapshot);
+        // the first named clip the command changed decides the new layers, even when another instance
+        // differs from the master for an unrelated, earlier edit. One it left as it was
+        // (it may only have selected it) wasn't edited: the others keep their own.
+        let edited = |(clip, before): &(ClipId, SourceGraphic)| instance(p, *clip).is_some_and(|t| t.item == item && shared_part(t) != *before);
+        let source = named.iter().find(|clip| edited(clip)).map(|(clip, _)| *clip);
+        if !named.is_empty() {
+            changed = source.and_then(|clip| instance(p, clip)).map(shared_part);
         } else {
             // no clip named: the first instance that differs from the master is the edited one
             for q in p.sequences() {
                 if let ItemKind::Sequence(sq) = &q.kind {
                     for tr in &sq.video_tracks {
                         for t in tr.items.iter().filter(|t| t.item == item) {
-                            if differs(t) {
-                                changed = Some(snapshot(t));
+                            if shared_part(t) != master {
+                                changed = Some(shared_part(t));
                             }
                         }
                     }

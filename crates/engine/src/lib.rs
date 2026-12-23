@@ -1182,6 +1182,8 @@ impl Session {
             && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
             && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
         .then(|| self.project.clone());
+        let edits_graphics = journal && (id.starts_with("graphics.") || id == "presets.applyEffect");
+        let named_clips = if edits_graphics { graphic_templates::named_clips_before(self, &params) } else { Vec::new() };
         let outermost = self.exec_depth == 0;
         if outermost {
             self.command_origin = Some(id.to_string());
@@ -1201,8 +1203,8 @@ impl Session {
         }
         // source graphics: an edited instance updates the shared layers and the other instances;
         // the clips the command names (`clip` or `clips`) identify that instance
-        if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
-            graphic_templates::sync_source_graphics(self, &commands::clips_in_params(&params));
+        if r.is_ok() && edits_graphics {
+            graphic_templates::sync_source_graphics(self, &named_clips);
         }
         if r.is_ok()
             && let Some(before) = transcription_before

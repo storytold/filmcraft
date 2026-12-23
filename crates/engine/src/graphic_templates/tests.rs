@@ -670,6 +670,22 @@ fn aligning_several_instances_keeps_the_first_ones_result() {
     assert_eq!(position(&s, c2), alone, "the other instance follows");
 }
 
+/// Aligning instances that are already in place changes none of them: an edit one of them holds stays its own.
+#[test]
+fn aligning_instances_already_in_place_keeps_an_edit_of_one() {
+    let mut s = demo("gt-sync-in-place");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Shared"})).unwrap());
+    s.execute("graphics.align", json!({"clip": c.0, "layers": [0], "align": "bottom"})).unwrap();
+    let item_id = s.execute("graphics.upgradeToSourceGraphic", json!({"clip": c.0})).unwrap()["item"].as_u64().unwrap();
+    let v1 = s.active_sequence().unwrap().find_item(c).unwrap().0;
+    s.execute("timeline.place", json!({"item": item_id, "track": v1.0, "time": Tick::from_seconds_f64(700.0).0})).unwrap();
+    let c2 = s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.items).find(|i| i.item.0 == item_id && i.id != c).unwrap().id;
+    s.execute("effects.setParam", json!({"clip": c2.0, "effect": "graphic_text", "param": "leading", "value": 12.0})).unwrap();
+    s.execute("graphics.align", json!({"clips": [c.0, c2.0], "layers": [0], "align": "bottom"})).unwrap();
+    let leading = [c, c2].map(|cl| item(&s, cl).effects.iter().find(|e| e.effect == "graphic_text").unwrap().params["leading"].value.clone());
+    assert_eq!(leading, [ParamValue::Float(0.0), ParamValue::Float(12.0)]);
+}
+
 /// Selecting a layer of one instance isn't an edit: an edit another instance holds stays.
 #[test]
 fn selecting_a_layer_of_one_instance_keeps_an_edit_of_another() {

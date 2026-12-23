@@ -344,7 +344,14 @@ fn align_with_clips_aligns_every_listed_graphic_in_one_undo_step() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project, before);
     let video = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
-    for target in [json!({"clips": [clips[0], video]}), json!({"clips": []}), json!({"clips": clips, "layers": [1]})] {
+    let refused = [
+        json!({"clips": [clips[0], video]}),
+        json!({"clips": []}),
+        json!({"clips": clips, "layers": [1]}),
+        json!({"clips": [video, "title"]}),
+        json!({"clip": video, "clips": [video]}),
+    ];
+    for target in refused {
         let mut params = json!({"layers": [0], "align": "left"});
         params.as_object_mut().unwrap().extend(target.as_object().unwrap().clone());
         assert!(s.execute("graphics.align", params).is_err(), "{target}");

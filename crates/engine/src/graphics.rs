@@ -220,14 +220,20 @@ fn param_id(k: &str) -> &str {
     }
 }
 
+/// The clips listed in `clips`, each once.
+fn listed_clips_p(s: &Session, p: &Value, command: &'static str) -> Result<Vec<ClipId>> {
+    let mut clips = crate::commands::target_clips_p(s, p, command)?.unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    clips.retain(|c| seen.insert(*c));
+    Ok(clips)
+}
+
 /// The graphic clips a command changes together: those listed in `clips` (#4625), else the one `clip` names.
 fn graphic_clips_p(s: &Session, p: &Value, command: &'static str) -> Result<Vec<ClipId>> {
     if p.get("clips").is_none() {
         return Ok(vec![target_clip(s, p).ok_or_else(|| bad(command, "no graphic clip"))?]);
     }
-    let mut clips = crate::commands::target_clips_p(s, p, command)?.unwrap_or_default();
-    let mut seen = std::collections::HashSet::new();
-    clips.retain(|c| seen.insert(*c));
+    let clips = listed_clips_p(s, p, command)?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     if let Some(c) = clips.iter().find(|c| !is_graphic(s, seq, **c)) {
         return Err(bad(command, format!("clip {} is not a graphic clip", c.0)));
@@ -626,14 +632,13 @@ fn union_box(boxes: &[(usize, Vec2, [f64; 4])]) -> [f64; 4] {
     boxes.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |a, b| [a[0].min(b.2[0]), a[1].min(b.2[1]), a[2].max(b.2[2]), a[3].max(b.2[3])])
 }
 
-/// Video clips (not graphics) the align commands move by their Motion ▸ Position (#1081): `clip` or `clips`,
+/// Video clips (not graphics) the align commands move by their Motion ▸ Position (#1081): the `named` ones,
 /// else the selected ones. Empty when a graphic clip is named or selected: its layers align.
-fn align_target_clips(s: &Session, p: &Value) -> Vec<ClipId> {
+fn align_target_clips(s: &Session, named: &[ClipId]) -> Vec<ClipId> {
     let Some(seq) = s.active_sequence() else { return Vec::new() };
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video)) && !is_graphic(s, seq, *c);
-    let named = crate::commands::clips_in_params(p);
-    if p.get("clips").is_some() || !named.is_empty() {
-        return if named.iter().all(video) { named } else { Vec::new() };
+    if !named.is_empty() {
+        return if named.iter().all(video) { named.to_vec() } else { Vec::new() };
     }
     if s.state.selection.iter().any(|c| is_graphic(s, seq, *c)) {
         return Vec::new();
@@ -643,7 +648,7 @@ fn align_target_clips(s: &Session, p: &Value) -> Vec<ClipId> {
 
 fn has_graphic_or_clip(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
-    if align_target_clips(s, &Value::Null).is_empty() { has_graphic(s).map_err(|_| "select a graphic or video clip".into()) } else { Ok(()) }
+    if align_target_clips(s, &[]).is_empty() { has_graphic(s).map_err(|_| "select a graphic or video clip".into()) } else { Ok(()) }
 }
 
 /// Align video clips to the frame (each, as a group, or to their union) by moving Motion ▸
@@ -698,7 +703,8 @@ fn align_clips(s: &mut Session, clips: &[ClipId], how: &str, mode: AlignTo) -> R
 /// Graphics ▸ Align to Video Frame / Align to Video Frame as Group / Align to Selection. With video
 /// clips selected instead of a graphic, the clips align (#1081).
 fn align_layers(s: &mut Session, p: &Value, how: &str, mode: AlignTo) -> Result<Value> {
-    let video_clips = align_target_clips(s, p);
+    let named = if p.get("clips").is_some() { listed_clips_p(s, p, "graphics.align")? } else { crate::commands::clips_in_params(p) };
+    let video_clips = align_target_clips(s, &named);
     if !video_clips.is_empty() {
         return align_clips(s, &video_clips, how, mode);
     }
@@ -871,6 +877,8 @@ fn has_graphics_in_seq(s: &Session) -> std::result::Result<(), String> {
 
 const ALIGN_PARAMS: &str = r#"{"clip":id?,"clips":[id]? (instead of `clip`: all graphic or all video clips, aligned as one undo step),"layers":[n]? (default: the selected layers; selected video clips move by Motion Position)}"#;
 
+const DISTRIBUTE_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers)}"#;
+
 macro_rules! align_cmd {
     ($id:literal, $label:literal, $menu:expr, $how:literal, $mode:expr, $en:expr) => {
         spec($id, $label, &["Graphics", $menu], None, ALIGN_PARAMS, $en, |s, p| align_layers(s, p, $how, $mode))
@@ -994,14 +1002,16 @@ fn menu_commands() -> Vec<CommandSpec> {
         align_cmd!("graphics.alignSelection.top", "Top", S, "top", AlignTo::Selection, has_two_layers),
         align_cmd!("graphics.alignSelection.vcenter", "Center Vertically", S, "vcenter", AlignTo::Selection, has_two_layers),
         align_cmd!("graphics.alignSelection.bottom", "Bottom", S, "bottom", AlignTo::Selection, has_two_layers),
-        spec("graphics.distributeVertically", "Distribute Vertically", D, None, ALIGN_PARAMS, has_three_layers, |s, p| distribute_layers(s, p, true, false)),
-        spec("graphics.distributeSpaceVertically", "Distribute Space Vertically", D, None, ALIGN_PARAMS, has_three_layers, |s, p| {
+        spec("graphics.distributeVertically", "Distribute Vertically", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
+            distribute_layers(s, p, true, false)
+        }),
+        spec("graphics.distributeSpaceVertically", "Distribute Space Vertically", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
             distribute_layers(s, p, true, true)
         }),
-        spec("graphics.distributeHorizontally", "Distribute Horizontally", D, None, ALIGN_PARAMS, has_three_layers, |s, p| {
+        spec("graphics.distributeHorizontally", "Distribute Horizontally", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
             distribute_layers(s, p, false, false)
         }),
-        spec("graphics.distributeSpaceHorizontally", "Distribute Space Horizontally", D, None, ALIGN_PARAMS, has_three_layers, |s, p| {
+        spec("graphics.distributeSpaceHorizontally", "Distribute Space Horizontally", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
             distribute_layers(s, p, false, true)
         }),
         arrange_cmd!("graphics.bringToFront", "Bring to Front", "Cmd+Shift+]", "front"),
