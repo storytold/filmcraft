@@ -268,7 +268,15 @@ fn users_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let hash = "0a".repeat(16);
     let own = dir.join("mine");
     std::fs::create_dir_all(&own).unwrap();
-    let names = ["notes.txt".to_string(), format!("{hash}.fcproj"), format!("{hash}-cut.mov"), format!("{hash}.mov.txt"), format!("{hash}.wav.mine.part")];
+    let names = [
+        "notes.txt".to_string(),
+        format!("{hash}.fcproj"),
+        format!("{hash}-cut.mov"),
+        format!("{hash}.mov.txt"),
+        format!("{hash}.wav.mine.part"),
+        format!("{hash}.wav.+12-0.part"),
+        format!("{hash}-+3-5.mov"),
+    ];
     let files: Vec<_> = names.iter().map(|n| dir.join(n)).chain([own.join(format!("{hash}.mov"))]).collect();
     for f in &files {
         std::fs::write(f, b"mine").unwrap();
@@ -292,6 +300,10 @@ fn a_project_saved_in_its_unsaved_preview_folder_outlives_the_session() {
         s.execute("file.saveCopy", json!({"path": dir.join(&n).to_string_lossy()})).unwrap();
         kept.push(dir.join(n));
     }
+    // so could one of the oldest version, which has no format id
+    let oldest = dir.join(format!("{}.mov", "0d".repeat(16)));
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../format/tests/fixtures/v1-minimal.fcproj"), &oldest).unwrap();
+    kept.push(oldest);
     let film = dir.join("Film.fcproj");
     s.execute("file.save", json!({"path": film.to_string_lossy()})).unwrap();
     assert_eq!(states(&s), vec!["green", "none"]);
