@@ -17,6 +17,8 @@ use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_time::Tick;
 
+use crate::audio::Pass;
+
 /// How a project effect maps onto a DSP effect.
 pub(crate) struct Mapping {
     pub(crate) dsp: &'static str,
@@ -424,11 +426,11 @@ fn new_chain(item: &TrackItem, a0: i64, sr: u32, width: usize) -> (Chain, usize)
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None, false)
+    process_for_source(item, a0, n, sr, read, None, Pass::default())
 }
 
-/// [`process`] with a chain per media source. With `read_only` the chain's input is read, the chain
-/// stays where it was and the result is silence ([`crate::audio::loaded`]).
+/// [`process`] with a chain per media source. A `pass` that asks only has the chain's input read:
+/// the chain stays where it was and the result is silence.
 pub(crate) fn process_for_source(
     item: &TrackItem,
     a0: i64,
@@ -436,14 +438,15 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
-    read_only: bool,
+    pass: Pass,
 ) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    if read_only {
+    if let Some(readers) = pass.asks {
+        let before = readers.add(&key, a0);
         let kept = {
             let c = cache().lock().unwrap_or_else(|e| e.into_inner());
-            c.get(&key).and_then(|v| v.iter().find(|ch| ch.next_out == a0)).map(|ch| (ch.latency, 0))
+            c.get(&key).and_then(|v| v.iter().filter(|ch| ch.next_out == a0).nth(before)).map(|ch| (ch.latency, 0))
         };
         let (latency, pre) = kept.unwrap_or_else(|| {
             let (chain, pre) = new_chain(item, a0, sr, width);

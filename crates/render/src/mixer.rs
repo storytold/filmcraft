@@ -92,7 +92,7 @@ pub struct LiveMix {
     project: Mutex<Option<Arc<Project>>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -974,8 +974,9 @@ pub(crate) fn mix_graph_at(
             filmcraft_media::pending::mark();
         }
     };
-    if pass.read_only {
-        let kept = lock(cache()).get(&key).and_then(|v| v.iter().find(|g| g.next_out == start)).map(|g| (g.latency, 0));
+    if let Some(readers) = pass.asks {
+        let before = readers.add(key, start);
+        let kept = lock(cache()).get(&key).and_then(|v| v.iter().filter(|g| g.next_out == start).nth(before)).map(|g| (g.latency, 0));
         if let Some((latency, pre)) = kept.or_else(|| new_state(&plan, key, start, sr).map(|(st, pre)| (st.latency, pre))) {
             let win = Window { start: start + latency as i64 - pre as i64, frames: pre + frames, sr };
             tracks.par_iter().for_each(|s| drop(clips(s, win)));

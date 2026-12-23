@@ -27,7 +27,7 @@ use filmcraft_frame::AudioBuffer;
 use filmcraft_project::TrackItem;
 use filmcraft_time::Tick;
 
-use crate::audio::SourceAudio;
+use crate::audio::{Pass, SourceAudio};
 
 /// Grains a new chain starts before the first hop it plays.
 const WARMUP: i64 = 4;
@@ -80,6 +80,11 @@ impl Chains {
         Some(v.remove(i))
     }
 
+    /// The chain [`take`](Self::take) would take out, left where it is.
+    fn find(&self, key: Key, a0: i64) -> Option<Chain> {
+        self.map.get(&key)?.1.iter().find(|c| c.next_a0 == a0).copied()
+    }
+
     /// Keeps `chain` for `key`, making room for the clip first when it is new and the cache is full.
     fn put(&mut self, key: Key, chain: Chain) {
         self.clock += 1;
@@ -122,9 +127,9 @@ pub(crate) fn applies(item: &TrackItem, speed: f64) -> bool {
 /// The clip's source audio for timeline samples `[a0, a0 + n)` (inside the clip), time-stretched
 /// to the clip's speed with its pitch kept, in the source's channels; the channels the clip does
 /// not play on a track of `w` channels are left silent. `None` when the source has no audio there
-/// or the span is too long to read at once (the caller then resamples). With `read_only` the source
-/// is read, the chain stays where it was and the result is silence ([`crate::audio::loaded`]).
-pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, read_only: bool) -> Option<AudioBuffer> {
+/// or the span is too long to read at once (the caller then resamples). A `pass` that asks
+/// only has the source read: the chain stays where it was and the result is silence.
+pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, pass: Pass) -> Option<AudioBuffer> {
     let ws = Wsola::new(sr);
     let (h, tol) = (ws.hop() as i64, ws.tolerance() as i64);
     let last = a0.checked_add(i64::try_from(n).ok()?)?.checked_sub(1)?;
@@ -143,11 +148,11 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     // this reader's chain: the one its previous read left off at `a0`
     let taken = {
         let mut chains = cache().lock().unwrap_or_else(|e| e.into_inner());
-        let chain = chains.take(key, a0);
-        if let Some(chain) = chain.filter(|_| read_only) {
-            chains.put(key, chain);
+        match pass.asks {
+            // no two chains of a clip end at the same sample
+            Some(readers) => chains.find(key, a0).filter(|_| readers.add(key, a0) == 0),
+            None => chains.take(key, a0),
         }
-        chain
     };
     // `before`: the position of grain `first - 1`, which the chain continues from
     let (first, before) = match taken.and_then(|c| c.position(k0 - 1)) {
@@ -168,7 +173,7 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     if raw.is_empty() {
         return None;
     }
-    if read_only {
+    if pass.asks.is_some() {
         return Some(AudioBuffer::silence(sr, raw.len(), n));
     }
     let played = crate::audio::played_channels(item, raw.len(), w);

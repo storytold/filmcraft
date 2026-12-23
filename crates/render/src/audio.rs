@@ -10,6 +10,8 @@
 //! 5.1 clips, and Channel Volume's left/right levels apply to L and R.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Mutex;
 
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
 use filmcraft_frame::AudioBuffer;
@@ -58,23 +60,43 @@ pub fn mix_sequence_layout(
 /// one that runs over missing sound takes the silence into that state for good. So a caller that
 /// can wait asks first, and mixes once this says yes.
 pub fn loaded(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> bool {
-    let pass = Pass { read_only: true, ..Pass::default() };
+    let readers = Readers::default();
+    let pass = Pass { asks: Some(&readers), ..Pass::default() };
     let (_, deferred) = filmcraft_media::pending::watch(|| crate::mixer::mix_graph_at(project, seq, start, frames, sources, None, pass));
     !deferred
 }
 
 /// Where a mix stands in the nest it belongs to, and what it is for.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Pass {
+pub(crate) struct Pass<'a> {
     /// How many nested sequences down from the one asked for ([`crate::MAX_NEST_DEPTH`] ends the
     /// descent).
     pub depth: u32,
-    /// Only read the sources ([`loaded`]): no effect runs and no state kept between mixes moves.
-    /// What is returned is silence.
-    pub read_only: bool,
+    /// Set to only read the sources ([`loaded`]): no effect runs and no state kept between mixes
+    /// moves. What is returned is silence.
+    pub asks: Option<&'a Readers>,
 }
 
-impl Pass {
+/// Who a question ([`loaded`]) has found wanting to go on from the states that mixes keep. A mix
+/// takes a state out of its cache while it uses it, so where two read one clip or nested sequence
+/// from the same sample (as it is and into its handles, or the same nest on two tracks), the second
+/// starts a new state, and reads the pre-roll that needs.
+#[derive(Debug, Default)]
+pub(crate) struct Readers(Mutex<HashMap<(u64, i64), usize>>);
+
+impl Readers {
+    /// Add a reader of the states of `key` at sample `start`: how many came before it.
+    pub fn add(&self, key: impl Hash, start: i64) -> usize {
+        let mut h = DefaultHasher::new();
+        key.hash(&mut h);
+        let mut readers = crate::mixer::lock(&self.0);
+        let before = readers.entry((h.finish(), start)).or_default();
+        *before += 1;
+        *before - 1
+    }
+}
+
+impl Pass<'_> {
     fn nested(self) -> Self {
         Self { depth: self.depth + 1, ..self }
     }
@@ -222,11 +244,11 @@ fn with_handles(item: &TrackItem, t0: Tick, t1: Tick) -> TrackItem {
 
 /// Held Clip Mixer controls of one track.
 #[derive(Default)]
-struct ClipLive {
+struct ClipLive<'a> {
     vol: Option<Override>,
     pan: Option<Override>,
     /// The mix the track is in.
-    pass: Pass,
+    pass: Pass<'a>,
 }
 
 /// Balance for stereo signals (clip Panner, stereo track pan): centre = unity on both sides, turning
@@ -272,13 +294,13 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.pass));
-        effected(item, &read, clip, w, None, live.pass.read_only)
+        effected(item, &read, clip, w, None, live.pass)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), clip, w, Some(&src), live.pass.read_only)
+        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), clip, w, Some(&src), live.pass)
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -376,15 +398,11 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
 pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
-/// timeline samples `win`, `w` channels. For `read_only` see [`Pass`].
-fn effected(item: &TrackItem, src: SourceAudio, win: Window, w: usize, source: Option<&filmcraft_media::SharedSource>, read_only: bool) -> Vec<Vec<f32>> {
+/// timeline samples `win`, `w` channels, for the mix `pass` describes.
+fn effected(item: &TrackItem, src: SourceAudio, win: Window, w: usize, source: Option<&filmcraft_media::SharedSource>, pass: Pass) -> Vec<Vec<f32>> {
     let Window { start, frames, sr } = win;
-    let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w, read_only);
-    if crate::audio_fx::has_effects(item) {
-        crate::audio_fx::process_for_source(item, start, frames, sr, &read, source, read_only)
-    } else {
-        read(start, frames)
-    }
+    let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w, pass);
+    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, start, frames, sr, &read, source, pass) } else { read(start, frames) }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -404,7 +422,7 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
         let clip = Window { start: a0, frames: n, sr };
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), clip, 2, Some(&src), false);
+        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), clip, 2, Some(&src), Pass::default());
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;
@@ -444,7 +462,7 @@ fn read_speed(item: &TrackItem) -> f64 {
 /// The clip's audio (after speed/reverse) for timeline samples `[x0, x0 + len)` as `w` channels
 /// (2: stereo, mono sources on both sides, 5.1 sources folded down; 6: 5.1), with silence outside
 /// the clip.
-fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32, w: usize, read_only: bool) -> Vec<Vec<f32>> {
+fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32, w: usize, pass: Pass) -> Vec<Vec<f32>> {
     let mut out = vec![vec![0.0f32; len]; w];
     let item_s0 = item.start.to_units_floor(sr as i64);
     let item_s1 = item.end().to_units_floor(sr as i64);
@@ -464,7 +482,7 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
         remixed
     } else if (speed - 1.0).abs() < 1e-9 && !item.reverse {
         src(src_start_ticks.to_units_floor(sr as i64), n)
-    } else if let Some(stretched) = crate::stretch::applies(item, speed).then(|| crate::stretch::read(item, src, a0, n, sr, w, read_only)).flatten() {
+    } else if let Some(stretched) = crate::stretch::applies(item, speed).then(|| crate::stretch::read(item, src, a0, n, sr, w, pass)).flatten() {
         // Maintain Audio Pitch: time-stretched (falls back to varispeed for a span too long to read)
         Some(stretched)
     } else {
@@ -619,8 +637,8 @@ mod tests {
     #[test]
     fn blocks_of_a_clip_above_the_speed_cap_stay_contiguous() {
         let it = item(1000.0);
-        let whole = raw_channels(&it, &ramp, 0, 200, 48_000, 2, false);
-        let second = raw_channels(&it, &ramp, 100, 100, 48_000, 2, false);
+        let whole = raw_channels(&it, &ramp, 0, 200, 48_000, 2, Pass::default());
+        let second = raw_channels(&it, &ramp, 100, 100, 48_000, 2, Pass::default());
         assert!((second[0][0] - whole[0][100]).abs() < 1e-4, "block 2 starts at {}, the whole read has {} there", second[0][0], whole[0][100]);
     }
 }
