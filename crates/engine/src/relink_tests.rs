@@ -109,6 +109,66 @@ fn auto_relink_by_prefix_and_by_folder_search() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Cameras name the first clip of every card alike (`C0001.MP4`), and a timeline read from an XML
+/// file records no identity of its media. The folder search and the dialog's Search keep each clip
+/// on its own card, and Relink Others does not give the linked file to the clips of other cards.
+#[test]
+fn same_named_clips_of_several_cards_relink_to_their_own_card() {
+    let root = tmp_dir("relink-cards");
+    let cards = ["A001", "A002", "A003"];
+    let on_card = |top: &str, card: &str| root.join(top).join(card).join("CLIP").join("C0001.MP4");
+    for (card, scene) in cards.into_iter().zip([DemoScene::Aurora, DemoScene::CityNight, DemoScene::Dunes]) {
+        std::fs::create_dir_all(on_card("Cards", card).parent().unwrap()).unwrap();
+        let movie = root.join("movie.mp4");
+        make_movie(&movie, scene, W, H, 12);
+        std::fs::rename(movie, on_card("Cards", card)).unwrap();
+    }
+    let files = cards.map(|card| on_card("Cards", card));
+    let xml = root.join("cut.xml").to_string_lossy().into_owned();
+    let (mut s, ..) = session_with(&files.each_ref().map(|f| f.as_path()));
+    s.execute("file.exportInterchange", json!({"format": "xml", "path": xml})).unwrap();
+    drop(s);
+    std::fs::rename(root.join("Cards"), root.join("Copy")).unwrap();
+
+    let import = || {
+        let mut s = Session::default();
+        s.execute("file.import", json!({"paths": [xml]})).unwrap();
+        let missing = s.execute("media.findMissing", json!({})).unwrap()["missing"].as_array().unwrap().clone();
+        // each item with the card its file was on
+        let items: Vec<(u64, &str)> =
+            missing.iter().map(|m| (m["item"].as_u64().unwrap(), *cards.iter().find(|card| m["path"].as_str().unwrap().contains(**card)).unwrap())).collect();
+        assert_eq!(items.len(), 3, "{missing:?}");
+        (s, items)
+    };
+    let linked = |s: &Session, item: u64| match s.project.item(ItemId(item)).unwrap().as_media().unwrap().media.clone() {
+        filmcraft_project::MediaRef::File { path } => std::path::PathBuf::from(path),
+        other => panic!("{other:?}"),
+    };
+
+    let (mut s, items) = import();
+    let folder = root.join("Copy").to_string_lossy().into_owned();
+    let found = s.execute("media.search", json!({"folder": folder})).unwrap();
+    for (row, (item, card)) in found["results"].as_array().unwrap().iter().zip(&items) {
+        assert_eq!(row["item"], json!(item));
+        assert_eq!(std::path::Path::new(row["candidates"][0]["path"].as_str().unwrap()), on_card("Copy", card), "{row}");
+    }
+    s.execute("media.autoRelink", json!({"folder": folder})).unwrap();
+    for (item, card) in &items {
+        assert_eq!(linked(&s, *item), on_card("Copy", card));
+    }
+    drop(s);
+
+    // one card's clip alone, copied to a folder of another name
+    let (mut s, items) = import();
+    let alone = root.join("Selects").join("C0001.MP4");
+    std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
+    std::fs::copy(on_card("Copy", items[0].1), &alone).unwrap();
+    let r = s.execute("media.relink", json!({"item": items[0].0, "path": alone.to_string_lossy()})).unwrap();
+    assert_eq!(linked(&s, items[0].0), alone);
+    assert_eq!(r["remaining"], json!([items[1].0, items[2].0]), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
 // file, the clip is missing like any file that isn't found: the folder search and Relink Others
 // find it, and opening the project asks for it. It was made offline, which all three skip.
