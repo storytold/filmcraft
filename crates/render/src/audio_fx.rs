@@ -22,6 +22,10 @@ pub(crate) struct Mapping {
     pub(crate) dsp: &'static str,
     /// Pre-roll (seconds) for a fresh chain; closures get the effect instance at the start time.
     pub(crate) preroll: fn(&EffectInstance, Tick) -> f64,
+    /// Upper bound (seconds) on what `preroll` can return for any time `t`.
+    /// Constant effects set this equal to `preroll`, skipping keyframe scanning; dynamic effects
+    /// fall back to this conservative bound if dense automation exceeds `MAX_TAIL_TIMES`.
+    pub(crate) max_preroll: f64,
     /// Set DSP parameters from the (keyframed) project parameters at media time `mt`.
     pub(crate) apply: fn(&mut dyn AudioEffect, &EffectInstance, Tick),
 }
@@ -34,10 +38,11 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
 
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     Some(match id {
-        "amplify" => Mapping { dsp: "amplify", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
+        "amplify" => Mapping { dsp: "amplify", preroll: |_, _| 0.0, max_preroll: 0.0, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
         "dynamics" => Mapping {
             dsp: "compressor",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 3.0),
+            max_preroll: 3.0,
             apply: |d, e, t| {
                 d.set_param("threshold", f(e, "threshold", t));
                 d.set_param("ratio", f(e, "ratio", t));
@@ -48,6 +53,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "hard_limiter" => Mapping {
             dsp: "limiter",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 2.0),
+            max_preroll: 2.0,
             apply: |d, e, t| {
                 d.set_param("ceiling", f(e, "max", t));
                 d.set_param("input_gain", f(e, "boost", t).max(0.0));
@@ -63,6 +69,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 let repeats = if fb > 0.001 { (-4.0 / fb.log10()).clamp(1.0, 60.0) } else { 1.0 };
                 (time * repeats).min(8.0)
             },
+            max_preroll: 8.0,
             apply: |d, e, t| {
                 d.set_param("time", f(e, "delay", t) * 1000.0);
                 d.set_param("feedback", f(e, "feedback", t));
@@ -70,15 +77,18 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             },
         },
         // Single-band filters via band 1 of the parametric EQ (types: see FILTER_TYPE_NAMES).
-        "highpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 4.0, f(e, "cutoff", t), 0.707) },
-        "lowpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 3.0, f(e, "cutoff", t), 0.707) },
-        "bandpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 6.0, f(e, "center", t), f(e, "q", t)) },
+        "highpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, max_preroll: 0.05, apply: |d, e, t| band(d, 4.0, f(e, "cutoff", t), 0.707) },
+        "lowpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, max_preroll: 0.05, apply: |d, e, t| band(d, 3.0, f(e, "cutoff", t), 0.707) },
+        "bandpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, max_preroll: 0.05, apply: |d, e, t| band(d, 6.0, f(e, "center", t), f(e, "q", t)) },
         // Amount 0…100 % → 0…40 dB of reduction.
-        "denoise" => Mapping { dsp: "denoise", preroll: |_, _| 1.0, apply: |d, e, t| ignore(d.set_param("reduction", f(e, "amount", t) * 0.4)) },
+        "denoise" => {
+            Mapping { dsp: "denoise", preroll: |_, _| 1.0, max_preroll: 1.0, apply: |d, e, t| ignore(d.set_param("reduction", f(e, "amount", t) * 0.4)) }
+        }
         // Gain is the notch depth: the wet/dry amount that leaves 10^(gain/20) of the hum.
         "dehummer" => Mapping {
             dsp: "dehum",
             preroll: |_, _| 0.2,
+            max_preroll: 0.2,
             apply: |d, e, t| {
                 d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);
                 d.set_param("amount", (1.0 - 10f32.powf(f(e, "gain", t).min(0.0) / 20.0)) * 100.0);
@@ -89,6 +99,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "deesser" => Mapping {
             dsp: "deesser",
             preroll: |_, _| 0.1,
+            max_preroll: 0.1,
             apply: |d, e, t| {
                 d.set_param("frequency", f(e, "frequency", t));
                 d.set_param("threshold", f(e, "threshold", t));
@@ -98,6 +109,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "dereverb" => Mapping {
             dsp: "dereverb",
             preroll: |e, t| (f(e, "rt60", t) as f64 + 0.3).clamp(0.5, 3.0),
+            max_preroll: 3.0,
             apply: |d, e, t| {
                 d.set_param("amount", f(e, "amount", t));
                 d.set_param("rt60", f(e, "rt60", t));
@@ -106,15 +118,19 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "speech_enhance" => Mapping {
             dsp: "speech_enhance",
             preroll: |_, _| 0.3,
+            max_preroll: 0.3,
             apply: |d, e, t| {
                 d.set_param("mix", f(e, "mix", t));
                 d.set_param("tone", e.param("tone").and_then(|p| p.value_at(t).as_f64()).unwrap_or(0.0) as f32);
             },
         },
-        "stereo_width" => Mapping { dsp: "stereo_width", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("width", f(e, "width", t))) },
+        "stereo_width" => {
+            Mapping { dsp: "stereo_width", preroll: |_, _| 0.0, max_preroll: 0.0, apply: |d, e, t| ignore(d.set_param("width", f(e, "width", t))) }
+        }
         "studio_reverb" => Mapping {
             dsp: "reverb",
             preroll: |e, t| 0.3 * 30f64.powf(f(e, "decay", t) as f64 / 100.0).min(8.0),
+            max_preroll: 2.4,
             apply: |d, e, t| {
                 d.set_param("size", f(e, "room", t));
                 d.set_param("decay", (0.3 * 30f32.powf(f(e, "decay", t) / 100.0)).clamp(0.1, 20.0));
@@ -123,15 +139,17 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("mix", if dry + wet > 0.0 { wet / (dry + wet) * 100.0 } else { 0.0 });
             },
         },
-        "invert_a" => Mapping { dsp: "invert", preroll: |_, _| 0.0, apply: |_, _, _| {} },
+        "invert_a" => Mapping { dsp: "invert", preroll: |_, _| 0.0, max_preroll: 0.0, apply: |_, _, _| {} },
         "pitch_shifter" => Mapping {
             dsp: "pitch_shifter",
             preroll: |_, _| 0.1,
+            max_preroll: 0.1,
             apply: |d, e, t| ignore(d.set_param("semitones", (f(e, "semitones", t) + f(e, "cents", t) / 100.0).clamp(-12.0, 12.0))),
         },
         "single_band_compressor" => Mapping {
             dsp: "compressor",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 3.0),
+            max_preroll: 3.0,
             apply: |d, e, t| {
                 set_if_changed(d, "knee", 0.0);
                 for id in ["threshold", "ratio", "attack", "release"] {
@@ -140,12 +158,15 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, "makeup", f(e, "output", t));
             },
         },
-        "bass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| shelf(d, 1.0, 200.0, f(e, "boost", t)) },
-        "treble" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| shelf(d, 2.0, 4000.0, f(e, "boost", t)) },
-        "simple_notch" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.1, apply: |d, e, t| band(d, 5.0, f(e, "center", t), f(e, "q", t)) },
+        "bass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, max_preroll: 0.05, apply: |d, e, t| shelf(d, 1.0, 200.0, f(e, "boost", t)) },
+        "treble" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, max_preroll: 0.05, apply: |d, e, t| shelf(d, 2.0, 4000.0, f(e, "boost", t)) },
+        "simple_notch" => {
+            Mapping { dsp: "parametric_eq", preroll: |_, _| 0.1, max_preroll: 0.1, apply: |d, e, t| band(d, 5.0, f(e, "center", t), f(e, "q", t)) }
+        }
         "simple_eq" => Mapping {
             dsp: "parametric_eq",
             preroll: |_, _| 0.05,
+            max_preroll: 0.05,
             apply: |d, e, t| {
                 band(d, 0.0, f(e, "center", t), f(e, "q", t));
                 set_if_changed(d, "b1.gain", f(e, "boost", t));
@@ -154,6 +175,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "volume_a" => Mapping {
             dsp: "amplify",
             preroll: |_, _| 0.0,
+            max_preroll: 0.0,
             apply: |d, e, t| {
                 let bypass = e.f64_at("bypass", t) >= 0.5;
                 set_if_changed(d, "gain", if bypass { 0.0 } else { f(e, "level", t).clamp(-96.0, 24.0) });
@@ -167,6 +189,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 let repeats = if fb > 0.001 { (-4.0 / fb.log10()).clamp(1.0, 60.0) } else { 1.0 };
                 (time * repeats).clamp(0.12, 8.0)
             },
+            max_preroll: 8.0,
             apply: direct,
         },
         "multitap_delay" => Mapping {
@@ -181,6 +204,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 }
                 worst.clamp(0.12, 8.0)
             },
+            max_preroll: 8.0,
             apply: direct,
         },
         "convolution_reverb" => Mapping {
@@ -189,14 +213,18 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 let rt = [0.45, 0.8, 1.9, 3.2, 1.6, 0.3, 0.2][(e.f64_at("impulse", t) as usize).min(6)];
                 (rt * 1.1 * e.f64_at("room_size", t) / 100.0 + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 4.0)
             },
+            max_preroll: 4.0,
             apply: direct,
         },
-        "surround_reverb" => {
-            Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
-        }
+        "surround_reverb" => Mapping {
+            dsp: "surround_reverb",
+            preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0),
+            max_preroll: 8.0,
+            apply: direct,
+        },
         _ => {
             let &(_, dsp, _) = DIRECT.iter().find(|(p, _, _)| *p == id)?;
-            Mapping { dsp, preroll: |e, _| direct_preroll(&e.effect), apply: direct }
+            Mapping { dsp, preroll: |e, _| direct_preroll(&e.effect), max_preroll: direct_preroll(id), apply: direct }
         }
     })
 }

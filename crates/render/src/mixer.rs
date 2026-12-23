@@ -505,13 +505,7 @@ impl<'a> Plan<'a> {
         h.finish()
     }
 
-    /// How long (seconds) the inserts of audible strips that carry signal to the Mix keep sounding
-    /// after their input falls silent at `t` (reverb and echo tails, dynamics release).
-    ///
-    /// Inserts in series add up: a reverb feeding an echo on the same strip, or a track reverb
-    /// feeding a submix or Mix reverb, rings on for both tails. Only paths starting at an audible
-    /// track and reaching the Mix through non-silent strips contribute; the longest path wins.
-    fn tail_s(&self, t: Tick) -> f64 {
+    fn active_mask(&self) -> Vec<bool> {
         let n = self.strips.len();
         // Forward reachability from audible source tracks through non-silent strips.
         let mut has_input: Vec<bool> = self.strips.iter().map(|s| s.kind == Kind::Track && !s.silent).collect();
@@ -541,15 +535,14 @@ impl<'a> Plan<'a> {
                 break;
             }
         }
-        let active: Vec<bool> = (0..n).map(|i| has_input[i] && reaches_master[i]).collect();
-        // one insert's tail, made safe (a hostile parameter can make it NaN or huge)
-        let one = |i: &Insert<'_>| {
-            let s = (i.map.preroll)(&i.effect, t);
-            if s.is_finite() { s.clamp(0.0, MAX_TAIL_S) } else { 0.0 }
-        };
-        let pre_own: Vec<f64> = self.strips.iter().enumerate().map(|(i, s)| if active[i] { s.pre.iter().map(one).sum() } else { 0.0 }).collect();
+        (0..n).map(|i| has_input[i] && reaches_master[i]).collect()
+    }
+
+    fn longest_tail(&self, active: &[bool], mut one: impl FnMut(&Insert<'_>) -> f64) -> f64 {
+        let n = self.strips.len();
+        let pre_own: Vec<f64> = self.strips.iter().enumerate().map(|(i, s)| if active[i] { s.pre.iter().map(&mut one).sum() } else { 0.0 }).collect();
         let own: Vec<f64> =
-            self.strips.iter().enumerate().map(|(i, s)| if active[i] { pre_own[i] + s.post.iter().map(one).sum::<f64>() } else { 0.0 }).collect();
+            self.strips.iter().enumerate().map(|(i, s)| if active[i] { pre_own[i] + s.post.iter().map(&mut one).sum::<f64>() } else { 0.0 }).collect();
         // Longest tail from each active strip to the Mix along active routes.
         let mut total: Vec<Option<f64>> = (0..n).map(|i| (active[i] && self.strips[i].kind == Kind::Master).then_some(own[i])).collect();
         for _ in 0..n {
@@ -574,40 +567,75 @@ impl<'a> Plan<'a> {
         if s.is_finite() { s.max(0.0) } else { 0.0 }
     }
 
-    /// The longest [`Self::tail_s`] up to `end`, checked at `end` and at up to [`MAX_TAIL_TIMES`]
-    /// latest insert keyframes before it: a long decay automated down before `end` has already
-    /// filled the effect's buffers, and they still ring on after a shorter setting takes over.
-    /// Keeps memory and work bounded even when a parameter holds huge numbers of keyframes.
+    /// Conservative longest tail (seconds) across audible strips that carry signal to the Mix up
+    /// to `end`.
+    ///
+    /// Inserts in series add up: a reverb feeding an echo on the same strip, or a track reverb
+    /// feeding a submix or Mix reverb, rings on for both tails. Only paths starting at an audible
+    /// track and reaching the Mix through non-silent strips contribute; the longest path wins.
+    ///
+    /// Each active insert takes its own peak across `end` and up to [`MAX_TAIL_TIMES`] of its
+    /// latest keyframe timestamps strictly before `end`, so dense automation on another parameter
+    /// or insert can never displace a still-audible peak. If an insert's own automation exceeds
+    /// [`MAX_TAIL_TIMES`] timestamps before `end`, it conservatively falls back to
+    /// `ins.map.max_preroll` (clamped to [`MAX_TAIL_S`]).
     fn peak_tail_s(&self, end: Tick) -> f64 {
+        let active = self.active_mask();
+        self.longest_tail(&active, |ins| Self::insert_peak_tail_s(ins, end))
+    }
+
+    fn insert_peak_tail_s(ins: &Insert<'_>, end: Tick) -> f64 {
+        let one = |t| {
+            let s = (ins.map.preroll)(&ins.effect, t);
+            if s.is_finite() { s.clamp(0.0, MAX_TAIL_S) } else { 0.0 }
+        };
+        let cap = if ins.map.max_preroll.is_finite() { ins.map.max_preroll.clamp(0.0, MAX_TAIL_S) } else { MAX_TAIL_S };
+        let mut best = one(end);
+        if best >= cap {
+            return best;
+        }
         let mut latest = std::collections::BTreeSet::<Tick>::new();
-        for s in self.strips.iter().filter(|s| !s.silent) {
-            for ins in s.pre.iter().chain(&s.post) {
-                for p in ins.effect.params.values() {
-                    if p.keyframes.is_empty() {
-                        continue;
-                    }
-                    // Keyframes on a Param are sorted by time; take at most MAX_TAIL_TIMES latest
-                    // entries strictly before `end` without scanning or sorting the full vector.
-                    let hi = p.keyframes.partition_point(|k| k.time < end);
-                    let lo = hi.saturating_sub(MAX_TAIL_TIMES);
-                    for k in p.keyframes[lo..hi].iter().rev() {
-                        let t = k.time;
-                        if latest.len() < MAX_TAIL_TIMES {
-                            latest.insert(t);
-                        } else if let Some(&min_t) = latest.first() {
-                            if t <= min_t {
-                                break;
-                            }
-                            if !latest.contains(&t) {
-                                latest.pop_first();
-                                latest.insert(t);
-                            }
+        let mut dropped = false;
+        for p in ins.effect.params.values() {
+            if p.keyframes.is_empty() {
+                continue;
+            }
+            // Keyframes on a Param are sorted by time; take at most MAX_TAIL_TIMES latest
+            // entries strictly before `end` without scanning or sorting the full vector.
+            let hi = p.keyframes.partition_point(|k| k.time < end);
+            let lo = hi.saturating_sub(MAX_TAIL_TIMES);
+            if lo > 0 {
+                dropped = true;
+            }
+            for k in p.keyframes[lo..hi].iter().rev() {
+                let t = k.time;
+                if latest.len() < MAX_TAIL_TIMES {
+                    latest.insert(t);
+                } else if let Some(&min_t) = latest.first() {
+                    if t <= min_t {
+                        if p.keyframes[lo].time < min_t {
+                            dropped = true;
                         }
+                        break;
+                    }
+                    if !latest.contains(&t) {
+                        latest.pop_first();
+                        latest.insert(t);
+                        dropped = true;
                     }
                 }
             }
         }
-        latest.into_iter().chain(std::iter::once(end)).map(|t| self.tail_s(t)).fold(0.0, f64::max)
+        if dropped {
+            return cap;
+        }
+        for t in latest {
+            best = best.max(one(t));
+            if best >= cap {
+                return best;
+            }
+        }
+        best
     }
 
     /// Longest pre-roll the inserts need for a fresh graph (samples).

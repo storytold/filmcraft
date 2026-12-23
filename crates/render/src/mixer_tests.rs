@@ -933,6 +933,42 @@ fn peak_tail_is_bounded_with_many_keyframes() {
 }
 
 #[test]
+fn peak_tail_is_not_displaced_by_later_keyframes_on_another_insert() {
+    let mut r = short_clip(noise, 48_000);
+    let end = r.p.sequence(r.seq).unwrap().duration();
+    let mut rev = studio_reverb(true);
+    rev.param_mut("decay").unwrap().keyframes = vec![
+        Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)),
+        Keyframe::new(Tick(end.0 / 4), ParamValue::Float(100.0)),
+        Keyframe::new(Tick(end.0 / 4 + 1), ParamValue::Float(0.0)),
+    ];
+    let mut amp = filmcraft_project::find_effect("amplify").unwrap().instance();
+    amp.param_mut("gain").unwrap().keyframes = (0..4_500).map(|i| Keyframe::new(Tick(end.0 / 2 + i as i64), ParamValue::Float(0.0))).collect();
+    r.track(0).effects.push(rev);
+    r.track(0).effects.push(amp);
+    let tail = mixer::effect_tail(r.p.sequence(r.seq).unwrap());
+    // Exact reverb peak (2.4 s) is preserved, and the dense constant-tail amplify does not inflate it.
+    assert!(tail >= Tick::from_seconds_f64(2.35) && tail <= Tick::from_seconds_f64(2.45), "expected ~2.4 s peak tail, got {tail:?}");
+}
+
+#[test]
+fn peak_tail_is_conservative_when_same_insert_drops_peak_timestamp() {
+    let mut r = short_clip(noise, 48_000);
+    let end = r.p.sequence(r.seq).unwrap().duration();
+    let mut rev = studio_reverb(true);
+    // Earlier long-decay peak displaced by > MAX_TAIL_TIMES (4096) later keyframes on `wet`.
+    rev.param_mut("decay").unwrap().keyframes = vec![
+        Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)),
+        Keyframe::new(Tick(end.0 / 4), ParamValue::Float(100.0)),
+        Keyframe::new(Tick(end.0 / 4 + 1), ParamValue::Float(0.0)),
+    ];
+    rev.param_mut("wet").unwrap().keyframes = (0..4_500).map(|i| Keyframe::new(Tick(end.0 / 2 + i as i64), ParamValue::Float(50.0))).collect();
+    r.track(0).effects.push(rev);
+    let tail = mixer::effect_tail(r.p.sequence(r.seq).unwrap());
+    assert!(tail >= Tick::from_seconds_f64(2.4), "dropped peak falls back conservatively: {tail:?}");
+}
+
+#[test]
 fn a_graph_with_absurd_latency_is_refused_not_allocated() {
     let mut r = Rig::new(&[impulse]);
     let mut lim = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
