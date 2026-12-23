@@ -362,6 +362,8 @@ type Located = Arc<Mutex<Option<(Value, String)>>>;
 /// checked as candidates on the UI thread, as `media.search` checks them. Dropping the search (the dialog closed, or
 /// another search replaced it) stops the walk.
 struct FolderWalk {
+    /// The folder walked, as the dialog gave it.
+    folder: String,
     /// The files found, once the walk is over.
     done: Arc<Mutex<Option<FolderIndex>>>,
     stop: Arc<AtomicBool>,
@@ -369,7 +371,7 @@ struct FolderWalk {
 
 impl FolderWalk {
     fn start(ctx: &egui::Context, folder: String) -> std::io::Result<Self> {
-        let walk = Self { done: Arc::default(), stop: Arc::default() };
+        let walk = Self { folder: folder.clone(), done: Arc::default(), stop: Arc::default() };
         let (done, stop, ctx) = (Arc::clone(&walk.done), Arc::clone(&walk.stop), ctx.clone());
         let run = move || {
             if let Some(index) = index_folder_until(&PathBuf::from(folder), SEARCH_LIMIT, &stop) {
@@ -401,8 +403,21 @@ pub(crate) struct LinkMedia {
     walk: Option<FolderWalk>,
     /// The open Script-marks question.
     review: Option<DialogId>,
-    /// What the dialog's words were last written for: the row count, and whether a search is walking its folder.
-    worded: (usize, bool),
+    /// The last search was stopped before its walk ended, so its folder wasn't searched.
+    stopped: bool,
+    /// What the dialog's words were last written for: the row count, and where the last search stands.
+    worded: (usize, Walk),
+}
+
+/// Where the last search stands, for the words of an empty candidate list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Walk {
+    /// None yet, or its walk is over: the dialog's own words fit.
+    Over,
+    /// It is walking its folder.
+    Under,
+    /// It was stopped before the walk ended: nothing was looked for, so nothing is missing.
+    Stopped,
 }
 
 /// The dialog never reads a file: the engine checks the candidates it is given.
@@ -447,17 +462,22 @@ impl ThumbDecoder for FramePreview {
 }
 
 /// FilmCraft's words for the dialog: its message counts the clips left, and while a search walks its folder the empty
-/// candidate list says so, whether or not the row changed since it began.
-fn link_words(rows: usize, searching: bool) -> RelinkWords {
+/// candidate list says so, whether or not the row changed since it began. After a search that was stopped, the list asks
+/// for a search again; "No candidates found" would be about a folder that wasn't searched.
+fn link_words(rows: usize, walk: Walk) -> RelinkWords {
     let mut words = RelinkWords::default();
     words.message = Label::from(tlf!("{n} clip(s) can't find their media. Locate them, search a folder, or leave them offline.", n = rows));
     words.match_heading = Label::from(tl!("Match file properties:"));
     words.no_candidates = Label::from(tl!("No candidates yet — Search a folder or Locate the file."));
     words.offline = Label::from(tl!("Offline"));
     words.offline_all = Label::from(tl!("Offline All"));
-    if searching {
-        words.no_candidates = Label::from(tl!("Searching…"));
-        words.not_found = Label::from(tl!("Searching…"));
+    match walk {
+        Walk::Over => {}
+        Walk::Under => {
+            words.no_candidates = Label::from(tl!("Searching…"));
+            words.not_found = Label::from(tl!("Searching…"));
+        }
+        Walk::Stopped => words.not_found = words.no_candidates.clone(),
     }
     words
 }
@@ -480,9 +500,9 @@ impl LinkMedia {
             // Production's preview box was 192 by 108 points.
             .preview_size(192, 108);
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
-        let worded = (rows.len(), false);
+        let worded = (rows.len(), Walk::Over);
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(worded.0, worded.1)).preview(preview);
-        LinkMedia { dialog, skipped, located: Located::default(), walk: None, review: None, worded }
+        LinkMedia { dialog, skipped, located: Located::default(), walk: None, review: None, stopped: false, worded }
     }
 
     /// The match properties and options the search and the relink take.
@@ -501,11 +521,22 @@ impl LinkMedia {
 
     /// Writes the dialog's words again when the rows left or the search changed.
     fn reword(&mut self) {
-        let now = (self.dialog.rows().len(), self.walk.is_some());
+        let walk = match self.walk {
+            Some(_) => Walk::Under,
+            None if self.stopped => Walk::Stopped,
+            None => Walk::Over,
+        };
+        let now = (self.dialog.rows().len(), walk);
         if self.worded != now {
             self.worded = now;
             self.dialog.set_words(link_words(now.0, now.1));
         }
+    }
+
+    /// Stops a search whose folder is no longer the one in the dialog: its files would be shown as the new folder's.
+    fn drop_stale_walk(&mut self) {
+        let folder = self.dialog.folder().trim();
+        self.stopped |= self.walk.take_if(|walk| walk.folder != folder).is_some();
     }
 
     /// The files a search found, once its walk is over, with the `media.search` params that check them for the row
@@ -540,8 +571,13 @@ impl LinkMedia {
         if let Some(item) = update.skip {
             self.skipped.push(item);
         }
+        if update.stop_walk {
+            self.walk = None;
+            self.stopped = true;
+        }
         if let Some(walk) = update.walk {
             self.walk = Some(walk);
+            self.stopped = false;
         }
         self.reword();
     }
@@ -655,6 +691,8 @@ struct Update {
     skip: Option<u64>,
     /// A search that began: the walk of its folder.
     walk: Option<FolderWalk>,
+    /// A search that couldn't begin still ends the one before it.
+    stop_walk: bool,
     /// A relink the engine wants reviewed: its params.
     review: Option<Value>,
     /// The Script-marks question was answered.
@@ -745,6 +783,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let work = host.with(|h| {
         let link = h.get_mut::<LinkMedia>()?;
         link.dialog.set_rows(rows);
+        link.drop_stale_walk();
         link.reword();
         let located = link.located.lock().unwrap_or_else(PoisonError::into_inner).take();
         Some((link.dialog.take_request(), located, link.params(), Arc::clone(&link.located), link.review, link.take_found()))
@@ -760,7 +799,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let update = searched(search_index(&app.session, &params, &index));
         if let Some((candidates, _)) = &update.found {
             // The dialog announced "Searching…" when the search began; the end is announced here.
-            let words = link_words(0, false);
+            let words = link_words(0, Walk::Over);
             let end = if candidates.is_empty() { words.not_found } else { words.search_done };
             announce(ctx, end.as_str(), Politeness::Polite);
         }
@@ -826,9 +865,15 @@ fn run_link_request(app: &mut FilmcraftApp, ctx: &egui::Context, request: Relink
 
 /// Begins a search: the folder is walked on another thread, and `take_found` hands its files over when it is done.
 fn search(ctx: &egui::Context, folder: String) -> Update {
-    match FolderWalk::start(ctx, folder) {
+    began(FolderWalk::start(ctx, folder))
+}
+
+/// What a search leaves in the dialog when it begins, or when its thread can't start. Either way the search before it
+/// is over; one that can't start leaves the candidates an earlier search found.
+fn began(walk: std::io::Result<FolderWalk>) -> Update {
+    match walk {
         Ok(walk) => Update { clear: true, message: Some(String::new()), walk: Some(walk), ..Update::default() },
-        Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
+        Err(e) => Update { message: Some(e.to_string()), stop_walk: true, ..Update::default() },
     }
 }
 
@@ -975,7 +1020,7 @@ mod tests {
     fn walked() -> (FolderWalk, Arc<AtomicBool>) {
         let index = FolderIndex::from([("night.mov".to_owned(), vec![PathBuf::from("/media/Night.mov")])]);
         let stop = Arc::<AtomicBool>::default();
-        (FolderWalk { done: Arc::new(Mutex::new(Some(index))), stop: Arc::clone(&stop) }, stop)
+        (FolderWalk { folder: "/media".into(), done: Arc::new(Mutex::new(Some(index))), stop: Arc::clone(&stop) }, stop)
     }
 
     /// The files are checked for the row selected when the walk ends, not the one it was started for (#3937).
@@ -983,12 +1028,12 @@ mod tests {
     fn a_finished_walk_is_checked_for_the_row_selected_now() {
         let mut link = dialog();
         link.apply(Update { walk: Some(walked().0), ..Update::default() });
-        assert_eq!(link.worded, (2, true), "the dialog says it is searching");
+        assert_eq!(link.worded, (2, Walk::Under), "the dialog says it is searching");
         assert!(link.dialog.select_row(1));
         let (params, index) = link.take_found().expect("the walk is over");
         assert_eq!(params["item"], json!(2));
         assert_eq!(index.len(), 1);
-        assert_eq!(link.worded, (2, false), "and stops saying so");
+        assert_eq!(link.worded, (2, Walk::Over), "and stops saying so");
         assert!(link.walk.is_none() && link.take_found().is_none(), "a finished walk is read once");
     }
 
@@ -997,6 +1042,52 @@ mod tests {
     fn a_search_leaves_its_candidates_for_when_the_walk_ends() {
         let update = search(&egui::Context::default(), "/nowhere".into());
         assert!(update.walk.is_some() && update.found.is_none() && update.clear);
+    }
+
+    /// Choosing another folder before the walk ends drops it: its files aren't the new folder's.
+    #[test]
+    fn choosing_another_folder_stops_the_walk() {
+        let mut link = dialog();
+        let (walk, stop) = walked();
+        link.dialog.set_folder(" /media ");
+        link.apply(Update { walk: Some(walk), ..Update::default() });
+        link.drop_stale_walk();
+        assert!(link.walk.is_some(), "the folder is the one searched, spaces around it aside");
+        link.dialog.set_folder("/other");
+        link.drop_stale_walk();
+        link.reword();
+        assert!(stop.load(Ordering::Relaxed) && link.take_found().is_none());
+        assert_eq!(link.worded, (2, Walk::Stopped), "the dialog no longer says it is searching");
+        link.apply(Update { walk: Some(walked().0), ..Update::default() });
+        assert_eq!(link.worded, (2, Walk::Under), "until the next search");
+    }
+
+    /// An empty list after a search that was stopped asks for a search; it doesn't say the new folder has no candidates.
+    #[test]
+    fn a_stopped_search_doesnt_say_nothing_was_found() {
+        let words = |walk| {
+            let words = link_words(2, walk);
+            (words.no_candidates.as_str().to_owned(), words.not_found.as_str().to_owned())
+        };
+        let ((ask, nothing), stopped) = (words(Walk::Over), words(Walk::Stopped));
+        assert_ne!(ask, nothing);
+        assert_eq!(stopped, (ask.clone(), ask));
+    }
+
+    /// A search whose thread can't start says so, and the one before it doesn't bring its files later.
+    #[test]
+    fn a_search_that_cant_start_ends_the_one_before_it() {
+        let mut link = dialog();
+        let (walk, stop) = walked();
+        link.apply(Update { walk: Some(walk), ..Update::default() });
+        link.apply(began(Err(std::io::Error::other("no threads left"))));
+        assert!(stop.load(Ordering::Relaxed) && link.take_found().is_none());
+        assert_eq!((link.dialog.message(), link.worded), ("no threads left", (2, Walk::Stopped)));
+        // What an earlier search found stays.
+        let found = Candidate { path: "/media/Day.mov".into(), ok: true, same_file: None, problems: Vec::new(), identity: None, score: 0 };
+        link.apply(Update { found: Some((vec![found], Some(0))), ..Update::default() });
+        link.apply(began(Err(std::io::Error::other("no threads left"))));
+        assert_eq!(link.dialog.candidates().len(), 1);
     }
 
     #[test]
