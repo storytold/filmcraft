@@ -780,7 +780,7 @@ pub struct Session {
 /// An export advanced a batch at a time on the host's thread ([`Session::pump_jobs`]).
 pub struct SteppedJob {
     pub job: u64,
-    pub exporter: filmcraft_export::Exporter,
+    pub exporter: filmcraft_export::SteppedExport,
     pub provider: media_pool::PoolProvider,
     pub progress: Arc<filmcraft_export::Progress>,
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,

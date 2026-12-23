@@ -5,15 +5,14 @@
 
 use std::io::Write;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use filmcraft_isobmff::{Brand, CodecConfig, Mp4Writer, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_project::{ItemId, Project};
-use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::AudioOut;
-use crate::{AudioEncoder, ExportError, ExportSettings, Format, Out, Progress, Result, audio_factories};
+use crate::sound::{Prepared, SoundFile};
+use crate::{AudioEncoder, ExportError, ExportSettings, Format, Out, Result, audio_factories};
 
 /// Whether `path` asks for a raw ADTS stream rather than an MPEG-4 file.
 pub(crate) fn is_adts_path(path: &str) -> bool {
@@ -73,62 +72,53 @@ impl AdtsHeader {
     }
 }
 
-/// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel).
-pub(crate) fn export(
-    project: &Arc<Project>,
-    seq: ItemId,
-    settings: &ExportSettings,
-    range: TimeRange,
-    sources: &dyn SourceProvider,
-    progress: &Progress,
-) -> Result<(u64, u64)> {
-    let cancelled = || progress.cancel.load(Ordering::Relaxed);
-    let mut a = AudioOut::new(project.clone(), seq, settings, range)?;
-    let mut enc: Box<dyn AudioEncoder> = audio_factories()
+struct Aac {
+    sink: Sink,
+    enc: Box<dyn AudioEncoder>,
+}
+
+/// Set up the encoder for the mix of `range`.
+pub(crate) fn prepare(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, range: TimeRange) -> Result<Prepared> {
+    let audio = AudioOut::new(project.clone(), seq, settings, range)?;
+    let sr = audio.sr;
+    let enc: Box<dyn AudioEncoder> = audio_factories()
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find_map(|f| f(Format::Aac, a.sr, a.channels as u32, settings))
+        .find_map(|f| f(Format::Aac, sr, audio.channels as u32, settings))
         .ok_or_else(|| ExportError::Unsupported("AAC encoder not available".into()))??;
     let entry = enc.sample_entry();
-    let frames = a.remaining();
-    // one second per chunk: memory stays flat however long the range is
-    let chunk = i64::from(a.sr.max(1));
-    if !settings.part_of_batch {
-        progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
-        progress.set_status(format!("Exporting audio ({})", settings.format.label()));
-    }
-    a.measure(settings, sources, &cancelled)?;
-    *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
-    let mut sink = if is_adts_path(&settings.path) {
-        let CodecConfig::Aac(cfg) = &entry.codec else {
-            return Err(ExportError::Encode("AAC: the encoder's sample entry is not AAC".into()));
+    let open = move |settings: &ExportSettings| -> Result<Box<dyn SoundFile>> {
+        let sink = if is_adts_path(&settings.path) {
+            let CodecConfig::Aac(cfg) = &entry.codec else {
+                return Err(ExportError::Encode("AAC: the encoder's sample entry is not AAC".into()));
+            };
+            Sink::Adts { header: AdtsHeader::from_asc(&cfg.asc)?, out: Out::create(settings)? }
+        } else {
+            let mut opts = WriterOptions::new(Brand::Mp4);
+            opts.metadata = settings.metadata.udta();
+            let mut mux = Mp4Writer::new(Out::create(settings)?, opts).map_err(|e| ExportError::Io(e.to_string()))?;
+            let mut track = TrackConfig::new(entry, sr);
+            track.media_start = Some(i64::from(enc.priming()));
+            let track = mux.add_track(track).map_err(|e| ExportError::Io(e.to_string()))?;
+            Sink::Mp4 { mux, track, frame: enc.frame_size() }
         };
-        Sink::Adts { header: AdtsHeader::from_asc(&cfg.asc)?, out: Out::create(settings)? }
-    } else {
-        let mut opts = WriterOptions::new(Brand::Mp4);
-        opts.metadata = settings.metadata.udta();
-        let mut mux = Mp4Writer::new(Out::create(settings)?, opts).map_err(|e| ExportError::Io(e.to_string()))?;
-        let mut track = TrackConfig::new(entry, a.sr);
-        track.media_start = Some(i64::from(enc.priming()));
-        let track = mux.add_track(track).map_err(|e| ExportError::Io(e.to_string()))?;
-        Sink::Mp4 { mux, track, frame: enc.frame_size() }
+        Ok(Box::new(Aac { sink, enc }))
     };
-    while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
-        if cancelled() {
-            return Err(ExportError::Cancelled);
-        }
-        sink.write(enc.encode(&planar)?)?;
-        if !settings.part_of_batch {
-            progress.done.fetch_add(1, Ordering::Relaxed);
-        }
+    Ok((audio, Box::new(open)))
+}
+
+impl SoundFile for Aac {
+    fn write(&mut self, planar: &[Vec<f32>]) -> Result<()> {
+        let units = self.enc.encode(planar)?;
+        self.sink.write(units)
     }
-    sink.write(enc.flush()?)?;
-    let n = sink.finish(settings)?;
-    if settings.part_of_batch {
-        progress.done.store(1, Ordering::Relaxed);
+
+    fn finish(mut self: Box<Self>, settings: &ExportSettings) -> Result<u64> {
+        let units = self.enc.flush()?;
+        self.sink.write(units)?;
+        self.sink.finish(settings)
     }
-    Ok((n, frames))
 }
 
 #[cfg(test)]
