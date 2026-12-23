@@ -308,6 +308,16 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
     if after == After::Revert {
         return; // done by `revert`
     }
+    // A take a script started since the question ends as any other before the window closes: saved, or asked about.
+    if after == After::Quit && app.session.voiceover.recording() && !given_up(app) {
+        if !end_take(app, ctx, After::Quit) {
+            return;
+        }
+        if !discard && app.session.is_dirty() {
+            ask(app, ctx, after); // the take was placed in the project just saved
+            return;
+        }
+    }
     let result = leaving(app, |app| match &after {
         After::Close => app.session.execute("file.closeProject", json!({"force": discard})),
         After::Revert => Ok(Value::Null),
