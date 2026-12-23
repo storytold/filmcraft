@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use filmcraft_engine::media_pool::NotOpen;
@@ -27,8 +27,12 @@ pub(crate) struct LiveSources {
     project: Arc<Project>,
     /// The items the last block read.
     playing: HashMap<ItemId, Playing>,
-    opening: Option<Opening>,
+    /// Told of the changed sources being opened away from the mix, once they were all tried.
+    opening: Option<Receiver<Vec<Opened>>>,
 }
+
+/// An item's changed source, open, and the key it was asked for under.
+type Opened = (ItemId, u64, SharedSource);
 
 /// The source an item is heard from, and the pool's key of it ([`MediaPool::picture_key`]), which moves with every
 /// change of the source.
@@ -36,51 +40,58 @@ pub(crate) struct LiveSources {
 struct Playing {
     key: u64,
     source: SharedSource,
-    /// The changed source that takes over, under its own key.
-    next: Option<(u64, Arc<TakingOver>)>,
+    /// What a source that came by a change is read through, from its first block to its last: a clip's effects start
+    /// afresh with every other one.
+    changed: Option<Arc<Changed>>,
 }
 
 impl Playing {
     fn heard(&self) -> SharedSource {
-        match &self.next {
-            Some((_, next)) => next.clone(),
+        match &self.changed {
+            Some(changed) => changed.clone(),
             None => self.source.clone(),
         }
     }
 
-    /// This item after a block: a new source that had every sample the block asked for has taken over.
-    fn after_block(self) -> Self {
-        match self.next {
-            Some((key, next)) if !next.missed.swap(false, Ordering::Relaxed) => Self { key, source: next.source.clone(), next: None },
-            _ => self,
-        }
+    /// What this one takes over from, while it still does.
+    fn before(&self) -> Option<Playing> {
+        self.changed.as_ref()?.before.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
 /// A changed source, with the one heard until it has the samples asked for.
-struct TakingOver {
+struct Changed {
     source: SharedSource,
-    playing: SharedSource,
-    /// `playing` stood in for a read since the block began.
+    before: Mutex<Option<Playing>>,
+    /// The one before stood in for a read since the block began.
     missed: AtomicBool,
 }
 
-impl TakingOver {
+impl Changed {
     fn read(&self, read: impl Fn(&dyn MediaSource) -> filmcraft_media::Result<AudioBuffer>) -> filmcraft_media::Result<AudioBuffer> {
+        let before = self.before.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Playing::heard);
+        let Some(before) = before else { return read(&*self.source) };
         // a deferral marked before this read is not this read's
         let _ = pending::take();
         let sound = read(&*self.source);
         if !pending::take() {
             return sound;
         }
-        // Where the one playing can't be read either, staying with it keeps nothing.
-        let Ok(kept) = read(&*self.playing) else { return sound };
+        // Where the one before can't be read either, staying with it keeps nothing.
+        let Ok(kept) = read(&*before) else { return sound };
         self.missed.store(true, Ordering::Relaxed);
         Ok(kept)
     }
+
+    /// The block ended: with every sample it asked for, this source has taken over.
+    fn end_block(&self) {
+        if !self.missed.swap(false, Ordering::Relaxed) {
+            *self.before.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    }
 }
 
-impl MediaSource for TakingOver {
+impl MediaSource for Changed {
     fn info(&self) -> &MediaInfo {
         self.source.info()
     }
@@ -99,13 +110,6 @@ impl MediaSource for TakingOver {
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.read(|s| s.audio_stream(stream, start, frames, sample_rate))
     }
-}
-
-/// Changed sources being opened away from the mix.
-struct Opening {
-    items: Vec<(ItemId, u64)>,
-    /// Told once they were all tried: whether their files could be read, or are still being fetched.
-    done: Receiver<bool>,
 }
 
 impl LiveSources {
@@ -130,7 +134,8 @@ impl LiveSources {
             Block { pool: &self.pool, services: &*self.services, playing: &self.playing, project, opened, read: Mutex::default(), closed: Mutex::default() };
         let mixed = mix(&block);
         let Block { read, closed, .. } = block;
-        self.playing = read.into_inner().unwrap_or_else(PoisonError::into_inner).into_iter().map(|(item, p)| (item, p.after_block())).collect();
+        self.playing = read.into_inner().unwrap_or_else(PoisonError::into_inner);
+        self.playing.values().filter_map(|p| p.changed.as_ref()).for_each(|changed| changed.end_block());
         let closed = closed.into_inner().unwrap_or_else(PoisonError::into_inner);
         if self.opening.is_none() && !closed.is_empty() {
             self.opening = Some(self.open(project, closed));
@@ -138,28 +143,27 @@ impl LiveSources {
         mixed
     }
 
-    /// The changed sources whose opening ended since the last block. None of them has to be there now: a proxy that is
-    /// missing never is, and the pool gives the original in its place.
-    fn opened(&mut self) -> Vec<(ItemId, u64)> {
-        let readable = match self.opening.as_ref().map(|o| o.done.try_recv()) {
-            None | Some(Err(TryRecvError::Empty)) => return Vec::new(),
-            Some(Ok(readable)) => readable,
-            Some(Err(TryRecvError::Disconnected)) => true,
-        };
-        self.opening.take().filter(|_| readable).map(|o| o.items).unwrap_or_default()
+    /// The changed sources opened since the last block.
+    fn opened(&mut self) -> Vec<Opened> {
+        // An opening that panicked tells nothing and is kept: its file is not tried again, in this mix or beside it.
+        let Some(Ok(opened)) = self.opening.as_ref().map(Receiver::try_recv) else { return Vec::new() };
+        self.opening = None;
+        opened
     }
 
     /// Open the sources of `items`, as `project` names them, on a thread of its own.
-    fn open(&self, project: &Arc<Project>, items: Vec<(ItemId, u64)>) -> Opening {
-        let (tell, done) = channel();
+    fn open(&self, project: &Arc<Project>, items: Vec<(ItemId, u64)>) -> Receiver<Vec<Opened>> {
+        let (tell, opened) = channel();
         let open = {
-            let (pool, services, project, items) = (self.pool.clone(), self.services.clone(), project.clone(), items.clone());
+            let (pool, services, project) = (self.pool.clone(), self.services.clone(), project.clone());
             move || {
-                let _ = pending::take();
-                for (item, _) in &items {
-                    let _ = pool.source_for(&project, *item, &*services);
-                }
-                let _ = tell.send(!pending::take());
+                let open = |(item, key)| {
+                    let _ = pending::take();
+                    let source = pool.source_for(&project, item, &*services)?;
+                    // one still being fetched is asked for again
+                    (!pending::take()).then_some((item, key, source))
+                };
+                let _ = tell.send(items.into_iter().filter_map(open).collect());
             }
         };
         // A browser has no threads. A file opened here there is not waited for: a read of bytes that are not there yet
@@ -167,7 +171,7 @@ impl LiveSources {
         if std::thread::Builder::new().name("filmcraft-audio-open".into()).spawn(open.clone()).is_err() {
             open();
         }
-        Opening { items, done }
+        opened
     }
 }
 
@@ -178,8 +182,8 @@ struct Block<'a> {
     /// What the last block read.
     playing: &'a HashMap<ItemId, Playing>,
     project: &'a Arc<Project>,
-    /// The changed sources tried since the last block.
-    opened: Vec<(ItemId, u64)>,
+    /// The changed sources opened since the last block.
+    opened: Vec<Opened>,
     /// The items read so far.
     read: Mutex<HashMap<ItemId, Playing>>,
     /// The changed sources that have to be opened first.
@@ -189,24 +193,36 @@ struct Block<'a> {
 impl Block<'_> {
     fn play(&self, item: ItemId) -> Option<Playing> {
         let key = self.pool.picture_key(self.project, item)?;
-        let open = || self.pool.source_for(self.project, item, self.services);
-        // An item not heard in the last block has nothing to play on from: its file opens here, as at every cut.
-        let Some(before) = self.playing.get(&item).filter(|p| p.key != key) else { return Some(Playing { key, source: open()?, next: None }) };
+        let last = self.playing.get(&item);
+        let before = last.and_then(Playing::before);
+        let known = || last.into_iter().chain(&before);
         let source = match self.pool.source_if_open(self.project, item) {
             Ok(source) => source?,
-            Err(NotOpen) if self.opened.contains(&(item, key)) => open()?,
-            Err(NotOpen) => {
-                self.closed.lock().unwrap_or_else(PoisonError::into_inner).push((item, key));
-                return Some(before.clone());
-            }
+            Err(NotOpen) => match (known().find(|p| p.key == key), last) {
+                // Its proxy could not be opened, and is not looked for again in every block.
+                (Some(same), _) if !same.source.is_offline_slate() => return Some(same.clone()),
+                // What opened need not be what the pool has open now: it gives the original for a proxy that is missing.
+                (None, Some(last)) => match self.opened.iter().find(|(opened, under, _)| (*opened, *under) == (item, key)) {
+                    Some((.., source)) => source.clone(),
+                    None => {
+                        self.closed.lock().unwrap_or_else(PoisonError::into_inner).push((item, key));
+                        return Some(last.clone());
+                    }
+                },
+                // An item not heard in the last block has nothing to play on from: its file opens here, as at every
+                // cut. So does one heard as the slate, which stands in for a file that is still being fetched.
+                _ => self.pool.source_for(self.project, item, self.services)?,
+            },
         };
-        if Arc::ptr_eq(&source, &before.source) {
-            return Some(Playing { key, source, next: None });
+        if let Some(same) = known().find(|p| Arc::ptr_eq(&p.source, &source)) {
+            return Some(Playing { key, ..same.clone() });
         }
-        // Effects continue from block to block only while their source is the same one.
-        let next = before.next.as_ref().map(|(_, next)| next).filter(|next| Arc::ptr_eq(&next.source, &source)).cloned();
-        let next = next.unwrap_or_else(|| Arc::new(TakingOver { source, playing: before.source.clone(), missed: AtomicBool::new(false) }));
-        Some(Playing { next: Some((key, next)), ..before.clone() })
+        let changed = before
+            .as_ref()
+            .or(last)
+            .cloned()
+            .map(|before| Arc::new(Changed { source: source.clone(), before: Mutex::new(Some(before)), missed: AtomicBool::new(false) }));
+        Some(Playing { key, source, changed })
     }
 }
 

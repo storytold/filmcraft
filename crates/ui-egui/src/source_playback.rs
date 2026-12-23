@@ -45,7 +45,8 @@ fn media_mix(
         }
         let frames = (buf.len() / ch).min(usize::try_from(end.saturating_sub(cursor)).unwrap_or(0));
         let project = sources.newest(|p| p.item(id).is_some());
-        match sources.mix(&project, |sources| sources.source(id).map(|source| source.audio(cursor, frames, sr))) {
+        // a file linked or read again may have no sound: that is silence, as in a sequence
+        match sources.mix(&project, |sources| sources.source(id).filter(|s| s.info().has_audio()).map(|source| source.audio(cursor, frames, sr))) {
             Some(Ok(mut sound)) => {
                 if !channels.is_empty() {
                     sound.channels = channels.iter().filter_map(|c| sound.channels.get(usize::from(*c)).cloned()).collect();
