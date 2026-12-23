@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use craft_media::avi::{AudioSpec, AudioTiming, AviWriter, MuxOptions, StreamSpec, WaveFormat};
 use filmcraft_media::MediaSource;
+use filmcraft_media::reader::ByteReader;
 use filmcraft_time::Tick;
 
 use crate::AviSource;
@@ -144,18 +145,23 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     false_header.insert(3, vec![0xFF, 0xF1, 0xFC, 0x80, 0x00, 0xE0, 0x00]);
     // chunks of two that are no larger than one frame can be, which their size does not tell
     let fit = pairable(&frames);
-    let last_two = [frames[..fit - 2].to_vec(), vec![frames[fit - 2..fit].concat()]].concat();
+    let last_two = |before: &[u8]| [frames[..fit - 2].to_vec(), vec![[before, &frames[fit - 2..fit].concat()].concat()]].concat();
     let (start, end) = frames[10].split_at(frames[10].len() / 2);
+    let last = frames.len() - 1;
+    let (tail_start, tail_end) = frames[last].split_at(frames[last].len() / 2);
+    let cut_last = [frames[..last].to_vec(), vec![tail_start.to_vec(), tail_end.to_vec()]].concat();
     let cut_later = [frames[..10].to_vec(), vec![start.to_vec(), end.to_vec()], frames[11..].to_vec()].concat();
     let after_damage = [frames[..8].to_vec(), vec![[vec![0xA5; 3], frames[8..].concat()].concat()]].concat();
-    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 12] = [
+    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 14] = [
         ("two a chunk", per_chunk(1024), 4, packed(&frames[..4], 2), 1024),
         ("two a chunk, one in the last", per_chunk(1024), frames.len(), packed(&frames, 2), 9 * 1024),
         ("cut every 1000 bytes", per_chunk(1024), frames.len(), cut, 9 * 1024),
         ("cut every 4 bytes, less than a header", per_chunk(1024), frames.len(), tiny, 9 * 1024),
         ("one a chunk, the first cut after its first byte", per_chunk(1024), frames.len(), first_cut, 9 * 1024),
-        ("one a chunk, two in the last", per_chunk(1024), fit, last_two, (fit as i64 - 1) * 1024),
+        ("one a chunk, two in the last", per_chunk(1024), fit, last_two(&[]), (fit as i64 - 1) * 1024),
+        ("one a chunk, two after damaged bytes in the last", per_chunk(1024), fit, last_two(&[0xA5; 3]), (fit as i64 - 1) * 1024),
         ("one a chunk, a later one cut across two", per_chunk(1024), frames.len(), cut_later, 10 * 1024),
+        ("one a chunk, the last cut across two", per_chunk(1024), frames.len(), cut_last, last as i64 * 1024 - 1024),
         ("one a chunk, then the rest after damaged bytes", per_chunk(1024), frames.len(), after_damage, 9 * 1024),
         ("one a chunk, then two, the header timing a chunk as two", per_chunk(2048), fit, after_one_a_chunk(2, fit), 9 * 1024),
         ("one a chunk, then two, the header timing the chunks by their bytes", AudioTiming::Bytes, fit, after_one_a_chunk(2, fit), 9 * 1024),
@@ -172,22 +178,35 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     }
 }
 
-/// An ADTS chunk cut short, at the start of the stream, later in it or at its end, holds a frame
-/// that lost its end, not one that runs on into the next chunk: it costs its own samples and the
-/// next frame's overlap with them, and every other frame keeps its place.
+/// An ADTS chunk whose frame lost its end holds no part of the frames after it: it costs its own
+/// samples and the next frame's overlap with them, and every other frame keeps its place. So it is
+/// wherever the chunk lies, however little of it is left (its header cut short too), and when the
+/// chunk after it is lost as well. Padding after a frame is no frame, nor is a header left in
+/// damaged bytes.
 #[test]
-fn an_adts_chunk_cut_short_costs_only_its_own_frame() {
+fn a_lost_adts_frame_keeps_its_place() {
     let (asc, units) = aac(48_000);
     let want = continuous(&asc, 48_000, &units);
     let frames = adts(&asc, &units);
-    for k in [0, 10, frames.len() - 1] {
+    let (n, half) = (frames.len(), |k: usize| frames[k][..frames[k].len() / 2].to_vec());
+    let cases: [(&str, usize, Vec<Vec<u8>>); 8] = [
+        ("the first cut", 0, vec![half(0)]),
+        ("a later one cut", 10, vec![half(10)]),
+        ("the last cut", n - 1, vec![half(n - 1)]),
+        ("one cut in its header", 10, vec![frames[10][..5].to_vec()]),
+        ("one cut, the next empty", 10, vec![half(10), Vec::new()]),
+        ("one cut, the next damaged", 10, vec![half(10), vec![0xA5; 300]]),
+        ("one damaged, with a header left in it", 10, vec![[&[0xA5; 40][..], &half(10)].concat()]),
+        ("one empty, the next padded", 10, vec![Vec::new(), [&frames[11][..], &[0]].concat()]),
+    ];
+    for (case, k, lost) in cases {
         let mut chunks = frames.clone();
-        chunks[k].truncate(frames[k].len() / 2);
+        let after = ((k + lost.len() + 1) * 1024).min(want[0].len());
+        chunks.splice(k..k + lost.len(), lost);
         let src = avi(0xFF, 48_000, 2, &[], &chunks);
-        assert_eq!(src.info().duration, avi(0xFF, 48_000, 2, &[], &frames).info().duration, "chunk {k}");
+        assert_eq!(src.info().duration, avi(0xFF, 48_000, 2, &[], &frames).info().duration, "{case}");
         let got = src.audio(0, want[0].len(), 48_000).unwrap().channels;
-        let after = ((k + 2) * 1024).min(want[0].len());
-        assert!(got.iter().zip(&want).all(|(g, w)| g[..k * 1024] == w[..k * 1024] && g[after..] == w[after..]), "chunk {k}");
+        assert!(got.iter().zip(&want).all(|(g, w)| g[..k * 1024] == w[..k * 1024] && g[after..] == w[after..]), "{case}");
     }
 }
 
@@ -378,5 +397,36 @@ fn aac_waits_for_a_chunk_being_fetched() {
         assert!(filmcraft_media::pending::take(), "{case}: the deferred read is left for the caller to retry");
         let src = AviSource::open_reader("aac.avi", reader).unwrap();
         assert_eq!((described(&src).0, src.info().duration), ("AAC".into(), Tick::from_rational(1024 * n as i64, 1, 48_000)), "{case}");
+    }
+}
+
+/// A reader of a file larger than its fetched bytes can be kept, as the web app reads one.
+struct LargeFile(FetchingOnce);
+
+impl ByteReader for LargeFile {
+    fn len(&self) -> u64 {
+        self.0.len() + (1 << 30)
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+}
+
+/// An open does not wait for every ADTS chunk of a file too large to be kept while it is fetched,
+/// which would never end: the file opens, its sound listed unsupported and refused, not timed by
+/// the chunks that were there. Nothing is left pending, as nothing is retried.
+#[test]
+fn a_large_file_still_being_fetched_opens_with_its_adts_sound_refused() {
+    let (asc, units) = aac(48_000);
+    let frames = adts(&asc, &units);
+    for (case, chunks) in [("one a chunk", frames.clone()), ("two a chunk", packed(&frames, 2))] {
+        let bytes = avi_bytes(0xFF, 48_000, 2, &[], &chunks);
+        let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
+        let _ = filmcraft_media::pending::take();
+        let reader = LargeFile(FetchingOnce::new(bytes, file.streams[0].chunks[10].offset));
+        let src = AviSource::open_reader("aac.avi", Arc::new(reader)).unwrap();
+        assert!(!filmcraft_media::pending::take(), "{case}: left pending");
+        assert!(described(&src).0.starts_with("AAC (unsupported"), "{case}: listed {:?}", described(&src));
+        assert!(src.audio(0, 4_800, 48_000).is_err(), "{case}");
     }
 }
