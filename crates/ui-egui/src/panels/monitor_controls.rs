@@ -6,9 +6,11 @@ use craft::timeline::ui::TimecodeField;
 use craft::ui::bars::{Bar, BarGroup, BarKind};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
+use craft::ui::style::Ink;
 use craft::ui::text::FieldLook;
 use filmcraft_project::marked_end;
 use serde_json::json;
@@ -201,7 +203,23 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     });
 }
 
-fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag: bool) {
+/// The Program bar's marker flag (#4324), right of the zoom: a muted marker glyph while the frame shown is the first
+/// frame of a sequence marker, parked, stepping or playing, so a cut on a marked beat shows without looking away from
+/// the picture. A range marker counts at its start only; clip markers do not count. It has no timer of its own: it
+/// goes with the frame. Its slot keeps its width either way, so the controls beside it do not move.
+fn marker_flag(app: &FilmcraftApp, ui: &mut egui::Ui, strip: &StripCtx) {
+    let frame = strip.rate.frame_at(strip.time);
+    let on = app.session.active_sequence().is_some_and(|q| q.markers.iter().any(|m| strip.rate.frame_at(m.start) == frame));
+    let mut flag = Icon::new(IconSpec::svg(IconId::new("marker")).ink(Ink::Muted)).label(tl!("Playhead on a marker")).automation_key("program.markerFlag");
+    if on {
+        flag.show(ui);
+    } else {
+        let size = flag.measure_in(ui, craft::behavior::Proposal::Ideal);
+        craft::ui::layout::place_in_flow(ui, size);
+    }
+}
+
+fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx, source_drag: bool) {
     let prefix = monitor_view::prefix(which);
     let rt = &app.ui.monitors[which as usize].view;
     let zoom = rt.device_zoom() as f32;
@@ -220,6 +238,9 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
             ZoomPick::Level(i) => dispatch(app, ui.ctx(), which, &format!("magnification.{}", ZOOMS[i].0)),
             ZoomPick::Other => {}
         }
+    }
+    if which == Which::Program {
+        marker_flag(app, ui, strip);
     }
     if source_drag {
         super::source_drag::buttons(app, ui);
@@ -332,7 +353,7 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
                 slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(status_width(ui, compact), field.y)));
             }
         }
-        BarGroup::Middle => choices(app, ui, which, which == Which::Source),
+        BarGroup::Middle => choices(app, ui, which, strip, which == Which::Source),
         _ => duration(ui, strip),
     });
     if let Some(rect) = slot

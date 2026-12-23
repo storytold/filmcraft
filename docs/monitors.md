@@ -134,6 +134,15 @@ selection. Drag it to scrub; the unoccupied upper ruler can also scrub. Drag the
 from the playhead to translate the marked range. The ruler and playhead are keyed
 `<monitor>.scrubBar` and `<monitor>.playhead`.
 
+## Marker flag
+
+Right of the Program monitor's zoom dropdown, a muted marker glyph shows while the frame on screen
+is the first frame of a sequence marker, whether the playhead is parked, stepped, scrubbed or
+playing, so a cut on a marked beat can be checked without looking away from the picture (#4324). It
+goes with the frame and has no timer of its own: it is gone one frame either side. A range marker
+counts at its start only, and clip markers do not count. Its slot keeps its width while it is empty,
+so the controls beside it stay put. Automation id: `program.markerFlag`, present only while it shows.
+
 ## Zoom the time ruler
 
 Under each monitor's time ruler is a zoom scroll bar like the Timeline's (the ruler itself is the
