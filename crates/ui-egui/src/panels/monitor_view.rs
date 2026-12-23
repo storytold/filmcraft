@@ -102,7 +102,7 @@ pub(crate) fn uses_gpu_compositor(app: &FilmcraftApp, which: Which, view: &Monit
 /// so they and the picture beside them keep their size when it takes over.
 pub(crate) fn meant_for_gpu_compositor(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
     which == Which::Program
-        && (app.gpu.is_some() || app.gpu_build.is_some())
+        && (app.gpu.is_some() || app.gpu_build.as_ref().is_some_and(|build| !build.failed()))
         && !view.display_mode().is_some_and(DisplayMode::is_channel)
         && !view.transparency_grid
         && !crate::panels::menu_commands::software_renderer(app)
