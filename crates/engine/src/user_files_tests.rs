@@ -268,6 +268,17 @@ fn a_preset_folder_whose_index_is_left_alone_is_not_imported_again() {
         assert_eq!(library.user.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Shared"]);
         assert!(library.rescan().errors.iter().any(|e| e.contains("left as it is")));
     }
+
+    // an import still brings its presets: not by way of the folder, which is not scanned
+    let mut preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+    preset["name"] = json!("Picked");
+    let picked = tempfile::tempdir().unwrap();
+    write(picked.path(), "picked.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]}));
+    let mut s = start(dir);
+    let result = s.execute("presets.import", json!({"path": picked.path().join("picked.json").to_string_lossy()})).unwrap();
+    assert_eq!(result["imported"], json!(["Picked"]));
+    assert!(s.presets.user.iter().any(|p| p.name == "Picked") && !dir.join("Effect Presets").join("picked.json").exists());
+    s.shutdown();
 }
 
 /// Two builds that take turns make a copy each time. Once there are too many, the older one still saves.
@@ -308,4 +319,36 @@ fn a_file_of_this_version_is_not_copied() {
     for name in ["export-presets.json", "effect-presets.json", "effect-preset-library.json"] {
         assert!(dir.join(name).exists() && copies(dir, name).is_empty(), "{name}");
     }
+}
+
+/// A file of version 0, which the full reader takes too, is read preset by preset like one of version 1.
+#[test]
+fn an_unreadable_preset_of_a_version_0_file_does_not_hide_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut export = saved_export_presets(dir);
+    export["version"] = json!(0);
+    export["presets"][1]["settings"]["format"] = json!("a-format-of-a-newer-build");
+    write(dir, "export-presets.json", &export);
+    let mut presets = vec![serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap(); 2];
+    presets[0]["name"] = json!("Mine");
+    presets[1]["effects"][0]["effect"] = json!("an_effect_of_a_newer_build");
+    write(dir, "effect-presets.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 0, "presets": presets}));
+    let mut s = start(dir);
+    assert!(s.export_presets.find("Mine").is_some());
+    assert_eq!(s.presets.user.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+    s.shutdown();
+}
+
+/// A link that leads to the file itself, or nowhere, is no copy of it.
+#[cfg(unix)]
+#[test]
+fn a_link_is_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("export-presets.json");
+    std::fs::write(&file, b"{not json").unwrap();
+    std::os::unix::fs::symlink(&file, dir.path().join("export-presets.json.unreadable")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), dir.path().join("export-presets.json.unreadable.1")).unwrap();
+    let copy = crate::user_files::set_aside(&file, b"{not json", "damaged").unwrap().copy;
+    assert_eq!(copy, Some(dir.path().join("export-presets.json.unreadable.2")));
 }

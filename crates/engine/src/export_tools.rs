@@ -119,7 +119,7 @@ fn read_library(bytes: &[u8]) -> Read<PresetFile> {
         Err(e) => e,
     };
     let Ok(document) = document else { return Read::Failed(why) };
-    if document["format"] != FILE_FORMAT || document["version"] != 1 {
+    if document["format"] != FILE_FORMAT || document["version"].as_u64().is_none_or(|version| version > 1) {
         return Read::Failed(why);
     }
     let mut presets: Vec<ExportPreset> = user_files::entries(&document, "presets");

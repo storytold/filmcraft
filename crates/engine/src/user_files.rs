@@ -87,7 +87,7 @@ pub fn load<T: Default>(path: &Path, max: u64, read: impl FnOnce(&[u8]) -> Read<
     match read(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)) {
         Read::Whole(value) => (value, None),
         // someone who goes back and forth between two builds gets a copy each time: that must not end their saves
-        Read::Loses(value, _) if (0..MAX_COPIES).all(|n| copy_path(path, n).exists()) => (value, None),
+        Read::Loses(value, _) if (0..MAX_COPIES).all(|n| copy_path(path, n).symlink_metadata().is_ok()) => (value, None),
         Read::Loses(value, why) => (value, set_aside(path, &bytes, &why).filter(|file| file.copy.is_none())),
         Read::Part(value, why) => (value, set_aside(path, &bytes, &why)),
         Read::Failed(why) => (T::default(), set_aside(path, &bytes, &why)),
@@ -106,29 +106,29 @@ fn copy_path(path: &Path, n: u32) -> PathBuf {
     path.with_file_name(if n == 0 { format!("{name}.unreadable") } else { format!("{name}.unreadable.{n}") })
 }
 
+/// Whether the file `copy` is one of its own that holds `bytes`. A link is none: it can lead to the very file to copy.
+fn holds(copy: &Path, bytes: &[u8]) -> io::Result<bool> {
+    Ok(copy.symlink_metadata()?.is_file() && std::fs::read(copy)? == bytes)
+}
+
 /// Keep `bytes`, read from `path`, in a file of their own beside it. `None` when an earlier copy already has them.
 pub fn set_aside(path: &Path, bytes: &[u8], why: &str) -> Option<UnreadFile> {
     for n in 0..MAX_COPIES {
         let copy = copy_path(path, n);
-        match std::fs::read(&copy) {
-            Ok(kept) if kept == bytes => return None,
+        match holds(&copy, bytes) {
+            Ok(true) => return None,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             _ => continue,
         }
-        return Some(match filmcraft_format::atomic_write_new(&copy, bytes) {
+        return Some(match filmcraft_format::atomic_write_copy(&copy, bytes, path) {
             Ok(()) => {
-                // no more readable to others than the file it is a copy of
-                #[cfg(unix)]
-                if let Err(e) = std::fs::metadata(path).and_then(|file| std::fs::set_permissions(&copy, file.permissions())) {
-                    log::warn!("{}: {e}", copy.display());
-                }
                 log::warn!("{}: {why}; the file as it was is kept as {}", path.display(), copy.display());
                 UnreadFile { path: path.to_path_buf(), copy: Some(copy), reason: why.to_owned() }
             }
             // another window that starts at the same time makes the same copy
-            Err(e) => match std::fs::read(&copy) {
-                Ok(kept) if kept == bytes => return None,
-                Ok(_) => continue,
+            Err(e) => match holds(&copy, bytes) {
+                Ok(true) => return None,
+                Ok(false) => continue,
                 Err(_) => UnreadFile::left(path, format!("{why}; copying it to {}: {e}", copy.display())),
             },
         });

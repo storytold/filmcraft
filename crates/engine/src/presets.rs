@@ -567,7 +567,7 @@ fn read_library(bytes: &[u8]) -> Read<Vec<EffectPreset>> {
         Err(e) => e,
     };
     let Ok(document) = document else { return Read::Failed(why) };
-    if document["format"] != FILE_FORMAT || document["version"] != 1 {
+    if document["format"] != FILE_FORMAT || document["version"].as_u64().is_none_or(|version| version > 1) {
         return Read::Failed(why);
     }
     let mut presets: Vec<EffectPreset> = user_files::entries(&document, "presets");
@@ -1339,7 +1339,10 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let parsed = parse_file_detailed(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let indexable =
         std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("prfpset") || e.eq_ignore_ascii_case("json"));
+    // the folder is not scanned while its index is left as it is: the presets go to the user's own then
+    let scanned = s.presets.unread_index.as_ref().is_none_or(|index| index.guard().is_ok());
     if indexable
+        && scanned
         && !parsed.presets.is_empty()
         && let Some(lib_dir) = s.presets.library_dir()
         && let Some(fname) = std::path::Path::new(path).file_name()
