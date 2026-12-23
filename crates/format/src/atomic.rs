@@ -153,24 +153,27 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
 }
 
 /// [`atomic_write_new`] for a copy of the file `like`: on Unix the new file gets its access mode, so a
-/// copy of a private file is private too.
+/// copy of a private file is private too. It is owner-only until it has that mode: who opened it before
+/// could go on reading it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_write_new_like(path: &Path, like: &Path, data: &[u8]) -> io::Result<()> {
     let permissions = fs::metadata(like)?.permissions();
-    atomic_write_new_with(path, |file| {
+    create_new_with(path, 0o600, |file| {
         if cfg!(unix) {
             file.set_permissions(permissions)?;
         }
         file.write_all(data)?;
         sync_file(file, path)
-    })
+    })?;
+    sync_dir(&parent_dir(path));
+    Ok(())
 }
 
 /// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
 /// syncs it once.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<()> {
-    create_new_with(path, |file| {
+    create_new_with(path, NEW_FILE_MODE, |file| {
         file.write_all(data)?;
         // the same policy as `atomic_write_new`: a filesystem that can't sync (macOS SMB) still publishes
         sync_file(file, path)
@@ -179,23 +182,30 @@ pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<
 
 #[cfg(not(target_arch = "wasm32"))]
 fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    create_new_with(path, write)?;
+    create_new_with(path, NEW_FILE_MODE, write)?;
     sync_dir(&parent_dir(path));
     Ok(())
 }
 
+/// Like an ordinary file creation: request 0666 and let the process umask decide the effective mode
+/// (0644 with the usual 022, 0664 with 002).
 #[cfg(not(target_arch = "wasm32"))]
-fn create_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+const NEW_FILE_MODE: u32 = 0o666;
+
+/// Stage a new file, created with `mode` on Unix, let `write` fill it, and publish it at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_new_with(path: &Path, mode: u32, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let dir = parent_dir(path);
     #[cfg(unix)]
     let mut staged = {
         use std::os::unix::fs::PermissionsExt;
-        // Like an ordinary file creation: request 0666 and let the process umask decide the
-        // effective mode (0644 with the usual 022, 0664 with 002).
-        tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o666)).tempfile_in(&dir)? // NOSONAR
+        tempfile::Builder::new().permissions(fs::Permissions::from_mode(mode)).tempfile_in(&dir)? // NOSONAR
     };
     #[cfg(not(unix))]
-    let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+    let mut staged = {
+        let _ = mode;
+        tempfile::NamedTempFile::new_in(&dir)?
+    };
     write(staged.as_file_mut())?;
     publish_new(staged, path, |staged, path| staged.persist_noclobber(path))
 }
@@ -503,6 +513,21 @@ mod tests {
         fs::set_permissions(&d, original_permissions).unwrap();
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(fs::read(&p).unwrap(), b"complete");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_staged_owner_only_is_so_before_anything_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("private-stage");
+        let mut mode = 0;
+        create_new_with(&d.join("kept.fcproj"), 0o600, |file| {
+            mode = file.metadata()?.permissions().mode() & 0o777;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(mode, 0o600);
         fs::remove_dir_all(&d).unwrap();
     }
 
