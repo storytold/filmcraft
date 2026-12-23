@@ -199,8 +199,11 @@ pub(crate) fn set_seam(seam: &'static Seam, run: impl FnOnce() + 'static) {
 /// caches the open only if the item's generation is still the one read before it
 /// ([`MediaPool::commit`]). That is why the generation is per item, not per cache key: the pool
 /// holds one source per item whatever its key, so the watcher's source cached under `file:{path}`
-/// must also stop an open under `file:{path}|raw:…` from caching over it. It covers the item's proxy
-/// too: what the new generation finds is never the proxy of before.
+/// must also stop an open under `file:{path}|raw:…` from caching over it. An open of the item's proxy
+/// is kept on the same terms.
+///
+/// Sound looks its sources up here in the device callback, and closing one can wait for its decoder:
+/// what is taken out is closed only once the lock is let go.
 #[derive(Default)]
 struct Sources {
     cached: HashMap<ItemId, CachedSource>,
@@ -516,16 +519,26 @@ impl MediaPool {
     /// new generation: while the pool holds it, its frames write the item's offline record
     /// ([`UnsupportedAsSlate::record_unreadable`]).
     fn replace(&self, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
-        self.replace_in(&mut self.sources.write().unwrap_or_else(PoisonError::into_inner), item, entry, offline, bind);
+        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+        let before = self.replace_in(&mut sources, item, entry, offline, bind);
+        drop(sources);
+        drop(before);
     }
 
-    /// [`Self::replace`] for a caller that holds the lock.
-    fn replace_in(&self, sources: &mut Sources, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
+    /// [`Self::replace`] for a caller that holds the lock. Returns what was cached before.
+    fn replace_in(
+        &self,
+        sources: &mut Sources,
+        item: ItemId,
+        entry: Option<CachedSource>,
+        offline: OfflineChange,
+        bind: Option<&AtomicU64>,
+    ) -> Option<CachedSource> {
         sources.advance(item);
         if let Some(bound) = bind {
             bound.store(sources.generation(item), Ordering::Relaxed);
         }
-        self.store(sources, item, entry, offline);
+        self.store(sources, item, entry, offline)
     }
 
     /// Cache `entry`, which [`Self::resolve`] opened for `item` outside the lock, and change the
@@ -556,7 +569,9 @@ impl MediaPool {
         {
             return true;
         }
-        self.store(&mut sources, item, Some(entry), offline);
+        let before = self.store(&mut sources, item, Some(entry), offline);
+        drop(sources);
+        drop(before);
         true
     }
 
@@ -581,8 +596,8 @@ impl MediaPool {
     }
 
     /// Put `entry` in `item`'s place and change its offline record while the caller holds the
-    /// sources write lock, so no open checks the generation between the two.
-    fn store(&self, sources: &mut Sources, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange) {
+    /// sources write lock, so no open checks the generation between the two. Returns what was there.
+    fn store(&self, sources: &mut Sources, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange) -> Option<CachedSource> {
         match offline {
             OfflineChange::Keep => {}
             OfflineChange::Clear => {
@@ -598,7 +613,7 @@ impl MediaPool {
         match entry {
             Some(entry) => sources.cached.insert(item, entry),
             None => sources.cached.remove(&item),
-        };
+        }
     }
 
     /// `src` (opened from `path` for `item`) showing the unreadable slate for the frames it
@@ -624,8 +639,9 @@ impl MediaPool {
     /// kept the older snapshot, and the item's next open writes its own.
     pub(crate) fn drop_sources(&self, item: ItemId, offline: OfflineChange) {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
-        sources.proxies.remove(&item);
-        self.replace_in(&mut sources, item, None, offline, None);
+        let before = (sources.proxies.remove(&item), self.replace_in(&mut sources, item, None, offline, None));
+        drop(sources);
+        drop(before);
     }
 
     /// Let go of the source held for `item` whose clip changed its offline flag — media made
@@ -1112,7 +1128,9 @@ impl MediaPool {
             let source: SharedSource = Arc::new(ProxySource { proxy, info: m.info.clone(), audio_from });
             let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
             if sources.generation(item) == seen {
-                sources.proxies.insert(item, OpenProxy { path: path.to_string(), source: source.clone(), audio_path });
+                let before = sources.proxies.insert(item, OpenProxy { path: path.to_string(), source: source.clone(), audio_path });
+                drop(sources);
+                drop(before);
                 return Some(source);
             }
         }
@@ -1701,6 +1719,57 @@ mod tests {
         s.media.source_for(&s.project, item, &host).unwrap();
         let kept = s.media.source_if_open(&s.project, item).unwrap().unwrap();
         assert!(kept.audio(0, 16, 48_000).unwrap().channels[0].iter().all(|&sample| sample > 0.0), "the proxy as it was before is kept");
+    }
+
+    /// Scrubbing would crackle as another item's file or decoder closes.
+    #[test]
+    fn sources_close_without_holding_up_a_lookup() {
+        struct Closing(SharedSource, Weak<RwLock<Sources>>, std::sync::mpsc::Sender<bool>);
+        impl MediaSource for Closing {
+            fn info(&self) -> &MediaInfo {
+                self.0.info()
+            }
+            fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                self.0.video_frame(req)
+            }
+            fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                self.0.audio(start, frames, sample_rate)
+            }
+        }
+        impl Drop for Closing {
+            fn drop(&mut self) {
+                let _ = self.2.send(self.1.upgrade().is_some_and(|sources| sources.try_read().is_ok()));
+            }
+        }
+        let mut s = crate::Session::default();
+        let r = s.execute("file.importDemoFootage", serde_json::json!({"scene": "Aurora"})).unwrap();
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        let proxy = crate::media_test_util::write_wav(&crate::media_test_util::tmp_dir("closing").join("proxy.wav"), 0.1);
+        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        media.proxy = Some(MediaRef::File { path: proxy });
+        let (pool, project) = (&s.media, &s.project);
+        let picture = pool.full_res_source(project, item, &*s.services).unwrap();
+        let (closed, free) = std::sync::mpsc::channel();
+        let closing = || Arc::new(Closing(picture.clone(), Arc::downgrade(&pool.sources), closed.clone()));
+        let open_proxy = || {
+            let proxy = OpenProxy { path: "before".into(), source: closing(), audio_path: "before".into() };
+            pool.sources.write().unwrap().proxies.insert(item, proxy);
+        };
+        let was_free = || free.try_iter().collect::<Vec<_>>();
+
+        open_proxy();
+        pool.set_use_proxies(true);
+        pool.source_for(project, item, &*s.services).unwrap();
+        assert_eq!(was_free(), [true], "another proxy takes its place");
+        pool.insert_keyed(item, "before".into(), closing());
+        pool.full_res_source(project, item, &*s.services).unwrap();
+        assert_eq!(was_free(), [true], "an open takes its place");
+        pool.insert(item, closing());
+        pool.insert(item, closing());
+        assert_eq!(was_free(), [true], "another file takes its place");
+        open_proxy();
+        pool.remove(item);
+        assert_eq!(was_free(), [true, true], "the item lets go of its original and its proxy");
     }
 
     /// The combined lookup hands back the very source the pool caches for the item, with the
