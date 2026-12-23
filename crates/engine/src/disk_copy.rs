@@ -80,7 +80,7 @@ impl Known {
 }
 
 /// Keep `bytes`, a version of the project at `path` this session doesn't know, in a new file beside
-/// it (so the media paths in it still lead to the same files), readable by the same people. Returns that file.
+/// it (so the media paths in it still lead to the same files), on Unix readable by this user alone. Returns that file.
 pub(crate) fn keep_other_version(services: &dyn Services, path: &str, bytes: &[u8]) -> Result<String> {
     let (stem, ext) = match path.len().checked_sub(".fcproj".len()).and_then(|at| path.split_at_checked(at)) {
         Some((stem, ext)) if ext.eq_ignore_ascii_case(".fcproj") => (stem, ext),
@@ -90,7 +90,7 @@ pub(crate) fn keep_other_version(services: &dyn Services, path: &str, bytes: &[u
     loop {
         let number = if n == 1 { String::new() } else { format!(" {n}") };
         let kept = format!("{stem} (saved elsewhere{number}){ext}");
-        match services.write_file_new_like(&kept, path, bytes) {
+        match services.write_file_new_private(&kept, bytes) {
             Ok(()) => return Ok(kept),
             Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 1000 => n += 1,
             Err(e) => {

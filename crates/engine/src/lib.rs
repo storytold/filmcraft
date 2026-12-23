@@ -240,9 +240,9 @@ pub trait Services: Send + Sync {
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         self.write_file_new(path, data)
     }
-    /// [`Services::write_file_new`] for a copy of the file `like`, which nobody may read who may not
-    /// read that one. The default is for hosts whose files have no access mode.
-    fn write_file_new_like(&self, path: &str, _like: &str, data: &[u8]) -> std::io::Result<()> {
+    /// [`Services::write_file_new_in_folder`] for a copy of a file that may be private: on Unix only the
+    /// new file's owner may read it. The default is for hosts whose files have no access mode.
+    fn write_file_new_private(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         self.write_file_new(path, data)
     }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
@@ -352,9 +352,8 @@ impl Services for FsServices {
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         publish_new(std::path::Path::new(path), |path| filmcraft_format::atomic_write_new(path, data))
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn write_file_new_like(&self, path: &str, like: &str, data: &[u8]) -> std::io::Result<()> {
-        publish_new(std::path::Path::new(path), |path| filmcraft_format::atomic_write_new_like(path, std::path::Path::new(like), data))
+    fn write_file_new_private(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        publish_new(std::path::Path::new(path), |path| filmcraft_format::atomic_write_new_private(path, data))
     }
     fn exclusive_writes(&self, _dir: &str) -> bool {
         true

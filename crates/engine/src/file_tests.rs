@@ -960,14 +960,15 @@ fn a_save_under_another_spelling_keeps_the_version_another_window_saved() {
 
 #[cfg(unix)]
 #[test]
-fn a_kept_version_of_a_private_project_is_private() {
+fn a_kept_version_is_private_even_beside_a_shared_project() {
     use std::os::unix::fs::PermissionsExt;
     let d = temp_dir("two-windows-private");
     let (mut a, path, _) = overtaken(&d);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     let r = a.execute("file.save", json!({})).unwrap();
-    for file in [r["keptVersion"].as_str().unwrap_or_else(|| panic!("not kept: {r}")), &path] {
-        assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600, "{file}");
+    let kept = r["keptVersion"].as_str().unwrap_or_else(|| panic!("not kept: {r}"));
+    for (file, mode) in [(kept, 0o600), (&path, 0o640)] {
+        assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, mode, "{file}");
     }
     let _ = std::fs::remove_dir_all(&d);
 }
