@@ -2135,6 +2135,7 @@ fn exports_that_wait_are_asked_as_far_as_the_time_goes() {
     let dir = Scratch::new("asked");
     let (mut s, host, files, _) = exports_that_wait(&dir, 4, &[0..1, 1..2, 2..3, 3..4]);
     let [a, b, c, d] = files.as_slice() else { panic!("four files") };
+    assert_eq!(asked_for(&mut s, &host, Duration::ZERO), [a.to_string_lossy()], "finding that the first one waits takes time too");
     assert_eq!(asked_for(&mut s, &host, Duration::from_secs(3600)), [a, b, c, d].map(|f| f.to_string_lossy()));
 
     for other in [b, c, d, b, c, d] {
@@ -2154,15 +2155,15 @@ fn exports_that_wait_are_asked_as_far_as_the_time_goes() {
 #[test]
 fn a_file_still_being_exported_is_not_exported_to_again() {
     let dir = Scratch::new("same-file");
-    let (mut s, _host, _, seq) = exports_that_wait(&dir, 1, &[0..1]);
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 2, &[0..1, 1..2]);
     let refused = |s: &mut Session, name: &str| {
         let r = s.execute("file.exportMedia", json!({"sequence": seq.0, "format": "png", "path": dir.path(name), "wait": true}));
         r.unwrap_err().to_string().contains("still being exported")
     };
-    assert!(refused(&mut s, "0.png"));
+    assert!(refused(&mut s, "0.png") && refused(&mut s, "1.png"));
     assert!(!refused(&mut s, "other.png"), "another file");
     s.jobs[0].progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(!refused(&mut s, "0.png"), "the first one is cancelled");
+    assert!(!refused(&mut s, "0.png") && refused(&mut s, "1.png"), "only the first one is cancelled");
 }
 
 /// #1216: `maxThreads` reaches the export settings from the command parameters (CLI, MCP, control
