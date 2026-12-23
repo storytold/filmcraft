@@ -357,6 +357,8 @@ impl FilmcraftApp {
         }
         self.document = self.session.document_epoch;
         self.sync_pool();
+        // Help's example plays on the same output: closed later, it would stop what the new project plays by then.
+        panels::script::close_example(self);
         self.stop_source();
         self.stop();
         // An output still opening would play the grain once it is open, and the playhead that comes with the project was
