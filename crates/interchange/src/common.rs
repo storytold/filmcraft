@@ -515,7 +515,8 @@ impl Builder {
             effects: match kind {
                 TrackKind::Video => effect::intrinsic_video(),
                 TrackKind::Audio => effect::intrinsic_audio(),
-            },
+            }
+            .into(),
             markers: Vec::new(),
             gain_db: 0.0,
             frame_hold: None,
