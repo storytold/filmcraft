@@ -367,11 +367,11 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
         });
     }
     let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
-    let src = match channel {
-        Channel::Mix => s.source(item),
+    let (src, path) = match channel {
+        Channel::Mix => s.source_and_audio_path(item).unzip(),
         Channel::One(_) => {
             let src = s.media.full_res_source(&s.project, item, &*s.services);
-            match s.media.offline_status(item) {
+            let src = match s.media.offline_status(item) {
                 None => src,
                 // "Unreadable" is also recorded when only the picture fails to decode, and the
                 // pool's source still reads the file's audio then. So open the original again:
@@ -382,7 +382,8 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
                     Some(fresh.ok_or_else(original_unreadable)?)
                 }
                 Some(_) => return Err(original_unreadable()),
-            }
+            };
+            (src, None)
         }
     };
     if still_loading() {
@@ -415,7 +416,7 @@ fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange
         audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
     // The source can be a proxy, and its audio may itself come from the original when the proxy
     // has fewer channels. Use the pool's resolved audio path for every channel selection.
-    let path = s.media.audio_source_path(&s.project, item, &*s.services);
+    let path = path.or_else(|| s.media.audio_source_path(&s.project, item, &*s.services));
     let identity = path.map_or_else(
         || format!("item:{}", item.0),
         |path| {
