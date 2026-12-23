@@ -2166,6 +2166,21 @@ fn a_file_still_being_exported_is_not_exported_to_again() {
     assert!(!refused(&mut s, "0.png") && refused(&mut s, "1.png"), "only the first one is cancelled");
 }
 
+/// A single frame is not exported to a still that an image sequence has yet to write either.
+#[test]
+fn a_frame_is_not_exported_to_a_still_of_a_sequence_that_waits() {
+    let dir = Scratch::new("frame-still");
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 2, &[0..1, 1..2]);
+    let mut refused = |name: &str| {
+        let r = s.execute("file.exportFrame", json!({"sequence": seq.0, "path": dir.path(name)}));
+        r.is_err_and(|e| e.to_string().contains("still being exported"))
+    };
+    assert!(refused("0000.png") && refused("1003.PNG"), "the first still of one, the last of the other");
+    for free in ["0004.png", "00000.png", "0.png", "0000.jpg", "2000.png"] {
+        assert!(!refused(free), "{free}");
+    }
+}
+
 /// #1216: `maxThreads` reaches the export settings from the command parameters (CLI, MCP, control
 /// channel), as a flat parameter or inside `settings`.
 #[test]

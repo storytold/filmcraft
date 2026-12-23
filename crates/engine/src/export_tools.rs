@@ -629,11 +629,7 @@ pub fn spawn_export(
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
-    // A stepped export goes on after this command. Of two to one file, the one that waits longer for
-    // its media would replace what the other wrote, and the host might hand over one of them twice.
-    if s.stepped.iter().any(|job| !job.cancelled() && job.output.holds(&project, seq, &settings)) {
-        return Err(EngineError::Other(format!("{} is still being exported: wait for that export to end, or cancel it", settings.path)));
-    }
+    refuse_if_exporting(s, &settings.path, |output| output.holds(&project, seq, &settings))?;
     if s.services.export_in_memory() {
         let services = s.services.clone();
         let exclusive = settings.exclusive_output;
@@ -656,6 +652,20 @@ pub fn spawn_export(
         discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
     }
     started.map(|id| (id, sidecar))
+}
+
+/// Refuse to export to `path` where a stepped export `holds` it. That one goes on after this command:
+/// it would replace what this one writes, and the host might hand over one of the two twice.
+fn refuse_if_exporting(s: &Session, path: &str, holds: impl Fn(&OutputClaims) -> bool) -> Result<()> {
+    if s.stepped.iter().any(|job| !job.cancelled() && holds(&job.output)) {
+        return Err(EngineError::Other(format!("{path} is still being exported: wait for that export to end, or cancel it")));
+    }
+    Ok(())
+}
+
+/// [`refuse_if_exporting`] for a single file.
+pub(crate) fn refuse_file_if_exporting(s: &Session, path: &str) -> Result<()> {
+    refuse_if_exporting(s, path, |output| output.writes(path))
 }
 
 /// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
@@ -1138,6 +1148,12 @@ impl Stills {
         Some(Stills { prefix: prefix.to_string(), ext: ext.to_string(), digits, count })
     }
 
+    /// Whether `file`, a [`queue_path_key`], is one of them.
+    fn contains(&self, file: &str) -> bool {
+        let number = file.strip_prefix(self.prefix.as_str()).and_then(|f| f.strip_suffix(self.ext.as_str())).and_then(|f| f.strip_suffix('.'));
+        number.is_some_and(|n| n.len() == self.digits as usize && n.bytes().all(|b| b.is_ascii_digit()) && n.parse().is_ok_and(|n: u64| n < self.count))
+    }
+
     /// Whether a still of `self` has the name of a still of `other`. With one prefix extending the
     /// other by digits `s` (`shot` and `shot1`), the shorter one's frame numbers must be `s`
     /// followed by the longer one's: the smallest, `s × 10^digits`, must be one it writes.
@@ -1192,6 +1208,12 @@ impl OutputClaims {
     /// Whether an export of `seq` with `settings` would write what these hold.
     fn holds(&self, project: &Project, seq: ItemId, settings: &ExportSettings) -> bool {
         self.paths.contains(&queue_path_key(&settings.path)) || Stills::of(project, seq, settings).is_some_and(|x| self.stills.iter().any(|t| t.overlap(&x)))
+    }
+
+    /// Whether the export these are of writes the file `path`: an image sequence writes only its stills.
+    fn writes(&self, path: &str) -> bool {
+        let file = queue_path_key(path);
+        if self.stills.is_empty() { self.paths.contains(&file) } else { self.stills.iter().any(|stills| stills.contains(&file)) }
     }
 
     /// When these hold `settings.path`, the first `_N` of it that neither they nor a file holds.
