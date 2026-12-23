@@ -130,12 +130,11 @@ impl From<Raster> for StillFrame {
 /// channel keep them. One too large to hold at 16 bits in the memory [`MAX_PIXELS`] allows is
 /// decoded at 8.
 pub(crate) fn decode_frame(name: &str, bytes: &[u8]) -> Result<StillFrame> {
-    let deep = |w: u32, h: u32| u64::from(w) * u64::from(h) <= MAX_PIXELS / 2;
     if crate::dpx::sniff(bytes) {
-        return crate::dpx::decode_frame(name, bytes, deep);
+        return crate::dpx::decode_frame(name, bytes, fits_16_bits);
     }
     if psd::sniff(bytes) {
-        return psd::decode_frame(name, bytes, deep);
+        return psd::decode_frame(name, bytes, fits_16_bits);
     }
     if avif::sniff(bytes) || crate::tga::sniff(name, bytes) || ycbcr_tiff::sniff(bytes) || pcraft::sniff(name, bytes) {
         return Ok(decode_raster(name, bytes)?.into());
@@ -143,7 +142,7 @@ pub(crate) fn decode_frame(name: &str, bytes: &[u8]) -> Result<StillFrame> {
     let (img, orientation) = load_upright(name, bytes)?;
     let color = img.color();
     let (width, height) = (img.width(), img.height());
-    let frame = if color.bytes_per_pixel() > color.channel_count() && deep(width, height) {
+    let frame = if color.bytes_per_pixel() > color.channel_count() && fits_16_bits(width, height) {
         VideoFrame::rgba16(width, height, img.into_rgba16().into_raw())
     } else {
         VideoFrame::rgba8(width, height, img.into_rgba8().into_raw())
@@ -154,6 +153,11 @@ pub(crate) fn decode_frame(name: &str, bytes: &[u8]) -> Result<StillFrame> {
 /// Most pixels a decoded still may have: 1 GiB of RGBA, as the other raster decoders allow. The
 /// image crate's own allocation limit covers the native decode only, not the RGBA copy made after it.
 const MAX_PIXELS: u64 = 1 << 28;
+
+/// Whether a `w`×`h` picture keeps 16 bits per channel: half of [`MAX_PIXELS`], the same memory.
+fn fits_16_bits(w: u32, h: u32) -> bool {
+    u64::from(w) * u64::from(h) <= MAX_PIXELS / 2
+}
 
 /// Refuse a picture whose header (read without decoding pixels) declares more than [`MAX_PIXELS`].
 fn check_pixel_count(name: &str, bytes: &[u8]) -> Result<()> {
@@ -406,5 +410,17 @@ impl MediaSource for StillSource {
     }
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<filmcraft_frame::AudioBuffer> {
         Err(MediaError::NoStream("audio"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fits_16_bits;
+
+    #[test]
+    fn stills_keep_16_bits_up_to_134_megapixels() {
+        assert!(fits_16_bits(16_384, 8_192));
+        assert!(!fits_16_bits(16_384, 8_193));
+        assert!(!fits_16_bits(u32::MAX, u32::MAX));
     }
 }
