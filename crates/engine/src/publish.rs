@@ -13,11 +13,15 @@
 //! Both files live in `<data dir>/publish/`: `youtube-client.json` (the client file as Google
 //! downloads it) and `youtube-account.json` (the refresh token, owner-only on Unix). The access
 //! token stays in memory. No command, job or log line shows a token or the client secret.
+//!
+//! An upload belongs to the account that was signed in when it started, to its end: it uses only
+//! that account's tokens, and what Google says about them changes only that account. Signing out,
+//! another client or a newer sign-in stops a sign-in still under way, so it stores nothing.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use craft_publish::http::{AVAILABLE, Transport, default_transport};
@@ -55,6 +59,8 @@ const MAX_REFRESHES: u32 = 24;
 #[derive(Default)]
 pub struct State {
     access: Arc<Mutex<Option<Access>>>,
+    /// The latest sign-in job, stopped by whatever makes its account unwanted ([`stop_sign_in`]).
+    sign_in: Option<Arc<Progress>>,
     /// Tests: where the files live, the client (with a local token endpoint) and the upload endpoint.
     pub(crate) dir: Option<PathBuf>,
     pub(crate) client: Option<ClientConfig>,
@@ -70,15 +76,16 @@ impl State {
     }
 }
 
-/// An access token and when to stop using it.
+/// An access token, the account it is for, and when to stop using it. Whoever holds its lock may
+/// change the account file: the two change together.
 struct Access {
     token: String,
-    client_id: String,
+    account: Account,
     until: web_time::Instant,
 }
 
 /// `youtube-account.json`.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Account {
     client_id: String,
@@ -117,7 +124,6 @@ fn read_small(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The account signed in with `client`, if any.
 fn not_regular() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")
 }
@@ -140,6 +146,7 @@ fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// The account signed in with `client`, if any.
 fn load_account(dir: &Path, client: &ClientConfig) -> Option<Account> {
     let bytes = read_small(&dir.join(ACCOUNT_FILE), MAX_CLIENT_FILE).ok()?;
     serde_json::from_slice::<Account>(&bytes).ok().filter(|a| a.client_id == client.client_id && !a.refresh_token.is_empty())
@@ -168,9 +175,21 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     done
 }
 
-fn forget_account(dir: &Path, access: &Mutex<Option<Access>>) {
+fn lock(access: &Mutex<Option<Access>>) -> MutexGuard<'_, Option<Access>> {
+    access.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn forget_account(dir: &Path, access: &mut Option<Access>) {
     let _ = std::fs::remove_file(dir.join(ACCOUNT_FILE));
-    *access.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *access = None;
+}
+
+/// Stop a sign-in still under way. Called with the account locked, which a sign-in also holds to
+/// look at its cancel flag and store its account: it either stored it before, or never will.
+fn stop_sign_in(sign_in: &mut Option<Arc<Progress>>) {
+    if let Some(job) = sign_in.take() {
+        job.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 fn unavailable(cmd: &str) -> EngineError {
@@ -199,17 +218,25 @@ fn set_client(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     let client = ClientConfig::from_google_json(&bytes).map_err(|e| bad(cmd, e.to_string()))?;
     let dir = dir(s).ok_or_else(|| bad(cmd, "no data directory"))?;
+    let same_client = load_client(s).is_ok_and(|old| old.client_id == client.client_id);
+    let mut access = lock(&s.publish.access);
     write_private(&dir.join(CLIENT_FILE), &bytes).map_err(|e| bad(cmd, format!("can't keep the client file: {e}")))?;
     // An account signed in through another client can't refresh through this one.
+    if !same_client {
+        stop_sign_in(&mut s.publish.sign_in);
+    }
     if load_account(&dir, &client).is_none() {
-        forget_account(&dir, &s.publish.access);
+        forget_account(&dir, &mut access);
     }
     Ok(json!({"clientId": client.client_id}))
 }
 
 fn sign_out(s: &mut Session, _: &Value) -> Result<Value> {
-    if let Some(dir) = dir(s) {
-        forget_account(&dir, &s.publish.access);
+    let dir = dir(s);
+    let mut access = lock(&s.publish.access);
+    stop_sign_in(&mut s.publish.sign_in);
+    if let Some(dir) = dir {
+        forget_account(&dir, &mut access);
     }
     Ok(json!({"signedIn": false}))
 }
@@ -244,6 +271,11 @@ fn start_sign_in(s: &mut Session, cmd: &str, client: ClientConfig, dir: PathBuf,
     job.progress.total.store(1, Ordering::Relaxed);
     set_status(&job.progress, "Waiting for the browser");
     let (prog, res, access) = (job.progress.clone(), job.result.clone(), s.publish.access.clone());
+    {
+        let _account = lock(&access);
+        stop_sign_in(&mut s.publish.sign_in);
+        s.publish.sign_in = Some(prog.clone());
+    }
     let id = spawn(s, job, wait, "filmcraft-youtube-sign-in", move || {
         let t0 = web_time::Instant::now();
         let r = (|| -> std::result::Result<(), PublishError> {
@@ -257,8 +289,12 @@ fn start_sign_in(s: &mut Session, cmd: &str, client: ClientConfig, dir: PathBuf,
             let refresh_token = tokens.refresh_token.clone().ok_or_else(|| PublishError::SignIn("Google sent no refresh token".into()))?;
             let account = Account { client_id: client.client_id.clone(), refresh_token };
             let bytes = serde_json::to_vec(&account).map_err(|e| PublishError::Protocol(e.to_string()))?;
+            let mut access = lock(&access);
+            if prog.cancel.load(Ordering::Relaxed) {
+                return Err(PublishError::Cancelled);
+            }
             write_private(&dir.join(ACCOUNT_FILE), &bytes)?;
-            remember(&access, &client, &tokens);
+            *access = Some(Access::new(account, &tokens));
             Ok(())
         })();
         finish(&prog, &res, r.map(|()| ("Signed in to YouTube".into(), String::new())), t0, 0);
@@ -306,8 +342,11 @@ fn upload(s: &mut Session, p: &Value) -> Result<Value> {
         let r = upload.run(&prog);
         if upload.revoked.get() {
             // Google refused the refresh token (revoked or expired): the user signs in again. A
-            // 401 from the upload API alone keeps the account.
-            forget_account(&upload.dir, &upload.access);
+            // 401 from the upload API alone keeps the account, and so does another account's job.
+            let mut access = lock(&upload.access);
+            if upload.is_current() {
+                forget_account(&upload.dir, &mut access);
+            }
         }
         let bytes = prog.total.load(Ordering::Relaxed);
         finish(&prog, &res, r.map(|url| (format!("Uploaded to YouTube: {url}"), url)), t0, bytes);
@@ -404,6 +443,11 @@ impl Upload {
         Ok(video)
     }
 
+    /// Whether this upload's account is still the one signed in. Ask with the account locked.
+    fn is_current(&self) -> bool {
+        load_account(&self.dir, &self.client).is_some_and(|a| a == self.account)
+    }
+
     fn may_refresh(&self, token: &Token) -> bool {
         token.refreshes < MAX_REFRESHES && token.fetched.is_none_or(|at| at.elapsed() >= self.fresh_token)
     }
@@ -467,9 +511,9 @@ impl Upload {
     /// or no upload scope) means the account must sign in again: [`Self::revoked`].
     fn access_token(&self, transport: &dyn Transport, force: bool) -> std::result::Result<Token, PublishError> {
         if !force {
-            let cached = self.access.lock().unwrap_or_else(PoisonError::into_inner);
+            let cached = lock(&self.access);
             if let Some(a) = cached.as_ref()
-                && a.client_id == self.client.client_id
+                && a.account == self.account
                 && web_time::Instant::now() < a.until
             {
                 return Ok(Token { value: a.token.clone(), fetched: None, refreshes: 0 });
@@ -483,14 +527,20 @@ impl Upload {
             }
             Err(e) => return Err(e),
         };
-        remember(&self.access, &self.client, &tokens);
+        let mut access = lock(&self.access);
+        if self.is_current() {
+            *access = Some(Access::new(self.account.clone(), &tokens));
+        }
+        drop(access);
         Ok(Token { value: tokens.access_token, fetched: Some(web_time::Instant::now()), refreshes: 0 })
     }
 }
 
-fn remember(access: &Mutex<Option<Access>>, client: &ClientConfig, tokens: &oauth::Tokens) {
-    let until = web_time::Instant::now() + tokens.expires_in.saturating_sub(EXPIRY_MARGIN);
-    *access.lock().unwrap_or_else(PoisonError::into_inner) = Some(Access { token: tokens.access_token.clone(), client_id: client.client_id.clone(), until });
+impl Access {
+    fn new(account: Account, tokens: &oauth::Tokens) -> Self {
+        let until = web_time::Instant::now() + tokens.expires_in.saturating_sub(EXPIRY_MARGIN);
+        Self { token: tokens.access_token.clone(), account, until }
+    }
 }
 
 /// The upload's progress and retry waits, shown on its job; `jobs.cancel` stops it.

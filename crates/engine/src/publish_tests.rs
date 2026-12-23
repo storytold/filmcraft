@@ -14,6 +14,11 @@ struct Google {
     exchanges: usize,
     /// Answer refreshes with `invalid_grant` (the user revoked access).
     revoked: bool,
+    /// Answer refreshes made with this refresh token only with `invalid_grant`.
+    revoked_token: Option<String>,
+    /// The refresh token of every refresh, and the access token of every upload start.
+    refreshed_with: Vec<String>,
+    started_with: Vec<String>,
     /// Refuse the first upload start made with this access token.
     reject_token: Option<String>,
     /// Refuse the first chunk sent with this access token (it expired during the upload).
@@ -116,7 +121,10 @@ fn serve(stream: TcpStream, g: &mut Google, base: &str) -> std::io::Result<()> {
         let form = String::from_utf8_lossy(&body).to_string();
         if param(&form, "grant_type") == "refresh_token" {
             g.refreshes += 1;
-            if g.revoked {
+            let with = param(&form, "refresh_token");
+            let revoked = g.revoked || g.revoked_token.as_deref() == Some(with.as_str());
+            g.refreshed_with.push(with);
+            if revoked {
                 return answer("400 Bad Request", "", r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#);
             }
             let token = format!("ya29.n{}", g.refreshes);
@@ -141,6 +149,7 @@ fn serve(stream: TcpStream, g: &mut Google, base: &str) -> std::io::Result<()> {
     }
     if method == "POST" && target.starts_with("/upload/youtube/v3/videos?") {
         let token = header("authorization").trim_start_matches("Bearer ").to_string();
+        g.started_with.push(token.clone());
         if g.reject_always || g.reject_token.as_deref() == Some(token.as_str()) {
             g.reject_token = None;
             return answer("401 Unauthorized", "", r#"{"error":{"code":401,"message":"Invalid Credentials","errors":[{"reason":"authError"}]}}"#);
@@ -485,7 +494,8 @@ fn a_refused_access_token_is_refreshed_and_the_upload_goes_on() {
     let (mut s, dir) = signed_in("refused", &fake);
     // a token from earlier in the session, which Google has stopped taking
     let until = web_time::Instant::now() + Duration::from_secs(600);
-    *s.publish.access.lock().unwrap() = Some(Access { token: "ya29.cached".into(), client_id: CLIENT_ID.into(), until });
+    *s.publish.access.lock().unwrap() =
+        Some(Access { token: "ya29.cached".into(), account: Account { client_id: CLIENT_ID.into(), refresh_token: "1//stored".into() }, until });
     let (path, data) = video(&dir, 1000);
     let r = s.execute("publish.youtube.upload", json!({"path": path, "title": "Trip", "wait": true})).unwrap();
     let j = finished(&s, r["job"].as_u64().unwrap());
@@ -622,6 +632,141 @@ fn a_sign_in_the_token_server_refuses_keeps_no_account() {
     let j = finished(&s, r["job"].as_u64().unwrap());
     assert_eq!(j["result"]["error"], "the account needs to sign in again", "the token server refused the verifier: {j}");
     assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], false);
+}
+
+/// Another account signs in while jobs of the first one are still going.
+const OTHER_TOKEN: &str = "1//other";
+
+fn store_account(dir: &Path, refresh_token: &str) {
+    write_private(&dir.join("publish").join(ACCOUNT_FILE), json!({"clientId": CLIENT_ID, "refreshToken": refresh_token}).to_string().as_bytes()).unwrap();
+}
+
+fn stored_account(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("publish").join(ACCOUNT_FILE)).ok()
+}
+
+/// An upload that waits for `export`, started for the account signed in now.
+fn waiting_upload(s: &mut Session, dir: &Path) -> (crate::Job, u64, String) {
+    let (path, _) = video(dir, 1000);
+    let export = export_job(s);
+    let r = s.execute("publish.youtube.upload", json!({"path": path, "title": "Trip", "afterJob": export.id})).unwrap();
+    (export, r["job"].as_u64().unwrap(), path)
+}
+
+fn export_done(export: &crate::Job, path: &str) {
+    end_export(export, Ok(filmcraft_export::Report { path: path.into(), ..Default::default() }));
+}
+
+#[test]
+fn a_revoked_account_does_not_take_the_next_one_with_it() {
+    let fake = Fake::start();
+    fake.g(|g| g.revoked_token = Some("1//stored".into()));
+    let (mut s, dir) = signed_in("revoked-old", &fake);
+    let (export, id, path) = waiting_upload(&mut s, &dir);
+    s.execute("publish.youtube.signOut", json!({})).unwrap();
+    store_account(&dir, OTHER_TOKEN);
+
+    export_done(&export, &path);
+    assert_eq!(finished(&s, id)["result"]["error"], "the account needs to sign in again");
+    assert!(stored_account(&dir).is_some_and(|a| a.contains(OTHER_TOKEN)), "the account signed in since is kept");
+    let r = s.execute("publish.youtube.upload", json!({"path": path, "title": "Mine", "wait": true})).unwrap();
+    assert!(finished(&s, r["job"].as_u64().unwrap())["result"]["path"].is_string());
+    fake.g(|g| assert_eq!(g.refreshed_with, ["1//stored", OTHER_TOKEN]));
+}
+
+#[test]
+fn uploads_keep_to_the_account_they_were_started_for() {
+    let fake = Fake::start();
+    let (mut s, dir) = signed_in("two-accounts", &fake);
+    let (export, first, path) = waiting_upload(&mut s, &dir);
+    s.execute("publish.youtube.signOut", json!({})).unwrap();
+    store_account(&dir, OTHER_TOKEN);
+    let upload = |s: &mut Session| {
+        let r = s.execute("publish.youtube.upload", json!({"path": path, "title": "Other", "wait": true})).unwrap();
+        assert!(finished(s, r["job"].as_u64().unwrap())["result"]["path"].is_string());
+    };
+    // The second account's access token is in memory when the first account's upload begins.
+    upload(&mut s);
+    export_done(&export, &path);
+    assert!(finished(&s, first)["result"]["path"].is_string());
+    // And the first account's token doesn't replace it.
+    upload(&mut s);
+    fake.g(|g| {
+        assert_eq!(g.refreshed_with, [OTHER_TOKEN, "1//stored"]);
+        assert_eq!(g.started_with, ["ya29.n1", "ya29.n2", "ya29.n1"]);
+    });
+}
+
+#[test]
+fn an_upload_of_a_signed_out_account_does_not_sign_it_in_again() {
+    // The upload itself goes on: `jobs.cancel` stops an upload, signing out doesn't.
+    let fake = Fake::start();
+    let (mut s, dir) = signed_in("signed-out", &fake);
+    let (export, id, path) = waiting_upload(&mut s, &dir);
+    s.execute("publish.youtube.signOut", json!({})).unwrap();
+    export_done(&export, &path);
+    assert!(finished(&s, id)["result"]["path"].is_string());
+    assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], false);
+    assert!(stored_account(&dir).is_none());
+    assert!(s.publish.access.lock().unwrap().is_none(), "no token of a signed-out account stays in memory");
+}
+
+/// Start a sign-in, bring the browser back, and run `meanwhile` while Google is still answering the
+/// code exchange (the fake answers nothing while its state is locked). Returns the job's end.
+fn sign_in_while(s: &mut Session, fake: &Fake, meanwhile: impl FnOnce(&mut Session)) -> Value {
+    let r = s.execute("publish.youtube.signIn", json!({})).unwrap();
+    let url = r["url"].as_str().unwrap().to_string();
+    let mut google = fake.google.lock().unwrap();
+    google.challenge = param(url.split_once('?').unwrap().1, "code_challenge");
+    browser_returns(&url, "4%2Fgood").join().unwrap();
+    meanwhile(s);
+    drop(google);
+    finished(s, r["job"].as_u64().unwrap())
+}
+
+#[test]
+fn signing_out_ends_a_sign_in_that_is_under_way() {
+    let fake = Fake::start();
+    let (mut s, dir) = session("out-during-in");
+    s.publish.client = Some(fake.client());
+    let j = sign_in_while(&mut s, &fake, |s| {
+        s.execute("publish.youtube.signOut", json!({})).unwrap();
+    });
+    assert_eq!(j["result"]["error"], "stopped", "{j}");
+    assert!(stored_account(&dir).is_none());
+    assert!(s.publish.access.lock().unwrap().is_none());
+}
+
+#[test]
+fn another_client_ends_a_sign_in_that_is_under_way() {
+    let fake = Fake::start();
+    let (mut s, dir) = session("client-during-in");
+    s.publish.client = Some(fake.client());
+    let file = dir.join("client.json");
+    std::fs::write(&file, desktop_client_file().replace(CLIENT_ID, "456-other.apps.googleusercontent.com")).unwrap();
+    let j = sign_in_while(&mut s, &fake, |s| {
+        let r = s.execute("publish.youtube.setClient", json!({"path": file})).unwrap();
+        assert_ne!(r["clientId"], CLIENT_ID);
+    });
+    assert_eq!(j["result"]["error"], "stopped", "{j}");
+    assert!(stored_account(&dir).is_none());
+}
+
+#[test]
+fn a_newer_sign_in_replaces_the_one_under_way() {
+    let fake = Fake::start();
+    let (mut s, dir) = session("in-during-in");
+    s.publish.client = Some(fake.client());
+    let mut second = Value::Null;
+    let j = sign_in_while(&mut s, &fake, |s| second = s.execute("publish.youtube.signIn", json!({})).unwrap());
+    assert_eq!(j["result"]["error"], "stopped", "{j}");
+    assert!(stored_account(&dir).is_none(), "the replaced sign-in kept no account");
+
+    let url = second["url"].as_str().unwrap();
+    fake.g(|g| g.challenge = param(url.split_once('?').unwrap().1, "code_challenge"));
+    browser_returns(url, "4%2Fgood").join().unwrap();
+    assert_eq!(finished(&s, second["job"].as_u64().unwrap())["status"], "Signed in to YouTube");
+    assert!(stored_account(&dir).is_some());
 }
 
 #[test]
