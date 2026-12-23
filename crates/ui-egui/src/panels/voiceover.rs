@@ -56,8 +56,12 @@ pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, Strin
 }
 
 fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
-    let t = app.session.playhead();
-    let r = app.session.execute("audio.voiceover.stop", json!({"time": t.0})).map_err(|e| e.to_string())?;
+    stop_with(app, json!({}))
+}
+
+fn stop_with(app: &mut FilmcraftApp, mut params: Value) -> Result<Value, String> {
+    params["time"] = json!(app.session.playhead().0);
+    let r = app.session.execute("audio.voiceover.stop", params).map_err(|e| e.to_string())?;
     app.ui.status = match r["path"].as_str() {
         Some(p) => tlf!("Voice-over recorded: {p}", p),
         None => tl!("Voice-over recording stopped (nothing recorded)").into(),
@@ -82,6 +86,39 @@ pub fn on_stop(app: &mut FilmcraftApp) {
     {
         app.ui.status = e;
     }
+}
+
+/// Ends a take in progress, with playback, before the project or the app closes. One whose save failed is no longer
+/// playback's to end ([`on_stop`]), and gets its other try here.
+pub(crate) fn end_take(app: &mut FilmcraftApp) -> Result<(), String> {
+    if !app.session.voiceover.recording() {
+        return Ok(());
+    }
+    let ended = stop_with(app, json!({"leaving": true}));
+    if app.playback.playing {
+        app.stop();
+    }
+    ended.map(|_| ())
+}
+
+/// [`end_take`] for a script's command `id`, which gets the error the engine gives without the app.
+pub(crate) fn end_take_before(app: &mut FilmcraftApp, id: &str, params: &Value) -> Result<(), String> {
+    let capturing = app.session.voiceover.capturing();
+    let ended = filmcraft_engine::voiceover::end_before(&mut app.session, id, params).map_err(|e| e.to_string());
+    if capturing && !app.session.voiceover.capturing() && app.playback.playing {
+        app.stop();
+    }
+    ended
+}
+
+/// Drops the take in progress.
+pub(crate) fn discard_take(app: &mut FilmcraftApp) -> Result<(), String> {
+    app.session.execute("audio.voiceover.stop", json!({"discard": true})).map_err(|e| e.to_string())?;
+    if app.playback.playing {
+        app.stop();
+    }
+    app.ui.status = tl!("Voice-over take discarded").into();
+    Ok(())
 }
 
 /// Countdown cue beeps of the recording in progress, for an output at `sr`: (start sample, tone).
@@ -168,16 +205,9 @@ impl FormOwner for SettingsOwner {
         if id != "discard" {
             return ActionDone::Stay;
         }
-        match app.session.execute("audio.voiceover.stop", json!({"discard": true})) {
-            Ok(_) => {
-                if app.playback.playing {
-                    app.stop();
-                }
-                app.ui.status = tl!("Voice-over take discarded").into();
-                ActionDone::Close
-            }
-            Err(e) => {
-                let message = e.to_string();
+        match discard_take(app) {
+            Ok(()) => ActionDone::Close,
+            Err(message) => {
                 app.ui.status = message.clone();
                 form.refuse(Some(message.into()));
                 ActionDone::Stay
