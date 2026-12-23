@@ -227,6 +227,39 @@ fn a_reversed_nest_shows_exactly_its_range_of_its_sequence() {
     }
 }
 
+/// The media time a burn-in on a reversed nest writes is that of the picture shown: a 24 fps nest in a
+/// 48 fps sequence starts on its frame 47, at 94 of 48 fps, not on the instant before its end, 95.
+#[test]
+fn a_burn_in_on_a_reversed_nest_tells_the_time_of_its_picture() {
+    use crate::vfx::FxEnv;
+    let mut r = Rig::new();
+    let red = r.matte(RED, 64, 64);
+    let nested = r.seq("inner", 64, 64, FrameRate::FPS_24);
+    r.put(nested, red, 48);
+    let rate = FrameRate::new(48, 1);
+    let outer = r.seq("outer", 64, 64, rate);
+    let nest = r.put(outer, nested, 96);
+    let mut shown = |reverse| {
+        r.clip(outer, nest).reverse = reverse;
+        let seq = r.p.sequence(outer).unwrap();
+        let env = crate::vfx::ItemEnv {
+            project: &r.p,
+            seq,
+            item: seq.find_item(nest).unwrap().1,
+            t: Tick::ZERO,
+            opts: RenderOptions::default(),
+            sources: &r.map,
+            want: 1.0,
+            layer_size: (64, 64),
+            layer_to_output: Affine::IDENTITY,
+            tc: "",
+        };
+        (env.media_time(filmcraft_time::TimeDisplay::Frames).unwrap(), env.media_timecode())
+    };
+    assert_eq!(shown(true), ("94".into(), "00:00:01:46".into()));
+    assert_eq!(shown(false), ("0".into(), "00:00:00:00".into()));
+}
+
 #[test]
 fn opacity_and_effects_on_a_nest_apply_to_its_whole_picture() {
     let mut r = Rig::new();
