@@ -6,7 +6,7 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use crate::audio::{Entry, entries, list_devices, position_of};
+use crate::audio::{Entry, Listed, entries, list_devices, position_of};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use filmcraft_engine::voiceover::{AudioInput, InputFormat};
 
@@ -68,21 +68,54 @@ fn without_number(name: &str) -> String {
     name.to_owned()
 }
 
-/// Where in `entries` the saved input `saved` is, also when Windows numbered it anew. Several
-/// devices that differ only in the number can't be told apart, so none of them is taken.
-fn input_index(entries: &[Entry], saved: &str) -> Option<usize> {
+/// Whether a saved input may be looked for under another number: only Windows (`host` is WASAPI)
+/// numbers devices, and all it `found` have to be `described`, for one without a name could be
+/// the saved one as well.
+fn may_be_renumbered(host: &str, found: usize, described: usize) -> bool {
+    host == "WASAPI" && found == described
+}
+
+/// Where in `entries` the saved input `saved` is, or in `numbered`, its first ones, when Windows
+/// numbered it anew. Several devices that differ only in the number can't be told apart, so none
+/// of them is taken.
+fn input_index(entries: &[Entry], numbered: &[Entry], saved: &str) -> Option<usize> {
     position_of(entries, saved).or_else(|| {
         let saved = without_number(saved);
-        let mut same = (0..).zip(entries).filter(|(_, (_, name, _))| without_number(name) == saved).map(|(i, _)| i);
+        let mut same = (0..).zip(numbered).filter(|(_, (_, name, _))| without_number(name) == saved).map(|(i, _)| i);
         same.next().filter(|_| same.next().is_none())
     })
+}
+
+/// The inputs of a host that a saved choice can stand for.
+struct Inputs {
+    /// The listed ones, then the default one, which a host may leave out of its list (ALSA's `default`).
+    devices: Vec<Listed>,
+    /// How many of `devices` are looked through for a new number.
+    numbered: usize,
+}
+
+impl Inputs {
+    fn of(h: &cpal::Host) -> Result<Self, cpal::Error> {
+        let found: Vec<cpal::Device> = h.input_devices()?.collect();
+        let count = found.len();
+        let mut devices = list_devices(found.into_iter());
+        let numbered = if may_be_renumbered(h.id().name(), count, devices.len()) { devices.len() } else { 0 };
+        devices.extend(list_devices(h.default_input_device().into_iter()));
+        Ok(Self { devices, numbered })
+    }
+
+    fn find(&self, saved: &str) -> Option<&cpal::Device> {
+        let entries = entries(&self.devices);
+        let index = input_index(&entries, entries.get(..self.numbered).unwrap_or_default(), saved)?;
+        self.devices.get(index).map(|l| &l.device)
+    }
 }
 
 /// The chosen input is not there. Recording from the default one instead could lose the take: it
 /// may be a jack with nothing in it (#2204).
 fn missing_input(name: &str, default: Option<&str>) -> String {
-    let default = default.map(|d| format!(" (the default input is “{d}”)")).unwrap_or_default();
-    format!("the input “{name}” was not found, so nothing is recorded; connect it, or choose another Source in Voice-Over Record Settings{default}")
+    let default = default.map(|d| format!(" (the system's own is “{d}”)")).unwrap_or_default();
+    format!("the input “{name}” was not found, so nothing is recorded; connect it, or choose another one{default}")
 }
 
 /// The input device `name` stands for; the host's default for "".
@@ -90,9 +123,8 @@ fn device(h: &cpal::Host, name: &str) -> Result<cpal::Device, String> {
     if name.is_empty() {
         return h.default_input_device().ok_or_else(|| "no input device".into());
     }
-    let mut listed = list_devices(h.input_devices().map_err(|e| e.to_string())?);
-    if let Some(index) = input_index(&entries(&listed), name) {
-        return Ok(listed.swap_remove(index).device);
+    if let Some(device) = Inputs::of(h).map_err(|e| e.to_string())?.find(name) {
+        return Ok(device.clone());
     }
     let default = h.default_input_device().and_then(|d| d.description().ok()).map(|d| d.name().to_owned());
     Err(missing_input(name, default.as_deref()))
@@ -172,13 +204,11 @@ impl AudioInput for CpalIn {
         host(&self.host).input_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default()
     }
     fn device_channels(&self, devices: &[String]) -> Vec<(String, u16)> {
-        let h = host(&self.host);
-        let listed = h.input_devices().map(list_devices).unwrap_or_default();
+        let inputs = Inputs::of(&host(&self.host)).ok();
         devices
             .iter()
             .map(|name| {
-                let count =
-                    input_index(&entries(&listed), name).and_then(|index| listed[index].device.default_input_config().ok()).map_or(0, |cfg| cfg.channels());
+                let count = inputs.as_ref().and_then(|i| i.find(name)).and_then(|d| d.default_input_config().ok()).map_or(0, |cfg| cfg.channels());
                 (name.clone(), count)
             })
             .collect()
@@ -316,27 +346,48 @@ mod tests {
     fn a_saved_microphone_is_found_under_the_number_of_another_usb_port() {
         let jack = "Microphone (Realtek Audio)";
         let (first, second, third) = ("Microphone (USB Audio)", "Microphone (2- USB Audio)", "Microphone (3- USB Audio)");
+        let index = |names: &[&'static str], saved| input_index(&windows(names), &windows(names), saved);
         for (saved, now) in [(first, second), (second, first), (second, third)] {
-            assert_eq!(input_index(&windows(&[jack, now]), saved), Some(1), "{saved} is now {now}");
+            assert_eq!(index(&[jack, now], saved), Some(1), "{saved} is now {now}");
         }
-        assert_eq!(input_index(&windows(&[first, second]), second), Some(1), "the exact name goes first");
-        assert_eq!(input_index(&windows(&[first, second]), third), None, "either could be it");
-        assert_eq!(input_index(&windows(&[jack, "Line (2- USB Audio)"]), first), None, "another endpoint of the adapter");
+        assert_eq!(index(&[first, second], second), Some(1), "the exact name goes first");
+        assert_eq!(index(&[first, second], third), None, "either could be it");
+        assert_eq!(index(&[jack, "Line (2- USB Audio)"], first), None, "another endpoint of the adapter");
+        assert_eq!(input_index(&windows(&[jack, second]), &[], first), None, "a number is part of the name elsewhere");
         assert_eq!(without_number("Mic (desk) (12- USB Audio (v2))"), "Mic (desk) (USB Audio (v2))");
         for name in ["Mic", "Mic (USB- Audio)", "Mic (- Audio)", "Mic 2- Audio", ""] {
             assert_eq!(without_number(name), name);
         }
     }
 
+    /// Only Windows gives devices numbers, and an input it can't describe may be the one looked for.
+    #[test]
+    fn another_number_is_accepted_only_on_windows_with_every_input_described() {
+        assert!(may_be_renumbered("WASAPI", 2, 2));
+        assert!(!may_be_renumbered("WASAPI", 3, 2), "one of the inputs has no name");
+        for host in ["ALSA", "PipeWire", "PulseAudio", "JACK", "CoreAudio", "ASIO"] {
+            assert!(!may_be_renumbered(host, 2, 2), "{host}");
+        }
+    }
+
+    /// ALSA always has a `default` input, also when its list leaves it out; it stays a choice.
+    #[test]
+    fn the_default_input_is_found_when_the_list_leaves_it_out() {
+        let listed = ("HDA Intel PCH, ALC257", "HDA Intel PCH, ALC257", Some("hw:CARD=0,DEV=0"));
+        let default = ("Default Audio Device", "Default Audio Device", Some("default"));
+        assert_eq!(input_index(&[listed, default], &[], "default"), Some(1));
+        assert_eq!(input_index(&[listed, default], &[], "USB Audio, USB Audio"), None);
+    }
+
     /// #2204: the chosen microphone is not replaced by another input; the message names both.
     #[test]
     fn a_missing_microphone_is_named_with_the_default_input() {
         let entries = windows(&["Microphone (Realtek Audio)"]);
-        assert_eq!(input_index(&entries, "Microphone (HyperX QuadCast 2)"), None);
+        assert_eq!(input_index(&entries, &entries, "Microphone (HyperX QuadCast 2)"), None);
         let message = missing_input("Microphone (HyperX QuadCast 2)", Some("Microphone (Realtek Audio)"));
         assert!(message.contains("“Microphone (HyperX QuadCast 2)” was not found"), "{message}");
-        assert!(message.contains("the default input is “Microphone (Realtek Audio)”"), "{message}");
-        assert!(!missing_input("Mic", None).contains("default input"));
+        assert!(message.contains("the system's own is “Microphone (Realtek Audio)”"), "{message}");
+        assert!(!missing_input("Mic", None).contains("system"));
     }
 
     #[test]
