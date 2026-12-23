@@ -112,6 +112,7 @@ mod tts_ui;
 mod ui_control_input;
 mod ui_keyboard_focus;
 mod unlink_ui;
+mod unread_files_ui;
 mod view_ui;
 mod voiceover_ui;
 mod workspaces_ui;
