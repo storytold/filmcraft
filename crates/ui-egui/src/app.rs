@@ -347,8 +347,8 @@ impl FilmcraftApp {
     }
 
     /// Follow the project that is open, by whatever way it opened: what plays or scrubs of the one before stops, the
-    /// panels start afresh, and pictures are asked of its own media. Every pass runs this. So does all that opens a
-    /// project or starts playback within one: the rest of the pass is the new project's.
+    /// panels start afresh, and pictures are asked of its own media. Every pass runs this before it draws, and so does
+    /// every command before and after it runs: what one opens is drawn, and played by the next, in the same pass.
     pub(crate) fn sync_document(&mut self) {
         self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
         self.ui.project_panel.sync_project(&self.session.project_instance);

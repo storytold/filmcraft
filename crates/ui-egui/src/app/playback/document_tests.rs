@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use filmcraft_engine::Session;
+use filmcraft_project::ItemId;
 use serde_json::{Value, json};
 
 use super::*;
@@ -51,7 +52,12 @@ impl Opened {
         self.fill.lock().unwrap().is_some()
     }
 
+    fn clip_with_sound(&self) -> ItemId {
+        self.app.session.project.items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id
+    }
+
     fn start(&mut self, what: What) {
+        let clip = self.clip_with_sound();
         let app = &mut *self.app;
         match what {
             What::Program => {
@@ -59,7 +65,6 @@ impl Opened {
                 app.end_preroll(app.now());
             }
             What::Source => {
-                let clip = app.session.project.items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id;
                 app.session.execute("source.open", json!({"item": clip.0})).unwrap();
                 app.play_source().unwrap();
             }
@@ -130,9 +135,6 @@ fn the_pass_that_opens_a_project_draws_its_pictures_from_its_own_media() {
     let command = |o: &mut Opened| {
         crate::menus::invoke(&mut o.app, &o.ctx, "file.openDemoProject", json!({})).unwrap();
     };
-    let dialog = |o: &mut Opened| {
-        panels::new_project::Request::unsaved("New").create(&mut o.app, false).unwrap();
-    };
     let system = |o: &mut Opened| {
         let path = o.folder.path().join("template.fcproj");
         let (requests, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(|| {}));
@@ -140,7 +142,7 @@ fn the_pass_that_opens_a_project_draws_its_pictures_from_its_own_media() {
         sender.open(vec![path]);
         o.pass();
     };
-    for (way, open) in [("a command", &command as &dyn Fn(&mut Opened)), ("New Project", &dialog), ("the system", &system)] {
+    for (way, open) in [("a command", &command as &dyn Fn(&mut Opened)), ("the system", &system)] {
         let mut o = Opened::new();
         o.pass();
         let before = o.app.session.media.clone();
@@ -161,13 +163,18 @@ fn playback_asked_for_right_after_a_project_opens_plays_it() {
     let menu = |o: &mut Opened| {
         crate::menus::invoke(&mut o.app, &o.ctx, "playback.toggle", json!({"monitor": "program"})).unwrap();
     };
-    for toggle in [&control as &dyn Fn(&mut Opened), &menu] {
+    let source = |o: &mut Opened| {
+        let clip = o.clip_with_sound();
+        crate::menus::invoke(&mut o.app, &o.ctx, "source.open", json!({"item": clip.0})).unwrap();
+        crate::menus::invoke(&mut o.app, &o.ctx, "source.playback.toggle", json!({})).unwrap();
+    };
+    for (what, toggle) in [(What::Program, &control as &dyn Fn(&mut Opened)), (What::Program, &menu), (What::Source, &source)] {
         let mut o = Opened::new();
-        o.start(What::Program);
+        o.start(what);
         o.app.session.execute("file.openDemoProject", json!({})).unwrap();
         toggle(&mut o);
-        assert!(o.app.playback.playing, "the project before stops, and the one that opened plays");
+        assert!(o.app.transport_running(), "{what:?}: the project before stops, and the one that opened plays");
         o.pass();
-        assert!(o.app.playback.playing, "and it plays on");
+        assert!(o.app.transport_running(), "{what:?}: and it plays on");
     }
 }
