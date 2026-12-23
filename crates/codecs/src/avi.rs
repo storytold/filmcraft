@@ -192,6 +192,12 @@ fn several_blocks() -> (ACodec, String) {
 /// Bytes of an ADTS header with its CRC.
 const ADTS_HEADER_MAX: usize = 9;
 
+/// The ADTS header `b` starts with. The parser is given no more than a header: its cost grows with
+/// the zeros at the end of what it is given.
+fn adts_header(b: &[u8]) -> Option<AdtsHeader> {
+    AdtsHeader::parse(b.get(..ADTS_HEADER_MAX).unwrap_or(b)).ok()
+}
+
 /// What looking for the end of a frame counts for in [`scan_budget`]: a read elsewhere in the file
 /// takes far longer than its few bytes, and a hostile chunk can look like a header at every few.
 const ADTS_END_COST: usize = 1 << 10;
@@ -214,7 +220,7 @@ struct Probed {
 fn probe_end(probed: &[Probed], stream: &[u8]) -> Option<usize> {
     let last = probed.get(7)?;
     let frames = probed.iter().take(8).filter(|c| c.size > 0).filter_map(|c| {
-        let h = AdtsHeader::parse(stream.get(c.at..)?).ok()?;
+        let h = adts_header(stream.get(c.at..)?)?;
         Some(c.at.saturating_add(h.frame_length))
     });
     Some(frames.fold(last.at + ADTS_HEADER_MAX, usize::max))
@@ -251,7 +257,7 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
     let own = |c: &Probed| head(c).get(..c.size).unwrap_or(head(c));
     let framed = first.iter().find_map(|c| adts_split(head(c))).map(|(asc, _)| asc);
     // ADTS frames none of which the decoder takes are no raw access units either
-    if framed.is_none() && first.iter().any(|c| AdtsHeader::parse(head(c)).is_ok_and(|h| h.raw_data_blocks != 1)) {
+    if framed.is_none() && first.iter().any(|c| adts_header(head(c)).is_some_and(|h| h.raw_data_blocks != 1)) {
         return Ok(several_blocks());
     }
     let adts = framed.is_some();
@@ -292,33 +298,39 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
 /// first chunks don't tell how many frames a later one holds. `None` when looking for those frames
 /// takes more than is scanned at open.
 fn one_adts_frame_a_chunk(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream) -> crate::Result<Option<bool>> {
-    // the chunks that hold bytes, and where each starts in the one stream they make
-    let mut total = 0usize;
-    let mut chunks = Vec::with_capacity(st.chunks.len());
-    for (k, c) in st.chunks.iter().enumerate().filter(|(_, c)| c.size > 0) {
-        chunks.push((k, total, c.size as usize));
-        total = total.saturating_add(c.size as usize);
+    /// A chunk that holds bytes: its index, where it starts in the one stream they make, its size,
+    /// and where its first bytes lie in `firsts`.
+    struct Held {
+        k: usize,
+        at: usize,
+        size: usize,
+        first: usize,
     }
-    // the chunk that holds the byte at `pos` of that stream
-    let holding = |pos: usize| chunks.partition_point(|&(_, at, size)| at.saturating_add(size) <= pos);
-    // `len` bytes of that stream from `pos`, or as many as it has, whichever chunks they lie in
-    let read = |pos: usize, len: usize| -> crate::Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(len);
-        for &(k, at, size) in chunks.get(holding(pos)..).unwrap_or_default() {
-            if out.len() >= len {
-                break;
-            }
-            let from = (pos + out.len()).saturating_sub(at);
-            let piece = (k, from, (len - out.len()).min(size.saturating_sub(from)));
-            extend_at_open(&mut out, file, bytes, s, piece)?;
+    // `firsts` has a header's worth of each chunk, one read a chunk: a shorter chunk is there whole,
+    // so what follows it there is what follows it in the stream
+    let (mut chunks, mut firsts, mut total) = (Vec::with_capacity(st.chunks.len()), Vec::new(), 0usize);
+    for (k, c) in st.chunks.iter().enumerate().filter(|(_, c)| c.size > 0) {
+        let size = c.size as usize;
+        chunks.push(Held { k, at: total, size, first: firsts.len() });
+        extend_at_open(&mut firsts, file, bytes, s, (k, 0, size.min(ADTS_HEADER_MAX)))?;
+        total = total.saturating_add(size);
+    }
+    // a header's worth of the stream from the start of its `i`th chunk
+    let first = |i: usize| chunks.get(i).and_then(|c| firsts.get(c.first..firsts.len().min(c.first + ADTS_HEADER_MAX))).unwrap_or_default();
+    // `len` bytes of that chunk `from` bytes into it, then a header's worth of what follows the chunk
+    let read = |i: usize, from: usize, len: usize| -> crate::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        if let Some(c) = chunks.get(i) {
+            extend_at_open(&mut out, file, bytes, s, (c.k, from, len))?;
         }
+        out.extend_from_slice(first(i + 1));
         Ok(out)
     };
     let budget = std::cell::Cell::new(scan_budget(bytes));
     let spend = |n: usize| budget.get().checked_sub(n as u64).map(|left| budget.set(left)).is_some();
     // the header each chunk starts with, and where the chunks that start with one start
-    let heads = chunks.iter().map(|&(_, at, _)| Ok(AdtsHeader::parse(&read(at, ADTS_HEADER_MAX)?).ok())).collect::<crate::Result<Vec<_>>>()?;
-    let starts: Vec<usize> = chunks.iter().zip(&heads).filter(|(_, h)| h.is_some()).map(|(&(_, at, _), _)| at).collect();
+    let heads: Vec<Option<AdtsHeader>> = (0..chunks.len()).map(|i| adts_header(first(i))).collect();
+    let starts: Vec<usize> = chunks.iter().zip(&heads).filter(|(_, h)| h.is_some()).map(|(c, _)| c.at).collect();
     // Whether the bytes from `pos` to `end` are a whole frame, not one that lost its end or bytes
     // that only look like a header: no chunk it runs on into starts a frame of its own, the one it
     // ends in is not lost (all zeros), and what follows it is another frame, or nothing but that
@@ -328,43 +340,43 @@ fn one_adts_frame_a_chunk(file: &AviFile, bytes: &crate::Src, s: usize, st: &Str
             return Ok(None);
         }
         let own = starts.get(starts.partition_point(|&at| at <= pos)).is_some_and(|&at| at < end);
-        let Some(&(_, at, size)) = chunks.get(holding(end - 1)).filter(|_| !own) else { return Ok(Some(false)) };
-        let after = read(end, ADTS_HEADER_MAX)?;
-        let padding = if AdtsHeader::parse(&after).is_ok() { 0 } else { at.saturating_add(size) - end };
-        if after.iter().take(padding).any(|&b| b != 0) {
+        // the chunk that holds its last byte
+        let i = chunks.partition_point(|c| c.at.saturating_add(c.size) < end);
+        let Some(c) = chunks.get(i).filter(|_| !own) else { return Ok(Some(false)) };
+        let left = c.at.saturating_add(c.size) - end;
+        let after = read(i, end - c.at, left.min(ADTS_HEADER_MAX))?;
+        let padding = if adts_header(&after).is_some() { 0 } else { left };
+        if after.iter().take(padding.min(ADTS_HEADER_MAX)).any(|&b| b != 0) {
             return Ok(Some(false));
         }
-        let from = at.max(pos);
+        let from = c.at.max(pos);
         if !spend(end - from + padding) {
             return Ok(None);
         }
-        let last = read(from, end - from + padding)?;
-        let (frame, padding) = last.split_at_checked(end - from).unwrap_or_default();
-        Ok(Some(frame.iter().any(|&b| b != 0) && padding.iter().all(|&b| b == 0)))
+        let last = read(i, from - c.at, end - from + padding)?;
+        let (frame, after) = last.split_at_checked(end - from).unwrap_or_default();
+        Ok(Some(frame.iter().any(|&b| b != 0) && after.iter().take(padding).all(|&b| b == 0)))
     };
-    for (&(_, at, size), head) in chunks.iter().zip(&heads) {
+    for (i, (c, head)) in chunks.iter().zip(&heads).enumerate() {
         // the frame the chunk starts with, when it holds all of it, is its packet: the decoder takes
         // one access unit a packet, so the scan is left to refuse a frame of several
         let own = match head {
-            Some(h) if h.frame_length <= size && h.raw_data_blocks != 1 => return Ok(Some(false)),
-            Some(h) if h.frame_length <= size => h.frame_length,
+            Some(h) if h.frame_length <= c.size && h.raw_data_blocks != 1 => return Ok(Some(false)),
+            Some(h) if h.frame_length <= c.size => h.frame_length,
             _ => 0,
         };
-        if own == size {
+        let left = c.size - own;
+        if left == 0 {
             continue;
         }
-        let len = (size - own).saturating_add(ADTS_HEADER_MAX);
-        if !spend(len) {
+        if !spend(left.saturating_add(ADTS_HEADER_MAX)) {
             return Ok(None);
         }
-        let start = at.saturating_add(own);
-        let rest = read(start, len)?;
-        for from in 0..size - own {
-            // only a header's bytes: the parser's cost grows with what it is given
-            let head = rest.get(from..rest.len().min(from + ADTS_HEADER_MAX)).unwrap_or_default();
-            let Ok(h) = AdtsHeader::parse(head) else { continue };
+        let rest = read(i, own, left)?;
+        for from in 0..left {
+            let Some(h) = adts_header(rest.get(from..).unwrap_or_default()) else { continue };
             // a header right where the chunk's own frame ends is another frame's, whole or not
-            let pos = start.saturating_add(from);
+            let pos = c.at.saturating_add(own + from);
             let found = if own > 0 && from == 0 { Some(true) } else { whole(pos, pos.saturating_add(h.frame_length))? };
             let Some(another) = found else { return Ok(None) };
             if another {
@@ -759,7 +771,7 @@ impl AviSource {
                     // otherwise the last packet is taken to last as long as the one before it
                     _ => a.starts.len().checked_sub(2).and_then(|k| a.starts.get(k)).map_or(0, |p| last - p),
                 };
-                Some(Tick::from_rational(last + tail, 1, i64::from(i.sample_rate)))
+                Some(Tick::from_rational(last.saturating_add(tail), 1, i64::from(i.sample_rate)))
             })
             .max()
             .unwrap_or_default();

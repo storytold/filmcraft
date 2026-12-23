@@ -166,7 +166,7 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     let (asc, units) = aac(48_000);
     let frames = adts(&asc, &units);
     let cut_every = |n: usize| -> Vec<Vec<u8>> { frames.concat().chunks(n).map(<[u8]>::to_vec).collect() };
-    let (cut, tiny) = (cut_every(1000), cut_every(4));
+    let (cut, tiny) = (cut_every(1000), cut_every(2));
     // chunks smaller than most frames: only the frame after it shows where each one ends
     let mut cut_short = cut_every(300);
     cut_short.last_mut().unwrap().pop();
@@ -183,8 +183,8 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     let (tail_start, tail_end) = frames[last].split_at(frames[last].len() / 2);
     let cut_last = [frames[..last].to_vec(), vec![tail_start.to_vec(), tail_end.to_vec()]].concat();
     let cut_later = [frames[..10].to_vec(), vec![start.to_vec(), end.to_vec()], frames[11..].to_vec()].concat();
-    let cut_padded = |k: usize, at: usize| vec![frames[k][..at].to_vec(), [&frames[k][at..], &[0]].concat()];
-    let later_padded = [frames[..10].to_vec(), cut_padded(10, start.len()), frames[11..].to_vec()].concat();
+    let cut_padded = |k: usize, at: usize, zeros: usize| vec![frames[k][..at].to_vec(), [&frames[k][at..], &vec![0; zeros]].concat()];
+    let later_padded = [frames[..10].to_vec(), cut_padded(10, start.len(), 20), frames[11..].to_vec()].concat();
     let after_damage = [frames[..8].to_vec(), vec![[vec![0xA5; 3], frames[8..].concat()].concat()]].concat();
     let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 18] = [
         ("two a chunk", per_chunk(1024), 4, packed(&frames[..4], 2), 1024),
@@ -198,12 +198,12 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
         ),
         ("cut every 1000 bytes", per_chunk(1024), frames.len(), cut, 9 * 1024),
         ("cut every 300 bytes, the last frame a byte short", per_chunk(1024), frames.len() - 1, cut_short, 9 * 1024),
-        ("cut every 4 bytes, less than a header", per_chunk(1024), frames.len(), tiny, 9 * 1024),
+        ("cut every 2 bytes, less than a header", per_chunk(1024), frames.len(), tiny, 9 * 1024),
         ("one a chunk, the first cut after its first byte", per_chunk(1024), frames.len(), first_cut, 9 * 1024),
         ("one a chunk, two in the last", per_chunk(1024), fit, last_two(&[]), (fit as i64 - 1) * 1024),
         ("one a chunk, two after damaged bytes in the last", per_chunk(1024), fit, last_two(&[0xA5; 3]), (fit as i64 - 1) * 1024),
         ("one a chunk, a later one cut across two", per_chunk(1024), frames.len(), cut_later, 10 * 1024),
-        ("one cut across two chunks after its header, padded", per_chunk(1024), 1, cut_padded(0, 7), 0),
+        ("one cut across two chunks after its header, padded", per_chunk(1024), 1, cut_padded(0, 7, 1), 0),
         ("one a chunk, a later one cut across two, padded", per_chunk(1024), frames.len(), later_padded, 10 * 1024),
         ("one a chunk, the last cut across two", per_chunk(1024), frames.len(), cut_last, last as i64 * 1024 - 1024),
         ("one a chunk, then the rest after damaged bytes", per_chunk(1024), frames.len(), after_damage, 9 * 1024),
@@ -347,6 +347,13 @@ impl ByteReader for Counted {
     }
 }
 
+/// What opening AVI `bytes` reads, as [`Counted`] counts it.
+fn open_cost(bytes: &Arc<[u8]>) -> u64 {
+    let reader = Arc::new(Counted(MemReader(bytes.clone()), AtomicU64::new(0)));
+    AviSource::open_reader("aac.avi", reader.clone()).unwrap();
+    reader.1.load(Ordering::Relaxed)
+}
+
 /// Looking for the end of every frame that a hostile chunk's bytes look like stays within a few
 /// times the file: a chunk of nothing but headers, each naming an end elsewhere in it, and one of
 /// headers whose ends lie in a long run of zeros, which each has to be read through.
@@ -360,12 +367,20 @@ fn a_chunk_full_of_headers_costs_no_more_than_the_scan_limit() {
     let zeros = [vec![0; 1 << 16], vec![1]].concat();
     for (case, chunk) in [("headers", after(9000, &[])), ("headers, then zeros", after(64, &zeros))] {
         let bytes = avi_bytes(0xFF, 48_000, 2, &[], &[frame.clone(), chunk]);
-        let len = bytes.len() as u64;
-        let reader = Arc::new(Counted(MemReader(bytes), AtomicU64::new(0)));
-        AviSource::open_reader("aac.avi", reader.clone()).unwrap();
-        let cost = reader.1.load(Ordering::Relaxed);
+        let (cost, len) = (open_cost(&bytes), bytes.len() as u64);
         assert!(cost < 8 * len, "{case}: {cost} for a file of {len} bytes");
     }
+}
+
+/// Chunks smaller than a header, which a hostile file can list by the million, are read a time or
+/// two each, not once more for every chunk whose header would run on into them.
+#[test]
+fn chunks_smaller_than_a_header_are_not_read_over_and_over() {
+    let (asc, units) = aac(48_000);
+    let n = 3000;
+    let chunks = [adts(&asc, &units[..1]), vec![vec![1]; n]].concat();
+    let reads = open_cost(&avi_bytes(0xFF, 48_000, 2, &[], &chunks)) / 1024;
+    assert!(reads < 4 * n as u64, "{reads} reads for {n} chunks");
 }
 
 /// A read that starts at a packet whose packet before is still being fetched fails and leaves the
@@ -401,6 +416,22 @@ fn an_aac_stream_lasts_as_long_as_its_access_units() {
     let (_, units) = aac(22_050);
     let src = avi(0xFF, 22_050, 2, &he, &units[..1]);
     assert_eq!(src.info().duration, Tick::from_rational(2048, 1, 44_100), "one HE-AAC access unit");
+}
+
+/// A start delay that leaves the last access unit no room below the largest sample position, as a
+/// damaged or hostile stream header can name, does not wrap the stream's length around.
+#[test]
+fn a_start_delay_at_the_largest_position_does_not_wrap() {
+    let (asc, units) = aac(48_000);
+    let bytes = avi_bytes(0xFF, 48_000, 2, &[], &adts(&asc, &units));
+    let mut late = bytes.to_vec();
+    let strh = late.windows(4).position(|w| w == b"strh").unwrap() + 8;
+    // dwScale, dwRate and dwStart: 7808 samples at 48 kHz below 2^63
+    for (at, v) in [(20, 3_397_160_407u32), (24, 1), (28, 56_563)] {
+        late[strh + at..strh + at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let open = |b: Arc<[u8]>| AviSource::open("aac.avi", b).unwrap().info().duration;
+    assert!(open(late.into()) > open(bytes));
 }
 
 /// HE-AAC plays at its output rate, twice its core's, each access unit 2048 samples there.
