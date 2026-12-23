@@ -202,7 +202,8 @@ fn reopened(dir: &Path, name: &str, dv: Option<DolbyVisionConfig>) -> (Session, 
 /// A project item whose file is now profile 5 (imported before FilmCraft refused it, or the file
 /// was replaced) shows the unreadable slate instead of its picture, in the monitors and in
 /// background jobs, and says why as soon as it is opened, as a picture FilmCraft can't decode does.
-/// Its sound still plays and exports as the same clip's does from a profile 8.1 file.
+/// Its sound still plays and exports as the same clip's does from a profile 8.1 file, and an export of
+/// the sound alone names no offline media.
 #[test]
 fn a_project_item_of_profile_5_renders_offline_and_says_why() {
     let dir = tmp_dir("dolby-vision-item");
@@ -221,6 +222,9 @@ fn a_project_item_of_profile_5_renders_offline_and_says_why() {
             assert!(shows_the_unreadable_slate(&*played, name), "the monitors");
             let job = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources().source(item).expect("a job's source");
             assert!(shows_the_unreadable_slate(&*job, name), "a background job");
+            // the clip is marked unreadable by now, but the sound is all this export plays of it
+            let sound = s.execute("file.exportMedia", json!({"path": wav.to_string_lossy(), "format": "wav", "wait": true})).unwrap();
+            assert_eq!(sound["offlineMedia"], json!([]), "an export of the sound draws no slate");
         } else {
             assert_eq!(s.media.offline_status(item), None);
         }
