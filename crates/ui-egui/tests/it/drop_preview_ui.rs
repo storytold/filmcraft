@@ -73,6 +73,35 @@ impl Driver {
         self.frames(4);
         (shown, tags)
     }
+    /// A new sequence `name` that holds `picture` / `sound` seconds of `item`'s streams, next to `item`
+    /// in a bin of their own that the Project panel lists. The sequence being edited stays open, with
+    /// the nest toggle and A1's source patch off. Returns the new sequence and the row of `item`.
+    fn beside_a_sequence(&mut self, name: &str, item: ItemId, picture: Option<f64>, sound: Option<f64>) -> (ItemId, egui::Pos2) {
+        let edited = self.harness.state().session.state.active_sequence.expect("a sequence is open");
+        self.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": name, "width": 1280, "height": 720, "fps": 24}}));
+        let made = self.harness.state().session.state.active_sequence.expect("the new sequence is open");
+        for (seconds, video) in [(picture, true), (sound, false)] {
+            if let Some(seconds) = seconds {
+                let duration = filmcraft_time::Tick::from_seconds_f64(seconds).0;
+                let params = json!({"item": item.0, "time": 0, "duration": duration, "video": video, "audio": !video});
+                self.ok("engine.execute", json!({"command": "timeline.place", "params": params}));
+            }
+        }
+        self.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": edited.0}}));
+        self.ok("engine.execute", json!({"command": "sequence.nestSequences", "params": {"on": false}}));
+        self.ok("engine.execute", json!({"command": "timeline.setTargeting", "params": {"track": "A1", "sourcePatch": false}}));
+        self.ok("engine.execute", json!({"command": "file.newBin", "params": {"name": "Dropped"}}));
+        let bin = {
+            let p = &self.harness.state().session.project;
+            p.root.children.iter().find_map(|e| if let BinEntry::Bin(b) = e { (b.name == "Dropped").then_some(b.id) } else { None }).expect("the new bin")
+        };
+        self.ok("engine.execute", json!({"command": "project.moveToBin", "params": {"items": [item.0, made.0], "bin": bin.0}}));
+        self.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin.0, "how": "inPlace"}}));
+        self.ok("ui.set", json!({"timeline": {"pps": 10.0, "scroll": 0.0}}));
+        self.frames(4);
+        let row = self.rect(&format!("project.item.{}", item.0));
+        (made, row.center())
+    }
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 0, &format!("{name}.png"));
     }
@@ -263,5 +292,52 @@ fn several_clips_preview_end_to_end_where_they_land() {
                 );
             }
         }
+    }
+}
+
+/// #4916: a sequence dropped as its clips goes by the clips it has. With A1's source patch off, one
+/// with sound only is placed on its sound track like any sound-only clip, one with no clips is left
+/// out, and neither takes the clip dropped with it down.
+#[test]
+fn a_sequence_without_picture_dropped_unnested_does_not_refuse_the_clip_beside_it() {
+    for (sound, expected) in [(Some(1.0), vec!["V1", "A1.2"]), (None, vec!["V1"])] {
+        let mut d = Driver::demo();
+        let (item, _) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+        let (made, from) = d.beside_a_sequence("zz no picture", item, None, sound);
+        d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [item.0, made.0]}}));
+        d.frames(2);
+        let shown = d.drag_to_track(from, "V1");
+        assert_eq!(shown, previews(&expected), "sound {sound:?}");
+        let q = d.harness.state().session.active_sequence().unwrap();
+        assert_eq!(q.video_tracks[0].items.iter().map(|c| c.item).collect::<Vec<_>>(), [item], "the clip's picture is placed, sound {sound:?}");
+        assert_eq!(q.audio_tracks[0].items.len(), usize::from(sound.is_some()), "the sequence's sound, sound {sound:?}");
+    }
+}
+
+/// #4916: when the sound left out of a sequence dropped as its clips runs longer than its picture, the
+/// next clip previews where it lands: at the end of the picture.
+#[test]
+fn a_clip_after_an_unnested_sequence_previews_at_the_end_of_what_is_placed() {
+    let mut d = Driver::demo();
+    let (item, _) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    let (made, from) = d.beside_a_sequence("0 short picture", item, Some(1.0), Some(3.0));
+    d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [made.0, item.0]}}));
+    d.frames(2);
+    let (shown, _) = d.drag_bands(from, "V1", egui::Modifiers::NONE);
+    assert_eq!(shown.keys().cloned().collect::<BTreeSet<_>>(), previews(&["V1", "V1.2"]));
+    let q = d.harness.state().session.active_sequence().unwrap();
+    let clips = &q.video_tracks[0].items;
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[0].duration, filmcraft_time::Tick::from_seconds_f64(1.0), "the sequence goes first");
+    assert_eq!(clips[1].start, clips[0].end(), "the next clip follows the picture");
+    let origin = shown["timeline.dropPreview.V1"].min.x;
+    for (clip, name) in clips.iter().zip(["V1", "V1.2"]) {
+        let band = shown[&format!("timeline.dropPreview.{name}")];
+        let x = |t: filmcraft_time::Tick| origin + (t - clips[0].start).seconds() as f32 * 10.0;
+        assert!(
+            (band.min.x - x(clip.start)).abs() < 1.0 && (band.max.x - x(clip.end())).abs() < 1.0,
+            "{name} shows {band:?}, its clip starts at {}",
+            x(clip.start)
+        );
     }
 }

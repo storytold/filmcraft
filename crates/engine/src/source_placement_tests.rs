@@ -423,6 +423,21 @@ fn placement_lanes_are_the_tracks_a_placement_fills() {
     assert!(lanes.0 > 1 && lanes.1 > 0, "the demo sequence spans several tracks: {lanes:?}");
     s.execute("timeline.place", json!({"item":demo.0,"track":"V1","audioTrack":"A1","time":0})).unwrap();
     assert_eq!(lanes, filled_tracks(&s));
+    // and it takes as long as its clips of the kinds placed, its own length only with the longest
+    for (video, audio) in [(true, true), (true, false), (false, true)] {
+        let mut s = setup();
+        s.execute("sequence.nestSequences", json!({"on": false})).unwrap();
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(demo).unwrap();
+        q.audio_tracks.iter_mut().for_each(|t| t.items.truncate(1));
+        let range = full(&s, demo);
+        let duration = s.placement_duration(demo, range, video, audio);
+        s.execute("timeline.place", json!({"item":demo.0,"track":"V1","audioTrack":"A1","time":0,"video":video,"audio":audio})).unwrap();
+        let rate = s.sequence_rate();
+        assert_eq!(rate.snap_nearest(duration), rate.snap_nearest(s.active_sequence().unwrap().duration()), "video {video}, audio {audio}");
+        assert_eq!(s.placement_duration(demo, range, false, false), Tick::ZERO);
+        s.execute("sequence.nestSequences", json!({"on": true})).unwrap();
+        assert_eq!(s.placement_duration(demo, range, video, audio), range.duration, "nested, it is one clip");
+    }
     // nested, the same sequence is one clip per kind
     let mut s = setup();
     let lanes = s.placement_lanes(demo, full(&s, demo), true, true);

@@ -83,12 +83,20 @@ fn destination(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, so
     (has && carries(kind)).then_some(Dest::New(kind))
 }
 
-/// Which kinds of stream a drop of `item` on `dest` may place (#4916): the kind of the row it is
-/// dropped on always, and the other kind only while one of its tracks carries the source patch (the
-/// A1 / V1 button is on). A sequence with no track of the other kind has no patch to turn off, and
-/// an item with no stream of the row's kind keeps both, so the drop never places nothing.
-fn streams(app: &FilmcraftApp, seq: &Sequence, dest: &Dest, item: ItemId, source: Option<SourceDrag>) -> (bool, bool) {
-    let (has_video, has_audio) = source.map_or_else(|| app.session.project.source_streams(item), |s| (s.video, s.audio));
+/// Which kinds of stream a drop of `item` has to place, as `(video, audio)`. A sequence dropped as its
+/// clips (the nest toggle off) has the kinds it has clips of.
+fn carried(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (bool, bool) {
+    let (_, range) = spans(app, seq, item, source);
+    let (video, audio) = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
+    (video > 0, audio > 0)
+}
+
+/// Which kinds of stream a drop on `dest` of an item that has these ([`carried`]) may place (#4916):
+/// the kind of the row it is dropped on always, and the other kind only while one of its tracks
+/// carries the source patch (the A1 / V1 button is on). A sequence with no track of the other kind
+/// has no patch to turn off, and an item with no stream of the row's kind keeps both, so the drop
+/// never places nothing.
+fn streams(app: &FilmcraftApp, seq: &Sequence, dest: &Dest, (has_video, has_audio): (bool, bool)) -> (bool, bool) {
     let tg = app.session.targeting();
     let video_patched = tg.video_dest.is_some() || seq.video_tracks.is_empty();
     let audio_patched = tg.audio_dest.is_some() || seq.audio_tracks.is_empty();
@@ -105,8 +113,8 @@ fn kept(app: &FilmcraftApp, seq: &Sequence, dest: &Dest, items: &[ItemId], sourc
     items
         .iter()
         .filter_map(|&item| {
-            let (with_video, with_audio) = streams(app, seq, dest, item, source);
-            let (has_video, has_audio) = source.map_or_else(|| app.session.project.source_streams(item), |s| (s.video, s.audio));
+            let (has_video, has_audio) = carried(app, seq, item, source);
+            let (with_video, with_audio) = streams(app, seq, dest, (has_video, has_audio));
             ((with_video && has_video) || (with_audio && has_audio)).then_some((item, with_video, with_audio))
         })
         .collect()
@@ -198,8 +206,11 @@ fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemI
     let mut all_bands = Vec::new();
     for (n, (item, video, audio)) in kept(app, seq, &dest, items, source).into_iter().enumerate() {
         let (dur, range) = spans(app, seq, item, source);
-        let lanes = app.session.placement_lanes(item, range, video && source.is_none_or(|s| s.video), audio && source.is_none_or(|s| s.audio));
-        // the next item starts where the previous clip ended
+        let (video, audio) = (video && source.is_none_or(|s| s.video), audio && source.is_none_or(|s| s.audio));
+        let lanes = app.session.placement_lanes(item, range, video, audio);
+        // the next item starts where the previous clip ended: a sequence dropped as its clips may end
+        // before its own end, when what runs longest is left out
+        let dur = app.session.placement_duration(item, range, video, audio).min(dur);
         let range = landed(rate, cursor, dur);
         cursor = range.end();
         // one Insert tag for the whole drop

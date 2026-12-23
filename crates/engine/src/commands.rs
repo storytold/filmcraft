@@ -1662,10 +1662,7 @@ impl Session {
     /// toggle off one lane per source-sequence track that has clips in `range`. `video` / `audio`
     /// off leave that kind out. Used by the Timeline's drop preview (#1887).
     pub fn placement_lanes(&self, item: ItemId, range: TimeRange, video: bool, audio: bool) -> (usize, usize) {
-        let Some(pi) = self.project.item(item) else { return (0, 0) };
-        if self.state.sequences_as_clips
-            && let Some(q) = pi.as_sequence().filter(|q| q.multicam.is_none())
-        {
+        if let Some(q) = self.edits_in_as_clips(item) {
             let lanes = |tracks: &[Track]| tracks.iter().filter(|t| t.items.iter().any(|it| edit::through::clip_item_to(it, range).is_some())).count();
             return (if video { lanes(&q.video_tracks) } else { 0 }, if audio { lanes(&q.audio_tracks) } else { 0 });
         }
@@ -1679,6 +1676,22 @@ impl Session {
             0
         };
         (usize::from(video && has_video), audio_lanes)
+    }
+
+    /// How long placing `item` (its `range`) takes on the timeline, from the drop point to the end
+    /// of its last clip: all of `range`, but with the nest toggle off a sequence ends with the last
+    /// of its clips of the kinds placed ([`Self::placement_lanes`] has the same `video` / `audio`).
+    pub fn placement_duration(&self, item: ItemId, range: TimeRange, video: bool, audio: bool) -> Tick {
+        let Some(q) = self.edits_in_as_clips(item) else { return range.duration };
+        let placed = [(video, &q.video_tracks), (audio, &q.audio_tracks)];
+        let clips = placed.into_iter().filter(|(on, _)| *on).flat_map(|(_, tracks)| tracks.iter().flat_map(|t| &t.items));
+        clips.filter_map(|it| edit::through::clip_item_to(it, range)).map(|c| c.end() - range.start).max().unwrap_or(Tick::ZERO)
+    }
+
+    /// The sequence `item`, when the nest toggle is off and it edits in as its clips (a multi-camera
+    /// source stays one clip).
+    fn edits_in_as_clips(&self, item: ItemId) -> Option<&filmcraft_project::Sequence> {
+        self.project.sequence(item).filter(|q| self.state.sequences_as_clips && q.multicam.is_none())
     }
 }
 
