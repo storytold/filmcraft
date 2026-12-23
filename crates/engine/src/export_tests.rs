@@ -1363,27 +1363,39 @@ fn queue_orders_cancels_and_retries() {
     assert!(queue(&mut s).is_empty());
 }
 
+fn import_sound(s: &mut Session, dir: &Scratch, name: &str) -> filmcraft_project::ItemId {
+    let path = crate::media_test_util::write_wav(Path::new(&dir.path(name)), 0.1);
+    let r = s.execute("file.import", json!({"paths": [path]})).unwrap();
+    filmcraft_project::ItemId(r["items"][0].as_u64().unwrap())
+}
+
+/// A session with an export of the clip `queued.wav` in its queue.
+fn queued_sound(dir: &Scratch) -> (Session, filmcraft_project::ItemId) {
+    let mut s = Session::default();
+    let queued = import_sound(&mut s, dir, "queued.wav");
+    s.execute("file.newSequence", json!({"fps": 24})).unwrap();
+    s.execute("timeline.place", json!({"item": queued.0, "audioTrack": "A1", "frame": 0})).unwrap();
+    s.execute("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("out.wav"), "range": "entire"})).unwrap();
+    (s, queued)
+}
+
+fn open_empty_project(s: &mut Session, dir: &Scratch) {
+    let path = dir.path("empty.fcproj");
+    Session::default().execute("file.saveAs", json!({"path": path})).unwrap();
+    s.execute("file.open", json!({"path": path, "force": true})).unwrap();
+}
+
 /// Items of two projects can have the same id: what a queued export looks up is not for the project open by then.
 #[test]
 fn a_queued_export_reads_the_media_of_the_project_it_was_queued_in() {
     let dir = Scratch::new("queue-project");
     for (command, params) in [("file.newProject", json!({"force": true})), ("file.closeProject", json!({"force": true}))] {
-        let import = |s: &mut Session, name: &str| -> filmcraft_project::ItemId {
-            let path = crate::media_test_util::write_wav(Path::new(&dir.path(name)), 0.1);
-            let r = s.execute("file.import", json!({"paths": [path]})).unwrap();
-            filmcraft_project::ItemId(r["items"][0].as_u64().unwrap())
-        };
-        let mut s = Session::default();
-        let queued = import(&mut s, "queued.wav");
-        s.execute("file.newSequence", json!({"fps": 24})).unwrap();
-        s.execute("timeline.place", json!({"item": queued.0, "audioTrack": "A1", "frame": 0})).unwrap();
-        s.execute("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("out.wav"), "range": "entire"})).unwrap();
-        let queued_from = s.media.clone();
+        let (mut s, queued) = queued_sound(&dir);
         std::fs::remove_file(dir.path("queued.wav")).unwrap();
         s.media.remove(queued);
 
         s.execute(command, params).unwrap();
-        let open = import(&mut s, "open.wav");
+        let open = import_sound(&mut s, &dir, "open.wav");
         assert_eq!(open, queued, "the premise: the two clips have one id");
         assert!(s.media.offline_status(open).is_none(), "the premise: the open project's clip is there");
         let source = s.media.cached(open).unwrap();
@@ -1393,9 +1405,50 @@ fn a_queued_export_reads_the_media_of_the_project_it_was_queued_in() {
         assert_eq!(item["status"], "done", "{command}: {item}");
         assert!(s.media.offline_status(open).is_none(), "{command}: the open project's clip is not offline");
         assert!(std::sync::Arc::ptr_eq(&s.media.cached(open).unwrap(), &source), "{command}: and it keeps its own source");
-        assert!(queued_from.offline_status(queued).is_some(), "{command}: the queued project's clip is the missing one");
+        assert!(s.export_queue.items[0].media.offline_status(queued).is_some(), "{command}: the queued project's clip is the missing one");
         assert_eq!(item["offlineMedia"].as_array().unwrap().len(), 1, "{command}: and the export says so: {item}");
     }
+}
+
+/// Nobody looks at the files of a project that is closed any more, and its export may start much later.
+#[test]
+fn a_queued_export_of_a_closed_project_reads_the_files_as_they_are_when_it_starts() {
+    let dir = Scratch::new("queue-closed");
+    let (mut s, queued) = queued_sound(&dir);
+    let (file, away) = (dir.path("queued.wav"), dir.path("away.wav"));
+    let mut export = |s: &mut Session, command: &str| {
+        let id = queue(s)[0]["id"].clone();
+        s.execute(command, json!({"id": id, "start": true, "wait": true})).unwrap();
+        let item = &queue(s)[0];
+        assert_eq!(item["status"], "done", "{item}");
+        item["offlineMedia"].as_array().unwrap().len()
+    };
+    std::fs::rename(&file, &away).unwrap();
+    s.media.remove(queued);
+    assert!(s.source(queued).unwrap().is_offline_slate(), "the premise: the project shows the clip as missing");
+    open_empty_project(&mut s, &dir);
+
+    std::fs::rename(&away, &file).unwrap();
+    assert_eq!(export(&mut s, "export.queue.start"), 0, "the file came back before the export started");
+    std::fs::rename(&file, &away).unwrap();
+    assert_eq!(export(&mut s, "export.queue.retry"), 1, "the file is missing");
+    std::fs::rename(&away, &file).unwrap();
+    assert_eq!(export(&mut s, "export.queue.retry"), 0, "the file came back before the retry");
+}
+
+/// A finished export stays in the queue until it is cleared.
+#[test]
+fn an_export_in_the_queue_does_not_keep_the_files_of_a_closed_project_open() {
+    let dir = Scratch::new("queue-files");
+    let (mut s, queued) = queued_sound(&dir);
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    s.source(queued).unwrap();
+    assert!(s.media.open_sources() > 0, "the premise: the project has its clip open");
+    let media = std::sync::Arc::downgrade(&s.media);
+    open_empty_project(&mut s, &dir);
+    assert_eq!(queue(&mut s).len(), 1, "the premise: the export is still listed");
+    assert!(media.upgrade().is_none(), "the media goes with its project");
+    assert_eq!(s.export_queue.items[0].media.open_sources(), 0, "and the export opens none until it runs");
 }
 
 #[test]

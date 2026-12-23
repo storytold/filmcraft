@@ -813,8 +813,9 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
   clip or subclip is wrapped in a source-matched sequence that exists only in the item's snapshot
   of the project; a sequence queues as itself. A bin item that fails or is cancelled removes the
   caption sidecar it wrote, and its retry picks another name when the old one is now occupied.
-  An item keeps the media pool of the project it was queued in too, so it still reads that
-  project's media after another one opens.
+  An item keeps to the media of the project it was queued in after another one opens
+  (`ExportQueue::close_media`): it holds none of those files open, and reads them as they are
+  when its export starts.
   `export.queue.start` encodes ready items one after another as
   ordinary jobs, advanced by `Session::poll_persistence` / `pump_jobs` (or synchronously with
   `wait`). Cancel, retry, reorder, remove and clear work per item. The queue is session state, not

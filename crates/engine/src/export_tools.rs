@@ -882,7 +882,7 @@ pub struct QueueItem {
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
-    /// That project's media, which another project opened since does not share.
+    /// That project's media, which another project opened since does not share ([`ExportQueue::close_media`]).
     #[serde(skip)]
     pub media: Arc<MediaPool>,
 }
@@ -901,6 +901,15 @@ pub struct ExportQueue {
 impl ExportQueue {
     pub fn is_active(&self) -> bool {
         self.items.iter().any(|i| i.status == QueueStatus::Encoding) || (self.running && self.items.iter().any(|i| i.status == QueueStatus::Ready))
+    }
+
+    /// The project whose media is `media` closes. Its exports may be listed long after that, so they keep none of its
+    /// files open.
+    pub(crate) fn close_media(&mut self, media: &Arc<MediaPool>) {
+        let closed = Arc::new(media.unopened());
+        for item in self.items.iter_mut().filter(|item| Arc::ptr_eq(&item.media, media)) {
+            item.media = closed.clone();
+        }
     }
 }
 
@@ -1017,6 +1026,11 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         };
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
+        if !Arc::ptr_eq(&it.media, &s.media) {
+            // Only the open project's files are looked at for changes: one of these may have changed, or come back, since
+            // the last export.
+            it.media.clear();
+        }
         let provider = it.media.full_res_provider(it.project.clone(), s.services.clone());
         match spawn_export(s, provider, it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {

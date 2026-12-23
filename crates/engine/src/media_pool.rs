@@ -685,6 +685,13 @@ impl MediaPool {
         self.follow(path).map_err(|why| MediaError::Offline(format!("{path} is not opened: {why}")))
     }
 
+    /// A pool for the same document as this one, with nothing open.
+    pub(crate) fn unopened(&self) -> Self {
+        let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let stored = self.stored.read().unwrap_or_else(PoisonError::into_inner).clone();
+        Self { openers: RwLock::new(openers), stored: RwLock::new(stored), ..Self::default() }
+    }
+
     /// Forget every opened source (files are re-read on next use).
     pub fn clear(&self) {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
