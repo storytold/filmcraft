@@ -21,10 +21,16 @@ const LOCK: &str = ".lock";
 /// The file that says the files are being moved into place, and in the folder of an export that no
 /// longer runs, that some are here and some there: never clear it.
 const MOVING: &str = ".moving";
+/// The file that says an export failed and left its finished files here for the user: never clear it,
+/// and no export has to wait for it.
+const KEPT: &str = ".kept";
 /// Where the earlier files wait, until every new one is in place.
 const OLD: &str = ".old";
 /// The file that shows whether files in the folder can be deleted.
 const PROBE: &str = ".probe";
+/// One export of this program moves its files at a time: two over the same files, by whatever
+/// spelling of their names, would take each other's.
+static MOVES: Mutex<()> = Mutex::new(());
 /// Staging folders one destination may have at once.
 const FOLDERS: u32 = 64;
 
@@ -61,9 +67,10 @@ impl StagedFiles {
     /// place where no folder can be made, locked or emptied. A file that exists and can't be
     /// written (read-only, locked) is an error, and so is a folder an earlier export left half moved.
     pub fn reserve(settings: &ExportSettings, replaced: &[String]) -> Result<Option<Self>> {
-        if cfg!(target_arch = "wasm32") || settings.sink.is_some() || settings.output_file.is_some() || settings.exclusive_output {
+        if written_in_place(settings) {
             return Ok(None);
         }
+        Self::refuse_half_moved(settings)?;
         for file in replaced {
             match OpenOptions::new().write(true).open(file) {
                 Ok(_) => {}
@@ -85,19 +92,33 @@ impl StagedFiles {
                 Taken::Busy => busy += 1,
                 Taken::Unsupported => {}
                 Taken::NoDelete => return Ok(None),
-                Taken::HalfMoved => {
-                    return Err(ExportError::Io(format!(
-                        "{}: an earlier export stopped while it put its files in place. Finished files, and in {OLD} the ones they replace, may be only in {}: take what you need, delete that folder and export again",
-                        settings.path,
-                        dir.display()
-                    )));
-                }
+                Taken::HalfMoved => return Err(half_moved(settings, &dir)),
             }
         }
         if mine.is_none() && busy == FOLDERS {
             return Err(ExportError::Io(format!("{}: too many unfinished exports beside it ({})", settings.path, folder(&settings.path, 0).display())));
         }
         Ok(mine)
+    }
+
+    /// An error when an earlier export to `settings.path` stopped while it moved its files, also when
+    /// none of them is at its place just now.
+    pub fn refuse_half_moved(settings: &ExportSettings) -> Result<()> {
+        if written_in_place(settings) {
+            return Ok(());
+        }
+        let stopped = |dir: &PathBuf| {
+            let moving = || dir.join(MOVING).exists();
+            moving()
+                && match open_lock(&dir.join(LOCK), false) {
+                    Ok(lock) => lock.try_lock().is_ok() && moving(),
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound && moving(),
+                }
+        };
+        match (0..FOLDERS).map(|n| folder(&settings.path, n)).find(stopped) {
+            Some(dir) => Err(half_moved(settings, &dir)),
+            None => Ok(()),
+        }
     }
 
     /// Where `file` is written until [`Self::publish`] moves it: it moves what was
@@ -140,6 +161,7 @@ impl StagedFiles {
             let _ = std::fs::remove_file(self.dir.join(MOVING));
             ExportError::Io(format!("{e} (the earlier files are unchanged; the finished ones are in {})", self.dir.display()))
         })?;
+        let _moves = MOVES.lock().unwrap_or_else(PoisonError::into_inner);
         let mut replaced = Vec::with_capacity(files.len());
         let failed = files.iter().find_map(|file| self.replace(file, put, &mut replaced).err().map(|e| format!("{}: {e}", file.display())));
         let Some(why) = failed else {
@@ -155,7 +177,7 @@ impl StagedFiles {
         }
         if !stuck {
             // all are where they were: the next export need not wait for anyone to look
-            let _ = std::fs::remove_file(self.dir.join(MOVING));
+            let _ = std::fs::rename(self.dir.join(MOVING), self.dir.join(KEPT));
         }
         let dir = self.dir.display();
         Err(ExportError::Io(match lost {
@@ -173,6 +195,10 @@ impl StagedFiles {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
+        if earlier.as_ref().is_some_and(|m| m.is_dir()) {
+            // made since the export began, and not for it to replace
+            return Err(std::io::Error::other("a folder has this name"));
+        }
         let Some(earlier) = earlier else {
             put(How::Move, &staged, file)?;
             replaced.push((file, Was::Nothing));
@@ -229,6 +255,25 @@ pub(crate) fn earlier_stills(path: &str, count: u64) -> Vec<String> {
         .collect()
 }
 
+/// Whether an export writes its files straight to their places: in-memory output, files that must
+/// not exist yet, or a name this folder keeps for itself.
+fn written_in_place(settings: &ExportSettings) -> bool {
+    let name = Path::new(&settings.path).file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    cfg!(target_arch = "wasm32")
+        || settings.sink.is_some()
+        || settings.output_file.is_some()
+        || settings.exclusive_output
+        || [LOCK, MOVING, KEPT, OLD, PROBE].contains(&&*name)
+}
+
+fn half_moved(settings: &ExportSettings, dir: &Path) -> ExportError {
+    ExportError::Io(format!(
+        "{}: an earlier export stopped while it put its files in place. Finished files, and in {OLD} the ones they replace, may be only in {}: take what you need, delete that folder and export again",
+        settings.path,
+        dir.display()
+    ))
+}
+
 /// How a file gets to another path.
 enum How {
     Move,
@@ -251,7 +296,11 @@ enum Was {
 /// of the whole name (FNV-1a), so that no two destinations share a folder.
 fn folder(path: &str, n: u32) -> PathBuf {
     let path = Path::new(path);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if cfg!(any(windows, target_os = "macos")) {
+        // the same file there
+        name = name.to_lowercase();
+    }
     let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     let start: String = path.file_stem().unwrap_or_default().to_string_lossy().chars().take(24).collect();
     path.with_file_name(format!(".{start}-{hash:016x}.part{n}"))
@@ -296,6 +345,9 @@ fn own(dir: &Path, lock: File) -> Taken {
         Ok(false) => {}
         Ok(true) => return Taken::HalfMoved,
         Err(_) => return Taken::Busy,
+    }
+    if !matches!(dir.join(KEPT).try_exists(), Ok(false)) {
+        return Taken::Busy;
     }
     // One name for the probe, so that it is left once at most where it can't be deleted.
     let probe = dir.join(PROBE);
@@ -368,7 +420,10 @@ fn empty(dir: &Path) -> std::io::Result<()> {
 impl Drop for StagedFiles {
     fn drop(&mut self) {
         if self.keep {
-            // without its lock file the folder is nobody's to take
+            // said while the lock is held: another export may have it the moment it is free
+            if !self.dir.join(MOVING).exists() && !self.dir.join(KEPT).exists() {
+                let _ = File::create(self.dir.join(KEPT));
+            }
             self.lock = None;
             let _ = std::fs::remove_file(self.dir.join(LOCK));
             return;
@@ -667,6 +722,157 @@ mod tests {
         }
         assert_eq!(folders(&dir), Vec::<PathBuf>::new());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A one-frame export of `format` to `dir`.
+    fn one_frame(format: Format, path: &Path) -> ExportSettings {
+        ExportSettings { range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(60, 1).tick_of(1))), ..settings(format, path) }
+    }
+
+    /// A half moved set is found when its only still waits in the folder, and behind a folder that
+    /// can't be used.
+    #[test]
+    fn a_half_moved_set_is_found_wherever_it_is() {
+        let (p, seq, _) = project();
+        let dir = folder_of("staged-half-hidden");
+        let s = one_frame(Format::PngSequence, &dir.join("a.png"));
+        let first = StagedFiles::reserve(&s, &[]).unwrap().unwrap();
+        let mut second = StagedFiles::reserve(&s, &[]).unwrap().unwrap();
+        second.begin_moving().unwrap();
+        // nobody is refused while that export runs
+        StagedFiles::refuse_half_moved(&s).unwrap();
+        let left = kill(second);
+        let refused = |r: Result<()>| assert!(matches!(&r, Err(ExportError::Io(e)) if e.contains(&*left.to_string_lossy())), "{r:?}");
+        refused(export(&p, seq, &s, &|_| panic!("the export read media"), &Progress::default()).map(drop));
+        drop(first);
+        #[cfg(windows)]
+        {
+            let unusable = folder(&s.path, 0);
+            std::fs::create_dir(&unusable).unwrap();
+            let icacls = |args: &[&str]| assert!(std::process::Command::new("icacls").arg(&unusable).args(args).output().unwrap().status.success());
+            icacls(&["/deny", "*S-1-1-0:(OI)(CI)(DE,DC)"]);
+            let r = StagedFiles::reserve(&s, &[]).map(drop);
+            icacls(&["/remove:d", "*S-1-1-0"]);
+            refused(r);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancelled while its last frames render, an export leaves the earlier files.
+    #[test]
+    fn a_cancel_during_the_last_frames_keeps_the_earlier_files() {
+        use std::sync::atomic::Ordering;
+        let (p, seq, m) = project();
+        for (format, name) in [(Format::PngSequence, "a.png"), (Format::MxfOpAtom, "a.mxf")] {
+            let dir = folder_of("staged-last-cancel");
+            let s = one_frame(format, &dir.join(name));
+            export(&p, seq, &s, &m, &Progress::default()).unwrap();
+            for f in files(&dir).keys() {
+                std::fs::write(dir.join(f), b"old").unwrap();
+            }
+            let old = files(&dir);
+            let progress = Progress::default();
+            let sources = |item| {
+                progress.cancel.store(true, Ordering::Relaxed);
+                filmcraft_render::SourceProvider::source(&m, item)
+            };
+            let r = export(&p, seq, &s, &sources, &progress);
+            assert!(matches!(r, Err(ExportError::Cancelled)), "{format:?}: {r:?}");
+            assert_eq!(files(&dir), old, "{format:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A folder someone makes at a file's place during the render is not an earlier file.
+    #[test]
+    fn a_folder_at_a_files_place_is_kept() {
+        let dir = folder_of("staged-folder");
+        let s = settings(Format::PngSequence, &dir.join("a.png"));
+        std::fs::write(dir.join("a0.png"), b"old").unwrap();
+        let staged = StagedFiles::reserve(&s, &[]).unwrap().unwrap();
+        for f in ["a0.png", "a1.png"] {
+            std::fs::write(staged.path(&dir.join(f).to_string_lossy()), b"new").unwrap();
+        }
+        std::fs::create_dir(dir.join("a1.png")).unwrap();
+        std::fs::write(dir.join("a1.png").join("mine"), b"mine").unwrap();
+        let Err(ExportError::Io(why)) = staged.publish() else { panic!("published") };
+        assert!(why.contains("a1.png: a folder has this name"), "{why}");
+        assert_eq!(std::fs::read(dir.join("a1.png").join("mine")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(dir.join("a0.png")).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finished files a failed export leaves are not cleared by one that gets the lock just as it
+    /// is let go, before its file is removed.
+    #[test]
+    fn a_kept_folder_is_taken_by_nobody() {
+        let dir = folder_of("staged-kept");
+        let s = settings(Format::PngSequence, &dir.join("a.png"));
+        for moved in [true, false] {
+            let staged = StagedFiles::reserve(&s, &[]).unwrap().unwrap();
+            let kept = staged.dir.clone();
+            std::fs::write(staged.path(&dir.join("a0.png").to_string_lossy()), b"new").unwrap();
+            if moved {
+                assert!(staged.publish_with(&|_, _, _| Err(std::io::Error::other("in use"))).is_err());
+            } else {
+                // one of its files is gone, so it does not begin
+                staged.path(&dir.join("a1.png").to_string_lossy());
+                assert!(staged.publish().is_err());
+            }
+            std::fs::write(kept.join(LOCK), b"").unwrap();
+            let next = StagedFiles::reserve(&s, &[]).unwrap().unwrap();
+            assert_ne!(next.dir, kept);
+            assert_eq!(std::fs::read(kept.join("a0.png")).unwrap(), b"new");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two exports of this program do not move files at the same time.
+    #[test]
+    fn exports_move_their_files_one_after_the_other() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let dir = folder_of("staged-turns");
+        let staged = |name: &str| {
+            let staged = StagedFiles::reserve(&settings(Format::PngSequence, &dir.join(name)), &[]).unwrap().unwrap();
+            std::fs::write(staged.path(&dir.join("a0.png").to_string_lossy()), name).unwrap();
+            staged
+        };
+        let (one, other) = (staged("one.png"), staged("other.png"));
+        let ((begun, has_begun), (moved, has_moved)) = (channel(), channel());
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                has_begun.recv().unwrap();
+                other
+                    .publish_with(&|_, from, to| {
+                        let _ = moved.send(());
+                        std::fs::rename(from, to)
+                    })
+                    .unwrap();
+            });
+            one.publish_with(&|_, from, to| {
+                let _ = begun.send(());
+                // as long as this one takes, the other has not begun
+                assert!(has_moved.recv_timeout(Duration::from_millis(300)).is_err());
+                std::fs::rename(from, to)
+            })
+            .unwrap();
+        });
+        assert_eq!(std::fs::read(dir.join("a0.png")).unwrap(), b"other.png");
+        assert_eq!(folders(&dir), Vec::<PathBuf>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_the_folder_and_the_disk_use() {
+        let at = |name: &str| StagedFiles::reserve(&settings(Format::MxfOpAtom, &folder_of("staged-names").join(name)), &[]).unwrap();
+        assert!(at("a.mxf").is_some());
+        for own in [LOCK, MOVING, KEPT, OLD, PROBE, ".Moving"] {
+            assert!(at(own).is_none(), "{own} is written in place");
+        }
+        let named = |path| folder(path, 0).to_string_lossy().to_lowercase();
+        assert_eq!(named("d/Shot.png") == named("d/shot.PNG"), cfg!(any(windows, target_os = "macos")));
+        let _ = std::fs::remove_dir_all(folder_of("staged-names"));
     }
 
     /// The names of the folders in `dir`, in order.

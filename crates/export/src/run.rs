@@ -225,8 +225,13 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             }
             // Stills over earlier ones replace them only once all are complete.
             let still = |i: u64| pcm::image_sequence_path(&settings.path, i, count);
-            let earlier = if settings.format == Format::Gif { Vec::new() } else { earlier_stills(&settings.path, count) };
-            let staged = if earlier.is_empty() { None } else { StagedFiles::reserve(settings, &earlier)? };
+            let staged = if settings.format == Format::Gif {
+                None
+            } else {
+                StagedFiles::refuse_half_moved(settings)?;
+                let earlier = earlier_stills(&settings.path, count);
+                if earlier.is_empty() { None } else { StagedFiles::reserve(settings, &earlier)? }
+            };
             let mut total = 0u64;
             let gif_buf = SharedBuf::default();
             let mut gif = if settings.format == Format::Gif {
@@ -291,6 +296,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 total = write_output(settings, &settings.path, data)?;
             }
             if let Some(staged) = staged {
+                if cancelled() {
+                    return Err(ExportError::Cancelled);
+                }
                 staged.publish()?;
             }
             (total, count)
