@@ -569,7 +569,7 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
         if let Some(d) = &new_dir {
             let beside = d.join(&m.file_name);
             // the file just linked is not that of an item that read another file of the same name
-            if m.path == old || !is_new(&beside) {
+            if Path::new(&m.path) == Path::new(old) || !is_new(&beside) {
                 tries.push(beside.to_string_lossy().into_owned());
             }
         }

@@ -167,6 +167,18 @@ fn same_named_clips_of_several_cards_relink_to_their_own_card() {
     let r = s.execute("media.relink", json!({"item": items[0].0, "path": alone.to_string_lossy()})).unwrap();
     assert_eq!(linked(&s, items[0].0), alone);
     assert_eq!(r["remaining"], json!([items[1].0, items[2].0]), "{r}");
+    drop(s);
+
+    // but it is given to an item that spells the same old path with another separator
+    let (mut s, items) = import();
+    let old = linked(&s, items[0].0).to_string_lossy().into_owned();
+    let respelled = old.replacen("CLIP", "/CLIP", 1);
+    let item = std::sync::Arc::make_mut(&mut s.project).item_mut(ItemId(items[1].0)).unwrap();
+    let filmcraft_project::ItemKind::Media(clip) = &mut item.kind else { panic!("{:?}", item.kind) };
+    clip.media = filmcraft_project::MediaRef::File { path: respelled };
+    let r = s.execute("media.relink", json!({"item": items[0].0, "path": alone.to_string_lossy()})).unwrap();
+    assert_eq!(linked(&s, items[1].0), alone);
+    assert_eq!(r["remaining"], json!([items[2].0]), "{r}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
