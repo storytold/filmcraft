@@ -905,7 +905,7 @@ impl ClipEdit<'_> {
         let Some(clip) = clip else { return };
         let value = match event {
             EditEvent::Update { value, .. } => *value,
-            EditEvent::Set { after, .. } => *after,
+            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => *after,
             _ => current,
         };
         if !gestures {
@@ -934,5 +934,36 @@ impl ClipEdit<'_> {
         if !matches!(event, EditEvent::Begin { .. }) {
             acts.track(event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::behavior::{EditEvent, GestureId, Mixed};
+
+    use super::*;
+
+    /// The Clip Mixer sets the level its fader was let go at, not the one the strip shows.
+    #[test]
+    fn a_clip_level_is_the_one_it_was_let_go_at() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let track = &session.active_sequence().unwrap().audio_tracks[0];
+        let (track, clip) = (track.id, track.items[0].id);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let id = GestureId::new(1);
+        for (current, event) in [
+            (0.0, EditEvent::begin(id, Mixed::Same(0.0), "Clip volume".into(), None)),
+            (0.0, EditEvent::update(id, -3.0)),
+            (-3.0, EditEvent::commit(id, Mixed::Same(0.0), -6.0)),
+        ] {
+            let now = filmcraft_time::Tick::ZERO;
+            let edit = ClipEdit { track, clip: Some(clip.0), effect: "volume", param: "level", current, keyframes: false, gestures: false, now };
+            let mut acts = Actions::default();
+            edit.apply(&mut acts, &event);
+            run_actions(&mut app, &egui::Context::default(), acts);
+        }
+        let level = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effect("volume").unwrap().f64_at("level", filmcraft_time::Tick::ZERO);
+        assert_eq!(level, -6.0);
     }
 }
