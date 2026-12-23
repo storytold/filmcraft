@@ -13,11 +13,13 @@ pub(crate) struct EditMark {
     ran: Vec<Ran>,
 }
 
-/// A command the engine took, with its parameters and the merge key, which names what it edits.
+/// The last command the engine took, else one it refused, with its parameters and the merge key, which names what it
+/// edits.
 struct Ran {
     command: String,
     merge_key: String,
     params: Value,
+    refused: bool,
 }
 
 impl Ran {
@@ -27,9 +29,10 @@ impl Ran {
     }
 }
 
-/// Whether the running gesture `id` set what `command`, `merge_key` and `params` name, last to another value.
+/// Whether the running gesture `id` edits what `command`, `merge_key` and `params` name, and set it last to another
+/// value, or to none because the engine refused.
 pub(crate) fn is_new(app: &FilmcraftApp, id: GestureId, command: &str, params: &Value, merge_key: &str) -> bool {
-    app.edit_marks.get(&id).is_some_and(|mark| mark.ran.iter().any(|ran| ran.is_of(command, merge_key, params) && ran.params != *params))
+    app.edit_marks.get(&id).is_some_and(|mark| mark.ran.iter().any(|ran| ran.is_of(command, merge_key, params) && (ran.refused || ran.params != *params)))
 }
 
 /// Runs one edit event of a value gesture through `command`. Begin records `session.undo_mark()`
@@ -44,16 +47,19 @@ pub(crate) fn is_new(app: &FilmcraftApp, id: GestureId, command: &str, params: &
 pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str, params: Value, merge_key: &str) -> Result<Value, String> {
     let commit_only = matches!(event, EditEvent::Commit { id, .. } if !app.edit_marks.contains_key(id));
     let new_value = matches!(event, EditEvent::Commit { id, .. } if is_new(app, *id, command, &params, merge_key));
+    // the step a refused begin did not start is started by the first command the engine takes
+    let begun = |id| app.edit_marks.get(id).is_none_or(|mark| mark.ran.is_empty() || mark.ran.iter().any(|ran| !ran.refused));
+    let unbegun = matches!(event, EditEvent::Update { id, .. } | EditEvent::Commit { id, .. } if !begun(id));
     track(app, event);
     let (merge, begin) = match event {
         EditEvent::Begin { .. } => (true, true),
-        EditEvent::Update { .. } => (true, false),
+        EditEvent::Update { .. } => (true, unbegun),
         EditEvent::Set { .. } => (false, false),
         EditEvent::Commit { .. } if commit_only => (false, false),
-        EditEvent::Commit { .. } if new_value => (true, false),
+        EditEvent::Commit { .. } if new_value => (true, unbegun),
         _ => return Ok(Value::Null),
     };
-    let ran = Ran { command: command.to_owned(), merge_key: merge_key.to_owned(), params: params.clone() };
+    let ran = Ran { command: command.to_owned(), merge_key: merge_key.to_owned(), params: params.clone(), refused: false };
     let Value::Object(mut params) = params else {
         return Err(format!("{command}: the parameters must be an object"));
     };
@@ -61,14 +67,18 @@ pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str
         params.insert("merge".into(), Value::from(merge_key));
         params.insert("begin".into(), Value::from(begin));
     }
-    let result = app.session.execute(command, Value::Object(params)).map_err(|e| e.to_string())?;
+    let result = app.session.execute(command, Value::Object(params)).map_err(|e| e.to_string());
     if let EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } = event
         && let Some(mark) = app.edit_marks.get_mut(id)
     {
-        mark.ran.retain(|last| !last.is_of(command, merge_key, &ran.params));
-        mark.ran.push(ran);
+        // a refused value leaves the one the engine took last
+        let refused = result.is_err();
+        if !refused || !mark.ran.iter().any(|last| last.is_of(command, merge_key, &ran.params)) {
+            mark.ran.retain(|last| !last.is_of(command, merge_key, &ran.params));
+            mark.ran.push(Ran { refused, ..ran });
+        }
     }
-    Ok(result)
+    result
 }
 
 /// Records the undo mark of a gesture without running a command: Begin records the mark under
@@ -175,6 +185,22 @@ mod tests {
             position(&mut app, &update(1, 20.0), "rotation", 20.0);
         }
         assert_eq!(position(&mut app, &commit(1, 50.0), "scale", 50.0), Value::Null, "the scale is not new");
+    }
+
+    /// A begin the engine refused still names what the gesture edits: the value it is let go at is set, as the
+    /// gesture's own undo step, also when the step before it has the same merge key.
+    #[test]
+    fn a_commit_after_a_refused_begin_sets_its_value() {
+        let (mut app, clip) = demo();
+        set(&mut app, clip, &begin(1), 90.0, "opacity");
+        set(&mut app, clip, &commit(1, 90.0), 90.0, "opacity");
+        let base = app.session.history.undo.len();
+        let refused = json!({"clip": clip, "effect": "none", "param": "opacity", "value": 50.0});
+        assert!(run(&mut app, &begin(2), "effects.setParam", refused, "opacity").is_err());
+        set(&mut app, clip, &commit(2, 42.0), 42.0, "opacity");
+        assert_eq!(opacity(&app, clip), 42.0);
+        assert_eq!(app.session.history.undo.len(), base + 1, "the value joined the step of another gesture");
+        assert!(app.edit_marks.is_empty());
     }
 
     /// The commit of a gesture on one clip writes nothing to another: the Clip Mixer's strip is on the clip under the
