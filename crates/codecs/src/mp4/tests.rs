@@ -654,7 +654,7 @@ fn b_frame_cut(n: usize, offsets: bool, from: usize, instant: &[usize], start: O
 }
 
 fn luma_of(k: usize) -> u8 {
-    20 + 6 * k as u8
+    20u8.wrapping_add(6u8.wrapping_mul(k as u8))
 }
 
 /// The pictures `src` shows at frames `0..n`, known by their luma.
@@ -723,6 +723,36 @@ fn b_frames_without_composition_offsets_are_in_order_when_the_first_picture_is_n
     for from in 1..12 {
         assert_eq!(order(false, from), order(true, from), "cut before stored picture {from}");
     }
+}
+
+/// Where reads go through a cache (the web), the pictures of a file longer than it can't all be read in one open:
+/// it opens with the pictures in stored order, instead of being fetched over and over.
+#[test]
+fn a_file_too_long_for_the_read_cache_is_not_read_for_its_picture_order() {
+    use filmcraft_media::reader::{ByteReader, MemReader};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct Farthest(MemReader, AtomicU64);
+    impl ByteReader for Farthest {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            self.1.fetch_max(offset, Ordering::Relaxed);
+            self.0.read_at(offset, buf)
+        }
+    }
+    let n = REORDER_PROBE + 20;
+    let reader = std::sync::Arc::new(Farthest(MemReader(b_frame_cut(n, false, 0, &[], None).into()), AtomicU64::new(0)));
+    let bytes = crate::Src(reader.clone());
+    let mut track = filmcraft_isobmff::open(&bytes).unwrap().tracks.remove(0);
+    let times = |t: &filmcraft_isobmff::Track| t.samples.iter().map(|s| s.pts).collect::<Vec<_>>();
+    let (stored, last) = (times(&track), track.samples[n - 1]);
+    let stretch = last.offset + u64::from(last.size) - track.samples[0].offset;
+    reader.1.store(0, Ordering::Relaxed);
+    assert!(!order_pictures(&mut track, n, &bytes, stretch - 1).unwrap());
+    assert!(times(&track) == stored && reader.1.load(Ordering::Relaxed) < last.offset);
+    assert!(order_pictures(&mut track, n, &bytes, stretch).unwrap());
+    assert_ne!(times(&track), stored);
 }
 
 /// The picture order is read from every sample: while one is still being fetched the open fails, to
