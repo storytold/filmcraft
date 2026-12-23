@@ -118,8 +118,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
         match job.step(sources, progress)? {
             Step::Progress => {}
             Step::Done(r) => return Ok(r),
-            // only asynchronous (web) sources defer; a blocking export cannot wait for them
-            Step::Pending => return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into())),
+            Step::Pending => return Err(ExportError::StillLoading),
         }
     }
 }

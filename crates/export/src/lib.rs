@@ -104,6 +104,10 @@ pub enum ExportError {
     Encode(String),
     #[error("cancelled")]
     Cancelled,
+    /// A blocking export came to media that the browser has not loaded yet: it can't wait for it, as
+    /// nothing arrives while it runs.
+    #[error("some of the media is still loading; try again once it has loaded")]
+    StillLoading,
 }
 
 pub type Result<T> = std::result::Result<T, ExportError>;

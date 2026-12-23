@@ -86,7 +86,10 @@ whole, as on the desktop.
 
 Limits: Matroska/WebM files larger than the chunk cache import slowly (opening scans every
 cluster header); a file the user picked is only readable while the page is open, unless its OPFS
-copy exists (files up to 4 GiB are copied in the background).
+copy exists (files up to 4 GiB are copied in the background); AAF and OMF exports run in one go, so
+rendering effects or a video mixdown into them fails while that media is loading; an export waits
+until it is cancelled when one step of it (a frame, or a second of sound with the run-up of its
+effects) reads more of its files than the chunk cache holds.
 
 ### Decoding
 

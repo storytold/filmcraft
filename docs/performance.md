@@ -467,8 +467,8 @@ Wall time is about `max(render, encode + audio + mux)` instead of the sum. What 
   brings it under the old peak (table below). `Exporter::set_overlap(false)` gives the old behaviour.
 - **Pending sound.** `AudioOut::pull` moves nothing when a source of the block is not ready: an export that
   comes back for the block first reads all its media (`filmcraft_render::audio::loaded`) and mixes it only
-  once they are there, so the effects and the limiter go on as if it had never waited. Blocking exports,
-  which never come back, skip that extra read. The loudness pass goes on from the block it stopped at.
+  once they are there, so the effects and the limiter go on as if it had never waited. The desktop's
+  exports, whose media is never late, skip that extra read. The loudness pass goes on from the block it stopped at.
 
 On Linux, `perf.stats.export.hardware.residentFrames` counts pictures submitted to NVENC from GPU
 memory. It is included in `export.hardware.frames`. A GPU-rendered export can still use the host

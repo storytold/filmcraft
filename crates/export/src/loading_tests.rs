@@ -195,8 +195,8 @@ fn a_blocking_export_of_media_still_loading_fails_and_leaves_no_file() {
         for loaded in [0, 5] {
             let (settings, files) = to_memory(format, normalize);
             let result = export(&p, seq, &settings, &arriving(&sources, loaded, 100), &Progress::default());
-            let error = result.map(|r| r.path).unwrap_err().to_string();
-            assert!(error.contains("still loading"), "{}: {error}", format.label());
+            let error = result.map(|r| r.path).unwrap_err();
+            assert!(matches!(error, ExportError::StillLoading), "{}: {error}", format.label());
             // the stills before the one that could not be drawn stay, as after a cancelled export
             let left = files.lock().unwrap().len();
             assert!(left == 0 || (format.is_image_sequence() && loaded > 0), "{}: {left} files handed over", format.label());
