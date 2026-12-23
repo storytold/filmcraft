@@ -85,7 +85,8 @@ fn a_failed_take_can_be_discarded_from_the_settings_dialog() {
     let mut d = Driver::demo();
     crate::support::allow_host_error_text(&d.harness.ctx);
     d.exec("audio.voiceover.start", json!({"track":"A1","time":0,"preroll":0}));
-    let blocker = std::env::temp_dir().join(format!("filmcraft-voiceover-ui-blocker-{}", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"not a directory").unwrap();
     let failure = d.call("engine.execute", json!({"command":"audio.voiceover.stop","params":{"seconds":1,"dir":blocker}}));
     assert_eq!(failure["ok"], false);
@@ -97,7 +98,6 @@ fn a_failed_take_can_be_discarded_from_the_settings_dialog() {
     assert!(!d.harness.state().playback.playing);
     assert!(d.ids("voiceover.ok").is_empty(), "discard closes the settings dialog");
     d.exec("file.newProject", json!({}));
-    std::fs::remove_file(blocker).unwrap();
 }
 
 #[test]
@@ -118,7 +118,8 @@ fn an_audio_input_error_stops_playback_and_reports_the_device_failure() {
 fn a_failed_input_whose_take_cannot_be_saved_is_stopped_once() {
     let mut d = Driver::demo();
     crate::support::allow_host_error_text(&d.harness.ctx);
-    let blocker = std::env::temp_dir().join(format!("filmcraft-voiceover-ui-once-{}", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"not a directory").unwrap();
     d.exec("file.projectSettings.scratchDisks", json!({"captured": blocker.to_string_lossy()}));
     d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0.0}));
@@ -132,7 +133,6 @@ fn a_failed_input_whose_take_cannot_be_saved_is_stopped_once() {
     assert!(stopped > 0 && app.session.voiceover.recording(), "the take is stopped and kept: {}", app.ui.status);
     d.frames(5);
     assert_eq!(stops.load(Ordering::Relaxed), stopped, "each stop writes the take again");
-    std::fs::remove_file(blocker).unwrap();
 }
 
 #[test]
