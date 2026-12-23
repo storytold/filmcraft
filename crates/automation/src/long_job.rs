@@ -106,7 +106,7 @@ impl FilmcraftMcp {
                 _ = tokio::time::sleep(POLL) => {}
             }
         }
-        // Cancelled: delete the partial file only once the job is seen to be over.
+        // Cancelled: delete what was written only if the export is seen to have stopped short.
         if self.stop_job(&mut host, job).await {
             remove_partial(&out, started);
         }
@@ -132,13 +132,14 @@ impl FilmcraftMcp {
         }
     }
 
-    /// Stop the encode at the next batch and wait for the worker; false if the job is not seen to end.
+    /// Stop the encode at the next batch and wait for the worker; true only if the job is seen to
+    /// end without finishing the export.
     async fn stop_job(&self, host: &mut Host, job: u64) -> bool {
         let _ = self.run_at(host, "jobs.cancel", json!({"job": job})).await;
         for _ in 0..600 {
             let Some(j) = self.job_state(host, job).await else { return false };
             if j["finished"].as_bool() == Some(true) {
-                return true;
+                return j["result"].get("error").is_some();
             }
             tokio::time::sleep(POLL).await;
         }

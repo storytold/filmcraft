@@ -690,9 +690,9 @@ async fn a_busy_app_does_not_fail_an_export() {
     assert_eq!(reply["result"]["path"], "/tmp/out.mov", "the finished job's result: {r}");
 }
 
-/// A stand-in app that writes `path`, runs its export until told to cancel and is busy from then
-/// on. Reports its first `jobs.list` and the end of the connection.
-async fn app_too_busy_to_cancel(path: std::path::PathBuf) -> (String, tokio::sync::mpsc::UnboundedReceiver<&'static str>) {
+/// A stand-in app that writes `path` and runs its export until told to cancel; from then on it
+/// answers `after_cancel`. Reports each `jobs.list` and the end of the connection.
+async fn app_to_cancel(path: std::path::PathBuf, after_cancel: Poll) -> (String, tokio::sync::mpsc::UnboundedReceiver<&'static str>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -701,11 +701,11 @@ async fn app_too_busy_to_cancel(path: std::path::PathBuf) -> (String, tokio::syn
         let (s, _) = listener.accept().await.unwrap();
         let (r, mut w) = s.into_split();
         let mut lines = tokio::io::BufReader::new(r).lines();
-        let mut busy = false;
+        let mut cancelled = false;
         while let Ok(Some(line)) = lines.next_line().await {
             let req: Value = serde_json::from_str(&line).unwrap();
             let command = req["params"]["command"].as_str();
-            busy |= command == Some("jobs.cancel");
+            cancelled |= command == Some("jobs.cancel");
             let result = match command {
                 Some("file.exportMedia") => {
                     std::fs::write(&path, b"x").unwrap();
@@ -717,7 +717,11 @@ async fn app_too_busy_to_cancel(path: std::path::PathBuf) -> (String, tokio::syn
                 }
                 _ => Value::Null,
             };
-            let reply = if busy { json!({"ok": false, "error": "busy"}) } else { json!({"id": req["id"], "ok": true, "result": result}) };
+            let answer = if cancelled { after_cancel.clone() } else { Ok(result) };
+            let reply = match answer {
+                Ok(result) => json!({"id": req["id"], "ok": true, "result": result}),
+                Err(error) => json!({"ok": false, "error": error}),
+            };
             w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
         }
         let _ = events.send("closed");
@@ -725,17 +729,27 @@ async fn app_too_busy_to_cancel(path: std::path::PathBuf) -> (String, tokio::syn
     (addr, rx)
 }
 
-/// A cancel the app does not confirm leaves the file: the export may still be writing it.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unconfirmed_cancel_keeps_the_export_file() {
+/// Whether the file of a waiting export is still there after a cancel, with the app answering
+/// `after_cancel` from the cancel on.
+async fn file_survives_a_cancel(after_cancel: Poll) -> bool {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("out.mov");
-    let (addr, mut events) = app_too_busy_to_cancel(path.clone()).await;
+    let (addr, mut events) = app_to_cancel(path.clone(), after_cancel).await;
     let mut c = bridged_client(&addr).await;
     let export = json!({"id": "file.exportMedia", "params": {"path": path, "wait": true}});
     c.send(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command_run","arguments":export}}).to_string()).await;
     assert_eq!(events.recv().await, Some("polled"));
     c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#).await;
     while events.recv().await == Some("polled") {}
-    assert!(path.exists(), "the export may still be running");
+    path.exists()
+}
+
+/// A cancel deletes the file of an export seen to stop short only: one still running may be
+/// writing it, and a finished one is complete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_deletes_only_a_stopped_exports_file() {
+    let stopped = Ok(json!([{"id": 7, "finished": true, "result": {"error": "cancelled"}}]));
+    for (after_cancel, kept) in [(Err("busy"), true), (finished(), true), (stopped, false)] {
+        assert_eq!(file_survives_a_cancel(after_cancel.clone()).await, kept, "{after_cancel:?}");
+    }
 }

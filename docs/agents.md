@@ -243,7 +243,8 @@ progress and stop it:
 - `notifications/cancelled` for the request stops the encode at the next batch (`jobs.cancel`),
   deletes the partial output (the movie, or the frames and caption sidecar written so far, and no
   other export's files beside them) and sends no response, as the MCP cancellation utility asks.
-  The files are left when a bridged app does not confirm that the job stopped.
+  The files are left if the export had already finished, or if a bridged app does not confirm that
+  it stopped.
 - Without `wait` the command returns `{job, path, poll: "jobs.list", cancel: "jobs.cancel"}` at
   once: poll `jobs.list` for the job's `kind`, `progress`, `etaSeconds`, `finished` and `result`, and stop it
   with `jobs.cancel` (`export.queue.list` lists the Export Queue only, not direct exports, #1544). Other exports (`file.exportFrame`, interchange formats, …) finish quickly and
