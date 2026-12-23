@@ -1,14 +1,14 @@
 # ADR 0001: `unsafe` OS media FFI in `crates/platform`, and nowhere else
 
 - **Status:** accepted (2026-10-05, approved by the project owner; recorded in
-  [AGENTS.md](../../AGENTS.md) §0 item 3)
+  [AGENTS.md](../../AGENTS.md) (rule 13, `unsafe` in `## This repository`))
 - **Issue:** #30 (hardware acceleration)
 
 ## Context
 
 FilmCraft is pure Rust and the workspace sets `unsafe_code = "forbid"`. Every codec has a
 clean-room software decoder, and those remain the reference. But decoding 4K H.264 / HEVC in
-software costs 85–120 ms of CPU per frame on an M4 Pro, so 4K playback drops frames under load,
+software costs 85â€“120 ms of CPU per frame on an M4 Pro, so 4K playback drops frames under load,
 while every current computer has a hardware video decoder the operating system exposes
 (VideoToolbox on macOS; Media Foundation / D3D11 on Windows and VA-API on Linux later).
 
@@ -19,7 +19,10 @@ Using it needs FFI into C / Objective-C APIs, which is `unsafe` Rust. The bindin
 
 Allow `unsafe` in exactly one crate, `crates/platform` (`filmcraft-platform`, layer L5), for one
 job: OS media FFI (hardware decoding, and hardware encoding through NVENC). Audio output, dialogs, menus
-and other OS integration do not go in it.
+and other OS integration do not go in it. The exception is one small window-system call that
+needs `unsafe` and that no safe binding offers: `display_color` (tagging the macOS window's Metal
+layer with its colour space, #2115). It follows the same containment rules below. [ADR 0002](0002-background-thread-priority.md) adds one more
+use under the same rules: lowering the scheduling priority of background job threads.
 
 Containment rules:
 
@@ -33,7 +36,7 @@ Containment rules:
    a second codec-configuration member of an existing union).
 2. Every `unsafe` block has a `// SAFETY:` comment saying why it is sound.
 3. The public API is safe: no `pub unsafe fn`, no raw pointers or FFI types in public signatures;
-   failures are `Result`s. The crate keeps the never-crash `deny(clippy::unwrap_used, …)`
+   failures are `Result`s. The crate keeps the never-crash `deny(clippy::unwrap_used, â€¦)`
    attribute of every clean crate.
 4. No panic crosses the FFI boundary. This applies to VideoToolbox's decoder and encoder output
    callbacks, NVDEC's parser callbacks, and VA-API's error-message callback; their current unwind
@@ -65,18 +68,26 @@ remain in effect; implementation differences are not exceptions to those rules.
 | macOS | [`videotoolbox_encode`](../../crates/platform/src/videotoolbox_encode.rs) | VideoToolbox H.264/HEVC encoding and its output callback; `dlsym` resolves an optional VideoToolbox property. |
 | Windows | [`media_foundation::gpu`](../../crates/platform/src/media_foundation/gpu.rs), [`media_foundation::mft`](../../crates/platform/src/media_foundation/mft.rs) | COM, Media Foundation, D3D11 device setup and surface readback. |
 | Windows / 64-bit Linux | [`nvenc::ffi`](../../crates/platform/src/nvenc/ffi.rs), [`nvenc::session`](../../crates/platform/src/nvenc/session.rs), [`nvenc::device`](../../crates/platform/src/nvenc/device.rs) | NVENC declarations and calls, driver loading, D3D11 or CUDA device/context operations. |
+| Windows | [`amf::ffi`](../../crates/platform/src/amf/ffi.rs), [`amf::session`](../../crates/platform/src/amf/session.rs) | AMD AMF declarations, `amfrt64.dll` loading, encoder sessions and host-surface writes (see the AMF addendum). |
 | 64-bit Linux | [`nvdec::cuvid`](../../crates/platform/src/nvdec/cuvid.rs) | NVDEC driver calls, parser callbacks and CUDA readback, using `nvenc::device`. |
+| 64-bit Linux | [`nvdec::vulkan`](../../crates/platform/src/nvdec/vulkan.rs) | Match CUDA and Vulkan devices, share a decoder transfer buffer, and synchronize ownership before handing textures to the compositor. |
 | Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding, surface readback and logging. |
-| Windows | [`cursor::cursor_screen_position`](../../crates/platform/src/cursor.rs) (function only) | `GetCursorPos`; a non-media deviation, discussed below. |
+| 64-bit Linux | [`nvenc::gpu`](../../crates/platform/src/nvenc/gpu.rs) | Vulkan device creation with external memory and semaphores, and CUDA import of the exported buffer for NVENC's GPU input. |
+| Linux | [`driver_order`](../../crates/platform/src/driver_order.rs) | Loads `libcuda.so.1` and calls `cuInit` once per process, after the VA-API driver, so NVIDIA's two drivers never start at the same time. |
+| macOS | [`display_color::tag_windows_srgb`](../../crates/platform/src/display_color.rs) (function only) | Tags each window's Metal layer with its colour space (#2115); a non-media window-system call, like `cursor`. |
 
 The media allowances are on module declarations in
 [`lib.rs`](../../crates/platform/src/lib.rs) and the backend module files
 ([Media Foundation](../../crates/platform/src/media_foundation.rs),
 [NVENC](../../crates/platform/src/nvenc.rs),
 [NVDEC](../../crates/platform/src/nvdec.rs), [VA-API](../../crates/platform/src/vaapi.rs)).
-They apply to the module's contents, rather than to individual blocks; the cursor allowance is
-on the Windows function itself. There is no crate-wide `allow(unsafe_code)`.
+They apply to the module's contents, rather than to individual blocks; the
+`display_color` allowance is on that function itself. There is no crate-wide `allow(unsafe_code)`.
 `vaapi::ffi` and `nvdec::ffi` contain public declarations but do not carry an unsafe allowance.
+
+Added after this audit: [`thread_priority`](../../crates/platform/src/thread_priority.rs) (macOS;
+[ADR 0002](0002-background-thread-priority.md)) carries `#[allow(unsafe_code)]` on its module
+declaration in `lib.rs`. `pthread_set_qos_class_self_np` lowers a background job thread there.
 
 ### Callbacks into Rust and panic handling
 
@@ -102,13 +113,6 @@ An `extern "C-unwind"` signature does not relax the requirement that no panic re
 
 ### Known deviations and follow-up
 
-- **Non-media scope:** `cursor::cursor_screen_position()` returns `Option<(i32, i32)>`, calling
-  `GetCursorPos` on Windows and returning `None` elsewhere. Its purpose is to locate file drops
-  when the windowing layer supplies no pointer position. It is outside the media-only decision
-  above, even though its Rust API is safe and read-only. Its presence is not approval to add other
-  OS integration. Removing/replacing it or granting a separate scope exception needs maintainer
-  resolution; [#2725](https://github.com/storytold/filmcraft/pull/2725) contains a proposed
-  window-system ADR and is still open and unmerged at this audit revision.
 - **Public FFI surface:** rule 3 is not fully satisfied. `vaapi` publicly exports `ffi`, Linux
   `va`, and the `Accel` trait. `vaapi::va::Session::new` takes `&[ffi::VAProfile]`, and
   `Accel::decode_h264` / `decode_hevc` expose VA picture, matrix and slice parameter structures.
@@ -131,13 +135,17 @@ An `extern "C-unwind"` signature does not relax the requirement that no panic re
 
 ## The fallback guarantee
 
-Registering a hardware decoder never makes a file undecodable, and never changes a picture:
+Registering a hardware decoder never makes a file undecodable, and never changes a picture, apart from
+the rounding a format leaves to its decoders, which reaches an export only when that export asks
+for it ([addendum](#addendum-2026-12-14-formats-that-leave-rounding-to-the-decoder)):
 
-- The factory declines (the software decoder is used) when Settings ▸ Playback ▸ Hardware
+- The factory declines (the software decoder is used) when Settings â–¸ Playback â–¸ Hardware
   decoding is Off, for formats the hardware path does not take (field-coded H.264, bit depths
   other than 8 / 10, 4:4:4, mismatched luma / chroma depth), and when the OS cannot create a
   hardware session for the stream (hardware decoding is *required*, so the OS's own software
-  decoder is never used instead of ours). On Windows that means the decoder MFT must be
+  decoder is never used instead of ours). VideoToolbox VP9 is the exception: its session is
+  made at the first key frame (see the addendum below), so a session VideoToolbox rejects is
+  reported by that first decode and falls back there, rather than being declined up front. On Windows that means the decoder MFT must be
   Direct3D-aware, the GPU's DXVA decoder must list the stream, and every picture must come back as
   a Direct3D 11 texture: Microsoft's decoder MFTs quietly decode in software when DXVA is not
   available, and a system-memory picture is treated as a failure.
@@ -148,12 +156,14 @@ Registering a hardware decoder never makes a file undecodable, and never changes
   (`perf.stats` `decode.hardware.fallbacks`).
 - Pictures are interchangeable with the software decoder's: same planes (bit-exact on the H.264
   High, HEVC Main and Main 10 parity fixtures, including after seeks and flushes), colour, pixel
-  aspect, pts and presentation order. Tests compare the two on every run on macOS, and the
-  fallback logic is tested on every platform with a stand-in hardware decoder.
+  aspect, pts and presentation order. Where a format leaves rounding to the decoder, the planes
+  match within the tolerance that decoder's addendum states, and everything else still matches
+  exactly. Tests compare the two on every run on macOS, and the fallback logic is tested on every
+  platform with a stand-in hardware decoder.
 
 ## Consequences
 
-- 4K H.264 / HEVC decode costs ~4 ms of CPU per frame instead of 85–120 ms
+- 4K H.264 / HEVC decode costs ~4 ms of CPU per frame instead of 85â€“120 ms
   ([performance.md](../performance.md)).
 - Better patent posture for the most encumbered formats: H.264 / HEVC decoding is done by the
   operating system, which carries the licences, wherever hardware decoding is used.
@@ -239,7 +249,131 @@ NVIDIA's proprietary driver has no VA-API of its own (only through the separate
 `libva-nvidia-driver`), so Linux gets a second decoder backend, `nvdec/`, registered in front of
 VA-API's. The rules above hold: `libnvcuvid.so.1` and `libcuda.so.1` are loaded at run time,
 `nvdec/ffi.rs` is transcribed from NVIDIA's MIT-licensed headers and checked by
-`nvdec/abi_tests.rs`, only `nvdec::cuvid` carries `#[allow(unsafe_code)]`, and the CUDA context is
+`nvdec/abi_tests.rs`. The decoder calls are isolated in `nvdec::cuvid`, and the CUDA context is
 the one `nvenc::device` already retains for encoding. Unlike VA-API, NVDEC parses the stream
 itself; its callbacks run inside our parse call and never unwind into C (they record the first
 error and return 0, and the decoder then fails over to software like any other backend).
+
+## Addendum (2026-10-24): VA-API surface export as DMABUF (Linux)
+
+The first half of zero-copy playback on Linux adds no `unsafe` module: `vaapi::va` gained
+`Display::export_surface` (`vaExportSurfaceHandle`, DRM PRIME 2). The declarations are transcribed
+from libva's MIT-licensed `va.h` / `va_drmcommon.h` and checked in `vaapi/abi_tests.rs`, as before.
+The driver hands over file descriptors; every one is owned (`OwnedFd`) before anything else is
+checked, so an error closes them all and none leaks. The driver's counts are clamped to the arrays
+and every plane's object index is checked. The public result (`SurfaceDmabuf`) is plain data and
+owned descriptors, no raw pointers. Nothing imports it yet, so the readback stays the only path and
+the fallback guarantee is unchanged.
+## Addendum (2026-11-17): AMD AMF hardware encoding on Windows
+
+H.264 and H.265 (Main, Main 10) encoding on AMD GPUs through AMF (`amf/`, #880; AV1 export is
+deferred to a follow-up PR). The rules
+above hold:
+
+- **Two allowance scopes**, both private modules: `amf::ffi` (the declarations and the run-time
+  loading of `amfrt64.dll` from System32; no SDK is linked or bundled) and `amf::session` (the
+  encoder session: properties, host surfaces, output buffers). `amf::export`, the export factory,
+  is safe code. The public API is `amf::export::factory`, the availability probes and the safe
+  `Session` / `Config` / `Packet` types; no AMF type or raw pointer is public.
+- **The declarations are transcribed from AMD's MIT-licensed AMF SDK headers** (the notice is kept in
+  `ffi.rs`, the version is named there and in `ATTRIBUTION.md`), and `amf/abi_tests.rs` checks their
+  sizes, alignments, offsets and constants against a C compiler's view of those headers, as for NVENC.
+- **Driver results are checked before they are used:** plane pointers, pitches and row counts
+  before the host surface is written, buffer pointers before they become slices, and the size
+  (nonzero, even, within `amf_int32`) before a session opens. Every AMF object has one owner that
+  releases it on every path.
+- **No callbacks:** AMF is driven synchronously (`SubmitInput` / `QueryOutput`), and registers no
+  Rust code.
+- **The same factory rules as NVENC:** an export AMF would encode differently from what was asked
+  (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, a colour other than BT.709 SDR or
+  BT.2020 PQ / HLG) is declined before a session opens, and on a machine with both, H.264 and
+  H.265 go to NVENC.
+
+## Addendum (2026-11-19): Intel Quick Sync Video encoding on Windows
+
+Intel Quick Sync Video (QSV) hardware encoding for H.264, H.265 (HEVC Main / Main 10), and AV1
+(Main / Main 10) is implemented in `qsv/` under the same containment rules:
+
+- **Unsafe allowances:** Only the two private sub-modules [`qsv::device`](../../crates/platform/src/qsv/device.rs)
+  and [`qsv::session`](../../crates/platform/src/qsv/session.rs) carry `#![allow(unsafe_code)]`. They
+  encapsulate DXGI Intel adapter discovery (`vendor_id == 0x8086`), Direct3D 11 device creation
+  with `IMFDXGIDeviceManager`, and Media Foundation hardware encoder transforms (`IMFTransform`,
+  `ICodecAPI`, and `IMFMediaEventGenerator`). [`qsv::export`](../../crates/platform/src/qsv/export.rs)
+  and [`qsv`](../../crates/platform/src/qsv/mod.rs) remain safe code with `unsafe_code = "deny"`.
+- **No callbacks into Rust:** Asynchronous hardware MFTs are unlocked via `MF_TRANSFORM_ASYNC_UNLOCK`
+  and driven synchronously through `IMFMediaEventGenerator::GetEvent` / `ProcessInput` /
+  `ProcessOutput`. No Rust function pointers or callbacks are registered with COM or the driver.
+- **Public API:** `filmcraft_platform::qsv` exposes only safe Rust types (`Codec`, `Profile`,
+  `IntelAdapterInfo`, `probe_adapter`, availability probes, and `export::factory`); COM interfaces
+  and `GUID`s stay module-private (`pub(crate)`).
+- **Platform compilation & opt-in:** On Windows `register()` checks for an Intel adapter and
+  probes 640Ã—360 sessions on background probe threads. H.264 requires `HardwareEncoding::Auto`;
+  unsupported configurations decline cleanly. Non-Windows builds compile without `windows` COM/MF
+  dependencies (`probe_adapter` inspects Linux DRM sysfs, while `QsvSession` returns an error until a
+  VA-API encode backend exists).
+
+## Addendum (2026-12-07): VideoToolbox VP9 / AV1 decoding
+
+`videotoolbox` also decodes VP9 and AV1 from `vpcC` / `av1C` sample entries. Two points of the
+decision above need saying for these frame codecs:
+
+- **The session is made from the first sample when the entry may be provisional.** A WebM may
+  omit `CodecPrivate`, leaving Profile 0 / 8-bit / BT.709 defaults in the sample entry for a
+  Profile 2 / 10-bit / BT.2020 stream. For VP9 the session is therefore created on the first
+  sample, whose key frame header is authoritative (profile, size, bit depth, chroma format, colour
+  and full range), and the `vpcC` handed to CoreMedia is the container's record with that picture
+  format and range filled in. NAL and AV1 streams keep the eager session from `avcC` / `hvcC` / `av1C`.
+- **Shown pictures of both codecs come out in presentation order**, so the reorder buffer adds no
+  depth of its own beyond VideoToolbox's: it only holds a picture back while an earlier access
+  unit is still in flight. H.264 / HEVC keep the reorder depth their SPS declares.
+
+## Addendum (2026-12-14): formats that leave rounding to the decoder
+
+The fallback guarantee was written for H.264 and HEVC. Their specifications define the decoded
+picture exactly, so a hardware decoder that differs from ours is wrong. VP8, VP9 and AV1 are
+defined the same way. Other formats qualify a decoder's inverse transform by its accuracy and leave
+the rounding to the implementation: ProRes (SMPTE RDD 36, Annex A), and JPEG and Motion JPEG. Two
+correct decoders for such a format can differ in the last bits of a sample, so a hardware decoder
+for one need not be bit-exact with ours.
+
+Maintainer decision on [#6046](https://github.com/storytold/filmcraft/pull/6046): such a decoder may
+be registered, under these rules.
+
+- **Exact formats stay exact.** For H.264, HEVC, VP8, VP9 and AV1, a hardware picture that differs
+  from the software decoder's is a defect, and the parity tests stay bit-exact. The exceptions the
+  addenda above already name (VA-API concealment after a seek) are unchanged.
+- **A stated tolerance.** A hardware decoder for a format that leaves rounding to the decoder says
+  so in its own addendum and gives the largest difference per sample it allows, at the decoded bit
+  depth. Its parity test enforces the same figure wherever the hardware exists.
+- **Only the samples.** Size, chroma format, bit depth, colour, pixel aspect, pts and presentation
+  order match the software decoder exactly, as before. The tolerance is for transform rounding. It
+  does not cover a decoder's own chroma resampling, range conversion or post-processing.
+- **A decoder admitted with a tolerance stays out of an export unless that export asks.** This
+  changes nothing for H.264, HEVC or any other exact format. Exports from the built-in encoder are
+  byte-identical across machines (the 2026-10-06 addendum), which is why hardware encoding and GPU
+  rendering are each opt-in per export. A decoder with a tolerance follows the same rule: an export
+  decodes such a format with the software decoder. Proxies and render previews are written through
+  `filmcraft_export::export` with settings of their own, so the same holds for them. An export
+  can ask only through a per-export setting that is Off by default, and until that setting exists
+  no export uses such a decoder. Nothing on `main` lets an export choose its decoders apart from
+  playback yet, so that routing lands first, with the test below, and no such decoder is
+  registered before it.
+- **The export rule is tested by its routing, on every platform.** Equal bytes with Hardware
+  decoding Auto and Off prove nothing on a machine where Auto never picks hardware. The routing
+  test therefore uses a controlled pair of decoders and needs no GPU: a stand-in registered as a
+  hardware decoder with a tolerance, whose samples differ from the software decoder's by a known
+  amount inside it. It shows that the stand-in is available and is the decoder playback gets, and
+  that a default export, a proxy and a render preview of that source carry the software decoder's
+  samples, also when the source was already open and playing through the stand-in. The PR that
+  adds the per-export setting adds the last case: an export that opted in carries the stand-in's
+  samples.
+- **The tolerance is still tested on real hardware.** The routing test does not replace the
+  decoder's parity test, which decodes with the OS decoder and enforces the codec's figure wherever
+  the hardware exists.
+- **Off still means ours.** With Settings â–¸ Playback â–¸ Hardware decoding Off, every new decoder is
+  the software decoder, as before. A decoder that already exists keeps running, so a source that is
+  open picks the change up when it is reopened (`filmcraft_codecs::hw::set_hardware_decoding`).
+
+The rest of the guarantee is unchanged: what the hardware path does not take is declined up front,
+and a decoder that fails mid-stream becomes the software decoder. No decoder on `main` uses a
+tolerance yet.

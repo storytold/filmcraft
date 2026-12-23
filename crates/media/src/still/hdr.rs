@@ -12,6 +12,7 @@ use std::sync::Arc;
 use filmcraft_color::{ColorInfo, Transfer};
 use filmcraft_frame::VideoFrame;
 use filmcraft_time::FrameRate;
+use image::metadata::Orientation;
 
 use super::{DEFAULT_STILL_DURATION, StillSource};
 use crate::{MediaError, MediaInfo, MediaKind, Result, VideoStreamInfo};
@@ -55,13 +56,16 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
             bitrate: None,
             hdr: None,
             color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         }),
         audio_streams: Vec::new(),
         container: "Image".into(),
         start_timecode: None,
+        drop_frame_timecode: false,
         file_size: Some(bytes.len() as u64),
     };
-    Ok(StillSource { info, frame: Arc::new(frame) })
+    Ok(StillSource { info, frame: Arc::new(frame), orientation: Orientation::NoTransforms })
 }
 
 /// Decode through the shared codec, retaining FilmCraft's image and scratch limits.
