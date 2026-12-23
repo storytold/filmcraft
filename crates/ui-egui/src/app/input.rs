@@ -47,6 +47,7 @@ impl FilmcraftApp {
         }
         while !quitting
             && self.save_prompt.is_none()
+            && self.take_prompt.is_none()
             && let Some(paths) = self.os_files.pop_front()
         {
             self.open_from_os(ctx, &paths);
