@@ -797,9 +797,10 @@ fn the_queue_goes_on_in_an_idle_window_when_a_result_comes_late() {
     }
     *result.lock().unwrap() = Some(Ok(Default::default()));
     d.frames(1);
-    let items = d.queue();
-    assert_eq!(items[0]["status"], "done");
-    assert_ne!(items[1]["status"], "ready", "the next item started: {items:?}");
+    // read as they are: asking for the list would move the queue on itself
+    let items: Vec<_> = d.app().session.export_queue.items.iter().map(|i| i.status).collect();
+    assert_eq!(items[0], QueueStatus::Done);
+    assert_ne!(items[1], QueueStatus::Ready, "the next item started: {items:?}");
 }
 
 /// A queue item encoding at 25 %, its job doing 50 units a second with 750 left: the status bar
