@@ -530,29 +530,35 @@ fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
 /// clip at the playhead to the sequence frame at the reference time. Sets the three wheels, their
 /// lightness and Basic saturation in one undo step.
 fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
-    let (clip, idx) = lumetri_clip(s, p, "lumetri.applyMatch")?;
+    // everything that can refuse the match comes before Color Grading goes on the clip: a refused match changes nothing
+    let (target, _) = lumetri_target(s, p, "lumetri.applyMatch")?;
+    crate::commands::unlocked_effect_targets(s, &[target])?;
     let seq_id = s.state.active_sequence.ok_or_else(|| bad("lumetri.applyMatch", "no active sequence"))?;
     let reference_t = time_p(s, p, "reference").ok_or_else(|| bad("lumetri.applyMatch", "need `referenceTime`, `referenceFrame` or `referenceTimecode`"))?;
     let skin = bool_p(p, "faceDetection").unwrap_or(true);
     let q = s.active_sequence().ok_or_else(|| bad("lumetri.applyMatch", "no active sequence"))?;
-    let (_, it) = q.find_item(clip).ok_or_else(|| bad("lumetri.applyMatch", "no such clip"))?;
+    let (_, it) = q.find_item(target).ok_or_else(|| bad("lumetri.applyMatch", "no such clip"))?;
     let t = s.playhead().clamp(it.start, it.end() - filmcraft_time::Tick(1));
     if it.range().contains(reference_t) {
         return Err(bad("lumetri.applyMatch", "the reference frame is inside the clip being matched; pick a frame from another shot"));
     }
-    let base = it.effects[idx].clone();
     // the current shot as Color Grading sees it: the clip with its Color Grading switched off
     let mut probe = (*s.project).clone();
-    if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(clip)) {
-        pi.effects[idx].enabled = false;
+    if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(target))
+        && let Some(e) = pi.effects.iter_mut().find(|e| e.effect == "lumetri")
+    {
+        e.enabled = false;
     }
     let provider = s.media.provider(s.project.clone(), s.services.clone());
     let opts = filmcraft_render::RenderOptions { scale: 0.25, working_output: true, ..Default::default() };
     let current =
-        filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
+        filmcraft_render::render_clip(&probe, seq_id, target, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
     let reference = filmcraft_render::render_sequence(&s.project, seq_id, reference_t, opts, &provider);
+    let (clip, idx) = lumetri_clip(s, p, "lumetri.applyMatch")?;
+    let (_, it) = s.active_sequence().and_then(|q| q.find_item(clip)).ok_or_else(|| bad("lumetri.applyMatch", "no such clip"))?;
+    let base = it.effects.get(idx).ok_or_else(|| bad("lumetri.applyMatch", "no Color Grading"))?;
     // the grade as the preview shows it at the playhead: keyframed settings (curves) at that time
-    let m = filmcraft_render::color_match::solve(&current, &reference, &base, it.effect_time_at(t), skin);
+    let m = filmcraft_render::color_match::solve(&current, &reference, base, it.effect_time_at(t), skin);
     let v2 = |a: [f32; 2]| ParamValue::Vec2(filmcraft_geom::Vec2::new(a[0] as f64, a[1] as f64));
     let values = [
         ("wheel_shadows", v2(m.shadows)),

@@ -334,3 +334,41 @@ fn locked_track_refuses_color_grading_commands() {
         s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} unlocked: {e}"));
     }
 }
+
+/// An Apply Match that is refused for its reference leaves the clip it would have graded as it is: no Color Grading goes
+/// on it, no undo step is recorded and redo stays.
+#[test]
+fn a_refused_apply_match_adds_no_color_grading() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (locked, open, inside) = {
+        let q = s.active_sequence().unwrap();
+        let open = &q.video_tracks[1].items[0];
+        (q.video_tracks[0].items[0].id, open.id, open.start + filmcraft_time::Tick(1))
+    };
+    s.execute("effects.apply", json!({"clips": [locked.0], "effect": "lumetri"})).unwrap();
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    s.execute("effects.apply", json!({"clips": [open.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.state.selection = vec![locked, open];
+    let (snap, undo_len, redo_len) = (s.project.clone(), s.history.undo.len(), s.history.redo.len());
+    for p in [json!({"referenceTime": inside.0}), json!({})] {
+        s.execute("lumetri.applyMatch", p.clone()).unwrap_err();
+        assert_eq!(*s.project, *snap, "{p} must leave the project unchanged");
+        assert_eq!((s.history.undo.len(), s.history.redo.len()), (undo_len, redo_len), "{p} must leave the history alone");
+    }
+}
+
+/// `effects.apply` refuses a clip id the sequence does not hold, beside an open clip or a locked one, and changes nothing.
+#[test]
+fn effects_apply_refuses_an_unknown_clip_id() {
+    let (mut s, clip) = fixture();
+    for locked in [false, true] {
+        s.execute("timeline.setTrack", json!({"track": "V1", "locked": locked})).unwrap();
+        let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
+        let err = s.execute("effects.apply", json!({"clips": [clip, 999_999], "effect": "gaussian_blur"})).unwrap_err().to_string();
+        assert!(err.contains("999999"), "locked {locked}: {err}");
+        assert_eq!(*s.project, *snap, "locked {locked}");
+        assert_eq!(s.history.undo.len(), undo_len, "locked {locked}");
+    }
+}

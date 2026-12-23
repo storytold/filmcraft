@@ -3907,6 +3907,11 @@ fn build() -> Vec<CommandSpec> {
             if clips.is_empty() {
                 return Err(bad("effects.apply", "select clips first"));
             }
+            // An id named by the caller that the sequence does not hold fails the call, as in `effects.remove`.
+            let named = p.get("clips").is_some_and(Value::is_array) || clip_p(p, "clip").is_some();
+            if named && let Some(c) = clips.iter().find(|c| s.active_sequence().is_none_or(|q| q.find_item(**c).is_none())) {
+                return Err(edit::EditError::NoItem(*c).into());
+            }
             let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
             // A locked clip had no part in what a shared name means, so the effect does not reach sound through it either.
             let clips = if by_clips { unlocked_effect_targets(s, &clips)? } else { clips };
