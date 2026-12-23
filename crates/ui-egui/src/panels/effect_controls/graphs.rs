@@ -1,6 +1,9 @@
 //! Inline value and velocity graphs for an effect parameter.
 
-use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale, HandleSide, KeyframeId};
+use craft::behavior::{CancelReason, EditEvent, GestureId, Mixed};
+use craft::timeline::ui::{
+    Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale, HandleMove, HandleSide, KeyframeId,
+};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Env;
 use filmcraft_project::{ClipId, Interpolation, ParamDef, ParamKind, ParamValue};
@@ -8,7 +11,7 @@ use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
 use super::{ParamAt, keys, rows, timeline_time_of};
-use crate::{FilmcraftApp, state::KeyframeRef};
+use crate::{FilmcraftApp, state::KeyframeRef, value_edit};
 
 fn components(value: &ParamValue) -> Vec<f64> {
     match value {
@@ -182,6 +185,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         .layout(GraphLayout::Inline)
         .automation_key(format!("effectControls.{}.graph", pd.id))
         .show(ui);
+    let handle_key = format!("graph handle:{range_key}");
     app.ui.graph_ranges.insert(range_key, range);
     if !speed {
         insert_on_double_click(app, ui, double, &output.response, at, &curves, range);
@@ -216,23 +220,56 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             }
         }
     }
-    if let Some(DragEvent::Commit(moved)) = &output.handle_moved
-        && let Some(i) = ids.iter().position(|id| *id == moved.key)
-    {
-        let mut params = setter(clip, idx, pd, mask, param.keyframes[i].time);
-        match moved.side {
-            HandleSide::In => params["inInfluence"] = json!(moved.influence),
-            HandleSide::Out => params["outInfluence"] = json!(moved.influence),
-            _ => return,
-        }
-        if let Err(error) = app.session.execute("effects.setKeyframe", params) {
-            app.ui.status = error.to_string();
-        }
+    if let Some(event) = &output.handle_moved {
+        drag_handle(app, event, &handle_key, |moved| {
+            let key = param.keyframes.get(ids.iter().position(|id| *id == moved.key)?)?;
+            let (name, influence) = match moved.side {
+                HandleSide::In => ("inInfluence", key.in_influence),
+                HandleSide::Out => ("outInfluence", key.out_influence),
+                _ => return None,
+            };
+            // A click, or a pointer held still, proposes the easing the key has.
+            let changed = (moved.influence - influence).abs() > 1e-9;
+            if !changed && !matches!(event, DragEvent::Begin(_)) {
+                return None;
+            }
+            let mut params = setter(clip, idx, pd, mask, key.time);
+            params[name] = json!(moved.influence);
+            Some(params)
+        });
     }
     if let Some(id) = output.context_held
         && let Some(i) = ids.iter().position(|key| *key == id)
     {
         keys::key_menu(app, ui, &output.response, &refs[i], param.keyframes[i].interp);
+    }
+}
+
+/// Eases the curve on every move of a dragged Bezier handle, so the graph and the picture follow the pointer. The
+/// drag is one undo step under `merge_key`, and Escape takes it back.
+fn drag_handle(app: &mut FilmcraftApp, event: &DragEvent<HandleMove>, merge_key: &str, params_of: impl Fn(&HandleMove) -> Option<Value>) {
+    let id = GestureId::new(egui::Id::unique(merge_key).value());
+    let begun = app.edit_marks.contains_key(&id);
+    let mut apply = |edit: EditEvent<HandleMove>| match event.value().and_then(&params_of) {
+        Some(params) => {
+            if let Err(error) = value_edit::run(app, &edit, "effects.setKeyframe", params, merge_key) {
+                app.ui.status = error;
+            }
+        }
+        None => value_edit::track(app, &edit),
+    };
+    match event {
+        DragEvent::Begin(moved) => apply(EditEvent::begin(id, Mixed::Same(*moved), "Edit Keyframe".into(), None)),
+        DragEvent::Update(moved) => apply(EditEvent::update(id, *moved)),
+        DragEvent::Commit(moved) => {
+            // the release may come further on than the last move; a nudge too short to begin a drag is its own step
+            if begun {
+                apply(EditEvent::update(id, *moved));
+            }
+            apply(EditEvent::commit(id, Mixed::Same(*moved), *moved));
+        }
+        DragEvent::Cancel => apply(EditEvent::cancel(id, CancelReason::Escape, None)),
+        _ => {}
     }
 }
 
