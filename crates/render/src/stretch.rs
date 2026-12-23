@@ -122,8 +122,9 @@ pub(crate) fn applies(item: &TrackItem, speed: f64) -> bool {
 /// The clip's source audio for timeline samples `[a0, a0 + n)` (inside the clip), time-stretched
 /// to the clip's speed with its pitch kept, in the source's channels; the channels the clip does
 /// not play on a track of `w` channels are left silent. `None` when the source has no audio there
-/// or the span is too long to read at once (the caller then resamples).
-pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
+/// or the span is too long to read at once (the caller then resamples). With `read_only` the source
+/// is read, the chain stays where it was and the result is silence ([`crate::audio::loaded`]).
+pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, read_only: bool) -> Option<AudioBuffer> {
     let ws = Wsola::new(sr);
     let (h, tol) = (ws.hop() as i64, ws.tolerance() as i64);
     let last = a0.checked_add(i64::try_from(n).ok()?)?.checked_sub(1)?;
@@ -140,7 +141,14 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
     let key = key(item, sr, w);
     // this reader's chain: the one its previous read left off at `a0`
-    let taken = cache().lock().unwrap_or_else(|e| e.into_inner()).take(key, a0);
+    let taken = {
+        let mut chains = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let chain = chains.take(key, a0);
+        if let Some(chain) = chain.filter(|_| read_only) {
+            chains.put(key, chain);
+        }
+        chain
+    };
     // `before`: the position of grain `first - 1`, which the chain continues from
     let (first, before) = match taken.and_then(|c| c.position(k0 - 1)) {
         Some(q) => (k0, q),
@@ -159,6 +167,9 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let raw = if dir > 0 { src(r0, rlen)? } else { src(1 - r1, rlen)? }.channels;
     if raw.is_empty() {
         return None;
+    }
+    if read_only {
+        return Some(AudioBuffer::silence(sr, raw.len(), n));
     }
     let played = crate::audio::played_channels(item, raw.len(), w);
     // channels the clip doesn't play stay empty: not stretched, and they don't steer the grains

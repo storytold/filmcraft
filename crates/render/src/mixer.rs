@@ -53,7 +53,7 @@ use filmcraft_time::Tick;
 use rayon::prelude::*;
 
 use crate::SourceProvider;
-use crate::audio::{pan_gains, track_input_at};
+use crate::audio::{Pass, Window, pan_gains, track_input_at};
 use crate::audio_fx::{Mapping, mapping};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
@@ -911,14 +911,32 @@ pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, s
                 .ok()
         });
         if let Some(pool) = pool {
-            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, 0));
+            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, Pass::default()));
         }
     }
-    mix_graph_at(project, seq, start, frames, sources, live, 0)
+    mix_graph_at(project, seq, start, frames, sources, live, Pass::default())
 }
 
-/// [`mix_graph`] for a sequence `depth` nests down from the one being mixed (see
-/// [`crate::MAX_NEST_DEPTH`]).
+/// State to start the graph `key` at sample `start`, and the samples of pre-roll it has to run
+/// first. `None` for a graph [`build_state`] refuses.
+fn new_state(plan: &Plan, key: u64, start: i64, sr: u32) -> Option<(GraphState, usize)> {
+    // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
+    if lock(refused_graphs()).contains(&key) {
+        return None;
+    }
+    let Some(st) = build_state(plan, sr) else {
+        let mut r = lock(refused_graphs());
+        if r.len() >= 64 {
+            r.clear();
+        }
+        r.insert(key);
+        return None;
+    };
+    let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+    Some((st, pre))
+}
+
+/// [`mix_graph`] for a mix that may be of a nested sequence, or only read its sources ([`Pass`]).
 pub(crate) fn mix_graph_at(
     project: &Project,
     seq: &Sequence,
@@ -926,7 +944,7 @@ pub(crate) fn mix_graph_at(
     frames: usize,
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
-    depth: u32,
+    pass: Pass,
 ) -> AudioBuffer {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
@@ -934,30 +952,47 @@ pub(crate) fn mix_graph_at(
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
     let key = plan.structure_hash(sr);
+    // in the Mix's own width (6 channels for a 5.1 Mix)
+    let silence = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
+    // tracks are independent: they are read, and then mixed, in parallel. A read still loading is
+    // marked on the pool thread that asked, and passed on to the thread that waits for the mix.
+    let tracks: Vec<&Strip> = plan.strips.iter().take_while(|s| s.kind == Kind::Track).collect();
+    let deferred = AtomicBool::new(false);
+    let clips = |s: &Strip, win: Window| {
+        let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(win.start, sr as i64), Tick::from_units(win.start + win.frames as i64, sr as i64));
+        if s.silent || !s.track.items.iter().any(|i| i.enabled && i.range().overlaps(&range)) {
+            return None;
+        }
+        let (input, late) = filmcraft_media::pending::watch(|| track_input_at(project, &s.track, win, sources, &ovs, pass));
+        if late {
+            deferred.store(true, Ordering::Relaxed);
+        }
+        Some(input.channels)
+    };
+    let pass_on = || {
+        if deferred.load(Ordering::Relaxed) {
+            filmcraft_media::pending::mark();
+        }
+    };
+    if pass.read_only {
+        let kept = lock(cache()).get(&key).and_then(|v| v.iter().find(|g| g.next_out == start)).map(|g| (g.latency, 0));
+        if let Some((latency, pre)) = kept.or_else(|| new_state(&plan, key, start, sr).map(|(st, pre)| (st.latency, pre))) {
+            let win = Window { start: start + latency as i64 - pre as i64, frames: pre + frames, sr };
+            tracks.par_iter().for_each(|s| drop(clips(s, win)));
+            pass_on();
+        }
+        return silence();
+    }
     let taken = {
         let mut c = lock(cache());
         c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
     };
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
-        None => {
-            // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
-            let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
-            // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
-            if lock(refused_graphs()).contains(&key) {
-                return refused();
-            }
-            let Some(st) = build_state(&plan, sr) else {
-                let mut r = lock(refused_graphs());
-                if r.len() >= 64 {
-                    r.clear();
-                }
-                r.insert(key);
-                return refused();
-            };
-            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
-            (st, pre)
-        }
+        None => match new_state(&plan, key, start, sr) {
+            Some(new) => new,
+            None => return silence(),
+        },
     };
     let lat = st.latency as i64;
     let x0 = start + lat - skip as i64;
@@ -965,9 +1000,7 @@ pub(crate) fn mix_graph_at(
     let ns = plan.strips.len();
     let mut bus: Vec<Option<Bus>> = (0..ns).map(|_| None).collect();
     let mut meters: Vec<(TrackId, Vec<f32>)> = Vec::new();
-    let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(x0, sr as i64), Tick::from_units(x0 + total as i64, sr as i64));
-    // tracks: independent, in parallel
-    let ntr = plan.strips.iter().take_while(|s| s.kind == Kind::Track).count();
+    let ntr = tracks.len();
     let (track_states, rest) = st.strips.split_at_mut(ntr);
     let track_outs: Vec<Option<StripOut>> = track_states
         .par_iter_mut()
@@ -978,20 +1011,16 @@ pub(crate) fn mix_graph_at(
                 ss.delays.iter_mut().for_each(DelayLine::clear);
                 return None;
             }
-            let has_clips = s.track.items.iter().any(|i| i.enabled && i.range().overlaps(&range));
-            if !has_clips && s.pre.is_empty() && s.post.is_empty() && ss.delays.iter().all(DelayLine::is_empty) {
+            let input = clips(s, Window { start: x0, frames: total, sr });
+            if input.is_none() && s.pre.is_empty() && s.post.is_empty() && ss.delays.iter().all(DelayLine::is_empty) {
                 return None;
             }
-            let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
-                v.resize(s.width, vec![0.0; total]);
-                v
-            } else {
-                silent(s.width, total)
-            };
+            let mut input = input.unwrap_or_else(|| silent(s.width, total));
+            input.resize(s.width, vec![0.0; total]);
             Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
         })
         .collect();
+    pass_on();
     let deliver = |o: StripOut, si: usize, bus: &mut Vec<Option<Bus>>, meters: &mut Vec<(TrackId, Vec<f32>)>| {
         meters.push((plan.strips[si].track.id, o.meter));
         for (ri, sig) in o.routes {
