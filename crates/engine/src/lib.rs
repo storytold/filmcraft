@@ -17,6 +17,7 @@ pub mod clip_ops;
 pub mod color;
 pub mod commands;
 pub mod demo;
+mod disk_copy;
 pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
@@ -656,6 +657,9 @@ pub enum Event {
     CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
+    /// A save found a version of the project file this session doesn't know (another window saved
+    /// it) and kept it as this file.
+    OtherVersionKept(String),
 }
 
 pub struct Session {
@@ -675,6 +679,8 @@ pub struct Session {
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
+    /// The project file as this session last read or wrote it.
+    pub(crate) disk_copy: disk_copy::DiskCopy,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -861,6 +867,7 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.disk_copy.lock().forget();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -906,6 +913,7 @@ impl Session {
             voiceover: Default::default(),
             tts_preview: None,
             tts_cache: Default::default(),
+            disk_copy: Default::default(),
             trim_play: Default::default(),
             shortcuts: shortcuts::Shortcuts::new(),
             offline: Default::default(),
@@ -1008,7 +1016,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.disk_copy.clone(), self.revision, self.path.clone());
         } else {
             p.send_clean();
         }

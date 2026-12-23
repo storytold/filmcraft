@@ -573,3 +573,152 @@ fn concurrent_writers_of_one_name_each_keep_their_version() {
     assert!(stray.is_empty(), "no staging files left: {stray:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Auto Save's "also save the project" does not replace what another window saved there.
+#[test]
+fn auto_save_leaves_a_project_another_window_saved() {
+    let d = temp_dir("auto-two-windows");
+    let path = d.join("film.fcproj").to_string_lossy().into_owned();
+    let mut a = demo();
+    start(&mut a, &d);
+    a.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    a.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut b = Session::default();
+    b.execute("file.open", json!({"path": path})).unwrap();
+    b.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+    b.execute("file.save", json!({})).unwrap();
+    let theirs = std::fs::read(&path).unwrap();
+    a.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    a.events.clear();
+    assert!(a.execute("file.autoSaveNow", json!({})).unwrap()["path"].is_string(), "the auto-save itself is written");
+    wait_for("the message", || {
+        a.poll_persistence();
+        a.events.iter().any(|e| matches!(e, Event::Toast { message, error: true } if message.contains("another window")))
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    assert!(a.is_dirty());
+    // told once, until the file changes again
+    let told = |a: &mut Session| {
+        a.execute("sequence.addEdit", json!({"seconds": 1.5})).ok();
+        a.execute("file.newBin", json!({})).unwrap();
+        a.events.clear();
+        a.execute("file.autoSaveNow", json!({})).unwrap();
+        a.persistence.as_ref().unwrap().flush().unwrap(); // the worker is past the auto-save
+        a.poll_persistence();
+        a.events.iter().filter(|e| matches!(e, Event::Toast { error: true, .. })).count()
+    };
+    assert_eq!(told(&mut a), 0);
+    // a file too large to read may be another window's too
+    let size = filmcraft_format::MAX_PROJECT_BYTES + 1;
+    std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+    assert_eq!(told(&mut a), 1);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+    a.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The first save after a crash recovery: a file another window saved since is kept, whether or not
+/// the journal says what the file held (one an older FilmCraft wrote doesn't); an unchanged file is not.
+#[test]
+fn the_first_save_after_a_recovery_keeps_what_another_window_saved() {
+    for (other_saves, old_journal, keeps) in [(true, false, true), (true, true, true), (false, false, false)] {
+        let case = format!("other saves: {other_saves}, old journal: {old_journal}");
+        let d = temp_dir("recover-two-windows");
+        let path = d.join("film.fcproj").to_string_lossy().into_owned();
+        let mut a = demo();
+        start(&mut a, &d);
+        a.execute("file.saveAs", json!({"path": path})).unwrap();
+        a.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
+        let rev = a.revision;
+        wait_for("journal", || journaled(&mut a) == rev);
+        let meta = a.persistence.as_ref().unwrap().session_dir.join("session.json");
+        a.persistence.take().unwrap().simulate_crash();
+        if old_journal {
+            let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
+            assert!(v.as_object_mut().unwrap().remove("diskHash").is_some());
+            std::fs::write(&meta, v.to_string()).unwrap();
+        }
+        if other_saves {
+            let mut b = Session::default();
+            b.execute("file.open", json!({"path": path})).unwrap();
+            b.execute("file.newBin", json!({"name": "Interviews"})).unwrap();
+            b.execute("file.save", json!({})).unwrap();
+        }
+        let theirs = std::fs::read(&path).unwrap();
+        let mut c = Session::default();
+        start(&mut c, &d);
+        c.execute("file.recover", json!({})).unwrap();
+        let r = c.execute("file.save", json!({})).unwrap();
+        assert_eq!(r["keptVersion"].as_str().map(|kept| std::fs::read(kept).unwrap()), keeps.then_some(theirs), "{case}: {r}");
+        c.shutdown();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// An auto-save that was under way for the old path when the project was saved under another name
+/// writes nothing there, and the new file stays protected.
+#[test]
+fn an_auto_save_overtaken_by_save_as_leaves_the_old_file() {
+    let d = temp_dir("auto-save-as");
+    let [old, new] = ["old.fcproj", "new.fcproj"].map(|n| d.join(n).to_string_lossy().into_owned());
+    let mut a = demo();
+    start(&mut a, &d);
+    a.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    a.execute("file.saveAs", json!({"path": old})).unwrap();
+    a.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let before = (a.project.clone(), a.media.clone(), a.disk_copy.clone(), a.revision, a.path.clone());
+    a.execute("file.saveAs", json!({"path": new})).unwrap();
+    let mut b = Session::default();
+    for path in [&old, &new] {
+        b.execute("file.open", json!({"path": path, "force": true})).unwrap();
+        b.execute("file.newBin", json!({"name": "Interviews"})).unwrap();
+        b.execute("file.save", json!({})).unwrap();
+    }
+    let theirs = [&old, &new].map(|p| std::fs::read(p).unwrap());
+    let (project, media, disk_copy, revision, path) = before;
+    let worker = a.persistence.as_ref().unwrap();
+    worker.send_dirty(project.clone(), media.clone(), disk_copy.clone(), revision, path.clone());
+    worker.auto_save_now().unwrap();
+    assert_eq!(std::fs::read(&old).unwrap(), theirs[0]);
+    std::fs::remove_file(&old).unwrap();
+    worker.send_dirty(project, media, disk_copy, revision, path);
+    worker.auto_save_now().unwrap();
+    assert!(!std::path::Path::new(&old).exists(), "a file the project left is not made again");
+    a.events.clear();
+    a.poll_persistence();
+    assert!(!a.events.iter().any(|e| matches!(e, Event::Toast { error: true, .. })), "nothing to tell: {:?}", a.events);
+    a.execute("file.newBin", json!({"name": "Titles"})).unwrap();
+    let r = a.execute("file.save", json!({})).unwrap();
+    assert_eq!(std::fs::read(r["keptVersion"].as_str().unwrap_or_else(|| panic!("not kept: {r}"))).unwrap(), theirs[1]);
+    a.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An auto-save that was under way with an older state when the project was saved does not write
+/// that state over the save.
+#[test]
+fn an_auto_save_overtaken_by_a_save_leaves_the_newer_work() {
+    let d = temp_dir("auto-save-older");
+    let path = d.join("film.fcproj").to_string_lossy().into_owned();
+    let mut a = demo();
+    start(&mut a, &d);
+    a.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    a.execute("file.saveAs", json!({"path": path})).unwrap();
+    a.execute("file.newBin", json!({"name": "Interviews"})).unwrap();
+    let (project, revision) = (a.project.clone(), a.revision);
+    a.execute("file.newBin", json!({"name": "Titles"})).unwrap();
+    a.execute("file.save", json!({})).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let worker = a.persistence.as_ref().unwrap();
+    worker.send_dirty(project, a.media.clone(), a.disk_copy.clone(), revision, a.path.clone());
+    worker.auto_save_now().unwrap();
+    a.poll_persistence();
+    assert!(!a.is_dirty());
+    assert!(std::fs::read(&path).unwrap() == saved, "the older state replaced the save");
+    // a newer one is still written
+    a.execute("file.newBin", json!({"name": "Sound"})).unwrap();
+    a.execute("file.autoSaveNow", json!({})).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), saved);
+    a.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}

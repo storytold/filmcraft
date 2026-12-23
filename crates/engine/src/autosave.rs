@@ -665,6 +665,10 @@ pub struct JournalMeta {
     pub project_path: Option<String>,
     pub generator: String,
     pub bytes: usize,
+    /// Hash of the project file as the session knew it, for the first save after a recovery
+    /// ([`crate::disk_copy`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_hash: Option<u64>,
     /// True when the app was closed normally while changes were unsaved (no crash).
     pub clean_exit: bool,
 }
@@ -815,6 +819,7 @@ struct Snapshot {
     project: Arc<Project>,
     /// The media pool the project's stored paths resolve through ([`crate::doc_path`]).
     media: Arc<crate::MediaPool>,
+    disk_copy: crate::disk_copy::DiskCopy,
     revision: u64,
     path: Option<String>,
 }
@@ -939,6 +944,7 @@ impl Persistence {
             #[cfg(not(target_arch = "wasm32"))]
             checkpoints: None,
             space_retry: Default::default(),
+            left_alone: None,
             autosaved: 0,
             first_pending: None,
             last_change: Instant::now(),
@@ -967,8 +973,15 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(
+        &self,
+        project: Arc<Project>,
+        media: Arc<crate::MediaPool>,
+        disk_copy: crate::disk_copy::DiskCopy,
+        revision: u64,
+        path: Option<String>,
+    ) {
+        self.send(Msg::Dirty(Snapshot { project, media, disk_copy, revision, path }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1157,6 +1170,9 @@ struct Worker {
     #[cfg(not(target_arch = "wasm32"))]
     checkpoints: Option<filmcraft_format::project_folder::CheckpointStore>,
     space_retry: SpaceRetry,
+    /// Why the project file was last left alone, and the hash of what was in it: told once, not at
+    /// every auto-save.
+    left_alone: Option<(String, Option<u64>)>,
     autosaved: u64,
     first_pending: Option<Instant>,
     last_change: Instant,
@@ -1259,6 +1275,7 @@ impl Worker {
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
+        meta.disk_hash = s.path.as_deref().and_then(|p| s.disk_copy.lock().seen(p));
         let start = Instant::now();
         let mut serialize_ms = 0.0;
         let r = (|| -> io::Result<usize> {
@@ -1364,8 +1381,38 @@ impl Worker {
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    let bytes = filmcraft_format::encode(&stored, false);
+                    let mut known = s.disk_copy.lock();
+                    if !known.is_behind(p, s.revision) {
+                        // saved meanwhile, or saved under another name or closed: this file has newer
+                        // work, or is no longer the session's
+                        return Ok(path);
+                    }
+                    let read = filmcraft_media::reader::read_regular_file_bounded(Path::new(p), filmcraft_format::MAX_PROJECT_BYTES);
+                    let left_alone = match known.strange(p, read) {
+                        Ok(None) => None,
+                        Ok(Some(now)) => Some((
+                            format!(
+                                "{p} was changed by another window or program since it was opened here, so Auto Save left it as it is; Save keeps both versions"
+                            ),
+                            Some(crate::disk_copy::hash(&now)),
+                        )),
+                        Err(e) => Some((format!("{p} can't be read to see whether another window or program saved it: {e}. Auto Save left it as it is"), None)),
+                    };
+                    if left_alone.is_some() {
+                        drop(known);
+                        if left_alone != self.left_alone
+                            && let Some((message, _)) = &left_alone
+                        {
+                            self.error(message.clone());
+                        }
+                        self.left_alone = left_alone;
+                        return Ok(path);
+                    }
+                    self.left_alone = None;
+                    match filmcraft_format::atomic_write(Path::new(p), &bytes) {
                         Ok(()) => {
+                            known.note(p, &bytes, s.revision);
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }
                         Err(e) => self.error(format!("saving {p}: {e}")),
