@@ -28,19 +28,22 @@ pub fn previews_root(cache: &Path) -> PathBuf {
 /// counted nor deleted. A new kind of cache file has to be added here to be cleaned.
 fn cache_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     let mut out = Vec::new();
-    let mut add = |folder: &Path, ours: fn(&str) -> bool| {
+    // a project can be saved under any name
+    let no_project = |path: &Path| crate::project_import::may_hold_project(path).is_ok_and(|project| !project);
+    let preview = |name: &str, path: &Path| crate::previews::is_preview_name(name) && no_project(path);
+    // a transcript is JSON too
+    let transcript = |name: &str, path: &Path| crate::transcript_cache::is_entry_name(name) && (no_project(path) || crate::transcript_cache::holds_entry(path));
+    let mut add = |folder: &Path, ours: &dyn Fn(&str, &Path) -> bool| {
         for (e, md) in entries(folder) {
-            let ours = md.is_file() && ours(&e.file_name().to_string_lossy());
-            // a project can be saved under any name
-            if ours && crate::project_import::holds_project(&e.path()).is_ok_and(|project| !project) {
+            if md.is_file() && ours(&e.file_name().to_string_lossy(), &e.path()) {
                 out.push((e.path(), md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
             }
         }
     };
     for (e, _) in entries(&previews_root(dir)).filter(|(e, _)| e.file_name().to_string_lossy().starts_with("untitled-")) {
-        add(&e.path(), crate::previews::is_preview_name);
+        add(&e.path(), &preview);
     }
-    add(&crate::transcript_cache::dir(dir), crate::transcript_cache::is_entry_name);
+    add(&crate::transcript_cache::dir(dir), &transcript);
     out
 }
 
