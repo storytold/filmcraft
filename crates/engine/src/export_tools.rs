@@ -1087,9 +1087,11 @@ fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
 pub(crate) const RENAMED_WARNING: &str = "another export writes to this file; numbered to keep both";
 
 /// How an output is compared: case-insensitively, as on Windows and macOS (elsewhere this only numbers
-/// a few more names), and without the separators and `.` that a path can have too many of.
+/// a few more names), from the root, and without the separators and `.` that a path can have too many of.
 fn queue_path_key(path: &str) -> String {
-    Path::new(path).components().filter(|part| *part != Component::CurDir).collect::<PathBuf>().to_string_lossy().to_lowercase()
+    // there is no working directory in the browser
+    let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+    path.components().filter(|part| *part != Component::CurDir).collect::<PathBuf>().to_string_lossy().to_lowercase()
 }
 
 /// Whether an export to `path` would replace a file: the file itself, or for an image sequence any

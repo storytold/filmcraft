@@ -294,9 +294,9 @@ fn queue_add_numbers_an_output_another_queued_item_writes() {
     let n = queue(&mut s).len();
     assert_eq!(paths(&mut s)[n - 2..], [dir.path("clip_4.wav"), dir.path("CLIP_5.WAV")]);
     // and by any spelling of its path
-    for (path, queued) in [("near.wav", "near.wav"), ("./near.wav", "./near_2.wav")] {
-        let near = s.execute("export.queue.add", json!({"path": path, "format": "wav"})).unwrap();
-        assert_eq!(near["items"].as_array().unwrap().last().unwrap()["path"], queued);
+    for (folder, queued) in [("".into(), "near.wav"), (".".into(), "near_2.wav"), (std::env::current_dir().unwrap(), "near_3.wav")] {
+        let near = s.execute("export.queue.add", json!({"path": folder.join("near.wav"), "format": "wav"})).unwrap();
+        assert_eq!(near["items"].as_array().unwrap().last().unwrap()["path"], json!(folder.join(queued)));
     }
     s.execute("export.queue.clear", json!({"all": true})).unwrap();
     // a generated name skips a file that is there
