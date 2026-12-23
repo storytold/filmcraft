@@ -335,6 +335,15 @@ thread_local! {
     pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
 }
 
+/// What the file `out`, just written, holds. It is opened as media is, through a reader (a long
+/// transcode can be larger than memory), but named as this system names it: the media pool also
+/// splits a path at `\`, which on Unix is a character of the file's name.
+pub(crate) fn written_info(out: &str, services: &dyn crate::Services, media: &crate::MediaPool) -> std::result::Result<filmcraft_media::MediaInfo, String> {
+    let name = Path::new(out).file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let opened = crate::media_pool::Input::open(out, services).and_then(|input| media.open_input_as(&name, input));
+    Ok(opened.map_err(|e| format!("{out}: {e}"))?.info().clone())
+}
+
 fn execute(
     mut proj: Project,
     work: Vec<Work>,
@@ -374,8 +383,7 @@ fn execute(
                 notes.extend(rep.warnings);
                 // the clip now starts at the range start: shift its uses, take the new file's info
                 proj.shift_media_time(w.item, r.start);
-                // opened as media is, through a reader: a long transcode can be larger than memory
-                let info = media.open_file(&w.out, services).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
+                let info = written_info(&w.out, services, media)?;
                 if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
                     mm.info = info;
                     mm.detach_proxy();
