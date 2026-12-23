@@ -128,6 +128,10 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
         }
     }
 
+    let docked = app.ui.dock.clone();
+    check_floating_scopes(app, &ctx, screen);
+    app.ui.dock = docked;
+
     app.ui.keys.maximized = Some(crate::dock::PanelKind::LumetriScopes);
     crate::framework::before_input(&ctx, app);
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
@@ -146,6 +150,41 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
         assert!(app.program_picture().is_none());
     });
     out.textures_delta.clear();
+}
+
+/// A floating Scopes window runs before a floating Program window behind it in the layout. It
+/// cannot be deferred, yet must still plot Program's picture and not a signal of its own.
+fn check_floating_scopes(app: &mut FilmcraftApp, ctx: &egui::Context, screen: Rect) {
+    use craft::behavior::dock::Action;
+    for (panel, rect) in [(crate::dock::PanelKind::LumetriScopes, [20.0, 40.0, 500.0, 400.0]), (crate::dock::PanelKind::Program, [560.0, 40.0, 600.0, 450.0])] {
+        app.apply_dock(Action::float(panel, crate::dock::rect_of(rect))).expect("float");
+    }
+    for frame in [6, 9] {
+        let time = app.session.sequence_rate().tick_of(frame);
+        app.session.execute("playhead.set", serde_json::json!({"time": time.0})).expect("seek");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut presented = false;
+        loop {
+            crate::framework::before_input(ctx, app);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                app.auto.begin_frame();
+                app.dock_area(ui, screen);
+            });
+            out.textures_delta.clear();
+            let exact = app.program_picture().filter(|shown| matches!(shown.target, Target::SequencePlan(_, _)) && shown.frame == frame && !shown.draft);
+            if let Some(shown) = exact {
+                // the pass after the one that presented it
+                if presented {
+                    let expected = live::trace_key(shown, ColorSpace::Rec709, ScopeKind::Histogram, &app.ui.panels.scopes);
+                    assert_eq!(app.rendered_scope_key("program-histogram"), Some((app.session.document_epoch, expected)), "shown frame {frame}");
+                    break;
+                }
+                presented = true;
+            }
+            assert!(std::time::Instant::now() < until, "Program never presented frame {frame}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
 
 /// Reusing an upload allocation must not make an older view valid for a new frame.

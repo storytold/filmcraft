@@ -377,13 +377,22 @@ impl FilmcraftApp {
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
         // Program can be hidden or show the trim, slip or multicamera view without a
-        // sequence picture. A scope may only use a picture selected in this dock pass.
-        self.program_shown = None;
-        self.program_plan_requested = None;
+        // sequence picture. A scope uses a picture selected in this dock pass; one that has to
+        // run before Program gets the last pass's selection (`FilmPanels::body`).
+        let previous_program = (self.program_shown.take(), self.program_plan_requested.take());
         // A device error can arrive while Program is hidden. Retire its textures
         // before any panel in this pass can refer to their registrations.
         self.drop_broken_gpu();
-        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), deferred_scopes: Vec::new(), program_visited: false };
+        let mut panels = FilmPanels {
+            app: self,
+            open,
+            active,
+            seq_events: Vec::new(),
+            deferred_scopes: Vec::new(),
+            previous_program,
+            scopes_ran_early: false,
+            program_visited: false,
+        };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
@@ -400,7 +409,11 @@ impl FilmcraftApp {
         for (panel, mut child, rect) in std::mem::take(&mut panels.deferred_scopes) {
             panels::show(panels.app, &mut child, panel, rect);
         }
-        let FilmPanels { seq_events, .. } = panels;
+        let FilmPanels { seq_events, scopes_ran_early, .. } = panels;
+        // Scopes that ran before Program saw the last pass's selection: draw them again once it changed.
+        if scopes_ran_early && previous_program != (self.program_shown, self.program_plan_requested) {
+            ctx.request_repaint();
+        }
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.
         self.run_forwarded_keys(&ctx, output.window_events);
@@ -553,6 +566,9 @@ impl FilmcraftApp {
 /// FilmCraft's side of the dock area for one pass.
 struct FilmPanels<'a> {
     deferred_scopes: Vec<(PanelKind, egui::Ui, Rect)>,
+    /// Program's picture and whether it asked for a plan, as the last pass left them.
+    previous_program: (Option<crate::frames::FrameKey>, Option<i64>),
+    scopes_ran_early: bool,
     program_visited: bool,
     app: &'a mut FilmcraftApp,
     /// The open sequences, `(project item id, name)`, in tab order.
@@ -607,16 +623,25 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         }
         let scopes = *panel == PanelKind::LumetriScopes
             || (*panel == PanelKind::ReferenceMonitor && self.app.ui.panels.reference.display == panels::panel_state::RefDisplay::Scopes);
-        // Never move a panel out of a floating window's own paint callback.
-        if scopes
+        let before_program = scopes
             && !self.program_visited
-            && !ui.is_sizing_pass()
-            && ui.ctx().viewport_id() == egui::ViewportId::ROOT
             && panels::monitor_view::uses_gpu_compositor(self.app, panels::monitor::Which::Program, &self.app.ui.program)
-            && self.app.ui.dock.is_docked(*panel)
-            && self.app.ui.dock.is_visible(PanelKind::Program)
-        {
+            && self.app.ui.dock.is_visible(PanelKind::Program);
+        // Never move a panel out of a floating window's own paint callback.
+        if before_program && !ui.is_sizing_pass() && ui.ctx().viewport_id() == egui::ViewportId::ROOT && self.app.ui.dock.is_docked(*panel) {
             self.deferred_scopes.push((*panel, child, rect));
+        } else if before_program {
+            // These scopes can't wait for Program. They reuse its last picture, which is checked
+            // against this pass's frame and revision, and wait for the plan it asked for last
+            // time rather than requesting a frame of their own.
+            let (shown, requested) = self.previous_program;
+            let frame = self.app.session.sequence_rate().frame_at(self.app.session.playhead());
+            self.app.program_shown = shown;
+            self.app.program_plan_requested = requested.map(|_| frame);
+            panels::show(self.app, &mut child, *panel, rect);
+            self.app.program_shown = None;
+            self.app.program_plan_requested = None;
+            self.scopes_ran_early = true;
         } else {
             panels::show(self.app, &mut child, *panel, rect);
         }

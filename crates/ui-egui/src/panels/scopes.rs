@@ -84,9 +84,11 @@ pub fn worker_signal_pq(app: &FilmcraftApp, slot: &str) -> Option<bool> {
 
 /// The active sequence's frame `frame` for the scopes: the monitor picture (¼ resolution, from
 /// the frame workers at priority `prio`) or, for Rec. 2100 scopes of an HDR sequence, a small
-/// working-space render. Both are turned into a signal on the scope worker, never in the UI pass;
-/// during playback the previous signal stays until the next is ready.
-fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32) -> Option<ScopeFrame> {
+/// working-space render. Both are turned into a signal on the scope worker, never in the UI pass.
+/// Until the next one is ready, `keep_last` (software scopes) returns the previous signal of this
+/// document, sequence and encoding; without it (GPU traces) only a picture following playback does,
+/// so a paused seek or a parked Reference never plots an earlier frame.
+fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32, keep_last: bool) -> Option<ScopeFrame> {
     let seq_id = app.session.state.active_sequence?;
     let q = app.session.active_sequence()?;
     let hdr_seq = q.settings.color.working.is_hdr();
@@ -129,7 +131,7 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
             });
         }
     }
-    cached.filter(|_| app.playback.playing && (slot != "reference" || app.ui.panels.reference.ganged))
+    cached.filter(|_| keep_last || app.playback.playing && (slot != "reference" || app.ui.panels.reference.ganged))
 }
 
 pub(super) struct ScopePicture {
@@ -158,7 +160,7 @@ pub(super) fn scope_picture(
         && !shown.is_empty()
     {
         if app.gpu.is_none() || crate::panels::menu_commands::software_renderer(app) {
-            picture.software = frame_signal(app, ctx, slot, frame, st, prio);
+            picture.software = frame_signal(app, ctx, slot, frame, st, prio, true);
         } else if app.supports_gpu_scopes() {
             picture.textures = live::textures(app, ctx, slot, frame, shown, st, prio).unwrap_or_default();
         } else {
@@ -681,6 +683,56 @@ mod tests {
         let counts = scope_counts(&frame, &sdr, &[ScopeKind::Waveform]);
         assert_eq!(counts.scale, level_scale(&sdr, Some(&frame)));
         assert_ne!(counts.scale, level_scale(&hdr, Some(&frame)), "the scales differ, so the counts must carry theirs");
+    }
+
+    /// Without a GPU, a paused seek keeps the last readings on screen until the new frame's signal lands.
+    #[test]
+    fn a_paused_software_seek_keeps_the_last_counts_until_the_new_ones_arrive() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).expect("demo sequence");
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.enable_accesskit();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let st = ScopesState::default();
+        let shown = [ScopeKind::VectorscopeYuv];
+        // one pass: the signal picked and the readings the scope announces
+        let mut draw = |frame| {
+            crate::framework::before_input(&ctx, &mut app);
+            let mut signal = None;
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let picture = scope_picture(&mut app, ui.ctx(), "program", Some(frame), &shown, &st, 3);
+                signal = picture.software.as_ref().map(|sf| sf.signal.clone());
+                let _ = show_scopes(&app, ui, ScopesView { slot: "program", key: "scopes", outline: None }, &shown, &picture, &st);
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("accessibility tree");
+            let readings: std::collections::BTreeSet<String> = tree.nodes.iter().filter_map(|(_, node)| node.value().map(str::to_owned)).collect();
+            (signal, readings)
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let pause = || {
+            assert!(std::time::Instant::now() < until, "the scope worker never finished");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let (none, blank) = draw(5);
+        assert!(none.is_none());
+        let (first, readings) = loop {
+            let (signal, readings) = draw(5);
+            if let Some(signal) = signal
+                && readings != blank
+            {
+                break (signal, readings);
+            }
+            pause();
+        };
+        let (kept, still) = draw(40);
+        assert!(kept.is_some_and(|kept| Arc::ptr_eq(&kept, &first)), "the last signal stays");
+        assert_eq!(still, readings, "the last counts stay drawn");
+        while draw(40).0.is_some_and(|signal| Arc::ptr_eq(&signal, &first)) {
+            pause();
+        }
     }
 
     #[test]
