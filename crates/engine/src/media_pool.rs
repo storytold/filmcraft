@@ -199,10 +199,12 @@ pub(crate) fn set_seam(seam: &'static Seam, run: impl FnOnce() + 'static) {
 /// caches the open only if the item's generation is still the one read before it
 /// ([`MediaPool::commit`]). That is why the generation is per item, not per cache key: the pool
 /// holds one source per item whatever its key, so the watcher's source cached under `file:{path}`
-/// must also stop an open under `file:{path}|raw:…` from caching over it.
+/// must also stop an open under `file:{path}|raw:…` from caching over it. It covers the item's proxy
+/// too: what the new generation finds is never the proxy of before.
 #[derive(Default)]
 struct Sources {
     cached: HashMap<ItemId, CachedSource>,
+    proxies: HashMap<ItemId, OpenProxy>,
     /// Per item, the generation it last changed at.
     changed: HashMap<ItemId, u64>,
     /// The generation the last [`MediaPool::clear`] took: that of every item not changed since.
@@ -210,6 +212,15 @@ struct Sources {
     /// The last generation taken. Each is taken once, so a generation read before a change never
     /// equals one read after it, a clear included.
     last: u64,
+}
+
+/// A proxy the pool has open.
+#[derive(Clone)]
+struct OpenProxy {
+    path: String,
+    source: SharedSource,
+    /// The path of the file its sound comes from: its own, or the original's.
+    audio_path: String,
 }
 
 impl Sources {
@@ -234,6 +245,7 @@ impl Sources {
 
     fn clear(&mut self) {
         self.cached.clear();
+        self.proxies.clear();
         self.changed.clear();
         self.cleared = self.take();
     }
@@ -268,7 +280,6 @@ pub struct MediaPool {
     /// is dropped (as every project open drops the one it replaces) would never free the file
     /// sources and decoders still in its cache.
     sources: Arc<RwLock<Sources>>,
-    proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
@@ -286,7 +297,6 @@ impl Default for MediaPool {
     fn default() -> Self {
         Self {
             sources: Arc::default(),
-            proxies: RwLock::new(HashMap::new()),
             offline: Arc::new(RwLock::new(HashMap::new())),
             use_proxies: AtomicBool::new(false),
             failures: Arc::default(),
@@ -506,12 +516,16 @@ impl MediaPool {
     /// new generation: while the pool holds it, its frames write the item's offline record
     /// ([`UnsupportedAsSlate::record_unreadable`]).
     fn replace(&self, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
-        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+        self.replace_in(&mut self.sources.write().unwrap_or_else(PoisonError::into_inner), item, entry, offline, bind);
+    }
+
+    /// [`Self::replace`] for a caller that holds the lock.
+    fn replace_in(&self, sources: &mut Sources, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
         sources.advance(item);
         if let Some(bound) = bind {
             bound.store(sources.generation(item), Ordering::Relaxed);
         }
-        self.store(&mut sources, item, entry, offline);
+        self.store(sources, item, entry, offline);
     }
 
     /// Cache `entry`, which [`Self::resolve`] opened for `item` outside the lock, and change the
@@ -609,9 +623,9 @@ impl MediaPool {
     /// record the flag's last change wrote ([`Self::let_go`]) still holds against a request that
     /// kept the older snapshot, and the item's next open writes its own.
     pub(crate) fn drop_sources(&self, item: ItemId, offline: OfflineChange) {
-        // The proxy's goes first: whoever read it under the item's new generation would keep it as the item's now.
-        self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
-        self.replace(item, None, offline, None);
+        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+        sources.proxies.remove(&item);
+        self.replace_in(&mut sources, item, None, offline, None);
     }
 
     /// Let go of the source held for `item` whose clip changed its offline flag — media made
@@ -698,8 +712,6 @@ impl MediaPool {
         // an open begun before (of the project open until now) neither caches nor records anything
         sources.clear();
         self.offline.write().unwrap_or_else(PoisonError::into_inner).clear();
-        drop(sources);
-        self.proxies.write().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     pub fn cached(&self, item: ItemId) -> Option<SharedSource> {
@@ -708,7 +720,8 @@ impl MediaPool {
 
     /// Sources opened so far (originals and proxies; `perf.stats`).
     pub fn open_sources(&self) -> usize {
-        self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.len() + self.proxies.read().unwrap_or_else(PoisonError::into_inner).len()
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        sources.cached.len() + sources.proxies.len()
     }
 
     pub fn use_proxies(&self) -> bool {
@@ -789,7 +802,7 @@ impl MediaPool {
     pub fn source_if_open(&self, p: &Project, item: ItemId) -> Result<Option<SharedSource>, NotOpen> {
         let Some((item, m, _)) = p.resolve_media(item) else { return Ok(None) };
         let source = match proxy_in_use(m, self.use_proxies()) {
-            Some(path) => self.open_proxy(item, path),
+            Some(path) => self.open_proxy(item, path).map(|proxy| proxy.source),
             None => self.sources.read().unwrap_or_else(PoisonError::into_inner).open(item, &media_key(m)),
         };
         source.map(Some).ok_or(NotOpen)
@@ -801,9 +814,9 @@ impl MediaPool {
         let (root, media, _) = p.resolve_media(item)?;
         if let Some(path) = proxy_in_use(media, self.use_proxies())
             && self.proxy_source(root, path, media, services).is_some()
-            && let Some((_, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+            && let Some(proxy) = self.open_proxy(root, path)
         {
-            return self.follow(audio_path).ok();
+            return self.follow(&proxy.audio_path).ok();
         }
         match &media.media {
             MediaRef::File { path } if !media.offline => self.follow(path).ok(),
@@ -819,14 +832,11 @@ impl MediaPool {
     pub fn source_and_audio_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, String)> {
         let src = self.source_for(p, item, services)?;
         let (root, media, _) = p.resolve_media(item)?;
-        if let Some(path) = proxy_in_use(media, self.use_proxies()) {
-            let key = format!("proxy:{path}");
-            if let Some((cached, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
-                && *cached == key
-            {
-                return Some((src, self.follow(audio_path).unwrap_or_else(|_| audio_path.clone())));
-            }
-            // No cached proxy for the path just asked for: the open fell back to the original.
+        // without an open proxy at the path just asked for, the open fell back to the original
+        if let Some(path) = proxy_in_use(media, self.use_proxies())
+            && let Some(proxy) = self.open_proxy(root, path)
+        {
+            return Some((src, self.follow(&proxy.audio_path).unwrap_or(proxy.audio_path)));
         }
         let audio = match &media.media {
             MediaRef::File { path } if !media.offline => self.follow(path).unwrap_or_else(|_| path.clone()),
@@ -1061,48 +1071,49 @@ impl MediaPool {
         Some(OwnCopy { source, state })
     }
 
-    /// The source `item`'s proxy at `path` has open.
-    fn open_proxy(&self, item: ItemId, path: &str) -> Option<SharedSource> {
-        let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
-        proxies.get(&item).filter(|(key, ..)| key.strip_prefix("proxy:") == Some(path)).map(|(_, source, _)| source.clone())
+    /// `item`'s proxy at `path`, where that is open.
+    fn open_proxy(&self, item: ItemId, path: &str) -> Option<OpenProxy> {
+        self.sources.read().unwrap_or_else(PoisonError::into_inner).proxies.get(&item).filter(|proxy| proxy.path == path).cloned()
     }
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
-        if let Some(source) = self.open_proxy(item, path) {
-            return Some(source);
-        }
-        let key = format!("proxy:{path}");
-        match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
-            Ok(s) => {
-                // a proxy with fewer audio streams than the original (say one track of an OBS
-                // recording's seven) still stands in for the picture; the audio comes from the
-                // original, so every clip keeps the stream it plays
-                let audio_from = if s.info().audio_streams.len() < m.info.audio_streams.len() {
-                    log::warn!("proxy has fewer audio streams than the original: {path}; audio from full-resolution media");
-                    match &m.media {
-                        MediaRef::File { path: original } if !m.offline => self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok(),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                let audio_path = if audio_from.is_some() {
-                    match &m.media {
-                        MediaRef::File { path } => path.clone(),
-                        _ => path.to_string(),
-                    }
-                } else {
-                    path.to_string()
-                };
-                let src: SharedSource = Arc::new(ProxySource { proxy: s, info: m.info.clone(), audio_from });
-                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src.clone(), audio_path));
-                Some(src)
+        // An open that lost to a change of the item may have read the file as it was before, so it is
+        // dropped and the file opened again, as [`Self::resolve`] does with the item's own.
+        loop {
+            let seen = self.generation(item);
+            if let Some(proxy) = self.open_proxy(item, path) {
+                return Some(proxy.source);
             }
-            Err(e) => {
-                // a missing proxy, or one whose picture FilmCraft can't show, falls back to the
-                // full-resolution media
-                log::warn!("proxy offline: {path}: {e}");
+            let proxy = match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
+                Ok(proxy) => proxy,
+                Err(e) => {
+                    // a missing proxy, or one whose picture FilmCraft can't show, falls back to the
+                    // full-resolution media
+                    log::warn!("proxy offline: {path}: {e}");
+                    return None;
+                }
+            };
+            // a proxy with fewer audio streams than the original (say one track of an OBS
+            // recording's seven) still stands in for the picture; the audio comes from the
+            // original, so every clip keeps the stream it plays
+            let audio_from = if proxy.info().audio_streams.len() < m.info.audio_streams.len() {
+                log::warn!("proxy has fewer audio streams than the original: {path}; audio from full-resolution media");
+                match &m.media {
+                    MediaRef::File { path: original } if !m.offline => self.follow_media(original).and_then(|file| self.open_file(&file, services)).ok(),
+                    _ => None,
+                }
+            } else {
                 None
+            };
+            let audio_path = match &m.media {
+                MediaRef::File { path } if audio_from.is_some() => path.clone(),
+                _ => path.to_string(),
+            };
+            let source: SharedSource = Arc::new(ProxySource { proxy, info: m.info.clone(), audio_from });
+            let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+            if sources.generation(item) == seen {
+                sources.proxies.insert(item, OpenProxy { path: path.to_string(), source: source.clone(), audio_path });
+                return Some(source);
             }
         }
     }
@@ -1655,22 +1666,41 @@ mod tests {
         assert!(job.source(items[0]).is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "its own copy once they are there");
     }
 
-    /// A view takes an item's key and then its source, and keeps what it read under that key.
+    /// A proxy written anew while it is being opened: what was opened may be the file it was before. Kept, it would be
+    /// shown and heard as the new one until the item changes again.
     #[test]
-    fn an_items_key_moves_only_once_its_old_proxy_is_gone() {
+    fn a_proxy_replaced_while_it_opens_is_opened_again() {
+        /// Runs `meanwhile` once, during the first open.
+        struct Meanwhile<F>(std::sync::Mutex<Option<F>>);
+        impl<F: FnOnce() + Send> Services for Meanwhile<F> {
+            fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+                let old = std::fs::read(path);
+                if let Some(meanwhile) = self.0.lock().unwrap().take() {
+                    meanwhile();
+                }
+                old
+            }
+            fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let proxy = crate::media_test_util::tmp_dir("proxy-replaced").join("proxy.wav");
+        let write = |level: f32| std::fs::write(&proxy, filmcraft_media::wav::write_wav16(&[level; 960], 2, 48_000)).unwrap();
+        write(-0.25);
         let mut s = crate::Session::default();
         let r = s.execute("file.importDemoFootage", serde_json::json!({"scene": "Aurora"})).unwrap();
         let item = ItemId(r["items"][0].as_u64().unwrap());
-        let (pool, project) = (&*s.media, &s.project);
-        let before = pool.picture_key(project, item);
-        std::thread::scope(|threads| {
-            let proxies = pool.proxies.read().unwrap();
-            threads.spawn(|| pool.drop_sources(item, OfflineChange::Keep));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            assert_eq!(pool.picture_key(project, item), before, "the new key finds the old proxy");
-            drop(proxies);
-        });
-        assert_ne!(pool.picture_key(project, item), before);
+        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        media.proxy = Some(MediaRef::File { path: proxy.to_string_lossy().into_owned() });
+        s.media.set_use_proxies(true);
+        let pool = s.media.clone();
+        let host = Meanwhile(std::sync::Mutex::new(Some(|| {
+            write(0.25);
+            pool.drop_sources(item, OfflineChange::Keep);
+        })));
+        s.media.source_for(&s.project, item, &host).unwrap();
+        let kept = s.media.source_if_open(&s.project, item).unwrap().unwrap();
+        assert!(kept.audio(0, 16, 48_000).unwrap().channels[0].iter().all(|&sample| sample > 0.0), "the proxy as it was before is kept");
     }
 
     /// The combined lookup hands back the very source the pool caches for the item, with the
