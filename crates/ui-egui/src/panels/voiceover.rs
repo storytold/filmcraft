@@ -58,7 +58,18 @@ pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, Strin
 fn stop(app: &mut FilmcraftApp) -> Result<Value, String> {
     let t = app.session.playhead();
     let r = app.session.execute("audio.voiceover.stop", json!({"time": t.0})).map_err(|e| e.to_string())?;
+    let problem = &r["inputProblem"];
     app.ui.status = match r["path"].as_str() {
+        Some(p) if problem["kind"] == "missing" => {
+            let seconds = format!("{:.1}", problem["seconds"].as_f64().unwrap_or(0.0));
+            tlf!("Voice-over recorded: {p}, but {seconds} s of audio did not arrive; the take may be out of sync or end in silence", p, seconds)
+        }
+        Some(p) if problem["kind"] == "silent" => match problem["signalOn"].as_u64() {
+            Some(input) => {
+                tlf!("Voice-over recorded: {p}, but it is silent. Input {input} had sound; choose it in Voice-Over Record Settings", p, input = input + 1)
+            }
+            None => tlf!("Voice-over recorded: {p}, but it is silent. Check that the microphone is not muted and that the system lets FilmCraft use it", p),
+        },
         Some(p) => tlf!("Voice-over recorded: {p}", p),
         None => tl!("Voice-over recording stopped (nothing recorded)").into(),
     };
