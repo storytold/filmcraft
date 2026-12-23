@@ -5,33 +5,35 @@ use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, SequenceSettings, 
 use filmcraft_render::SourceMap;
 use filmcraft_time::TICKS_PER_SECOND;
 
+/// Import `g` as a media item.
+pub(crate) fn add_generator(p: &mut Project, g: &GeneratorSource) -> ItemId {
+    let info = g.info().clone();
+    p.add_item(
+        &info.name.clone(),
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(g.generator.clone()),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    )
+}
+
 pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
     let mut p = Project::new("x");
     let g = GeneratorSource::new(Generator::ColorMatte { color: [1.0, 0.0, 0.0, 1.0] }, 320, 180, FrameRate::FPS_24, Tick(2 * TICKS_PER_SECOND));
     let tone = GeneratorSource::new(Generator::Tone { hz: 440.0, db: -6.0 }, 320, 180, FrameRate::FPS_24, Tick(2 * TICKS_PER_SECOND));
-    let add = |p: &mut Project, g: &GeneratorSource| {
-        let info = g.info().clone();
-        p.add_item(
-            &info.name.clone(),
-            Label::Iris,
-            ItemKind::Media(Box::new(MediaClip {
-                media: MediaRef::Generator(g.generator.clone()),
-                info,
-                interpret: Default::default(),
-                mark_in: None,
-                mark_out: None,
-                markers: vec![],
-                offline: false,
-                proxy: None,
-                proxy_made_from: None,
-                identity: None,
-                last_read: None,
-            })),
-            None,
-        )
-    };
-    let red = add(&mut p, &g);
-    let t = add(&mut p, &tone);
+    let red = add_generator(&mut p, &g);
+    let t = add_generator(&mut p, &tone);
     let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 1, None);
     let r = FrameRate::FPS_24;
     let v = p.make_track_item(red, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();

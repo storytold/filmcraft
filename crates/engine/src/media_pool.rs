@@ -1592,25 +1592,6 @@ mod tests {
         }
     }
 
-    /// A host whose first reader is still fetching the file (the browser's `BlobReader`): it marks
-    /// the read pending, then reads the file.
-    struct FetchingFirst(Arc<[u8]>, std::sync::atomic::AtomicBool);
-    impl Services for FetchingFirst {
-        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other(format!("{path}: read whole")))
-        }
-        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-            if !self.1.swap(true, Ordering::Relaxed) {
-                filmcraft_media::pending::mark();
-                return Some(Err(filmcraft_media::pending::would_block()));
-            }
-            Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.0.clone()))))
-        }
-    }
-
     /// A file the host is still fetching gets its own copy once the bytes are there, instead of
     /// the job reading the monitors' source to its end.
     #[test]
@@ -1620,7 +1601,7 @@ mod tests {
         crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
         let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
         let monitor = s.media.full_res_source(&s.project, items[0], &*s.services).unwrap();
-        let host = Arc::new(FetchingFirst(std::fs::read(&movie).unwrap().into(), Default::default()));
+        let host = Arc::new(crate::media_test_util::FetchingFirst::new(&movie));
         let job = s.media.full_res_provider(s.project.clone(), host).own_sources();
         assert!(job.source(items[0]).is_some_and(|x| Arc::ptr_eq(&x, &monitor)), "shared while the bytes are fetched");
         assert!(filmcraft_media::pending::take());

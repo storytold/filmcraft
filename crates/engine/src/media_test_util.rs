@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
@@ -10,7 +11,7 @@ use filmcraft_project::{ItemId, ItemKind, Label, MediaClip, MediaRef, Project, S
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
-use crate::Session;
+use crate::{Services, Session};
 
 pub fn tmp_dir(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -78,6 +79,35 @@ pub fn make_movie_at(path: &Path, scene: DemoScene, w: u32, h: u32, rate: FrameR
     let shared: filmcraft_media::SharedSource = Arc::new(src);
     let provider = move |id: ItemId| (id == item).then(|| shared.clone());
     filmcraft_export::export(&Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
+}
+
+/// A host whose first reader is still fetching the file (the browser's `BlobReader`): it marks
+/// the read pending, then reads the file.
+pub struct FetchingFirst {
+    file: Arc<[u8]>,
+    asked: AtomicBool,
+}
+
+impl FetchingFirst {
+    pub fn new(file: &Path) -> Self {
+        Self { file: std::fs::read(file).unwrap().into(), asked: AtomicBool::new(false) }
+    }
+}
+
+impl Services for FetchingFirst {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        Err(std::io::Error::other(format!("{path}: read whole")))
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        if !self.asked.swap(true, Ordering::Relaxed) {
+            filmcraft_media::pending::mark();
+            return Some(Err(filmcraft_media::pending::would_block()));
+        }
+        Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.file.clone()))))
+    }
 }
 
 /// A session with `files` imported and a sequence (sized like the first file) holding each file
