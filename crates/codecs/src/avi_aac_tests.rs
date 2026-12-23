@@ -180,9 +180,8 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
 
 /// An ADTS chunk whose frame lost its end holds no part of the frames after it: it costs its own
 /// samples and the next frame's overlap with them, and every other frame keeps its place. So it is
-/// wherever the chunk lies, however little of it is left (its header cut short too), and when the
-/// chunk after it is lost as well. Padding after a frame is no frame, nor is a header left in
-/// damaged bytes.
+/// wherever the chunk lies, when its header is cut short too, and when the chunk after it is lost
+/// as well. Padding after a frame is no frame, nor is a header left in damaged bytes.
 #[test]
 fn a_lost_adts_frame_keeps_its_place() {
     let (asc, units) = aac(48_000);
@@ -252,17 +251,18 @@ fn aac_that_cannot_be_timed_is_refused() {
     let (asc, units) = aac(48_000);
     let mut two_blocks = adts(&asc, &units);
     two_blocks.splice(3..5, [adts_blocks(&asc, &units[3..5])]);
-    let one_chunk_listed = |times: usize| {
-        let mut b = avi_bytes(0xFF, 48_000, 2, &[], &[adts(&asc, &units).concat()]).to_vec();
-        // hide the OpenDML index, so that the AVI 1.0 one is read, and list its first entry `times` times
+    let last_chunk_listed = |chunks: &[Vec<u8>], times: usize| {
+        let mut b = avi_bytes(0xFF, 48_000, 2, &[], chunks).to_vec();
+        // hide the OpenDML index, so that the AVI 1.0 one is read, and list its last entry `times` times
         let indx = b.windows(4).position(|w| w == b"indx").unwrap();
         b[indx..indx + 4].copy_from_slice(b"JUNK");
         let idx1 = b.windows(4).rposition(|w| w == b"idx1").unwrap();
-        let entry = b[idx1 + 8..idx1 + 24].to_vec();
+        let end = idx1 + 8 + 16 * chunks.len();
+        let entries = [b[idx1 + 8..end - 16].to_vec(), b[end - 16..end].repeat(times)].concat();
         b.truncate(idx1);
         b.extend_from_slice(b"idx1");
-        b.extend_from_slice(&(16 * times as u32).to_le_bytes());
-        b.extend(entry.repeat(times));
+        b.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        b.extend(entries);
         let riff = (b.len() - 8) as u32;
         b[4..8].copy_from_slice(&riff.to_le_bytes());
         Arc::<[u8]>::from(b)
@@ -270,7 +270,8 @@ fn aac_that_cannot_be_timed_is_refused() {
     let cases = [
         ("raw, the header timing a chunk as two units", avi_timed(per_chunk(2048), 0xFF, 48_000, 2, &asc, &packed(&units[..pairable(&units)], 2))),
         ("raw, chunks larger than one unit can be", avi_bytes(0xFF, 48_000, 2, &asc, &packed(&units, 8))),
-        ("ADTS past the scan limit", one_chunk_listed(64)),
+        ("ADTS past the scan limit", last_chunk_listed(&[adts(&asc, &units).concat()], 64)),
+        ("ADTS, damaged chunks past the scan limit", last_chunk_listed(&[adts(&asc, &units[..1]).remove(0), vec![0; 1 << 16]], 64)),
         ("ADTS, a frame of two raw data blocks", avi_bytes(0xFF, 48_000, 2, &[], &two_blocks)),
     ];
     for (case, bytes) in cases {
@@ -414,19 +415,20 @@ impl ByteReader for LargeFile {
 
 /// An open does not wait for every ADTS chunk of a file too large to be kept while it is fetched,
 /// which would never end: the file opens, its sound listed unsupported and refused, not timed by
-/// the chunks that were there. Nothing is left pending, as nothing is retried.
+/// the chunks that were there. Nothing is left pending, as nothing is retried. MP3, whose frames
+/// are found the same way, does the same.
 #[test]
-fn a_large_file_still_being_fetched_opens_with_its_adts_sound_refused() {
+fn a_large_file_still_being_fetched_opens_with_its_framed_sound_refused() {
     let (asc, units) = aac(48_000);
     let frames = adts(&asc, &units);
-    for (case, chunks) in [("one a chunk", frames.clone()), ("two a chunk", packed(&frames, 2))] {
-        let bytes = avi_bytes(0xFF, 48_000, 2, &[], &chunks);
+    for (case, tag, chunks) in [("one a chunk", 0xFF, frames.clone()), ("two a chunk", 0xFF, packed(&frames, 2)), ("MP3", 0x55, frames.clone())] {
+        let bytes = avi_bytes(tag, 48_000, 2, &[], &chunks);
         let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
         let _ = filmcraft_media::pending::take();
         let reader = LargeFile(FetchingOnce::new(bytes, file.streams[0].chunks[10].offset));
         let src = AviSource::open_reader("aac.avi", Arc::new(reader)).unwrap();
         assert!(!filmcraft_media::pending::take(), "{case}: left pending");
-        assert!(described(&src).0.starts_with("AAC (unsupported"), "{case}: listed {:?}", described(&src));
+        assert!(described(&src).0.contains("(unsupported"), "{case}: listed {:?}", described(&src));
         assert!(src.audio(0, 4_800, 48_000).is_err(), "{case}");
     }
 }
