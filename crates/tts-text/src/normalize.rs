@@ -886,9 +886,12 @@ fn names_phone_number(before: &str) -> bool {
     // a label and the codes after it are short: look no further back
     let start = before.char_indices().rev().nth(MAX_PHONE_LABEL_CHARS).map_or(0, |(i, _)| i);
     let mut introduction = before.get(start..).unwrap_or("").trim_end();
-    if start > 0 {
-        // the word it starts in may be cut: "[Head]phone"
-        introduction = introduction.trim_start_matches(char::is_alphanumeric);
+    if before.get(..start).is_some_and(|cut| cut.ends_with(char::is_alphanumeric)) {
+        // It starts inside a word ("[Head]phone"), which is no label then. Its last character stays:
+        // it tells "8+36" from "+36".
+        let after = introduction.trim_start_matches(char::is_alphanumeric).len();
+        let last = introduction.get(..introduction.len() - after).and_then(|word| word.chars().next_back()).map_or(0, char::len_utf8);
+        introduction = introduction.get(introduction.len() - after - last..).unwrap_or("");
     }
     let mut s = introduction;
     let codes = s.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, ' ' | '(' | ')' | '-' | '.'));

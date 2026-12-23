@@ -320,9 +320,16 @@ fn a_labelled_phone_number_is_not_two_years() {
         ] {
             assert!(words(range, lang).contains(&years), "{range}: {}", words(range, lang));
         }
-        // however far the word before is, "Headphone" is no phone
+        // however far the word before is, "Headphone" is no phone, and "My Phone" is one where "Phone" is
         for spaces in 1..60 {
-            assert!(words(&format!("Headphone{}2020-2021", " ".repeat(spaces)), lang).ends_with(&years), "{spaces} spaces");
+            let gap = " ".repeat(spaces);
+            assert!(words(&format!("Headphone{gap}2020-2021"), lang).ends_with(&years), "{spaces} spaces");
+            let alone = words(&format!("Phone{gap}2020-2021"), lang);
+            assert!(words(&format!("My Phone{gap}2020-2021"), lang).ends_with(&alone), "{spaces} spaces");
+        }
+        // however long the number before the plus is, this is a sum
+        for digits in [1, 34, 40, 60] {
+            assert!(words(&format!("{}+36 2020-2021", "8".repeat(digits)), lang).ends_with(&years), "{digits} digits");
         }
     }
 }
