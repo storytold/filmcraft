@@ -286,6 +286,8 @@ pub struct FilmcraftApp {
     pub(crate) hosted_color_panel: widgets::color_picker::HostedPanel,
     /// The open Save changes prompt.
     pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
+    /// Where a save kept another window's version of the project, until a notice tells it.
+    pub(crate) kept_version: Option<String>,
     /// The open Delete Redoable prompt.
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
