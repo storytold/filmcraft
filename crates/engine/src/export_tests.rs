@@ -1956,6 +1956,13 @@ fn caption_sidecars_keep_only_the_exported_interval() {
     }
 }
 
+/// Starts an export the host advances between its frames, as the browser does: its job.
+fn start_advanced(s: &mut Session, seq: filmcraft_project::ItemId, settings: filmcraft_export::ExportSettings) -> u64 {
+    let (id, project) = (s.next_job_id(), s.project.clone());
+    crate::export_tools::start_stepped(s, project, seq, &settings, crate::Job::new(id, settings.path.clone(), crate::JobKind::Export)).unwrap();
+    id
+}
+
 /// An export the host advances between its frames, as the browser does, waits for a file that is
 /// still being fetched and then ends as a blocking one: the same file, with the media that was
 /// offline named. A cancelled one ends too.
@@ -1977,12 +1984,7 @@ fn an_export_advanced_by_the_host_waits_for_media_and_ends_like_a_blocking_one()
         let blocking = s.execute("file.exportMedia", json!({"path": file("blocking"), "format": ext, "wait": true})).unwrap();
         assert_eq!(blocking["offlineMedia"].as_array().map(Vec::len), Some(1), "{blocking}");
         s.services = Arc::new(Fetching::default());
-        let start = |s: &mut Session, name: &str| {
-            let settings = filmcraft_export::ExportSettings { format, path: file(name), ..Default::default() };
-            let (id, project) = (s.next_job_id(), s.project.clone());
-            crate::export_tools::start_stepped(s, project, seq, &settings, crate::Job::new(id, name.into(), crate::JobKind::Export)).unwrap();
-            id
-        };
+        let start = |s: &mut Session, name: &str| start_advanced(s, seq, filmcraft_export::ExportSettings { format, path: file(name), ..Default::default() });
         let job = |s: &Session, id: u64| crate::export_tools::job_json(s, s.jobs.iter().find(|j| j.id == id).unwrap());
         let id = start(&mut s, "stepped");
         assert!(s.pump_jobs(std::time::Duration::from_secs(60)), "{ext}: the media was not there yet");
@@ -2013,8 +2015,7 @@ fn an_export_advanced_by_the_host_waits_for_media_and_ends_like_a_blocking_one()
 }
 
 /// An export that waits for its media holds up none of those behind it: another finishes, and a
-/// cancelled one ends with the next call. When several wait, the first is asked last, so a host that
-/// drops what was read longest ago gets the first one's media together first.
+/// cancelled one ends with the next call.
 #[test]
 fn an_export_that_waits_for_media_does_not_hold_up_the_others() {
     use crate::media_test_util::{Fetching, make_movie, session_with};
@@ -2032,10 +2033,7 @@ fn an_export_that_waits_for_media_does_not_hold_up_the_others() {
     let end = s.project.sequence(seq).unwrap().duration();
     let (zero, range) = (filmcraft_time::Tick::ZERO, filmcraft_time::TimeRange::from_bounds);
     let start = |s: &mut Session, name: &str, format: Format, range| {
-        let settings = filmcraft_export::ExportSettings { format, path: dir.path(name), range: Some(range), ..Default::default() };
-        let (id, project) = (s.next_job_id(), s.project.clone());
-        crate::export_tools::start_stepped(s, project, seq, &settings, crate::Job::new(id, name.into(), crate::JobKind::Export)).unwrap();
-        id
+        start_advanced(s, seq, filmcraft_export::ExportSettings { format, path: dir.path(name), range: Some(range), ..Default::default() })
     };
     // finished, frames or seconds done, and the error
     let state = |s: &Session, id: u64| {
@@ -2049,13 +2047,7 @@ fn an_export_that_waits_for_media_does_not_hold_up_the_others() {
     let sound = start(&mut s, "a.wav", Format::Wav, range(zero, cut));
     let pictures = start(&mut s, "b.png", Format::PngSequence, range(cut, end));
 
-    // both wait: each is asked once a call, however much time there is, the first one last
-    assert!(s.pump_jobs(Duration::from_secs(3600)));
-    host.asked.lock().unwrap().clear();
-    assert!(s.pump_jobs(Duration::from_secs(3600)));
-    let mut asked = std::mem::take(&mut *host.asked.lock().unwrap());
-    asked.dedup();
-    assert_eq!(asked, [&second, &first].map(|f| f.to_string_lossy()));
+    assert!(s.pump_jobs(Duration::from_secs(3600)), "both wait");
 
     // the second one's media comes: a step a call, although the first one's never does
     host.arrive(&second);
@@ -2075,6 +2067,54 @@ fn an_export_that_waits_for_media_does_not_hold_up_the_others() {
     assert!(!s.pump_jobs(Duration::from_secs(3600)));
     assert_eq!((state(&s, sound).0, state(&s, sound).2), (true, None));
     assert!(std::fs::read(dir.path("a.wav")).unwrap() == std::fs::read(dir.path("alone.wav")).unwrap(), "another file than by itself");
+}
+
+/// Of the exports that wait, a host that drops what was read longest ago gets only the media of the one
+/// asked last together. That is the first in the list; after a turn in vain it is the next one, which
+/// stays the last asked while it gets on: the first may need more than the host can ever keep. The turns
+/// get longer, for one that only needs more time.
+#[test]
+fn exports_that_wait_take_turns_at_being_asked_last() {
+    use crate::media_test_util::{Fetching, make_movie, session_with};
+    use std::time::Duration;
+
+    let dir = Scratch::new("turns");
+    let files = ["a.mov", "b.mov", "c.mov"].map(|name| PathBuf::from(dir.path(name)));
+    files.iter().for_each(|f| make_movie(f, filmcraft_media::DemoScene::Aurora, 64, 36, 4));
+    let [a, b, c] = &files;
+    let (mut s, items, seq) = session_with(&[a, b, c]);
+    let cut = s.project.item(items[0]).unwrap().duration();
+    let end = s.project.sequence(seq).unwrap().duration();
+    let host = std::sync::Arc::new(Fetching::held_back());
+    s.services = host.clone();
+    for (name, from, to) in [("first.png", filmcraft_time::Tick::ZERO, cut), ("second.png", cut, end)] {
+        let range = Some(filmcraft_time::TimeRange::from_bounds(from, to));
+        start_advanced(
+            &mut s,
+            seq,
+            filmcraft_export::ExportSettings { format: filmcraft_export::Format::PngSequence, path: dir.path(name), range, ..Default::default() },
+        );
+    }
+    assert!(s.pump_jobs(Duration::ZERO), "neither has its media");
+    // each is asked once a call, however much time there is
+    let calls = |s: &mut Session, n: u32, order: [&PathBuf; 2]| {
+        for call in 0..n {
+            host.asked.lock().unwrap().clear();
+            assert!(s.pump_jobs(Duration::from_secs(3600)));
+            let mut asked = host.asked.lock().unwrap().clone();
+            asked.dedup();
+            assert_eq!(asked, order.map(|f| f.to_string_lossy()), "call {call} of {n}");
+        }
+    };
+    let turn = crate::SteppedJob::TURN;
+    for turn in [turn, turn, 2 * turn] {
+        calls(&mut s, turn, [b, a]);
+        calls(&mut s, turn, [a, b]);
+    }
+    calls(&mut s, 1, [b, a]);
+    host.arrive(b);
+    assert!(s.pump_jobs(Duration::from_secs(3600)), "the second one needs the third file now");
+    calls(&mut s, turn, [a, c]);
 }
 
 /// #1216: `maxThreads` reaches the export settings from the command parameters (CLI, MCP, control

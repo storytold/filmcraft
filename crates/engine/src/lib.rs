@@ -785,6 +785,14 @@ pub struct SteppedJob {
     pub outcome: export_tools::ExportOutcome,
     /// Its last step found media still loading.
     pub(crate) waiting: bool,
+    /// The calls, since it last got any further, that asked it last of those that wait.
+    pub(crate) asked_last: u32,
+}
+
+impl SteppedJob {
+    /// How many calls ask one waiting job last before another has its turn. In the browser that is
+    /// some seconds, enough for most steps to get their media together.
+    pub(crate) const TURN: u32 = 300;
 }
 
 /// What a background job is, so readers need not parse its label.
@@ -944,13 +952,23 @@ impl Session {
         export_tools::pump_queue(self, false);
         let t0 = web_time::Instant::now();
         let mut stepped = false;
-        // The first of those that wait is asked last: a host that keeps only so much of its files
-        // drops what was read longest ago, so the first gets its media together before the others.
+        // A host that keeps only so much of its files drops what was read longest ago, so of the jobs
+        // that wait only the one asked last is sure to get its media together. That is the first in the
+        // list, until it has had its turn in vain: it may need more than such a host can ever keep.
+        // Its turns get longer and longer, so one that only needs more time gets there too.
+        let turns = |job: &SteppedJob| (job.asked_last / SteppedJob::TURN).checked_ilog2();
+        let last = self.stepped.iter_mut().filter(|job| job.waiting).min_by_key(|job| turns(job)).map(|job| {
+            job.asked_last += 1;
+            job.job
+        });
         for i in (0..self.stepped.len()).rev() {
             let job = &self.stepped[i];
-            if job.waiting || job.outcome.progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            if Some(job.job) != last && (job.waiting || job.outcome.progress.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
                 stepped |= self.step_job(i);
             }
+        }
+        if let Some(i) = self.stepped.iter().position(|job| Some(job.job) == last) {
+            stepped |= self.step_job(i);
         }
         while !(stepped && t0.elapsed() >= budget)
             && let Some(i) = self.stepped.iter().position(|job| !job.waiting)
@@ -967,7 +985,10 @@ impl Session {
         let step = job.exporter.step(&job.provider, &job.outcome.progress);
         job.waiting = matches!(step, Ok(filmcraft_export::Step::Pending));
         let ended = match step {
-            Ok(filmcraft_export::Step::Progress) => return true,
+            Ok(filmcraft_export::Step::Progress) => {
+                job.asked_last = 0;
+                return true;
+            }
             Ok(filmcraft_export::Step::Pending) => return false,
             Ok(filmcraft_export::Step::Done(report)) => Ok(report),
             Err(e) => Err(e),

@@ -699,7 +699,7 @@ pub(crate) fn start_stepped(s: &mut Session, project: Arc<Project>, seq: ItemId,
     let mut exporter = filmcraft_export::SteppedExport::new(project, seq, settings, &job.progress).map_err(|e| EngineError::Other(e.to_string()))?;
     exporter.set_batch(1);
     let outcome = ExportOutcome::new(s, &job);
-    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome, waiting: false });
+    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome, waiting: false, asked_last: 0 });
     s.jobs.push(job);
     Ok(())
 }
