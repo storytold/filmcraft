@@ -199,9 +199,10 @@ fn adts_header(b: &[u8]) -> Option<AdtsHeader> {
 }
 
 /// What a chunk counts for in [`scan_budget`] before its header is read: that header, and what is
-/// kept of the chunk while frames are looked for. At most four times the bytes any chunk with a
-/// frame in it takes in its file, so only an index that lists chunks over and over, or a stream of
-/// millions of them, passes the budget here.
+/// kept of the chunk while frames are looked for. At most four times the bytes an indexed chunk with
+/// a frame in it takes in its file, so a stream of those goes past the budget here only when its
+/// index lists chunks over and over, or when it has millions. Without an index, so does a file of
+/// little but frames under 15 bytes, as silence is.
 const ADTS_CHUNK_COST: usize = 96;
 
 /// What looking for the end of a frame counts for in [`scan_budget`]: a read elsewhere in the file
