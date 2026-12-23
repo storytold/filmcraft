@@ -684,9 +684,29 @@ impl PlayedVideo<'_> {
         self.samples.sample_at(self.samples.src.video_time_at(self.samples.track, t))
     }
 
-    /// The sync sample to start decoding at to reach sample `i`.
+    /// The sync sample to start decoding at to reach sample `i` (below [`Self::sample_count`]),
+    /// where the source's own decoder starts too: `i`'s own, or an earlier one when `i` is a leading
+    /// picture of an open GOP, which is predicted from the GOP before.
     pub fn sync_before(&self, i: usize) -> usize {
-        self.samples.sync_before(i)
+        crate::gop::decode_start(&self.samples, i)
+    }
+
+    /// Whether a decoder that was fed the samples `fed` since it started, and has output pictures
+    /// up to time `out_max` (`i64::MIN`: none yet), reaches sample `i`'s picture by being fed on.
+    /// It doesn't when it has output that picture already, has not got to [`Self::sync_before`], or
+    /// started after it: then it has to start again there. Starting at or before `i` is not enough,
+    /// since a leading picture is stored after the sample a decoder that misses it started at.
+    pub fn reaches(&self, fed: std::ops::Range<usize>, out_max: i64, i: usize) -> bool {
+        let start = self.sync_before(i);
+        fed.start <= start && start <= fed.end && (i >= fed.end || self.samples.pts(i) > out_max)
+    }
+
+    /// Whether the picture of time `pts` is whole when it comes from a decoder that started at
+    /// sample `start`. A picture shown before `start` is a leading picture of it: some decoders leave
+    /// it out, others output it without the pictures it is predicted from. For the first sample
+    /// there is no GOP before to start at, so its leading pictures are as whole as they get.
+    pub fn decodes_whole(&self, start: usize, pts: i64) -> bool {
+        start == 0 || pts >= self.samples.pts(start)
     }
 
     /// Where sample `i` is in the file, and its times: `None` past [`Self::sample_count`].

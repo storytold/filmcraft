@@ -7,9 +7,10 @@
 //! come from our own [`filmcraft_codecs::Mp4Source`]; its video frames from a browser `VideoDecoder`:
 //!
 //! - A frame request finds the frame in the decoded-frame cache, or (re)starts a decode session at
-//!   the sample's sync sample, feeds samples up to a little past it (read through the Blob chunk
-//!   cache), marks the request [`filmcraft_media::pending`] and returns; the frame server retries
-//!   the job on a later frame, when the decoder's output callback has delivered the picture.
+//!   the sync sample our own decoder starts at for it, feeds samples up to a little past it (read
+//!   through the Blob chunk cache), marks the request [`filmcraft_media::pending`] and returns; the
+//!   frame server retries the job on a later frame, when the decoder's output callback has
+//!   delivered the picture.
 //! - A session that has not delivered the frame it was started for is not restarted by other
 //!   requests (thumbnails and the monitor would otherwise keep resetting each other).
 //! - Native YUV planes feed the desktop frame/compositor contract. Unsupported browser formats or geometry use Canvas RGBA.
@@ -478,10 +479,8 @@ impl WcSource {
             if s.flushing.get() {
                 return Drive::Waiting;
             }
-            let key = t.sync_before(i);
-            // The session reaches the frame by feeding on: it has not output it yet (a frame it
-            // already output but the cache dropped needs a restart).
-            let covers = !s.needs_key && s.start <= i && key <= s.next && (i >= s.next || want > s.out_max.get());
+            // A frame it already output but the cache dropped needs a restart too.
+            let covers = !s.needs_key && t.reaches(s.start..s.next, s.out_max.get(), i);
             if !covers {
                 // Don't interrupt a session that is still working towards its own frame, unless it
                 // has gone quiet for STALE_MS (a copyTo that never settles must not wedge it).
@@ -498,8 +497,8 @@ impl WcSource {
                     }
                 }
                 s.out.borrow_mut().clear();
-                s.start = key;
-                s.next = key;
+                s.start = t.sync_before(i);
+                s.next = s.start;
                 s.needs_key = false;
                 s.target = want;
                 s.out_max.set(i64::MIN);
@@ -556,12 +555,18 @@ impl WcSource {
 
     /// Move decoded pictures into the cache.
     fn collect(&self, c: &mut Cache, want: i64) {
-        let out = SESSIONS.with(|ss| {
+        let (start, out) = SESSIONS.with(|ss| {
             let ss = ss.borrow();
-            let Some(s) = ss.get(&self.id) else { return Vec::new() };
-            std::mem::take(&mut *s.out.borrow_mut())
+            let Some(s) = ss.get(&self.id) else { return (0, Vec::new()) };
+            (s.start, std::mem::take(&mut *s.out.borrow_mut()))
         });
+        let video = self.inner.played_video();
         for (pts, f) in out {
+            // in the cache, a damaged picture would answer the next request for it, in place of a
+            // session that starts early enough to decode it
+            if video.as_ref().is_some_and(|t| !t.decodes_whole(start, pts)) {
+                continue;
+            }
             let f = if self.config.rotation != 0 { f.rotated(self.config.rotation) } else { f };
             c.frames.insert(pts, Arc::new(f));
         }

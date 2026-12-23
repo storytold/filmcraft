@@ -753,6 +753,136 @@ fn leading_pictures_of_an_open_gop_decode_from_the_gop_before() {
     assert_eq!(s.resets.load(Ordering::Relaxed), 1);
 }
 
+/// A MOV whose video samples are shown and marked sync as `order` says (see [`OpenGop::order`]).
+/// Only its sample table is real: nothing decodes the pictures.
+fn mov(order: &[(i64, bool)]) -> crate::Mp4Source {
+    use filmcraft_isobmff::{Brand, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+    let t = mux.add_track(TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 25)).expect("track");
+    for (i, &(display, is_sync)) in order.iter().enumerate() {
+        let composition_offset = i32::try_from(display - i as i64).expect("a short stream");
+        mux.write_sample(t, WriteSample { data: &[0; 8], duration: 1, composition_offset, is_sync }).expect("sample");
+    }
+    crate::Mp4Source::open("gops.mov", mux.finish().expect("finish").into_inner().into()).expect("open")
+}
+
+/// A caller's own decoder of an MP4's samples, driven by what [`crate::mp4::PlayedVideo`] says, as
+/// the browser's is.
+struct OtherDecoder<'a> {
+    video: crate::mp4::PlayedVideo<'a>,
+    /// It outputs the leading pictures of the sample it started at, damaged, instead of leaving
+    /// them out.
+    damages: bool,
+    fed: std::ops::Range<usize>,
+    out_max: i64,
+    /// The pictures kept, by time, and whether each is whole.
+    kept: BTreeMap<i64, bool>,
+    starts: Vec<usize>,
+}
+
+impl<'a> OtherDecoder<'a> {
+    fn new(src: &'a crate::Mp4Source, damages: bool) -> Self {
+        Self { video: src.played_video().expect("a video track"), damages, fed: 0..0, out_max: i64::MIN, kept: BTreeMap::new(), starts: Vec::new() }
+    }
+
+    fn pts(&self, i: usize) -> i64 {
+        self.video.sample(i).expect("a sample of the track").pts
+    }
+
+    /// Ask for sample `i`'s picture until it is there: whether it is whole, `None` when it never comes.
+    fn show(&mut self, i: usize) -> Option<bool> {
+        let want = self.pts(i);
+        for _ in 0..3 {
+            if let Some(&whole) = self.kept.get(&want) {
+                return Some(whole);
+            }
+            if self.starts.is_empty() || !self.video.reaches(self.fed.clone(), self.out_max, i) {
+                let start = self.video.sync_before(i);
+                self.starts.push(start);
+                self.fed = start..start;
+                self.out_max = i64::MIN;
+            }
+            while self.fed.end < (i + 4).min(self.video.sample_count()) {
+                let pts = self.pts(self.fed.end);
+                self.fed.end += 1;
+                let whole = pts >= self.pts(self.fed.start);
+                if whole || self.damages {
+                    self.out_max = self.out_max.max(pts);
+                    if self.video.decodes_whole(self.fed.start, pts) {
+                        self.kept.insert(pts, whole);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// A caller that decodes an MP4's samples itself starts where the source's own decoder does: from
+/// the random-access picture of an open GOP its leading pictures never come out, or come out
+/// damaged.
+#[test]
+fn another_decoder_of_an_mp4_starts_where_our_own_does() {
+    let s = OpenGop::new(6);
+    let src = mov(&s.order);
+    for i in 0..s.order.len() {
+        let c = GopCache::new(None);
+        c.frame(&s, s.pts(i)).expect("frame");
+        let ours = c.shared.state.lock().unwrap().start;
+        for damages in [false, true] {
+            let mut other = OtherDecoder::new(&src, damages);
+            assert_eq!(other.show(i), Some(true), "sample {i}, damages: {damages}");
+            assert_eq!(other.starts, [ours], "sample {i}, damages: {damages}");
+        }
+    }
+    // GOPs without leading pictures: each picture still starts at its own sync sample
+    let closed: Vec<(i64, bool)> = (0..4).flat_map(|g| [(4 * g, true), (4 * g + 3, false), (4 * g + 1, false), (4 * g + 2, false)]).collect();
+    let src = mov(&closed);
+    let v = src.played_video().expect("a video track");
+    for i in 0..closed.len() {
+        assert_eq!(v.sync_before(i), i / 4 * 4, "sample {i}");
+    }
+    // leading pictures of the first GOP have none before it to start at: what comes out is kept,
+    // or a caller would wait for them for good
+    let src = mov(&[(2, true), (0, false), (1, false), (3, false)]);
+    let mut other = OtherDecoder::new(&src, true);
+    for i in [1, 2] {
+        assert!(other.show(i).is_some(), "sample {i}");
+    }
+    assert_eq!(other.starts, [0]);
+}
+
+/// After a start at an open GOP's random-access picture, its leading pictures need another start,
+/// a GOP earlier, also while that first run has nothing out yet, and what that run outputs of them
+/// is not kept. A run that started early enough plays on without a restart.
+#[test]
+fn another_decoder_of_an_mp4_restarts_for_leading_pictures_only_when_it_missed_them() {
+    let s = OpenGop::new(6);
+    let src = mov(&s.order);
+    let at = |display: i64| s.order.iter().position(|o| o.0 == display).expect("a picture of the stream");
+    let (before, random_access) = (at(8), at(16));
+    for damages in [false, true] {
+        let mut other = OtherDecoder::new(&src, damages);
+        for display in [16, 17, 15, 14, 40] {
+            assert_eq!(other.show(at(display)), Some(true), "picture {display}, damages: {damages}");
+        }
+        assert_eq!(other.starts, [random_access, before, at(40)], "damages: {damages}");
+        // from a leading picture on, and from the first picture on
+        for first in [14, 0] {
+            let mut other = OtherDecoder::new(&src, damages);
+            for display in first..46 {
+                assert_eq!(other.show(at(display)), Some(true), "picture {display}, damages: {damages}");
+            }
+            assert_eq!(other.starts.len(), 1, "played on from picture {first}, damages: {damages}");
+        }
+    }
+    let v = src.played_video().expect("a video track");
+    assert!(!v.reaches(random_access..random_access + 1, i64::MIN, at(14)), "that run left the picture out");
+    assert!(v.reaches(before..random_access + 1, i64::MIN, at(14)), "that run is on its way to the picture");
+    let out = v.sample(random_access).expect("a sample of the track").pts;
+    assert!(!v.reaches(before..random_access + 4, out, at(14)), "that run has output the picture");
+}
+
 /// Many pictures in one GOP; a decoder that emits a burst past the wanted sample (frame-
 /// threaded H.264). Eviction used to pivot on the newest pts and drop the playhead frame.
 struct Burst {
