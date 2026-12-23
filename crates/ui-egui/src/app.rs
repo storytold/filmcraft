@@ -513,6 +513,8 @@ impl FilmcraftApp {
         let tag = i18n::bcp47(i18n::lang());
         frame.set_ui_language(Some(tag.as_str()));
         let ctx = ui.ctx().clone();
+        // also in later passes of the frame: a dialog may have opened a project at the end of the one before
+        self.sync_document();
         if ctx.current_pass_index() == 0 {
             // Whether this frame's input carries a control client's injected input (or the window takes control input
             // only): what it clicks or types is an agent's or a script's. Later passes of the same frame get no new
@@ -523,7 +525,6 @@ impl FilmcraftApp {
             self.apply_prefs(&ctx);
             self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
-            self.sync_document();
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);
