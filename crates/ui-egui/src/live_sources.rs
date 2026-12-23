@@ -149,8 +149,10 @@ impl LiveSources {
         self.playing = read.into_inner().unwrap_or_else(PoisonError::into_inner);
         self.playing.values().filter_map(|p| p.changed.as_ref()).for_each(|changed| changed.end_block());
         for asked in closed.into_inner().unwrap_or_else(PoisonError::into_inner) {
-            if !self.opening.contains_key(&asked) {
-                self.opening.insert(asked, self.open(project, asked));
+            if !self.opening.contains_key(&asked)
+                && let Some(told) = self.open(project, asked)
+            {
+                self.opening.insert(asked, told);
             }
         }
         mixed
@@ -169,8 +171,9 @@ impl LiveSources {
     }
 
     /// Open the source `asked` for on a thread of its own: a file that never opens holds up no other. It tells of none
-    /// where another one opened ([`open_source`]), so the one asked for is asked for again.
-    fn open(&self, project: &Arc<Project>, asked: Asked) -> Receiver<Option<SharedSource>> {
+    /// where another one opened ([`open_source`]), so the one asked for is asked for again. Where the system
+    /// has no thread to give, nothing opens, and the next block asks again.
+    fn open(&self, project: &Arc<Project>, asked: Asked) -> Option<Receiver<Option<SharedSource>>> {
         let (tell, opened) = channel();
         let open = {
             let (pool, services, project) = (self.pool.clone(), self.services.clone(), project.clone());
@@ -181,10 +184,12 @@ impl LiveSources {
         };
         // A browser has no threads. A file opened here there is not waited for: a read of bytes that are not there yet
         // asks for them and gives up.
-        if std::thread::Builder::new().name("filmcraft-audio-open".into()).spawn(open.clone()).is_err() {
+        if cfg!(target_arch = "wasm32") {
             open();
+        } else {
+            std::thread::Builder::new().name("filmcraft-audio-open".into()).spawn(open).ok()?;
         }
-        opened
+        Some(opened)
     }
 }
 
