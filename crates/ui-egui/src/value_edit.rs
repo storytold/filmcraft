@@ -1,23 +1,35 @@
 //! Value gestures as undo steps: one gesture is one undo step, however many updates it sends.
 
-use craft::behavior::EditEvent;
+use craft::behavior::{EditEvent, GestureId};
 use filmcraft_engine::UndoMark;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
 
-/// A begun gesture: the state before it, and the command and parameters [`run`] last ran for it, for each `param`
-/// (an EQ node sets its frequency and gain in one gesture).
+/// A begun gesture: the state before it, and what [`run`] last ran for it, for each `param` (an EQ node sets its
+/// frequency and gain in one gesture).
 pub(crate) struct EditMark {
     undo: UndoMark,
-    ran: Vec<(String, Value)>,
+    ran: Vec<Ran>,
 }
 
-impl EditMark {
-    /// The last run of `command` for the `param` that `params` name.
-    fn last_run(&mut self, command: &str, params: &Value) -> Option<&mut Value> {
-        self.ran.iter_mut().find(|(ran, with)| ran == command && with.get("param") == params.get("param")).map(|(_, with)| with)
+/// A command the engine took, with its parameters and the merge key, which names what it edits.
+struct Ran {
+    command: String,
+    merge_key: String,
+    params: Value,
+}
+
+impl Ran {
+    /// Whether this ran `command` on what `merge_key` names, for the `param` that `params` name.
+    fn is_of(&self, command: &str, merge_key: &str, params: &Value) -> bool {
+        self.command == command && self.merge_key == merge_key && self.params.get("param") == params.get("param")
     }
+}
+
+/// Whether the running gesture `id` set what `command`, `merge_key` and `params` name, last to another value.
+pub(crate) fn is_new(app: &FilmcraftApp, id: GestureId, command: &str, params: &Value, merge_key: &str) -> bool {
+    app.edit_marks.get(&id).is_some_and(|mark| mark.ran.iter().any(|ran| ran.is_of(command, merge_key, params) && ran.params != *params))
 }
 
 /// Runs one edit event of a value gesture through `command`. Begin records `session.undo_mark()`
@@ -31,27 +43,17 @@ impl EditMark {
 /// `params` carries no `merge` or `begin` key; the gesture owns both.
 pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str, params: Value, merge_key: &str) -> Result<Value, String> {
     let commit_only = matches!(event, EditEvent::Commit { id, .. } if !app.edit_marks.contains_key(id));
-    let new_value = match event {
-        EditEvent::Commit { id, .. } => app.edit_marks.get_mut(id).and_then(|mark| mark.last_run(command, &params).map(|with| *with != params)),
-        _ => None,
-    };
+    let new_value = matches!(event, EditEvent::Commit { id, .. } if is_new(app, *id, command, &params, merge_key));
     track(app, event);
     let (merge, begin) = match event {
         EditEvent::Begin { .. } => (true, true),
         EditEvent::Update { .. } => (true, false),
         EditEvent::Set { .. } => (false, false),
         EditEvent::Commit { .. } if commit_only => (false, false),
-        EditEvent::Commit { .. } if new_value == Some(true) => (true, false),
+        EditEvent::Commit { .. } if new_value => (true, false),
         _ => return Ok(Value::Null),
     };
-    if let EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } = event
-        && let Some(mark) = app.edit_marks.get_mut(id)
-    {
-        match mark.last_run(command, &params) {
-            Some(with) => *with = params.clone(),
-            None => mark.ran.push((command.to_owned(), params.clone())),
-        }
-    }
+    let ran = Ran { command: command.to_owned(), merge_key: merge_key.to_owned(), params: params.clone() };
     let Value::Object(mut params) = params else {
         return Err(format!("{command}: the parameters must be an object"));
     };
@@ -59,7 +61,14 @@ pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str
         params.insert("merge".into(), Value::from(merge_key));
         params.insert("begin".into(), Value::from(begin));
     }
-    app.session.execute(command, Value::Object(params)).map_err(|e| e.to_string())
+    let result = app.session.execute(command, Value::Object(params)).map_err(|e| e.to_string())?;
+    if let EditEvent::Begin { id, .. } | EditEvent::Update { id, .. } = event
+        && let Some(mark) = app.edit_marks.get_mut(id)
+    {
+        mark.ran.retain(|last| !last.is_of(command, merge_key, &ran.params));
+        mark.ran.push(ran);
+    }
+    Ok(result)
 }
 
 /// Records the undo mark of a gesture without running a command: Begin records the mark under
@@ -166,6 +175,30 @@ mod tests {
             position(&mut app, &update(1, 20.0), "rotation", 20.0);
         }
         assert_eq!(position(&mut app, &commit(1, 50.0), "scale", 50.0), Value::Null, "the scale is not new");
+    }
+
+    /// The commit of a gesture on one clip writes nothing to another: the Clip Mixer's strip is on the clip under the
+    /// playhead, which can be the next one by the time the fader is let go.
+    #[test]
+    fn a_commit_does_not_reach_another_clip() {
+        let (mut app, clip) = demo();
+        let next = app.session.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+        let before = opacity(&app, next);
+        set(&mut app, clip, &begin(1), 90.0, &format!("opacity:{clip}"));
+        set(&mut app, next, &commit(1, 42.0), 42.0, &format!("opacity:{next}"));
+        assert_eq!(opacity(&app, next), before);
+        assert!(app.edit_marks.is_empty());
+    }
+
+    /// A value the engine refused is not one the gesture has set: its commit tries the value again.
+    #[test]
+    fn a_commit_tries_a_refused_value_again() {
+        let (mut app, clip) = demo();
+        set(&mut app, clip, &begin(1), 90.0, "opacity");
+        let refused = json!({"clip": clip, "effect": "none", "param": "opacity", "value": 50.0});
+        assert!(run(&mut app, &update(1, 50.0), "effects.setParam", refused.clone(), "opacity").is_err());
+        assert!(run(&mut app, &commit(1, 50.0), "effects.setParam", refused, "opacity").is_err(), "the commit was dropped");
+        assert_eq!(opacity(&app, clip), 90.0);
     }
 
     /// An undo step per gesture, not per update: the engine merges by key, and only the gesture's
