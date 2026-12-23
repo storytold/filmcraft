@@ -147,6 +147,15 @@ fn parse_video_name(name: &str) -> Option<(&str, i64, i64)> {
     (len > 0).then_some((hash, i64::from(off), i64::from(len)))
 }
 
+/// Whether a render makes files of this name: a preview, or the `.part` file it is written to
+/// (`<preview>.part`, for audio `<hash>.wav.<process>-<count>.part`).
+pub(crate) fn is_preview_name(name: &str) -> bool {
+    let is_wav = |name: &str| name.strip_suffix(".wav").is_some_and(is_hash);
+    let is_job = |s: &str| s.split_once('-').is_some_and(|(process, count)| process.parse::<u32>().is_ok() && count.parse::<u64>().is_ok());
+    let Some(whole) = name.strip_suffix(".part") else { return parse_video_name(name).is_some() || is_wav(name) };
+    parse_video_name(whole).is_some() || whole.rsplit_once('.').is_some_and(|(wav, job)| is_wav(wav) && is_job(job))
+}
+
 /// The parts of `[a, b)` not covered by the sorted, merged intervals `cov`.
 fn gaps(cov: &[(i64, i64)], a: i64, b: i64) -> Vec<(i64, i64)> {
     let mut out = Vec::new();
@@ -264,6 +273,7 @@ impl PreviewStore {
     /// Move to `dir`, taking this store's preview files along (first save of a project). The folder is
     /// created only when there are files to take along: a render creates it when it needs it (#2343).
     pub fn move_to(&self, dir: PathBuf) {
+        self.keep_untitled(&dir);
         let old = self.dir();
         if old.as_deref() == Some(dir.as_path()) {
             return;
@@ -282,6 +292,21 @@ impl PreviewStore {
             }
         }
         self.set_dir(Some(dir));
+    }
+
+    /// A saved project's previews go to `dir` from now on: if this store gave it to an unsaved project,
+    /// it is no longer deleted with the session, nor by the next one for its [`LOCK`].
+    fn keep_untitled(&self, dir: &Path) {
+        let real = |d: &Path| std::fs::canonicalize(d).ok();
+        let same = |d: &Path| d == dir || real(d).is_some_and(|d| real(dir) == Some(d));
+        self.untitled.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, lock)| {
+            let taken = same(d);
+            if taken && lock.is_some() {
+                // while it is held, so that no session finds it free
+                let _ = std::fs::remove_file(d.join(LOCK));
+            }
+            !taken
+        });
     }
 
     /// Rebuild the by-hash index of the video previews from the file names.
@@ -641,32 +666,26 @@ fn hold(dir: &Path) -> std::io::Result<std::fs::File> {
     held.map(|()| file)
 }
 
-/// Whether a render makes files of this name: a preview, or the `.part` file it is written to.
-fn is_preview_file(name: &str) -> bool {
-    let is_wav = |name: &str| name.strip_suffix(".wav").is_some_and(is_hash);
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    match name.strip_suffix(".part") {
-        None => parse_video_name(name).is_some() || is_wav(name),
-        // audio: `<hash>.wav.<process>-<count>.part`
-        Some(whole) => {
-            parse_video_name(whole).is_some()
-                || whole
-                    .rsplit_once('.')
-                    .is_some_and(|(wav, job)| is_wav(wav) && job.split_once('-').is_some_and(|(process, count)| number(process) && number(count)))
-        }
-    }
+/// `dir` is a folder, not a link to one.
+fn is_real_dir(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
 }
 
 /// Delete the previews in an unsaved project's folder, its [`LOCK`], then the folder if nothing else
-/// is in it: the user may have saved the project or other files there.
+/// is in it: the user may have saved the project or other files there. Nothing is deleted once `dir`
+/// is a link: what it points at may not be this app's.
 fn remove_untitled(dir: &Path) -> std::io::Result<()> {
     use std::io::ErrorKind;
+    let still_real = || if is_real_dir(dir) { Ok(()) } else { Err(std::io::Error::other("not a folder")) };
+    still_real()?;
     for e in std::fs::read_dir(dir)? {
         let e = e?;
-        if is_preview_file(&e.file_name().to_string_lossy()) && e.file_type()?.is_file() {
+        if is_preview_name(&e.file_name().to_string_lossy()) && e.file_type()?.is_file() && !crate::project_import::holds_project(&e.path())? {
+            still_real()?;
             std::fs::remove_file(e.path())?;
         }
     }
+    still_real()?;
     // after the previews: while one can't be deleted, the next session tries again
     match std::fs::remove_file(dir.join(LOCK)) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
@@ -683,8 +702,7 @@ fn remove_untitled(dir: &Path) -> std::io::Result<()> {
 /// lock can't be tested, is left alone: it may be in use. Nothing is deleted when `root` or the
 /// cache folder it is in is a link, as when the cache is cleaned.
 pub(crate) fn remove_abandoned(root: &Path) {
-    let real = |dir: &Path| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
-    if !real(root) || !root.parent().is_some_and(real) {
+    if !is_real_dir(root) || !root.parent().is_some_and(is_real_dir) {
         return;
     }
     let Ok(rd) = std::fs::read_dir(root) else { return };

@@ -287,6 +287,11 @@ fn a_project_saved_in_its_unsaved_preview_folder_outlives_the_session() {
         std::fs::write(dir.join(n), [0u8; 8]).unwrap();
     }
     let mut kept = users_files(&dir);
+    // a project can be saved under any name, a preview's included
+    for n in [format!("{}.mov", "0c".repeat(16)), format!("{}.wav.12-0.part", "0c".repeat(16))] {
+        s.execute("file.saveCopy", json!({"path": dir.join(&n).to_string_lossy()})).unwrap();
+        kept.push(dir.join(n));
+    }
     let film = dir.join("Film.fcproj");
     s.execute("file.save", json!({"path": film.to_string_lossy()})).unwrap();
     assert_eq!(states(&s), vec!["green", "none"]);
@@ -309,6 +314,51 @@ fn link_dir(to: &std::path::Path, link: &std::path::Path) {
     std::os::unix::fs::symlink(to, link).unwrap();
     #[cfg(windows)]
     assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(to).output().unwrap().status.success());
+}
+
+/// A project named and saved so that its preview folder is the one an unsaved project had: what is in
+/// it belongs to the saved project from then on.
+#[test]
+fn an_unsaved_preview_folder_a_saved_project_takes_over_is_kept() {
+    let base = tmp("taken-over");
+    let root = base.join("FilmCraft Previews");
+    for saved_elsewhere_first in [false, true] {
+        let (mut s, dir) = unsaved_with_preview(&root);
+        if saved_elsewhere_first {
+            s.execute("file.save", json!({"path": base.join("Film.fcproj").to_string_lossy()})).unwrap();
+        }
+        let film = base.join(format!("{}.fcproj", dir.file_name().unwrap().to_string_lossy()));
+        s.execute("file.saveAs", json!({"path": film.to_string_lossy()})).unwrap();
+        assert_eq!(s.previews.dir().unwrap(), dir);
+        s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap();
+        assert_eq!(states(&s), vec!["green", "green"]);
+        drop(s);
+        // another session looks for what crashed ones left
+        crate::previews::remove_abandoned(&root);
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": film.to_string_lossy()})).unwrap();
+        assert_eq!(states(&s), vec!["green", "green"], "the saved project lost its previews");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The folder replaced by a link while the session runs: nothing is deleted where the link points.
+#[cfg(any(unix, windows))]
+#[test]
+fn an_unsaved_preview_folder_replaced_by_a_link_is_not_cleaned() {
+    let base = tmp("replaced");
+    let (s, dir) = unsaved_with_preview(&base.join("root"));
+    let theirs = base.join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let files = [theirs.join(format!("{}.mov", "0a".repeat(16))), theirs.join("LOCK")];
+    for f in &files {
+        std::fs::write(f, b"mine").unwrap();
+    }
+    std::fs::rename(&dir, base.join("moved")).or_else(|_| std::fs::remove_dir_all(&dir)).unwrap();
+    link_dir(&theirs, &dir);
+    drop(s);
+    assert!(files.iter().all(|f| f.is_file()), "files were deleted through the link");
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// Neither a linked preview root nor one in a linked cache folder is cleaned: what the link points

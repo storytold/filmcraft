@@ -10,6 +10,15 @@ pub(crate) fn is_project_file(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj"))
 }
 
+/// Whether the file at `path` is a project whatever its name, by how a saved one starts.
+pub(crate) fn holds_project(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)?.take(64).read_to_end(&mut head)?;
+    let id = filmcraft_format::FORMAT_ID.as_bytes();
+    Ok(head.windows(id.len()).any(|w| w == id))
+}
+
 pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_format::Loaded> {
     let bytes = services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
