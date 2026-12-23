@@ -218,6 +218,49 @@ fn events_show_a_finished_exports_warnings() {
     }
 }
 
+/// A background export that failed, or finished with a clip's file missing, says so in a message:
+/// its progress bar goes away in both cases, as it does for an export that worked.
+#[test]
+fn an_export_that_failed_or_missed_media_shows_a_message() {
+    let dir = crate::media_test_util::tmp_dir("export-messages");
+    let gone = dir.join("gone.wav");
+    crate::media_test_util::write_wav(&gone, 1.0);
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 48, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#ff6600", "seconds": 0.25})).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": matte, "track": "V1"})).unwrap();
+    // the messages an export to `path` leaves, once however often the jobs are polled
+    let messages = |s: &mut Session, path: &std::path::Path, cancel: bool| -> Vec<String> {
+        s.drain_events();
+        let r = s.execute("file.exportMedia", json!({"path": path.to_string_lossy(), "format": "wav"})).unwrap();
+        let job = s.jobs.iter().find(|j| r["job"] == j.id).unwrap().clone();
+        if cancel {
+            job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        while job.result.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        s.poll_persistence();
+        s.poll_persistence();
+        s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, error: true } = e { Some(message) } else { None }).collect()
+    };
+    assert_eq!(messages(&mut s, &dir.join("good.wav"), false), Vec::<String>::new());
+    // its folder can't be made: a file has that name
+    let failed = messages(&mut s, &dir.join("good.wav").join("a.wav"), false);
+    assert!(matches!(&failed[..], [m] if m.starts_with("Export ") && m.contains(" failed: I/O")), "{failed:?}");
+    assert_eq!(messages(&mut s, &dir.join("cancelled.wav"), true), Vec::<String>::new());
+    let tone = s.execute("file.import", json!({"paths": [gone.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": tone, "audioTrack": "A1", "time": 0})).unwrap();
+    // gone since the project was last open: the session reads no kept copy of it
+    let saved = dir.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": saved})).unwrap();
+    assert_eq!(messages(&mut s, &dir.join("missing.wav"), false), ["Export missing.wav finished without some of its media: gone.wav (missing)"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #620: project notes are saved in the project file; typing (one `merge` key) is one undo step.
 #[test]
 fn project_notes_are_saved_and_typing_is_one_undo_step() {

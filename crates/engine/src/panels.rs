@@ -105,10 +105,26 @@ impl EventLog {
     }
 }
 
-/// Report background jobs that started or finished since the last call.
+/// The media an export job drew as offline, for the line that reports it: `a.mov (missing)`, the
+/// first three by name. None when it used all its media.
+fn unavailable_media(s: &Session, job: u64) -> Option<String> {
+    let list = s.export_offline.get(&job)?.lock().unwrap_or_else(|e| e.into_inner());
+    let named: Vec<String> = list.iter().take(3).map(|m| format!("{} ({})", m.name, m.status)).collect();
+    let more = match list.len().saturating_sub(named.len()) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    (!named.is_empty()).then(|| format!("{}{more}", named.join(", ")))
+}
+
+/// Report background jobs that started or finished since the last call. An export that failed, or
+/// that finished without some of its media, also shows a message: it runs in the background, and
+/// its progress bar just goes away either way.
 pub fn log_jobs(s: &mut Session) {
     let mut out = Vec::new();
+    let mut messages = Vec::new();
     for j in &s.jobs {
+        let export = matches!(j.kind, crate::JobKind::Export | crate::JobKind::QuickExport | crate::JobKind::Queue);
         let finished = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let known = s.log.jobs.get(&j.id).copied();
         if known.is_none() {
@@ -123,12 +139,20 @@ pub fn log_jobs(s: &mut Session) {
                     out.push((Level::Info, format!("Finished: {}", j.label)));
                     // what the export said about how it ran: hardware encoding asked for, software ran
                     out.extend(report.warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
+                    if let Some(media) = unavailable_media(s, j.id) {
+                        let message = format!("{} finished without some of its media: {media}", j.label);
+                        out.push((Level::Warning, message.clone()));
+                        messages.push(message);
+                    }
                 }
                 Err(e) => {
                     if cancelled {
                         out.push((Level::Warning, format!("Cancelled: {}", j.label)));
                     } else {
                         out.push((Level::Error, format!("Failed: {}: {e}", j.label)));
+                        if export {
+                            messages.push(format!("{} failed: {e}", j.label));
+                        }
                     }
                     // what the work it finished before it stopped reported
                     let warnings = j.progress.warnings.lock().unwrap_or_else(|e| e.into_inner());
@@ -143,6 +167,7 @@ pub fn log_jobs(s: &mut Session) {
     for (l, m) in out {
         s.log.push(l, "job", m);
     }
+    s.events.extend(messages.into_iter().map(|message| crate::Event::Toast { message, error: true }));
 }
 
 fn events_list(s: &mut Session, p: &Value) -> Result<Value> {
