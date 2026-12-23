@@ -1246,3 +1246,33 @@ fn delete_key_under_a_clip_dialog_keeps_the_clip() {
     d.frames(3);
     assert!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().all(|i| i.id != c.id), "without the dialog Delete clears the clip");
 }
+
+/// Quitting with Save when another window saved the project too: the window stays open with a notice
+/// that says where the other version is kept.
+#[test]
+fn quitting_tells_that_another_windows_version_was_kept() {
+    let dir = std::env::temp_dir().join(format!("fc-quit-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("film.fcproj");
+    let mut d = Driver::demo();
+    d.exec("file.saveAs", json!({"path": path}));
+    let mut other = filmcraft_engine::Session::default();
+    other.execute("file.open", json!({"path": path})).unwrap();
+    other.execute("file.newBin", json!({"name": "Interviews"})).unwrap();
+    other.execute("file.save", json!({})).unwrap();
+    d.edit();
+    d.request_close();
+    d.frames(2);
+    d.answer("save");
+    d.frames(3);
+    assert!(dir.join("film (saved elsewhere).fcproj").exists());
+    assert!(!d.app().quit_confirmed && !d.app().session.is_dirty());
+    let notice = d.ok("ui.elements", json!({"prefix": "keptVersion.notice"}));
+    assert!(notice.to_string().contains("saved elsewhere"), "{notice}");
+    // everything is saved: closing again asks nothing
+    d.request_close();
+    d.frames(2);
+    assert!(!d.dialog_open("quit"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
