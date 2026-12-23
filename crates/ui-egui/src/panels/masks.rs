@@ -7,7 +7,7 @@
 //! `effectControls.<effect>.mask<k>` (+ `.mode`, `.inverted`, `.track.{back,backFrame,fwdFrame,fwd}`,
 //! `.trackMethod`, and the parameter rows `effectControls.<effect>.mask<k>.<param>.*`); on the
 //! Program canvas the controls are keyed `program.mask`: `program.mask.vertex.<i>`, the feather
-//! (`program.mask.offset.0`) and expansion (`program.mask.offset.1`) handles, and a widget per
+//! (`program.mask.offset.0`) and expansion (`program.mask.expansion.offset.0`) handles, and a widget per
 //! roundable corner (`program.mask.widget.<i>`).
 
 use filmcraft_geom::Vec2;
@@ -70,6 +70,22 @@ fn with_new_mask(item: &TrackItem, effect: usize) -> TrackItem {
 
 fn point(v: Vec2) -> craft::behavior::kurbo::Point {
     craft::behavior::kurbo::Point::new(v.x, v.y)
+}
+
+/// The closed outline `points` moved `by` along its outward normals.
+fn offset_outline(points: &[craft::behavior::kurbo::Point], by: f64) -> Vec<craft::behavior::kurbo::Point> {
+    use craft::behavior::kurbo::Vec2;
+
+    let n = points.len();
+    let area: f64 = (0..n).map(|i| points[i].to_vec2().cross(points[(i + 1) % n].to_vec2())).sum();
+    let by = if area >= 0.0 { by } else { -by };
+    (0..n)
+        .map(|i| {
+            let tangent = points[(i + 1) % n] - points[(i + n - 1) % n];
+            let length = tangent.hypot();
+            if length == 0.0 { points[i] } else { points[i] + Vec2::new(tangent.y, -tangent.x) * (by / length) }
+        })
+        .collect()
 }
 
 /// The masks' controls on the Program canvas, after the picture and graphics controls. They work in clip
@@ -212,24 +228,28 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // production's drag moves the feather. They paint under the path's anchors and handles, as production draws them.
     if path.closed {
         let outline: Vec<_> = path.flatten(0.5).into_iter().map(point).collect();
-        // the feather handle sits half the feather outside the expansion contour and moves at twice the pointer
-        let mut handles = vec![
-            OffsetHandle::new(0, tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top).rate(2.0).min(0.0),
-            OffsetHandle::new(1, tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
-        ];
-        let output = OffsetHandles::new(tl!("Mask offsets"), &outline, Bind::bound(&mut handles))
-            .automation_key("program.mask")
-            .object_transform(to_doc)
-            .canvas_layer(CanvasLayer::UnderControls)
-            .show_at(ui, canvas_rect);
-        for event in output.edit.events {
-            // Begin carries no value: the gesture starts from the mask's own numbers
-            let value = |key: u64, current: f64| event.value().and_then(|handles| handles.iter().find(|h| h.key == key)).map_or(current, |h| h.value);
-            let mut params = target.clone();
-            params["feather"] = json!(value(0, feather));
-            params["expansion"] = json!(value(1, expansion));
-            if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
-                app.ui.status = err;
+        // The feather handle sits half the feather outside the expansion contour and moves at twice the pointer. Each
+        // handle is its own control on its own contour: a handle placed by its distance has another distance once its
+        // drag changes the mask, which the control takes for a change by the app and ends the drag.
+        for (key, param, name, value, contour, mark, place) in [
+            ("program.mask", "feather", tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top),
+            ("program.mask.expansion", "expansion", tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
+        ] {
+            // any distance but 0 has the control draw the contour
+            let handle = OffsetHandle::new(0, name, value, f64::EPSILON, mark, place);
+            let mut handles = vec![if param == "feather" { handle.rate(2.0).min(0.0) } else { handle }];
+            let output = OffsetHandles::new(name, &offset_outline(&outline, contour), Bind::bound(&mut handles))
+                .automation_key(key)
+                .object_transform(to_doc)
+                .canvas_layer(CanvasLayer::UnderControls)
+                .show_at(ui, canvas_rect);
+            for event in output.edit.events {
+                // Begin carries no value: the gesture starts from the mask's own number
+                let mut params = target.clone();
+                params[param] = json!(event.value().and_then(|handles| handles.first()).map_or(value, |h| h.value));
+                if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
+                    app.ui.status = err;
+                }
             }
         }
     }
