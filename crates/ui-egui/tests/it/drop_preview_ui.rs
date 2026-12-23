@@ -2,10 +2,10 @@
 //! with picture and sound shows a box on its video track and on its audio track, not only on the
 //! row under the pointer, and the drop then lands on exactly the previewed tracks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::support::{Drive, builder, demo_session, driver, egui_rect, launch, save_snapshot, start, with_snapshots};
-use filmcraft_project::{BinEntry, ItemId};
+use crate::support::{Drive, builder, demo_session, driver, egui_rect, launch, painted_texts, save_snapshot, start, with_snapshots};
+use filmcraft_project::{BinEntry, ItemId, TrackKind};
 use serde_json::json;
 
 driver!(Driver);
@@ -49,21 +49,29 @@ impl Driver {
     /// Drag from `from` to 60 px into the clip area of the track row labelled `track`; returns the
     /// drop previews shown there while the button is still down, then drops.
     fn drag_to_track(&mut self, from: egui::Pos2, track: &str) -> BTreeSet<String> {
+        self.drag_bands(from, track, egui::Modifiers::NONE).0.into_keys().collect()
+    }
+    /// [`Self::drag_to_track`] with `modifiers` held: each preview's rect by its id, and how many
+    /// "Insert" tags are painted.
+    fn drag_bands(&mut self, from: egui::Pos2, track: &str, modifiers: egui::Modifiers) -> (BTreeMap<String, egui::Rect>, usize) {
         let row = self.rect(&format!("timeline.track.{track}.target"));
         let panel = self.rect("panel.Timeline");
         let to = egui::pos2(panel.min.x + self.harness.state().ui.timeline.header_w + 60.0, row.center().y);
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
         self.send(egui::Event::PointerMoved(from));
         self.send(button(from, true));
+        self.send(egui::Event::ModifiersChanged(modifiers));
         for k in 1..=12 {
             self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
         }
         self.frames(2);
-        let shown = self.ids("timeline.dropPreview.");
+        let shown = self.ids("timeline.dropPreview.").into_iter().map(|id| (id.clone(), self.rect(&id))).collect();
+        let tags = painted_texts(&self.harness).iter().filter(|t| t.galley.text() == "Insert").count();
         self.snapshot(&format!("drop-preview-over-{track}"));
         self.send(button(to, false));
+        self.send(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         self.frames(4);
-        shown
+        (shown, tags)
     }
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 0, &format!("{name}.png"));
@@ -176,8 +184,8 @@ fn an_unpatched_audio_track_keeps_the_sound_out_of_a_drop() {
 }
 
 /// #4916: a selection of a clip with picture and sound and a sound-only clip, dropped on V1 with A1's
-/// source patch off, places the first one's picture and the sound-only clip on its sound track: the
-/// stream decision is made for each clip, and nothing is refused.
+/// source patch off, previews and places the first one's picture and the sound-only clip on its sound
+/// track: the stream decision is made for each clip, and nothing is refused.
 #[test]
 fn an_unpatched_audio_track_leaves_out_the_sound_of_each_clip_with_a_picture_only() {
     let mut d = Driver::demo();
@@ -198,7 +206,52 @@ fn an_unpatched_audio_track_leaves_out_the_sound_of_each_clip_with_a_picture_onl
     let (with_picture, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
     d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [with_picture.0, sound_only.0]}}));
     d.frames(2);
-    d.drag_to_track(from, "V1");
+    let shown = d.drag_to_track(from, "V1");
     assert_eq!(d.tracks_holding(with_picture), ["V1".to_string()].into_iter().collect(), "its sound stays out");
     assert_eq!(d.tracks_holding(sound_only), ["A1".to_string()].into_iter().collect(), "the sound-only clip is still placed");
+    // the clips go in the Project panel's order, and the second one's band is numbered
+    let q = d.harness.state().session.active_sequence().unwrap();
+    let picture_first = q.video_tracks[0].items[0].start < q.audio_tracks[0].items[0].start;
+    let expected = if picture_first { ["V1", "A1.2"] } else { ["A1", "V1.2"] };
+    assert_eq!(shown, previews(&expected), "the picture of one clip and the sound of the other");
+}
+
+/// Several clips dropped together preview where each one lands: end to end, a clip with In and Out
+/// marks as long as its marked part, and one Insert tag for the whole drop while Cmd is held.
+#[test]
+fn several_clips_preview_end_to_end_where_they_land() {
+    for (modifiers, tags) in [(egui::Modifiers::NONE, 0), (egui::Modifiers::COMMAND, 1)] {
+        let mut d = Driver::demo();
+        let (first, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+        let second = {
+            let p = &d.harness.state().session.project;
+            p.items.values().find(|i| i.id != first && i.as_media().is_some() && p.source_streams(i.id) == (true, true)).expect("another one").id
+        };
+        let mark = filmcraft_time::Tick::from_seconds_f64(2.0).0;
+        d.ok("engine.execute", json!({"command": "project.setMarks", "params": {"item": first.0, "in": mark, "out": 2 * mark}}));
+        d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [first.0, second.0]}}));
+        d.ok("ui.set", json!({"timeline": {"pps": 10.0, "scroll": 0.0}}));
+        d.frames(4);
+        let (shown, tagged) = d.drag_bands(from, "V1", modifiers);
+        assert_eq!(shown.keys().cloned().collect::<BTreeSet<_>>(), previews(&["V1", "A1", "V1.2", "A1.2"]), "{modifiers:?}");
+        assert_eq!(tagged, tags, "{modifiers:?}");
+        let q = d.harness.state().session.active_sequence().unwrap();
+        let origin = shown["timeline.dropPreview.V1"].min.x;
+        for kind in [TrackKind::Video, TrackKind::Audio] {
+            let clips = &q.tracks(kind)[0].items;
+            assert_eq!(clips.iter().map(|c| c.item).collect::<BTreeSet<_>>(), [first, second].into_iter().collect(), "{kind:?}, {modifiers:?}");
+            assert_eq!(clips.len(), 2, "{kind:?}, {modifiers:?}");
+            let letter = if kind == TrackKind::Video { 'V' } else { 'A' };
+            for (clip, suffix) in clips.iter().zip(["", ".2"]) {
+                let band = shown[&format!("timeline.dropPreview.{letter}1{suffix}")];
+                let x = |t: filmcraft_time::Tick| origin + (t - clips[0].start).seconds() as f32 * 10.0;
+                assert!(
+                    (band.min.x - x(clip.start)).abs() < 1.0 && (band.max.x - x(clip.end())).abs() < 1.0,
+                    "{letter}1{suffix} shows {band:?}, its clip runs {} to {}",
+                    x(clip.start),
+                    x(clip.end())
+                );
+            }
+        }
+    }
 }
