@@ -231,7 +231,7 @@ impl Ctx<'_> {
         let mut toggled = false;
         self.animated_field(label, id, &mut toggled).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
-                for (axis, current, other) in [("x", point.x, point.y), ("y", point.y, point.x)] {
+                for (axis, current) in [("x", point.x), ("y", point.y)] {
                     let out = CraftNumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
                         .look(FieldLook::Inline)
                         .fit(craft::ui::text::NumberFit::Value)
@@ -241,11 +241,12 @@ impl Ctx<'_> {
                         .automation_key(format!("graphics.prop.{id}.{axis}"))
                         .show(ui);
                     for event in out.edit.events {
+                        // the other coordinate stays each selected clip's own (#7088)
                         let as_point = |value: Option<f64>| {
                             let value = value.unwrap_or(current);
-                            if axis == "x" { json!([value, other]) } else { json!([other, value]) }
+                            if axis == "x" { json!([value, null]) } else { json!([null, value]) }
                         };
-                        self.edit(id, event.map(as_point), json!([point.x, point.y]));
+                        self.edit(id, event.map(as_point), as_point(None));
                     }
                 }
             });
@@ -569,7 +570,13 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                     .show(ui)
                                     .clicked()
                                 {
-                                    cx.actions.push(("graphics.align".into(), json!({"clip": clip.0, "align": how})));
+                                    // one clip aligns all its selected layers, several align the layer the rows below change
+                                    let target = if group.len() > 1 {
+                                        json!({"clips": group, "layers": [l], "align": how})
+                                    } else {
+                                        json!({"clip": clip.0, "align": how})
+                                    };
+                                    cx.actions.push(("graphics.align".into(), target));
                                 }
                             }
                             for (glyph, axis, tip) in [

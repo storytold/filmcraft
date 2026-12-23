@@ -1042,10 +1042,10 @@ fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// After an edit command: copy the edited instance of a source graphic to the shared layers and
-/// every other instance (in the same undo step). `edited` is the clip the command touched, when
-/// it names one: another instance that already differs from the master must not be mistaken for
-/// it, and the edited clip already holds the new layers in place.
-pub fn sync_source_graphics(s: &mut Session, edited: Option<ClipId>) {
+/// every other instance (in the same undo step). `edited` lists the clips the command named, if any:
+/// another instance that already differs from the master must not be mistaken for one of them, and
+/// the edited clip already holds the new layers in place.
+pub fn sync_source_graphics(s: &mut Session, edited: &[ClipId]) {
     if s.project.source_graphics.is_empty() {
         return;
     }
@@ -1056,19 +1056,19 @@ pub fn sync_source_graphics(s: &mut Session, edited: Option<ClipId>) {
         let layers_of = |t: &TrackItem| t.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect::<Vec<_>>();
         let differs = |t: &TrackItem| layers_of(t) != master.layers || t.graphic.as_deref().cloned() != master.meta;
         let snapshot = |t: &TrackItem| SourceGraphic { layers: layers_of(t), meta: t.graphic.as_deref().cloned() };
-        let mut changed: Option<SourceGraphic> = None;
-        if let Some(clip) = edited {
-            // the clip the command named decides the new layers, even when another instance
-            // differs from the master for an unrelated, earlier edit. One that matches the master
-            // wasn't edited (the command may only have selected it): the others keep their own.
-            if let Some(t) = p.sequences().find_map(|q| match &q.kind {
+        let find = |clip: ClipId| {
+            p.sequences().find_map(|q| match &q.kind {
                 ItemKind::Sequence(sq) => sq.find_item(clip).map(|(_, t)| t),
                 _ => None,
-            }) && t.item == item
-                && differs(t)
-            {
-                changed = Some(snapshot(t));
-            }
+            })
+        };
+        let mut changed: Option<SourceGraphic> = None;
+        // the first named clip that changed decides the new layers, even when another instance
+        // differs from the master for an unrelated, earlier edit. One that matches the master
+        // wasn't edited (the command may only have selected it): the others keep their own.
+        let source = edited.iter().copied().find(|c| find(*c).is_some_and(|t| t.item == item && differs(t)));
+        if !edited.is_empty() {
+            changed = source.and_then(find).map(snapshot);
         } else {
             // no clip named: the first instance that differs from the master is the edited one
             for q in p.sequences() {
@@ -1094,7 +1094,7 @@ pub fn sync_source_graphics(s: &mut Session, edited: Option<ClipId>) {
                     for t in tr.items.iter_mut().filter(|t| t.item == item) {
                         // the edited clip already has these layers where the command put them;
                         // rebuilding would move the effects that sit after them
-                        if edited == Some(t.id) {
+                        if source == Some(t.id) {
                             continue;
                         }
                         let mut fx: Vec<EffectInstance> = t.effects.iter().filter(|e| !graphic::is_layer(e)).cloned().collect();

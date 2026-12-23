@@ -1200,10 +1200,9 @@ impl Session {
             source_monitor::track_history(self);
         }
         // source graphics: an edited instance updates the shared layers and the other instances;
-        // the clip the command names identifies that instance
+        // the clips the command names (`clip` or `clips`) identify that instance
         if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
-            let edited = commands::clip_p(&params, "clip");
-            graphic_templates::sync_source_graphics(self, edited);
+            graphic_templates::sync_source_graphics(self, &commands::clips_in_params(&params));
         }
         if r.is_ok()
             && let Some(before) = transcription_before
