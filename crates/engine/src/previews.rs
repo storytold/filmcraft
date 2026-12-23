@@ -14,8 +14,9 @@
 //! * saved project `/path/Film.fcproj` → `/path/FilmCraft Previews/Film/`;
 //! * unsaved project → a per-process folder in the system temp dir; its files move into the
 //!   project's folder on the first save. No other session ever reads those files, so they are
-//!   deleted when the session ends, and those a crash left behind by the next session
-//!   ([`remove_abandoned`]); the folder goes with them unless something else was saved in it.
+//!   deleted when the session ends, and those a crash left behind by the next session that keeps
+//!   them in the same media cache ([`remove_abandoned`]), as the app does; the folder goes with them
+//!   unless something else was saved in it.
 //!
 //! Because files are named by content, an edit simply changes the hash of the segments it touches
 //! (their bar turns yellow/red again) while every other preview stays valid; undo brings the old
@@ -225,15 +226,16 @@ impl PreviewStore {
     }
 
     /// Create the preview folder `dir` for a render. An unsaved project's folder is locked for as
-    /// long as this store lives, and those of sessions that are gone are deleted first.
+    /// long as this store lives, and those of sessions that are gone are deleted first from the media
+    /// cache. Without one (tests, the command line) the system temp dir is left as it is.
     fn create_dir(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let mut untitled = self.untitled.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, lock)) = untitled.iter_mut().find(|(d, _)| d == dir)
             && (lock.is_none() || !dir.join(LOCK).exists())
         {
-            if let Some(root) = dir.parent() {
-                remove_abandoned(root);
+            if let Some(root) = self.temp_root() {
+                remove_abandoned(&root);
             }
             // where locking is unsupported the folder is never taken for an abandoned one
             *lock = hold(dir).ok();
@@ -685,7 +687,7 @@ fn remove_untitled(dir: &Path) -> std::io::Result<()> {
     still_real()?;
     for e in std::fs::read_dir(dir)? {
         let e = e?;
-        if is_preview_name(&e.file_name().to_string_lossy()) && e.file_type()?.is_file() && !crate::project_import::holds_project(&e.path())? {
+        if is_preview_name(&e.file_name().to_string_lossy()) && e.file_type()?.is_file() && !crate::project_import::may_hold_project(&e.path())? {
             still_real()?;
             std::fs::remove_file(e.path())?;
         }

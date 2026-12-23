@@ -300,10 +300,13 @@ fn a_project_saved_in_its_unsaved_preview_folder_outlives_the_session() {
         s.execute("file.saveCopy", json!({"path": dir.join(&n).to_string_lossy()})).unwrap();
         kept.push(dir.join(n));
     }
-    // so could one of the oldest version, which has no format id
-    let oldest = dir.join(format!("{}.mov", "0d".repeat(16)));
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../format/tests/fixtures/v1-minimal.fcproj"), &oldest).unwrap();
-    kept.push(oldest);
+    // so could those of every earlier version, and one that starts with a blank line
+    for (i, project) in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../format/tests/fixtures")).unwrap().enumerate() {
+        kept.push(dir.join(format!("{i:032x}.mov")));
+        std::fs::copy(project.unwrap().path(), kept.last().unwrap()).unwrap();
+    }
+    kept.push(dir.join(format!("{}.mov", "0d".repeat(16))));
+    std::fs::write(kept.last().unwrap(), "\n{}").unwrap();
     let film = dir.join("Film.fcproj");
     s.execute("file.save", json!({"path": film.to_string_lossy()})).unwrap();
     assert_eq!(states(&s), vec!["green", "none"]);
@@ -421,6 +424,24 @@ fn a_render_removes_the_previews_crashed_sessions_left_and_no_others() {
     assert_eq!(states(&running), vec!["green", "none"]);
     assert!(in_use.join("LOCK").exists(), "another running session's previews were deleted");
     drop((running, _second));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A session that was given no folder for unsaved projects, as in most tests, deletes nothing of others:
+/// its previews go beside those of the person who runs it.
+#[test]
+fn a_render_without_a_media_cache_leaves_the_previews_of_other_sessions() {
+    let root = tmp("no-root");
+    let crashed = root.join("untitled-1-a");
+    std::fs::create_dir_all(&crashed).unwrap();
+    std::fs::write(crashed.join("LOCK"), []).unwrap();
+    let (mut s, tint) = session("no-root");
+    s.previews.set_temp_root(Some(root.clone()));
+    s.previews.reset_temp();
+    s.previews.set_temp_root(None);
+    render_tint(&mut s, tint);
+    assert!(s.previews.dir().unwrap().join("LOCK").exists() && crashed.exists());
+    drop(s);
     let _ = std::fs::remove_dir_all(&root);
 }
 
