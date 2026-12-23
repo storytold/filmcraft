@@ -2,6 +2,9 @@
 //! right-click Voice-Over Record Settings dialog, and a recording with the synthetic input landing
 //! on the clicked track.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::support::{Drive, Launch, driver};
 use filmcraft_engine::voiceover::{AudioInput, InputFormat};
 use serde_json::{Value, json};
@@ -32,6 +35,37 @@ impl AudioInput for FailedInput {
     fn discard(&mut self) {}
 
     fn stop(&mut self) {}
+}
+
+/// [`FailedInput`] that counts how often it is stopped.
+struct CountedStops(Arc<AtomicUsize>);
+
+impl AudioInput for CountedStops {
+    fn devices(&self) -> Vec<String> {
+        FailedInput.devices()
+    }
+
+    fn channels(&self, device: &str) -> u16 {
+        FailedInput.channels(device)
+    }
+
+    fn start(&mut self, device: &str, sample_rate: u32) -> std::result::Result<InputFormat, String> {
+        FailedInput.start(device, sample_rate)
+    }
+
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        FailedInput.read(frames)
+    }
+
+    fn error(&self) -> Option<String> {
+        FailedInput.error()
+    }
+
+    fn discard(&mut self) {}
+
+    fn stop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 driver!(Driver);
@@ -78,6 +112,27 @@ fn an_audio_input_error_stops_playback_and_reports_the_device_failure() {
     assert!(!app.session.voiceover.recording(), "failed voice-over input must clear the recording");
     assert!(app.ui.status.contains("ALSA poll returned POLLERR"), "{}", app.ui.status);
     assert!(app.ui.status.contains("Settings > Audio Hardware"), "{}", app.ui.status);
+}
+
+#[test]
+fn a_failed_input_whose_take_cannot_be_saved_is_stopped_once() {
+    let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    let blocker = std::env::temp_dir().join(format!("filmcraft-voiceover-ui-once-{}", std::process::id()));
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": blocker.to_string_lossy()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0.0}));
+    let stops = Arc::new(AtomicUsize::new(0));
+    d.harness.state_mut().session.voiceover.input = Some(Box::new(CountedStops(stops.clone())));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    d.exec("audio.voiceover.start", json!({"track":"A1","time":0,"preroll":0}));
+    d.frames(2);
+    let stopped = stops.load(Ordering::Relaxed);
+    let app = d.harness.state();
+    assert!(stopped > 0 && app.session.voiceover.recording(), "the take is stopped and kept: {}", app.ui.status);
+    d.frames(5);
+    assert_eq!(stops.load(Ordering::Relaxed), stopped, "each stop writes the take again");
+    std::fs::remove_file(blocker).unwrap();
 }
 
 #[test]
