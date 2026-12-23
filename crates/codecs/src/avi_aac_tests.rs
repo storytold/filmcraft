@@ -252,7 +252,8 @@ fn a_lost_adts_frame_keeps_its_place() {
         ("one large and damaged, with headers left in it", 10, vec![[vec![0xA5; 7000], half(10)].concat().repeat(16)]),
         ("one empty, the next padded", 10, vec![Vec::new(), [&frames[11][..], &[0]].concat()]),
     ];
-    let padded: Vec<Vec<u8>> = frames.iter().map(|f| [&f[..], &[0]].concat()).collect();
+    // more padding than a header is long, so a search that starts anywhere but after the frame meets the frame's own header
+    let padded: Vec<Vec<u8>> = frames.iter().map(|f| [&f[..], &[0; 10]].concat()).collect();
     for ((case, k, lost), others) in cases.iter().flat_map(|c| [(c, &frames), (c, &padded)]) {
         let (k, lost, mut chunks) = (*k, lost.clone(), others.clone());
         let after = ((k + lost.len() + 1) * 1024).min(want[0].len());
