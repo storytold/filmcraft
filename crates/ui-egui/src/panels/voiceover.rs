@@ -331,7 +331,8 @@ pub(crate) fn step(app: &mut FilmcraftApp) {
         return;
     }
     let Some(rec) = app.session.voiceover.rec.as_ref() else { return };
-    if app.session.voiceover.input.as_ref().and_then(|input| input.error()).is_some() {
+    // A stopped take that could not be saved waits for another try: stopping it each frame would write it each frame.
+    if !app.session.voiceover.stopped() && app.session.voiceover.input.as_ref().and_then(|input| input.error()).is_some() {
         app.stop();
         return;
     }
