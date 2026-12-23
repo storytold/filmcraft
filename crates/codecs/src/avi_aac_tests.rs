@@ -6,6 +6,7 @@
 use std::io::Cursor;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft_media::avi::{AudioSpec, AudioTiming, AviWriter, Chunk, MuxOptions, StreamSpec, WaveFormat};
 use craft_media::mpegts::{Codec, frame_bytes};
@@ -157,14 +158,18 @@ fn adts_frames_are_found_past_a_bad_first_chunk() {
 /// in a chunk no larger than one can be, whatever the header times a chunk as, a frame cut across
 /// two chunks, or damaged bytes with frames after them. Chunks that cut a header short
 /// hold the same frames: chunks smaller than a header, and a first frame cut after its first byte
-/// with the frames after it one a chunk, a header timing each chunk as one frame. A damaged chunk
-/// among them whose bytes only look like a header (one naming a reserved rate) hides no frame.
+/// with the frames after it one a chunk, a header timing each chunk as one frame. Padding after the
+/// end of a cut frame, or damaged bytes after two in a chunk, hide none, nor does a damaged chunk
+/// among them whose bytes only look like a header (one naming a reserved rate).
 #[test]
 fn adts_frames_play_wherever_the_chunks_put_them() {
     let (asc, units) = aac(48_000);
     let frames = adts(&asc, &units);
     let cut_every = |n: usize| -> Vec<Vec<u8>> { frames.concat().chunks(n).map(<[u8]>::to_vec).collect() };
     let (cut, tiny) = (cut_every(1000), cut_every(4));
+    // chunks smaller than most frames: only the frame after it shows where each one ends
+    let mut cut_short = cut_every(300);
+    cut_short.last_mut().unwrap().pop();
     let first_cut = [vec![frames[0][..1].to_vec(), frames[0][1..].to_vec()], frames[1..].to_vec()].concat();
     let after_one_a_chunk = |n: usize, to: usize| [frames[..8].to_vec(), packed(&frames[8..to], n)].concat();
     // an ADTS sync word and a 7-byte frame length, but sampling frequency index 15, which is reserved
@@ -178,16 +183,28 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     let (tail_start, tail_end) = frames[last].split_at(frames[last].len() / 2);
     let cut_last = [frames[..last].to_vec(), vec![tail_start.to_vec(), tail_end.to_vec()]].concat();
     let cut_later = [frames[..10].to_vec(), vec![start.to_vec(), end.to_vec()], frames[11..].to_vec()].concat();
+    let cut_padded = |k: usize, at: usize| vec![frames[k][..at].to_vec(), [&frames[k][at..], &[0]].concat()];
+    let later_padded = [frames[..10].to_vec(), cut_padded(10, start.len()), frames[11..].to_vec()].concat();
     let after_damage = [frames[..8].to_vec(), vec![[vec![0xA5; 3], frames[8..].concat()].concat()]].concat();
-    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 14] = [
+    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 18] = [
         ("two a chunk", per_chunk(1024), 4, packed(&frames[..4], 2), 1024),
         ("two a chunk, one in the last", per_chunk(1024), frames.len(), packed(&frames, 2), 9 * 1024),
+        (
+            "two a chunk, damaged bytes after them",
+            per_chunk(1024),
+            frames.len(),
+            packed(&frames, 2).iter().map(|c| [&c[..], &[0xA5; 3]].concat()).collect(),
+            9 * 1024,
+        ),
         ("cut every 1000 bytes", per_chunk(1024), frames.len(), cut, 9 * 1024),
+        ("cut every 300 bytes, the last frame a byte short", per_chunk(1024), frames.len() - 1, cut_short, 9 * 1024),
         ("cut every 4 bytes, less than a header", per_chunk(1024), frames.len(), tiny, 9 * 1024),
         ("one a chunk, the first cut after its first byte", per_chunk(1024), frames.len(), first_cut, 9 * 1024),
         ("one a chunk, two in the last", per_chunk(1024), fit, last_two(&[]), (fit as i64 - 1) * 1024),
         ("one a chunk, two after damaged bytes in the last", per_chunk(1024), fit, last_two(&[0xA5; 3]), (fit as i64 - 1) * 1024),
         ("one a chunk, a later one cut across two", per_chunk(1024), frames.len(), cut_later, 10 * 1024),
+        ("one cut across two chunks after its header, padded", per_chunk(1024), 1, cut_padded(0, 7), 0),
+        ("one a chunk, a later one cut across two, padded", per_chunk(1024), frames.len(), later_padded, 10 * 1024),
         ("one a chunk, the last cut across two", per_chunk(1024), frames.len(), cut_last, last as i64 * 1024 - 1024),
         ("one a chunk, then the rest after damaged bytes", per_chunk(1024), frames.len(), after_damage, 9 * 1024),
         ("one a chunk, then two, the header timing a chunk as two", per_chunk(2048), fit, after_one_a_chunk(2, fit), 9 * 1024),
@@ -207,26 +224,37 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
 
 /// An ADTS chunk whose frame lost its end holds no part of the frames after it: it costs its own
 /// samples and the next frame's overlap with them, and every other frame keeps its place. So it is
-/// wherever the chunk lies, when its header is cut short too, and when the chunk after it is lost
-/// as well. Padding after a frame is no frame, nor is a header left in damaged bytes.
+/// wherever the chunk lies, when its header is cut short too, when the chunk after it is lost as
+/// well, and wherever in the next frame its header says it ends. Padding after a frame is no frame,
+/// nor is a header left in damaged bytes: a stream of padded frames keeps their places as well.
 #[test]
 fn a_lost_adts_frame_keeps_its_place() {
     let (asc, units) = aac(48_000);
     let want = continuous(&asc, 48_000, &units);
     let frames = adts(&asc, &units);
     let (n, half) = (frames.len(), |k: usize| frames[k][..frames[k].len() / 2].to_vec());
-    let cases: [(&str, usize, Vec<Vec<u8>>); 8] = [
+    // a frame that ends, cut to this, where the frame of the chunk after it does
+    let longer = (1..n).find(|&k| frames[k].len() >= frames[k + 1].len() + 9).unwrap();
+    let level = frames[longer][..frames[longer].len() - frames[longer + 1].len()].to_vec();
+    let missing = frames[10].len() - half(10).len();
+    let cases: [(&str, usize, Vec<Vec<u8>>); 13] = [
         ("the first cut", 0, vec![half(0)]),
         ("a later one cut", 10, vec![half(10)]),
         ("the last cut", n - 1, vec![half(n - 1)]),
         ("one cut in its header", 10, vec![frames[10][..5].to_vec()]),
         ("one cut, the next empty", 10, vec![half(10), Vec::new()]),
         ("one cut, the next damaged", 10, vec![half(10), vec![0xA5; 300]]),
+        ("one cut, the next all zeros", 10, vec![half(10), vec![0; 300]]),
+        ("one cut, the next zeros up to its end", 10, vec![half(10), vec![0; missing]]),
+        ("one cut, the next damaged, with zeros at its end and more after", 10, vec![half(10), [vec![0xA5; missing], vec![0; 20], vec![0xA5]].concat()]),
+        ("one cut, its end where the next frame's is", longer, vec![level]),
         ("one damaged, with a header left in it", 10, vec![[&[0xA5; 40][..], &half(10)].concat()]),
+        ("one large and damaged, with headers left in it", 10, vec![[vec![0xA5; 7000], half(10)].concat().repeat(16)]),
         ("one empty, the next padded", 10, vec![Vec::new(), [&frames[11][..], &[0]].concat()]),
     ];
-    for (case, k, lost) in cases {
-        let mut chunks = frames.clone();
+    let padded: Vec<Vec<u8>> = frames.iter().map(|f| [&f[..], &[0]].concat()).collect();
+    for ((case, k, lost), others) in cases.iter().flat_map(|c| [(c, &frames), (c, &padded)]) {
+        let (k, lost, mut chunks) = (*k, lost.clone(), others.clone());
         let after = ((k + lost.len() + 1) * 1024).min(want[0].len());
         chunks.splice(k..k + lost.len(), lost);
         let src = avi(0xFF, 48_000, 2, &[], &chunks);
@@ -271,6 +299,9 @@ fn aac_that_cannot_be_timed_is_refused() {
     let (asc, units) = aac(48_000);
     let mut two_blocks = adts(&asc, &units);
     two_blocks.splice(3..5, [adts_blocks(&asc, &units[3..5])]);
+    let mut padded_blocks = two_blocks.clone();
+    padded_blocks[3].push(0);
+    let all_blocks: Vec<Vec<u8>> = units[..pairable(&units)].as_chunks::<2>().0.iter().map(|u| adts_blocks(&asc, u)).collect();
     let last_chunk_listed = |chunks: &[Vec<u8>], times: usize| {
         let mut b = avi_bytes(0xFF, 48_000, 2, &[], chunks).to_vec();
         // hide the OpenDML index, so that the AVI 1.0 one is read, and list its last entry `times` times
@@ -293,11 +324,47 @@ fn aac_that_cannot_be_timed_is_refused() {
         ("ADTS past the scan limit", last_chunk_listed(&[adts(&asc, &units).concat()], 64)),
         ("ADTS, damaged chunks past the scan limit", last_chunk_listed(&[adts(&asc, &units[..1]).remove(0), vec![0; 1 << 16]], 64)),
         ("ADTS, a frame of two raw data blocks", avi_bytes(0xFF, 48_000, 2, &[], &two_blocks)),
+        ("ADTS, a frame of two raw data blocks, padded", avi_bytes(0xFF, 48_000, 2, &[], &padded_blocks)),
+        ("ADTS after a configuration, every frame of two raw data blocks", avi_bytes(0xFF, 48_000, 2, &asc, &all_blocks)),
     ];
     for (case, bytes) in cases {
         let src = AviSource::open("aac.avi", bytes).unwrap();
         assert!(described(&src).0.starts_with("AAC (unsupported"), "{case}: listed {:?}", described(&src));
         assert!(src.audio(0, 4_800, 48_000).is_err(), "{case}");
+    }
+}
+
+/// A reader that counts what is read of a file: a KiB for every read, and its bytes.
+struct Counted(MemReader, AtomicU64);
+
+impl ByteReader for Counted {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.1.fetch_add(1024 + buf.len() as u64, Ordering::Relaxed);
+        self.0.read_at(offset, buf)
+    }
+}
+
+/// Looking for the end of every frame that a hostile chunk's bytes look like stays within a few
+/// times the file: a chunk of nothing but headers, each naming an end elsewhere in it, and one of
+/// headers whose ends lie in a long run of zeros, which each has to be read through.
+#[test]
+fn a_chunk_full_of_headers_costs_no_more_than_the_scan_limit() {
+    let (asc, units) = aac(48_000);
+    let frame = adts(&asc, &units[..1]).remove(0);
+    // an ADTS header that names a frame of 1000 bytes
+    let header = &adts(&asc, &[vec![0; 993]])[0][..7];
+    let after = |headers: usize, rest: &[u8]| [&[0][..], &header.repeat(headers), rest].concat();
+    let zeros = [vec![0; 1 << 16], vec![1]].concat();
+    for (case, chunk) in [("headers", after(9000, &[])), ("headers, then zeros", after(64, &zeros))] {
+        let bytes = avi_bytes(0xFF, 48_000, 2, &[], &[frame.clone(), chunk]);
+        let len = bytes.len() as u64;
+        let reader = Arc::new(Counted(MemReader(bytes), AtomicU64::new(0)));
+        AviSource::open_reader("aac.avi", reader.clone()).unwrap();
+        let cost = reader.1.load(Ordering::Relaxed);
+        assert!(cost < 8 * len, "{case}: {cost} for a file of {len} bytes");
     }
 }
 
