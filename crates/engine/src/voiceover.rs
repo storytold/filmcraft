@@ -192,12 +192,21 @@ pub struct VoiceOver {
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+    /// Takes started in this session; the number of the newest.
+    started: u64,
+    /// The user gave up the take that could not be saved: a command that replaces the project does not try again. The
+    /// host drops the take once the command succeeds, and keeps it when it fails.
+    pub given_up: bool,
 }
 
 impl VoiceOver {
     /// There is a take: being captured, or stopped and waiting for another try to save it.
     pub fn recording(&self) -> bool {
         self.rec.is_some()
+    }
+    /// The number of the take there is, which no other take of the session has.
+    pub fn take(&self) -> Option<u64> {
+        self.rec.as_ref().map(|_| self.started)
     }
     /// The take is being captured. One whose save failed has stopped: only an explicit stop or
     /// discard acts on it, playback has nothing to do with it any more.
@@ -370,6 +379,7 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
+    s.voiceover.started = s.voiceover.started.wrapping_add(1);
     s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -474,6 +484,44 @@ fn write_take(s: &Session, p: &Value, samples: &[f32], rate: u32) -> Result<(Str
     Err(no_free_wav_path(&dir, base))
 }
 
+/// Why a take whose file could not be written is still there, and what to do about it.
+fn not_saved(e: &EngineError) -> String {
+    format!("The take could not be saved ({e}) and is kept: free space or choose another Captured scratch folder, then try again")
+}
+
+/// The commands that replace the open project. A take in progress belongs to that project, so it ends first
+/// ([`end_before`]).
+const REPLACE_PROJECT: [&str; 8] = [
+    "file.newProject",
+    "file.newProjectFromTemplate",
+    "file.openDemoProject",
+    "file.open",
+    "file.revert",
+    "file.recover",
+    "file.closeProject",
+    "file.closeAllProjects",
+];
+
+/// Whether `file.open` has no file to read at `path`: it fails, so it ends no take.
+pub fn nothing_to_open(s: &Session, path: &str) -> bool {
+    s.services.file_size(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Before the command `id` replaces the project, stop and save a take in progress, placed as a stop places it. The
+/// command is refused with the error when that fails, also with `force`, which speaks of the project's changes only.
+pub fn end_before(s: &mut Session, id: &str, params: &Value) -> Result<()> {
+    if !s.voiceover.recording() || s.voiceover.given_up || !REPLACE_PROJECT.contains(&id) {
+        return Ok(());
+    }
+    if id == "file.open" && str_p(params, "path").is_none_or(|path| nothing_to_open(s, path)) {
+        return Ok(());
+    }
+    s.execute("audio.voiceover.stop", json!({"leaving": true})).map(|_| ()).map_err(|e| {
+        let discard = if s.voiceover.recording() { "; `audio.voiceover.stop` with {\"discard\": true} drops the take" } else { "" };
+        EngineError::Other(format!("the project stays open: {e}{discard}"))
+    })
+}
+
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let rec = s.voiceover.rec.clone().ok_or_else(|| bad("audio.voiceover.stop", "no voice-over is recording"))?;
     if bool_p(p, "discard").unwrap_or(false) {
@@ -482,14 +530,6 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.pending_stop = None;
         s.voiceover.captured.clear();
         return Ok(json!({"recording": false, "placed": false}));
-    }
-    if rec.epoch != s.document_epoch {
-        // another project was installed since the take started: its ids name other tracks now
-        s.voiceover.input().stop();
-        s.voiceover.rec = None;
-        s.voiceover.pending_stop = None;
-        s.voiceover.captured.clear();
-        return Err(bad("audio.voiceover.stop", "the project was replaced; the take was not placed"));
     }
     let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time_p(s, p, "").unwrap_or(s.playhead()));
     let sr = rec.format.sample_rate.max(1) as i64;
@@ -529,22 +569,15 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         // silence that would pass it off as the whole take. When that fails the take is kept.
         let captured = s.voiceover.captured.get(skip..).filter(|samples| !samples.is_empty());
         let saved = captured.map(|samples| write_take(s, p, samples, sr as u32)).transpose();
-        let saved = saved.map_err(|e| {
-            bad(
-                "audio.voiceover.stop",
-                format!(
-                    "{failed}. The take could not be saved ({e}) and is kept: free space or choose another Captured scratch folder, then stop the recording again to save it, or discard it in Voice-Over Record Settings"
-                ),
-            )
-        })?;
+        let saved = saved.map_err(|e| bad("audio.voiceover.stop", format!("{failed}. {}", not_saved(&e))))?;
         s.voiceover.rec = None;
         s.voiceover.pending_stop = None;
         s.voiceover.captured.clear();
         return Err(bad(
             "audio.voiceover.stop",
             match saved {
-                Some((path, _)) => format!("{failed}, then retry. The audio recorded before the failure is saved in {path}"),
-                None => format!("{failed}, then retry"),
+                Some((path, _)) => format!("{failed}. The audio recorded before the failure is saved in {path}"),
+                None => failed,
             },
         ));
     }
@@ -556,12 +589,28 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Ok(json!({"recording": false, "placed": false}));
     }
+    let placeable = s.project.sequence(rec.seq).is_some_and(|q| q.audio_tracks.iter().any(|track| track.id == rec.track && !track.locked));
+    let unplaced = if rec.epoch != s.document_epoch {
+        // another project was installed since the take started: its ids name other tracks now
+        Some("the project was replaced")
+    } else if !placeable && bool_p(p, "leaving").unwrap_or(false) {
+        // the project closes next, so its track can't be restored for another try
+        Some("the record track was deleted or locked")
+    } else {
+        None
+    };
+    if let Some(why) = unplaced {
+        let (path, _) = write_take(s, p, samples, sr as u32).map_err(|e| EngineError::Other(not_saved(&e)))?;
+        s.voiceover.rec = None;
+        s.voiceover.pending_stop = None;
+        s.voiceover.captured.clear();
+        return Err(bad("audio.voiceover.stop", format!("{why}; the take was not placed. Its audio is saved in {path}")));
+    }
     let sample_count = samples.len();
-    let sequence = s.project.sequence(rec.seq).ok_or(EngineError::NoSequence)?;
-    if !sequence.audio_tracks.iter().any(|track| track.id == rec.track && !track.locked) {
+    if !placeable {
         return Err(bad("audio.voiceover.stop", "the record track was deleted or locked; restore it before saving the take"));
     }
-    let (path, bytes) = write_take(s, p, samples, sr as u32)?;
+    let (path, bytes) = write_take(s, p, samples, sr as u32).map_err(|e| EngineError::Other(not_saved(&e)))?;
     // import + place as one undo step
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;
@@ -631,6 +680,6 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
         spec("audio.voiceover.start", "Start Voice-over Recording", r#"{"track":"A1"|id?,"time":ticks?,"preroll":seconds?}"#, can_start, start, true),
         spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?}"#, is_recording, sync, true),
-        spec("audio.voiceover.stop", "Stop Voice-over Recording", r#"{"time":ticks?,"dir":str?,"discard":bool?}"#, is_recording, stop, true),
+        spec("audio.voiceover.stop", "Stop Voice-over Recording", r#"{"time":ticks?,"dir":str?,"discard":bool?,"leaving":bool?}"#, is_recording, stop, true),
     ]
 }

@@ -92,10 +92,114 @@ fn a_take_of_a_replaced_project_is_not_placed() {
     let (mut s, track, index) = demo();
     s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
     s.document_epoch = s.document_epoch.wrapping_add(1);
-    let error = s.execute("audio.voiceover.stop", json!({"time":sec(1.0)})).unwrap_err().to_string();
+    let dir = tmp("replaced");
+    let error = s.execute("audio.voiceover.stop", json!({"time":sec(1.0),"dir":dir})).unwrap_err().to_string();
     assert!(error.contains("replaced"), "{error}");
     assert!(!s.voiceover.recording());
     assert!(track_clips(&s, index).is_empty());
+    let (path, samples) = only_wav(&dir);
+    assert_eq!(samples.len(), 48_000, "its audio is not lost with the project");
+    assert!(error.contains(&path), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The demo saved as `<dir>/current.fcproj`, and a take of one second in progress; returns its track's index too.
+fn saved_and_recording(dir: &str) -> (Session, usize) {
+    std::fs::create_dir_all(dir).unwrap();
+    let (mut s, track, index) = demo();
+    s.execute("file.saveAs", json!({"path": format!("{dir}/other.fcproj")})).unwrap();
+    s.execute("file.saveAs", json!({"path": format!("{dir}/current.fcproj")})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
+    s.execute("playhead.set", json!({"seconds":1.0})).unwrap();
+    assert!(!s.is_dirty());
+    (s, index)
+}
+
+fn wavs(dir: &str) -> usize {
+    std::fs::read_dir(dir).unwrap().filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|e| e == "wav")).count()
+}
+
+#[test]
+fn a_command_that_replaces_the_project_saves_the_take_first() {
+    let dir = tmp("replacing");
+    let commands = [
+        ("file.newProject", json!({"force": true})),
+        ("file.newProjectFromTemplate", json!({"template": format!("{dir}/other.fcproj"), "force": true})),
+        ("file.openDemoProject", json!({"force": true})),
+        ("file.open", json!({"path": format!("{dir}/other.fcproj"), "force": true})),
+        ("file.revert", json!({})),
+        ("file.closeProject", json!({"force": true})),
+        ("file.closeAllProjects", json!({"force": true})),
+    ];
+    for (command, params) in commands {
+        let (mut s, _) = saved_and_recording(&dir);
+        let epoch = s.document_epoch;
+        s.execute(command, params).unwrap();
+        assert_ne!(s.document_epoch, epoch, "{command}");
+        assert!(!s.voiceover.recording(), "{command}: the input is released");
+        assert_eq!(wavs(&dir), 1, "{command}: the take is in a file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn a_take_ended_by_closing_the_project_is_a_change_to_save() {
+    let dir = tmp("closing");
+    let (mut s, index) = saved_and_recording(&dir);
+    let refused = s.execute("file.closeProject", json!({}));
+    assert!(matches!(refused, Err(EngineError::UnsavedChanges(_))), "{refused:?}");
+    assert_eq!(track_clips(&s, index).len(), 1, "the take is placed in its project");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_project_stays_open_while_its_take_cannot_be_saved() {
+    let dir = tmp("not-saved");
+    let (mut s, _) = saved_and_recording(&dir);
+    let blocker = format!("{dir}/blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    s.execute("file.projectSettings.scratchDisks", json!({"captured": blocker})).unwrap();
+    let epoch = s.document_epoch;
+    let open = json!({"path": format!("{dir}/other.fcproj"), "force": true});
+    for _ in 0..2 {
+        let error = s.execute("file.open", open.clone()).unwrap_err().to_string();
+        assert!(error.contains("stays open") && error.contains("another Captured scratch folder") && error.contains("discard"), "{error}");
+        assert!(s.voiceover.recording() && s.document_epoch == epoch, "the take is kept for another try");
+    }
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    s.execute("file.open", open).unwrap();
+    assert_ne!(s.document_epoch, epoch);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A take whose record track is locked or deleted can't be placed. A stop keeps it until the track is back; when the
+/// project closes, its audio goes to a file and the refused command names that, once.
+#[test]
+fn a_take_without_its_track_is_saved_when_the_project_closes() {
+    for change in ["locked", "deleted"] {
+        let dir = tmp(change);
+        let (mut s, index) = saved_and_recording(&dir);
+        s.edit("Track", |p, st| {
+            let tracks = &mut p.sequence_mut(st.active_sequence.unwrap()).unwrap().audio_tracks;
+            if change == "locked" {
+                tracks[index].locked = true
+            } else {
+                drop(tracks.remove(index))
+            }
+            Ok(())
+        })
+        .unwrap();
+        let error = s.execute("audio.voiceover.stop", json!({})).unwrap_err().to_string();
+        assert!(error.contains("restore it") && s.voiceover.recording(), "{change}: {error}");
+        assert_eq!(wavs(&dir), 0);
+        let close = json!({"force": true});
+        let error = s.execute("file.closeProject", close.clone()).unwrap_err().to_string();
+        assert!(error.contains("not placed") && error.contains(".wav"), "{change}: {error}");
+        assert!(!s.voiceover.recording());
+        s.execute("file.closeProject", close).unwrap();
+        assert_eq!(wavs(&dir), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[test]
