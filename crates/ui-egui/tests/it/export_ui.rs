@@ -764,6 +764,44 @@ fn more_can_be_queued_while_the_queue_encodes() {
     assert_eq!(d.queue().len(), 2, "nothing is queued while an Export runs");
 }
 
+/// An export's file is done some milliseconds before its job's result is in. A window nobody
+/// touches looks again when it sees only the first, so the queue goes on to its next item.
+#[test]
+fn the_queue_goes_on_in_an_idle_window_when_a_result_comes_late() {
+    use filmcraft_engine::export_tools::QueueStatus;
+    use filmcraft_engine::{Job, JobKind};
+    let mut d = Driver::new("queue-late-result");
+    for name in ["first.wav", "second.wav"] {
+        d.exec(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": d.path(name), "range": "custom", "startSeconds": 0.0, "endSeconds": 0.25}),
+        );
+    }
+    let job = Job::new(903, "Queue: first".into(), JobKind::Queue);
+    let result = job.result.clone();
+    job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    d.app().session.jobs.push(job);
+    {
+        let q = &mut d.app().session.export_queue;
+        q.running = true;
+        q.items[0].status = QueueStatus::Encoding;
+        q.items[0].job = Some(903);
+    }
+    // Other work of a new window (thumbnails, waveform peaks) asks for passes too, for a while.
+    let mut idle = 0;
+    for _ in 0..100 {
+        d.frames(1);
+        let delay = d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        idle = if delay > std::time::Duration::from_secs(1) { idle + 1 } else { 0 };
+        assert!(idle < 3, "the window went idle with an export still to settle");
+    }
+    *result.lock().unwrap() = Some(Ok(Default::default()));
+    d.frames(1);
+    let items = d.queue();
+    assert_eq!(items[0]["status"], "done");
+    assert_ne!(items[1]["status"], "ready", "the next item started: {items:?}");
+}
+
 /// A queue item encoding at 25 %, its job doing 50 units a second with 750 left: the status bar
 /// shows the percentage and the time left, and the item's row shows the same time left.
 #[test]
