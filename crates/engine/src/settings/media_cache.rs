@@ -8,8 +8,8 @@ pub const CUSTOM_CACHE_FOLDER: &str = "FilmCraft Media Cache";
 
 /// The media cache folder: a folder of its own inside the configured location (as Premiere keeps
 /// its cache in a dedicated subfolder), else `<data dir>/Media Cache`. The cache policy and
-/// "Delete…" remove every file in this folder, so it must never be a folder the user chose: a
-/// location like the home folder or a footage folder would lose unrelated files (#2772).
+/// "Delete…" remove old cache files and empty folders in it, so it is never a folder the user
+/// chose, like the home folder or a footage folder (#2772).
 pub fn media_cache_dir(prefs: &MediaCachePrefs, data_dir: Option<&Path>) -> Option<PathBuf> {
     if !prefs.location.trim().is_empty() {
         return Some(PathBuf::from(prefs.location.trim()).join(CUSTOM_CACHE_FOLDER));
@@ -22,22 +22,30 @@ pub fn previews_root(cache: &Path) -> PathBuf {
     cache.join("Previews")
 }
 
-/// Files under `dir` (recursively): (path, bytes, modified).
+/// The files FilmCraft keeps in the media cache `dir`: (path, bytes, modified). These are the render
+/// previews of unsaved projects and the transcripts, each known by its folder and name. Any other
+/// file is the user's, such as a project saved in an unsaved project's preview folder: it is neither
+/// counted nor deleted. A new kind of cache file has to be added here to be cleaned.
 fn cache_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let Ok(md) = e.metadata() else { continue };
-            if md.is_dir() {
-                stack.push(e.path());
-            } else {
+    let mut add = |folder: &Path, ours: fn(&str) -> bool| {
+        for (e, md) in entries(folder) {
+            if md.is_file() && ours(&e.file_name().to_string_lossy()) {
                 out.push((e.path(), md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
             }
         }
+    };
+    for (e, _) in entries(&previews_root(dir)).filter(|(e, _)| e.file_name().to_string_lossy().starts_with("untitled-")) {
+        add(&e.path(), crate::previews::is_preview_name);
     }
+    add(&crate::transcript_cache::dir(dir), crate::transcript_cache::is_entry_name);
     out
+}
+
+/// What is in `folder`, with metadata that does not follow links; nothing when `folder` is a link.
+fn entries(folder: &Path) -> impl Iterator<Item = (std::fs::DirEntry, std::fs::Metadata)> {
+    let rd = cleanable(folder).then(|| std::fs::read_dir(folder).ok()).flatten();
+    rd.into_iter().flatten().flatten().filter_map(|e| e.metadata().ok().map(|md| (e, md)))
 }
 
 /// Size and file count of the media cache.
@@ -130,7 +138,7 @@ pub fn enforce_policy(dir: &Path, prefs: &MediaCachePrefs, keep: Option<&Path>, 
     removed
 }
 
-/// Delete everything in the media cache except `keep` ("Delete…" ▸ unused files); nothing when
+/// Delete every cache file of the media cache except `keep` ("Delete…" ▸ unused files); nothing when
 /// `dir` is a link.
 pub fn clean(dir: &Path, keep: Option<&Path>) -> (usize, u64) {
     if !cleanable(dir) {
