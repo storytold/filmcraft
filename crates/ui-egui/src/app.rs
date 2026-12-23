@@ -44,6 +44,7 @@ impl FilmcraftApp {
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
+        let document = session.document_epoch;
         Self {
             session,
             script_practice: None,
@@ -103,6 +104,7 @@ impl FilmcraftApp {
             scrub_rate: None,
             scrub_sequence: None,
             scrub: Default::default(),
+            document,
             dialog: None,
             system_info: None,
             updates_rt: Default::default(),
@@ -339,6 +341,24 @@ impl FilmcraftApp {
         }
     }
 
+    /// Follow the project that is open, by whatever way it opened: what plays or scrubs of the one before stops, and
+    /// the panels start afresh. Every pass runs this, and so does every command, as it may start playback of a project
+    /// that one before it in the same pass opened.
+    pub(crate) fn sync_document(&mut self) {
+        self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
+        self.ui.project_panel.sync_project(&self.session.project_instance);
+        if self.document == self.session.document_epoch {
+            return;
+        }
+        self.document = self.session.document_epoch;
+        self.stop_source();
+        self.stop();
+        // An output still opening would play the grain once it is open, and the playhead that comes with the project was
+        // not scrubbed there.
+        self.scrub.end_grain();
+        self.scrub = Default::default();
+    }
+
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
     }
@@ -462,6 +482,7 @@ impl FilmcraftApp {
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_os_requests(ctx);
+        self.sync_document();
         self.advance_playback(ctx);
         // Help's example plays in its private monitor while that shows in Source.
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
@@ -499,8 +520,7 @@ impl FilmcraftApp {
             self.apply_prefs(&ctx);
             self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
-            self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
-            self.ui.project_panel.sync_project(&self.session.project_instance);
+            self.sync_document();
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);

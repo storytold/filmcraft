@@ -115,10 +115,11 @@ mod tests {
     use filmcraft_media::generators::{Generator, GeneratorSource};
     use filmcraft_media::wav::write_wav16;
     use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedSource};
-    use filmcraft_project::{FileStamp, ItemId};
+    use filmcraft_project::{FileStamp, ItemId, MediaRef};
     use serde_json::json;
 
     use super::{Session, playback_mix};
+    use crate::scrub::tests::{Fill, Out};
 
     const RATE: u32 = 48_000;
     const DEVICE_RATE: u32 = 44_100;
@@ -127,6 +128,7 @@ mod tests {
     const ORIGINAL: &str = "original.wav";
     const PROXY: &str = "proxy.wav";
     const LINKED: &str = "linked.wav";
+    const OTHER_PROJECT: &str = "other.fcproj";
     /// Longer than any file here takes to open.
     const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -184,16 +186,32 @@ mod tests {
         }
     }
 
-    fn proxied_playback() -> (Session, Arc<AudioFiles>, ItemId, ItemId) {
-        let files = Arc::new(AudioFiles::default());
-        files.write(ORIGINAL, 0.25);
-        files.write(PROXY, -0.25);
+    /// A project with a clip of the original in a sequence.
+    fn project(files: &Arc<AudioFiles>) -> (Session, ItemId, ItemId) {
         let mut session = Session::new(files.clone());
         let original = files.read_file(ORIGINAL).unwrap();
         let item = filmcraft_engine::commands::import_bytes(&mut session, ORIGINAL, original.into(), None).unwrap();
         session.execute("file.newSequence", json!({"fromItem": item.0, "video": 1, "audio": 1})).unwrap();
         let seq_id = session.state.active_sequence.unwrap();
         assert_eq!(session.active_sequence().unwrap().settings.sample_rate, RATE);
+        (session, item, seq_id)
+    }
+
+    /// Open another project, whose clip and sequence have the ids of [`project`]'s: the clip is a file at `level`.
+    fn open_other_project(session: &mut Session, files: &Arc<AudioFiles>, level: f32) {
+        let media = std::path::absolute("other.wav").unwrap().into_os_string().into_string().unwrap();
+        files.write(&media, level);
+        let (mut other, item, _) = project(files);
+        Arc::make_mut(&mut other.project).item_mut(item).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: media };
+        files.files.lock().unwrap().insert(OTHER_PROJECT.into(), (filmcraft_format::encode(&other.project, false), 1));
+        session.execute("file.open", json!({"path": OTHER_PROJECT, "force": true})).unwrap();
+    }
+
+    fn proxied_playback() -> (Session, Arc<AudioFiles>, ItemId, ItemId) {
+        let files = Arc::new(AudioFiles::default());
+        files.write(ORIGINAL, 0.25);
+        files.write(PROXY, -0.25);
+        let (mut session, item, seq_id) = project(&files);
         session.execute("media.attachProxies", json!({"item": item.0, "path": PROXY})).unwrap();
         session.media.set_use_proxies(true);
 
@@ -232,11 +250,16 @@ mod tests {
         buffer.iter().all(|&sample| sample > 0.05)
     }
 
+    /// What the mixes of the open project read next.
+    fn published(session: &Session) -> Arc<filmcraft_project::Project> {
+        session.previews.live.project(session.document_epoch).unwrap()
+    }
+
     fn detach_proxy(session: &mut Session, item: ItemId) {
         let prior = session.project.clone();
         assert_eq!(session.execute("media.detachProxies", json!({"items": [item.0]})).unwrap()["detached"], 1);
         assert!(!Arc::ptr_eq(&prior, &session.project));
-        assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
+        assert!(Arc::ptr_eq(&published(&session), &session.project));
         assert!(session.media.use_proxies());
     }
 
@@ -569,13 +592,98 @@ mod tests {
         }
     }
 
+    /// Another project's items can have the ids of the one before. What still plays until the interface stops it goes on
+    /// with its own project and media.
+    #[test]
+    fn sound_never_plays_into_a_project_opened_after_it_started() {
+        for which in 0..3 {
+            let (mut session, files, item, seq_id) = proxied_playback();
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
+
+            let before = session.media.clone();
+            open_other_project(&mut session, &files, 0.5);
+            let (_, mut opened) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_original(&mix_any(&mut opened, 0)), "{name}: the premise: the other project has a clip to play there");
+            // open where the first mix looks too, so that it would be heard at once
+            before.source_for(&session.project, item, &*files).unwrap();
+            for block in 1..4 {
+                assert!(is_proxy(&mix_buffer(&mut mix, block * FRAMES as i64, &files)), "{name}: the other project's clip must not play");
+            }
+        }
+    }
+
+    /// Whichever way a project is replaced, its media stays open for what still plays it.
+    #[test]
+    fn sound_goes_on_from_its_own_media_when_its_project_is_replaced() {
+        let ways = [
+            ("file.newProject", json!({"force": true})),
+            ("file.openDemoProject", json!({"force": true})),
+            ("file.newProjectFromTemplate", json!({"template": OTHER_PROJECT, "force": true})),
+            ("file.closeProject", json!({"force": true})),
+        ];
+        for (command, params) in ways {
+            let (mut session, files, item, seq_id) = proxied_playback();
+            let template = filmcraft_format::encode(&session.project, false);
+            files.files.lock().unwrap().insert(OTHER_PROJECT.into(), (template, 1));
+            let mut mix = playback_mix(&session, seq_id, RATE);
+            assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "the first block must come from the proxy");
+
+            let (media, project) = (session.media.clone(), session.project.clone());
+            session.execute(command, params).unwrap();
+            assert!(media.source_if_open(&project, item).is_ok(), "{command}: its media must stay open");
+            assert!(is_proxy(&mix_buffer(&mut mix, FRAMES as i64, &files)), "{command}: the next block must come from it");
+        }
+    }
+
+    /// Scrubbing keeps one stream open, and only moves it: the stream of the project before must not play on in the next.
+    #[test]
+    fn a_scrub_never_plays_into_a_project_opened_after_it_started() {
+        let (mut session, files, ..) = proxied_playback();
+        session.prefs.audio.scrub_audio = true;
+        let ctx = egui::Context::default();
+        let mut app = crate::FilmcraftApp::new(session, &ctx);
+        app.fonts_ready = true;
+        let output: Arc<Mutex<Option<Fill>>> = Arc::default();
+        app.audio = Some(Box::new(Out { fill: output.clone() }));
+        let mut now = 0.0;
+        let mut move_to = |app: &mut crate::FilmcraftApp, frame: i64| {
+            now += 0.02;
+            app.session.set_playhead(app.session.sequence_rate().tick_of(frame));
+            app.scrub_tick(now, true, false)
+        };
+        let play = |fill: &mut Fill| {
+            let mut buffer = [0.0; FRAMES * CHANNELS];
+            fill(&mut buffer, CHANNELS);
+            buffer
+        };
+        // a grain fades in and out, so some of its samples are nothing
+        let sounds = |buffer: &[f32], sign: f32| buffer.iter().any(|&sample| sample != 0.0) && buffer.iter().all(|&sample| sample * sign >= 0.0);
+
+        move_to(&mut app, 1);
+        assert!(move_to(&mut app, 2), "the premise: a move opens the output");
+        // an output that was told to stop calls its mixer until it has closed
+        let mut closing = output.lock().unwrap().take().unwrap();
+        assert!(sounds(&play(&mut closing), -1.0), "the grain must come from the proxy");
+        open_other_project(&mut app.session, &files, 0.5);
+        assert!(sounds(&play(&mut closing), -1.0), "the rest of the grain must not come from the other project");
+
+        app.logic_inner(&ctx);
+        play(&mut closing);
+        assert_eq!(play(&mut closing), [0.0; FRAMES * CHANNELS], "the grain must end once the interface follows the other project");
+        assert!(!move_to(&mut app, 0), "the playhead that came with the project was not scrubbed there");
+        assert!(move_to(&mut app, 1));
+        let mut next = output.lock().unwrap().take().unwrap();
+        assert!(sounds(&play(&mut next), 1.0), "the next grain must come from the other project");
+    }
+
     #[test]
     fn same_rate_playback_keeps_proxy_across_unchanged_snapshot() {
         let (session, files, _, seq_id) = proxied_playback();
         let mut mix = playback_mix(&session, seq_id, RATE);
         let first = mix_buffer(&mut mix, 0, &files);
         assert!(is_proxy(&first), "first block must come from the proxy");
-        assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
+        assert!(Arc::ptr_eq(&published(&session), &session.project));
         let second = mix_buffer(&mut mix, FRAMES as i64, &files);
         assert_eq!(first, second);
     }
@@ -606,7 +714,7 @@ mod tests {
         let mut mix = playback_mix(&session, seq_id, DEVICE_RATE);
         let first = mix_buffer(&mut mix, 0, &files);
         assert!(is_proxy(&first[CHANNELS..]), "first block must come from the proxy");
-        assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
+        assert!(Arc::ptr_eq(&published(&session), &session.project));
         let second = mix_buffer(&mut mix, FRAMES as i64, &files);
         let proxy_frame = &first[CHANNELS..2 * CHANNELS];
         let (frames, _) = second.as_chunks::<CHANNELS>();

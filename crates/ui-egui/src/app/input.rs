@@ -108,7 +108,7 @@ impl FilmcraftApp {
     /// no items.
     pub(crate) fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) -> Vec<ItemId> {
         // a project opened since the last pass shows its top
-        self.ui.project_panel.sync_project(&self.session.project_instance);
+        self.sync_document();
         let bin = self.import_bin();
         let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {

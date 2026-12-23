@@ -23,6 +23,8 @@ pub(crate) struct LiveSources {
     pool: Arc<MediaPool>,
     services: Arc<dyn Services>,
     live: Arc<LiveMix>,
+    /// The document ([`Session::document_epoch`]) `pool` is of.
+    document: u64,
     /// The snapshot [`Self::newest`] gave last.
     project: Arc<Project>,
     /// The items the last block read.
@@ -115,21 +117,21 @@ impl MediaSource for Changed {
 
 impl LiveSources {
     pub(crate) fn new(session: &Session) -> Self {
-        let live = session.previews.live.clone();
-        live.publish_project(session.project.clone());
+        session.publish_live();
         Self {
             pool: session.media.clone(),
             services: session.services.clone(),
-            live,
+            live: session.previews.live.clone(),
+            document: session.document_epoch,
             project: session.project.clone(),
             playing: HashMap::new(),
             opening: HashMap::new(),
         }
     }
 
-    /// The newest project snapshot, or the last one that `has` what is playing.
+    /// The newest snapshot of the document the sound started in, or the last one that `has` what is playing.
     pub(crate) fn newest(&mut self, has: impl Fn(&Project) -> bool) -> Arc<Project> {
-        if let Some(project) = self.live.project().filter(|p| has(p)) {
+        if let Some(project) = self.live.project(self.document).filter(|p| has(p)) {
             self.project = project;
         }
         self.project.clone()

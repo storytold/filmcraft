@@ -261,7 +261,7 @@ fn grain_fill(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, grai
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn run(fill: &mut Box<dyn FnMut(&mut [f32], usize) + Send>, frames: usize) -> Vec<f32> {
@@ -295,11 +295,11 @@ mod tests {
         assert_eq!(starts.lock().unwrap().last(), Some(&5000));
     }
 
-    type Fill = Box<dyn FnMut(&mut [f32], usize) + Send>;
+    pub(crate) type Fill = Box<dyn FnMut(&mut [f32], usize) + Send>;
 
     /// An output that keeps the callback it was started with.
-    struct Out {
-        fill: Arc<Mutex<Option<Fill>>>,
+    pub(crate) struct Out {
+        pub(crate) fill: Arc<Mutex<Option<Fill>>>,
     }
 
     impl crate::AudioOut for Out {
@@ -314,7 +314,7 @@ mod tests {
             48_000
         }
         fn played_frames(&self) -> Option<u64> {
-            None
+            Some(0)
         }
     }
 

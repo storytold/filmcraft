@@ -514,6 +514,9 @@ mod preroll_tests {
 mod audio_recovery_tests;
 
 #[cfg(test)]
+mod document_tests;
+
+#[cfg(test)]
 mod voiceover_playback_tests {
     use super::*;
 

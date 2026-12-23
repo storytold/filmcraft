@@ -662,11 +662,6 @@ impl MediaPool {
         self.stored.read().unwrap_or_else(PoisonError::into_inner).contains_key(path)
     }
 
-    /// Forget the stored paths (a new project).
-    pub fn clear_stored(&self) {
-        self.stored.write().unwrap_or_else(PoisonError::into_inner).clear();
-    }
-
     /// The user picked `path` in this session (import, Link Media): open it as given.
     pub fn allow(&self, path: &str) {
         self.stored.write().unwrap_or_else(PoisonError::into_inner).remove(path);
