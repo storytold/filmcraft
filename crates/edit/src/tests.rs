@@ -1289,6 +1289,22 @@ fn rate_stretch_past_the_clip_s_length_stops_at_one_frame() {
 }
 
 #[test]
+fn rate_stretch_ends_at_a_neighbour_far_down_the_sequence() {
+    // past 2^53 ticks an f64 no longer holds every tick: worked out in f64, this neighbour's start rounded up and the
+    // clip ran a tick into it
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let clip = fx.put(v1, 0, 60, 0);
+    let next = fx.put(v1, 100, 60, 0);
+    let far = Tick((1 << 53) + 3);
+    fx.seq.find_item_mut(next).unwrap().1.start = far;
+    let mut n = fx.next;
+    rate_stretch_items(&mut fx.seq, &[clip], Edge::Out, Tick(1 << 60), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.seq.find_item(clip).unwrap().1.end(), far);
+    fx.seq.check().unwrap();
+}
+
+#[test]
 fn linked_rate_stretch_keeps_the_media_of_a_member_with_no_source_span() {
     // the picture's sound has no source span (speed 0, a frozen member): it gives the group no
     // speed. The picture still stretches as asked and keeps its media; the sound stays as it was.

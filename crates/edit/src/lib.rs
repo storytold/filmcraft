@@ -1275,8 +1275,8 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     if delta == Tick::ZERO {
         return unchanged(seq);
     }
-    // each member with a source span: its span and the longest it may last (its neighbour's room;
-    // in f64, as with no next clip the room is `Tick::MAX` and a duration plus it would not fit)
+    // each member with a source span: its span and the longest it may last (its neighbour's room, in whole ticks:
+    // f64 rounds past 2^53, which let a member run into its neighbour)
     let min = ctx.min_duration.0 as f64;
     let mut spans = Vec::with_capacity(clips.len());
     for &c in clips {
@@ -1291,7 +1291,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             Edge::Out => (next_start - it.end()).0,
             Edge::In => (it.start - prev_end).0,
         };
-        spans.push((c, src_len, (it.duration.0 as f64 + room as f64).max(min)));
+        spans.push((c, src_len, it.duration.0.saturating_add(room).max(ctx.min_duration.0)));
     }
     let Some(&(lead, lead_src, _)) = spans.first() else {
         return rate_stretch_by_delta(seq, clips, edge, delta, ctx, unchanged);
@@ -1309,7 +1309,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     // member i lasts src_len_i / speed, so its room and the minimum bound the speed from either side
     let (mut slowest, mut fastest) = (0.0_f64, f64::INFINITY);
     for &(_, src_len, longest) in &spans {
-        slowest = slowest.max(src_len / longest);
+        slowest = slowest.max(src_len / longest as f64);
         fastest = fastest.min(src_len / min);
     }
     // the speed goes from the current one toward the asked one and stops at the first bound; with
@@ -1327,7 +1327,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     for &(c, src_len, longest) in &spans {
         let (_, it) = seq.find_item(c).ok_or(EditError::NoItem(c))?;
         // `as` saturates, and the clamp keeps rounding inside the member's room
-        let d = Tick((src_len / speed).round().clamp(min, longest) as i64);
+        let d = Tick(((src_len / speed).round() as i64).clamp(ctx.min_duration.0, longest));
         moved |= d != it.duration;
         lengths.push((c, d));
     }
