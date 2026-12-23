@@ -278,6 +278,20 @@ fn touch_records_while_held_and_returns_over_automatch() {
     assert!(a1(&s).lane_keyframes(LANE_VOLUME).is_empty());
 }
 
+/// The project opened during a pass can have a track of the same id.
+#[test]
+fn a_pass_ends_with_its_project_and_is_not_written_into_the_next() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Touch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    gesture(&mut s, "A1", &[(1.0, -10.0), (2.0, -10.0)]);
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+    assert!(!s.previews.live.is_active(), "no fader stays held");
+    s.execute("mixer.recordStop", json!({"time": sec(3.0)})).unwrap();
+    assert!(a1(&s).lane_keyframes(LANE_VOLUME).is_empty());
+    assert!(!s.is_dirty());
+}
+
 #[test]
 fn touch_over_existing_automation_and_custom_automatch() {
     let mut s = demo();
