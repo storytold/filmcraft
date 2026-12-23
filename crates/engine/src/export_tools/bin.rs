@@ -357,7 +357,8 @@ fn output_stems(path: &str, settings: &ExportSettings) -> Vec<String> {
     paths.iter().filter_map(|path| Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_lowercase())).collect()
 }
 
-fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
+/// The sound files an export writes next to `path`: OP-Atom has one for each channel.
+pub(super) fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
     if settings.format == Format::MxfOpAtom && settings.has_audio() {
         let channels = settings.resolve(1, 1, Default::default(), 48_000).channels as usize;
         filmcraft_export::opatom_audio_paths(path, channels)

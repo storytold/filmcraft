@@ -2196,6 +2196,38 @@ fn new_files_are_not_named_like_what_an_export_will_write() {
     }
 }
 
+/// A running export holds every file it writes, not only the first still or the picture of OP-Atom.
+#[test]
+fn a_running_export_holds_every_file_it_writes() {
+    let mut s = demo();
+    let dir = Scratch::new("every-file");
+    let seq = s.state.active_sequence.unwrap();
+    let frame = s.project.sequence(seq).unwrap().settings.frame_rate.frame_duration();
+    let mut start = |format, name: &str| {
+        let range = Some(filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, frame));
+        start_advanced(&mut s, seq, filmcraft_export::ExportSettings { format, path: dir.path(name), range, ..Default::default() });
+    };
+    start(filmcraft_export::Format::PngSequence, "long_21.png");
+    start(filmcraft_export::Format::MxfOpAtom, "atom.mxf");
+    start(filmcraft_export::Format::MxfOp1a, "other_A2.mxf");
+
+    // over 1000 stills of `long_2.png` have four digits: 1000 of them on is `long_21000.png`
+    for queued in ["long.png", "long_3.png"] {
+        let long = json!({"path": dir.path("long.png"), "format": "png", "range": "custom", "startFrame": 0, "endFrame": 1100});
+        let r = s.execute("export.queue.add", long).unwrap();
+        assert_eq!(r["items"].as_array().unwrap().last().unwrap()["path"], dir.path(queued));
+    }
+    let sound = s.execute("export.queue.add", json!({"path": dir.path("atom_A1.mxf"), "format": "mxf-op1a"})).unwrap();
+    assert_eq!(sound["items"][2]["path"], dir.path("atom_A1_2.mxf"), "numbered as after an item of the queue");
+    assert_eq!(sound["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
+    assert!(!crate::export_tools::name_is_free(&s, &dir.path("atom_A1.mxf")));
+    for (format, name, refused) in [("mxf-op1a", "atom_A2.mxf", true), ("mxf-opatom", "other.mxf", true), ("mxf-op1a", "atom_A3.mxf", false)] {
+        let one = json!({"path": dir.path(name), "format": format, "range": "custom", "startFrame": 0, "endFrame": 1, "wait": true});
+        let r = s.execute("file.exportMedia", one);
+        assert_eq!(r.is_err_and(|e| e.to_string().contains("still being exported")), refused, "{name}");
+    }
+}
+
 /// The bin's exports are named apart from one that runs outside the queue too, whose file is in no
 /// listing yet.
 #[test]

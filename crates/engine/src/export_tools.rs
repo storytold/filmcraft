@@ -629,7 +629,8 @@ pub fn spawn_export(
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
-    refuse_if_exporting(s, &settings.path, |output| output.holds(&project, seq, &settings))?;
+    let output = OutputClaims::of(&project, seq, &settings);
+    refuse_if_exporting(s, &settings.path, |other| other.overlap(&output))?;
     if s.services.export_in_memory() {
         let services = s.services.clone();
         let exclusive = settings.exclusive_output;
@@ -661,8 +662,8 @@ fn exporting(s: &Session, holds: impl Fn(&OutputClaims) -> bool) -> bool {
 }
 
 /// Whether a new file can be named `path`: neither a file nor an export that has yet to write it has
-/// the name. For commands that pick a name themselves.
-pub(crate) fn name_is_free(s: &Session, path: &str) -> bool {
+/// the name. For commands, and hosts that take in files, that pick a name themselves.
+pub fn name_is_free(s: &Session, path: &str) -> bool {
     s.services.file_size(path).is_err() && !exporting(s, |output| output.writes(path))
 }
 
@@ -721,8 +722,7 @@ fn export_provider(s: &Session, project: &Arc<Project>) -> crate::media_pool::Po
 /// waits for media that is still loading.
 pub(crate) fn start_stepped(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: &ExportSettings, job: crate::Job) -> Result<()> {
     let provider = export_provider(s, &project);
-    let mut output = OutputClaims::default();
-    output.add(&project, seq, settings);
+    let output = OutputClaims::of(&project, seq, settings);
     let mut exporter = filmcraft_export::SteppedExport::new(project, seq, settings, &job.progress).map_err(|e| EngineError::Other(e.to_string()))?;
     exporter.set_batch(1);
     let outcome = ExportOutcome::new(s, &job);
@@ -1082,7 +1082,7 @@ fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
     s.export_queue.items.iter().position(|i| i.id == id).ok_or_else(|| bad(cmd, format!("no queued export {id}")))
 }
 
-pub(crate) const RENAMED_WARNING: &str = "another queued export writes to this file; numbered to keep both";
+pub(crate) const RENAMED_WARNING: &str = "another export writes to this file; numbered to keep both";
 
 /// How a queued output is compared: case-insensitively, as on Windows and macOS (elsewhere this only
 /// numbers a few more names).
@@ -1096,7 +1096,7 @@ fn queue_path_key(path: &str) -> String {
 /// system: its listing is searched, and for a host that cannot list, the first still is checked
 /// at every padding width.
 fn output_occupied(s: &Session, path: &str, format: filmcraft_export::Format) -> bool {
-    let there = |f: &str| Path::new(f).exists() || !name_is_free(s, f);
+    let there = |f: &str| Path::new(f).exists() || s.services.file_size(f).is_ok();
     if !format.is_image_sequence() {
         return there(path);
     }
@@ -1210,14 +1210,22 @@ impl OutputClaims {
         c
     }
 
+    /// What an export of `seq` with `settings` writes.
+    fn of(project: &Project, seq: ItemId, settings: &ExportSettings) -> Self {
+        let mut c = Self::default();
+        c.add(project, seq, settings);
+        c
+    }
+
     fn add(&mut self, project: &Project, seq: ItemId, settings: &ExportSettings) {
         self.paths.push(queue_path_key(&settings.path));
+        self.paths.extend(bin::opatom_audio_paths(&settings.path, settings).iter().map(|path| queue_path_key(path)));
         self.stills.extend(Stills::of(project, seq, settings));
     }
 
-    /// Whether an export of `seq` with `settings` would write what these hold.
-    fn holds(&self, project: &Project, seq: ItemId, settings: &ExportSettings) -> bool {
-        self.paths.contains(&queue_path_key(&settings.path)) || Stills::of(project, seq, settings).is_some_and(|x| self.stills.iter().any(|t| t.overlap(&x)))
+    /// Whether these and `other` hold a file in common.
+    fn overlap(&self, other: &OutputClaims) -> bool {
+        other.paths.iter().any(|path| self.paths.contains(path)) || other.stills.iter().any(|x| self.stills.iter().any(|t| t.overlap(x)))
     }
 
     /// Whether the export these are of writes the file `path`: an image sequence writes only its stills.
@@ -1226,15 +1234,20 @@ impl OutputClaims {
         if self.stills.is_empty() { self.paths.contains(&file) } else { self.stills.iter().any(|stills| stills.contains(&file)) }
     }
 
-    /// When these hold `settings.path`, the first `_N` of it that neither they nor a file holds.
+    /// When these or a running export hold what an export with `settings` writes, the first `_N` of its path
+    /// where neither they nor a file does.
     fn free_path(&self, s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<String> {
-        if !self.holds(project, seq, settings) {
+        let held = |settings: &ExportSettings| {
+            let output = Self::of(project, seq, settings);
+            self.overlap(&output) || exporting(s, |other| other.overlap(&output))
+        };
+        if !held(settings) {
             return None;
         }
         Some(free_queue_path(&settings.path, |c| {
             let mut t = settings.clone();
             t.path = c.to_string();
-            !self.holds(project, seq, &t) && !output_occupied(s, c, settings.format)
+            !held(&t) && !output_occupied(s, c, settings.format)
         }))
     }
 }
