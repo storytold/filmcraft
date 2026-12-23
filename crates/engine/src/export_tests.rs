@@ -293,6 +293,11 @@ fn queue_add_numbers_an_output_another_queued_item_writes() {
     assert_eq!(upper["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
     let n = queue(&mut s).len();
     assert_eq!(paths(&mut s)[n - 2..], [dir.path("clip_4.wav"), dir.path("CLIP_5.WAV")]);
+    // and by any spelling of its path
+    for (path, queued) in [("near.wav", "near.wav"), ("./near.wav", "./near_2.wav")] {
+        let near = s.execute("export.queue.add", json!({"path": path, "format": "wav"})).unwrap();
+        assert_eq!(near["items"].as_array().unwrap().last().unwrap()["path"], queued);
+    }
     s.execute("export.queue.clear", json!({"all": true})).unwrap();
     // a generated name skips a file that is there
     std::fs::write(dir.path("take_2.wav"), b"keep").unwrap();
@@ -2194,6 +2199,11 @@ fn new_files_are_not_named_like_what_an_export_will_write() {
         let r = s.execute("export.queue.add", json!({"sequence": seq.0, "format": "wav", "path": dir.path("Cut.wav")})).unwrap();
         assert_eq!(r["items"].as_array().unwrap().last().unwrap()["path"], dir.path(queued));
     }
+    // one that has not started yet writes its file later still
+    s.execute("export.queue.add", json!({"sequence": seq.0, "format": "png", "path": dir.path("Take.png")})).unwrap();
+    s.execute("export.queue.add", json!({"sequence": seq.0, "format": "wav", "path": dir.path("Take 2.wav")})).unwrap();
+    assert_eq!(crate::voiceover::unique_wav_path(&s, &dir.path(""), "Take").unwrap(), dir.path("Take 3.wav"));
+    assert!(!crate::export_tools::name_is_free(&s, &dir.path("Take003.png")));
 }
 
 /// A running export holds every file it writes, not only the first still or the picture of OP-Atom.
@@ -2221,7 +2231,9 @@ fn a_running_export_holds_every_file_it_writes() {
     assert_eq!(sound["items"][2]["path"], dir.path("atom_A1_2.mxf"), "numbered as after an item of the queue");
     assert_eq!(sound["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
     assert!(!crate::export_tools::name_is_free(&s, &dir.path("atom_A1.mxf")));
-    for (format, name, refused) in [("mxf-op1a", "atom_A2.mxf", true), ("mxf-opatom", "other.mxf", true), ("mxf-op1a", "atom_A3.mxf", false)] {
+    for (format, name, refused) in
+        [("mxf-op1a", "atom_A2.mxf", true), ("mxf-op1a", ".//atom_A2.mxf", true), ("mxf-opatom", "other.mxf", true), ("mxf-op1a", "atom_A3.mxf", false)]
+    {
         let one = json!({"path": dir.path(name), "format": format, "range": "custom", "startFrame": 0, "endFrame": 1, "wait": true});
         let r = s.execute("file.exportMedia", one);
         assert_eq!(r.is_err_and(|e| e.to_string().contains("still being exported")), refused, "{name}");

@@ -22,7 +22,7 @@
 //! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -661,10 +661,12 @@ fn exporting(s: &Session, holds: impl Fn(&OutputClaims) -> bool) -> bool {
     s.stepped.iter().any(|job| !job.cancelled() && holds(&job.output))
 }
 
-/// Whether a new file can be named `path`: neither a file nor an export that has yet to write it has
-/// the name. For commands, and hosts that take in files, that pick a name themselves.
+/// Whether a new file can be named `path`: neither a file nor an export that has yet to write it, running
+/// or queued, has the name. For commands, and hosts that take in files, that pick a name themselves.
 pub fn name_is_free(s: &Session, path: &str) -> bool {
-    s.services.file_size(path).is_err() && !exporting(s, |output| output.writes(path))
+    s.services.file_size(path).is_err()
+        && !exporting(s, |output| output.writes(path))
+        && !OutputClaims::queued(s, None).any(|item| OutputClaims::of(&item.project, item.sequence, &item.settings).writes(path))
 }
 
 fn refuse_if_exporting(s: &Session, path: &str, holds: impl Fn(&OutputClaims) -> bool) -> Result<()> {
@@ -1084,10 +1086,10 @@ fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
 
 pub(crate) const RENAMED_WARNING: &str = "another export writes to this file; numbered to keep both";
 
-/// How a queued output is compared: case-insensitively, as on Windows and macOS (elsewhere this only
-/// numbers a few more names).
+/// How an output is compared: case-insensitively, as on Windows and macOS (elsewhere this only numbers
+/// a few more names), and without the separators and `.` that a path can have too many of.
 fn queue_path_key(path: &str) -> String {
-    path.to_lowercase()
+    Path::new(path).components().filter(|part| *part != Component::CurDir).collect::<PathBuf>().to_string_lossy().to_lowercase()
 }
 
 /// Whether an export to `path` would replace a file: the file itself, or for an image sequence any
@@ -1152,7 +1154,7 @@ impl Stills {
     fn of(project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<Stills> {
         let count = sequence_count(project, seq, settings)?;
         let digits = u32::try_from(count.saturating_sub(1).max(1).to_string().len().max(3)).ok()?;
-        let first = filmcraft_export::image_sequence_path(&settings.path, 0, count).to_lowercase();
+        let first = queue_path_key(&filmcraft_export::image_sequence_path(&settings.path, 0, count));
         let (body, ext) = first.rsplit_once('.')?;
         let prefix = body.get(..body.len().checked_sub(digits as usize)?)?;
         Some(Stills { prefix: prefix.to_string(), ext: ext.to_string(), digits, count })
@@ -1197,14 +1199,17 @@ pub(crate) struct OutputClaims {
 }
 
 impl OutputClaims {
-    /// What the queue's items hold, except item `except`: an item that will write or has written its
-    /// file keeps it, so another with the same output gets the next free `_N` instead of overwriting
-    /// it (#4175). Cancelled and failed items let go.
+    /// The queue's items that hold their output, except item `except`: an item that will write or has
+    /// written its file keeps it, so another with the same output gets the next free `_N` instead of
+    /// overwriting it (#4175). Cancelled and failed items let go.
+    fn queued(s: &Session, except: Option<u64>) -> impl Iterator<Item = &QueueItem> {
+        s.export_queue.items.iter().filter(move |i| Some(i.id) != except && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding | QueueStatus::Done))
+    }
+
+    /// What the queue's items hold ([`Self::queued`]).
     fn of_queue(s: &Session, except: Option<u64>) -> Self {
         let mut c = Self::default();
-        for i in
-            s.export_queue.items.iter().filter(|i| Some(i.id) != except && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding | QueueStatus::Done))
-        {
+        for i in Self::queued(s, except) {
             c.add(&i.project, i.sequence, &i.settings);
         }
         c
