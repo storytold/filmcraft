@@ -152,6 +152,30 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
 }
 
+/// [`atomic_write_new`] for a copy of the file `original`: at no time can anyone read `path` who cannot read that one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn atomic_write_copy(path: &Path, data: &[u8], original: &Path) -> io::Result<()> {
+    let dir = parent_dir(path);
+    // a temporary file is its owner's alone, and stays so when the permissions cannot be taken over
+    let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+    #[cfg(unix)]
+    if let Err(e) = fs::metadata(original).and_then(|file| staged.as_file().set_permissions(file.permissions())) {
+        log::warn!("{}: {e}", path.display());
+    }
+    #[cfg(not(unix))]
+    let _ = original;
+    staged.write_all(data)?;
+    sync_file(staged.as_file_mut(), path)?;
+    publish_new(staged, path, |staged, path| staged.persist_noclobber(path))?;
+    sync_dir(&dir);
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn atomic_write_copy(path: &Path, data: &[u8], _original: &Path) -> io::Result<()> {
+    atomic_write_new(path, data)
+}
+
 /// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
 /// syncs it once.
 #[cfg(not(target_arch = "wasm32"))]
