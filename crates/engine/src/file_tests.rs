@@ -95,6 +95,25 @@ fn first_save_keeps_the_original_beside_another_projects_backup() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// #6899: a copy saved over the open project's own file, and its path written another way, replace the original too.
+#[test]
+fn save_copy_and_save_as_over_the_open_older_project_keep_the_original() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(fixture).unwrap();
+    for (command, target) in [("file.saveCopy", "old.fcproj"), ("file.saveAs", "sub/../old.fcproj")] {
+        let d = temp_dir("legacy-over-itself");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let path = d.join("old.fcproj");
+        std::fs::write(&path, &original).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.execute(command, json!({"path": d.join(target)})).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), original, "the premise: {command} wrote the project");
+        assert_eq!(std::fs::read(d.join("old (schema v1 backup).fcproj")).unwrap(), original, "{command}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 /// #6899: the backup of a private project is private, and a link to the project is not taken for one.
 #[cfg(unix)]
 #[test]

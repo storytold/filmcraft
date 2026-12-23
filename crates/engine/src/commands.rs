@@ -5884,7 +5884,8 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     let written = (|| -> Result<()> {
-        if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
+        // the open project's own file, whichever way it is saved over and its path is written
+        if s.loaded_schema < filmcraft_format::SCHEMA_VERSION && s.path.as_deref().is_some_and(|open| s.services.same_file(open, path)) {
             backup = keep_older_original(&*s.services, path, s.loaded_schema)?;
         }
         s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
