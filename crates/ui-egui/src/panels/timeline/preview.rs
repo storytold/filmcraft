@@ -69,16 +69,13 @@ pub(super) struct CarriedMove {
     pub clips: Vec<(ClipId, Option<TrackId>)>,
     /// The time offset of all of them.
     pub delta: Tick,
-    /// Partners of the named clips go too, which the widget did not limit the move by.
-    partners: bool,
 }
 
 impl CarriedMove {
-    /// Whether two of the clips would land on top of each other: the drop would delete one. The clips the widget
-    /// names keep clear of each other by its own limits, so only a move that takes partners is checked.
+    /// Whether two of the clips would land on top of each other: the drop would delete one.
     pub(super) fn collides(&self, seq: &Sequence) -> bool {
         let span = |&(clip, to): &(ClipId, Option<TrackId>)| seq.find_item(clip).and_then(|(_, it)| Some((to?.0, it.start, it.end())));
-        self.partners && overlap(self.clips.iter().filter_map(span).collect())
+        overlap(self.clips.iter().filter_map(span).collect())
     }
 }
 
@@ -93,9 +90,10 @@ fn overlap(mut spans: Vec<(u64, Tick, Tick)>) -> bool {
 ///
 /// A drag selects the clip it starts on, so the widget names the whole selection; with Shift held it
 /// selects nothing, and the clip it names still takes its group and linked partners, as selecting it
-/// would have. A copy (Alt) takes only what is named. The widget limits the move by the clips it
-/// names, so the partners' own limits are applied here: none goes before zero, which would shift it
-/// against the others, and the clips of a kind go no further than the one nearest the outer track.
+/// would have. A copy (Alt) takes only what is named. The widget limits neither the rows of the clips
+/// it names nor anything of the partners, so the limits are applied here: none goes before zero, which
+/// would shift it against the others, and the clips of a kind go no further than the one nearest the
+/// outer track, so none lands on another.
 pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId], delta: Tick, track_delta: i32, copy: bool) -> CarriedMove {
     let land = |c: ClipId, rows: i32| seq.find_item(c).and_then(|(tid, _)| shift_track(seq, tid, rows));
     let partners: Vec<ClipId> = if copy || named.iter().any(|c| app.session.state.selection.contains(c)) {
@@ -103,10 +101,6 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     } else {
         filmcraft_engine::commands::with_groups_and_links(&app.session, named).into_iter().filter(|c| !named.contains(c)).collect()
     };
-    if partners.is_empty() {
-        let clips = named.iter().map(|&c| (c, land(c, track_delta))).collect();
-        return CarriedMove { clips, delta, partners: false };
-    }
     // (clip, whether it is on a video track, its row, the rows there are)
     let place = |c: ClipId| {
         let (tid, _) = seq.find_item(c)?;
@@ -124,8 +118,9 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     let (video_rows, audio_rows) = (rows(true), rows(false));
     let clips: Vec<(ClipId, Option<TrackId>)> =
         places.iter().map(|&(c, at)| (c, land(c, if at.is_some_and(|(video, ..)| video) { video_rows } else { audio_rows }))).collect();
-    let first = clips.iter().filter(|(_, to)| to.is_some()).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min().unwrap_or(Tick::ZERO);
-    CarriedMove { clips, delta: delta.max(-first), partners: true }
+    let first = clips.iter().filter(|(_, to)| to.is_some()).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min();
+    // captions alone have no clip to hold them at the start
+    CarriedMove { clips, delta: first.map_or(delta, |first| delta.max(-first)) }
 }
 
 /// The app's id of a framework clip id: both wrap the same number.

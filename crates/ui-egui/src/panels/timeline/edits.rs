@@ -214,8 +214,8 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                     .collect();
                 (moves, caption_ids, delta, changes_track)
             };
-            // held by a partner at the start, or at the outer track: nothing moves
-            if delta == Tick::ZERO && !*new_track && !copy && !changes_track {
+            // held at the start, or at the outer track: nothing moves, and a copy would only replace its original
+            if delta == Tick::ZERO && !*new_track && !changes_track {
                 return;
             }
             let copying = copy;
@@ -805,6 +805,38 @@ mod move_tests {
         drag_up(&mut app, low, false);
         assert_eq!((place(&app, low).0, place(&app, high).0), (0, 1), "one below the other, as before");
         assert!(*app.session.active_sequence().unwrap() == before);
+    }
+
+    /// A selected group dragged up with a clip already on the top track: neither goes up, or one would delete the other.
+    #[test]
+    fn a_selected_group_at_the_top_track_loses_no_clip() {
+        for copy in [false, true] {
+            let (mut app, low, _) = demo();
+            let high = app
+                .session
+                .edit_group("Set up", |session| {
+                    session.edit_sequence("Set up", |seq, _, _| {
+                        let high = ClipId(seq.all_tracks().flat_map(|t| &t.items).map(|i| i.id.0).max().unwrap() + 1);
+                        let mut first = seq.video_tracks[0].items.iter().find(|i| i.id == low).unwrap().clone();
+                        (first.link, first.group) = (None, Some(7));
+                        let above = filmcraft_project::TrackItem { id: high, ..first.clone() };
+                        seq.video_tracks.truncate(2);
+                        seq.video_tracks[0].items = vec![first];
+                        seq.video_tracks[1].items = vec![above];
+                        for track in &mut seq.video_tracks {
+                            track.transitions.clear();
+                        }
+                        Ok(high)
+                    })
+                })
+                .unwrap();
+            app.session.execute("timeline.select", json!({"clips": [low.0, high.0]})).unwrap();
+            let before = app.session.active_sequence().unwrap().clone();
+            let clips = vec![WidgetClip(low.0), WidgetClip(high.0)];
+            let edit = ClipEdit::Move { clips, delta: Tick::ZERO, track_delta: 1, new_track: false, copy, insert: false };
+            clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
+            assert!(*app.session.active_sequence().unwrap() == before, "both stay where they are (copy {copy})");
+        }
     }
 
     #[test]
