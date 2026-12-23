@@ -1956,6 +1956,29 @@ fn caption_sidecars_keep_only_the_exported_interval() {
     }
 }
 
+/// A sidecar's times count from where the file starts: the first exported frame, which at another
+/// rate than the sequence's can come after the In point, or the In point itself without a picture.
+#[test]
+fn a_sidecar_counts_from_the_first_exported_frame() {
+    use filmcraft_time::{FrameRate, Tick};
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "S", "fps": 24, "width": 16, "height": 16})).unwrap();
+    s.execute("captions.newTrack", json!({})).unwrap();
+    s.execute("captions.add", json!({"text": "Two seconds in", "seconds": 2.0, "durationSeconds": 1.0})).unwrap();
+    let dir = crate::media_test_util::tmp_dir("sidecar-origin");
+    let (from, to) = (FrameRate::FPS_24.tick_of(37), FrameRate::FPS_24.tick_of(96));
+    // at 25 fps the first frame in the range is frame 39, at 1.56 s
+    for (format, starts) in [("mjpeg", FrameRate::FPS_25.tick_of(39)), ("wav", from)] {
+        let path = dir.join(format!("out-{format}.{}", if format == "wav" { "wav" } else { "mov" }));
+        let p =
+            json!({"format": format, "path": path, "fps": 25, "captionSidecar": "srt", "range": "custom", "startTime": from.0, "endTime": to.0, "wait": true});
+        s.execute("file.exportMedia", p).unwrap();
+        let doc = filmcraft_captions::parse(&std::fs::read(path.with_extension("srt")).unwrap(), filmcraft_captions::Format::Srt).unwrap();
+        let (got, want) = (doc.cues[0].start.seconds(), (Tick::from_seconds_f64(2.0) - starts).seconds());
+        assert!((got - want).abs() < 0.001, "{format}: the caption is at {got} s, its moment in the file at {want} s");
+    }
+}
+
 /// #1216: `maxThreads` reaches the export settings from the command parameters (CLI, MCP, control
 /// channel), as a flat parameter or inside `settings`.
 #[test]
