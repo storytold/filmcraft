@@ -259,7 +259,7 @@ mod tests {
         let prior = session.project.clone();
         assert_eq!(session.execute("media.detachProxies", json!({"items": [item.0]})).unwrap()["detached"], 1);
         assert!(!Arc::ptr_eq(&prior, &session.project));
-        assert!(Arc::ptr_eq(&published(&session), &session.project));
+        assert!(Arc::ptr_eq(&published(session), &session.project));
         assert!(session.media.use_proxies());
     }
 
