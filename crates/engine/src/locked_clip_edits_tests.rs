@@ -359,16 +359,24 @@ fn a_refused_apply_match_adds_no_color_grading() {
     }
 }
 
-/// `effects.apply` refuses a clip id the sequence does not hold, beside an open clip or a locked one, and changes nothing.
+/// The effect commands that take a list refuse a named clip id the sequence does not hold, beside an open clip or a locked
+/// one, and change nothing.
 #[test]
-fn effects_apply_refuses_an_unknown_clip_id() {
+fn effect_commands_refuse_an_unknown_clip_id() {
     let (mut s, clip) = fixture();
     for locked in [false, true] {
         s.execute("timeline.setTrack", json!({"track": "V1", "locked": locked})).unwrap();
-        let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
-        let err = s.execute("effects.apply", json!({"clips": [clip, 999_999], "effect": "gaussian_blur"})).unwrap_err().to_string();
-        assert!(err.contains("999999"), "locked {locked}: {err}");
-        assert_eq!(*s.project, *snap, "locked {locked}");
-        assert_eq!(s.history.undo.len(), undo_len, "locked {locked}");
+        for (id, mut p) in [
+            ("effects.apply", json!({"effect": "gaussian_blur"})),
+            ("presets.apply", json!({"preset": "Fade In"})),
+            ("lumetri.applyPreset", json!({"name": "Neutral Mono"})),
+        ] {
+            p["clips"] = json!([clip, 999_999]);
+            let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
+            let err = s.execute(id, p).expect_err(id).to_string();
+            assert!(err.contains("999999"), "{id}, locked {locked}: {err}");
+            assert_eq!(*s.project, *snap, "{id}, locked {locked}");
+            assert_eq!(s.history.undo.len(), undo_len, "{id}, locked {locked}");
+        }
     }
 }

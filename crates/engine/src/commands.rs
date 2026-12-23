@@ -843,8 +843,16 @@ fn slip_delta_p(s: &Session, p: &Value) -> Tick {
         .unwrap_or_default()
 }
 
+/// Refuses a clip id the sequence does not hold, as `effects.remove` does. For ids the caller named.
+pub(crate) fn refuse_unknown_clips(s: &Session, clips: &[ClipId]) -> Result<()> {
+    match clips.iter().find(|c| s.active_sequence().is_none_or(|q| q.find_item(**c).is_none())) {
+        Some(c) => Err(edit::EditError::NoItem(*c).into()),
+        None => Ok(()),
+    }
+}
+
 /// The clips of `clips` an effect command may change: all but those on a locked track (a clip the
-/// sequence does not hold stays, so the command answers it with its own error). With only locked
+/// sequence does not hold is not locked and stays). With only locked
 /// clips the command is refused, as `timeline.trim` refuses a locked clip, so a locked track keeps
 /// its effects as they are while a mixed selection still changes its unlocked clips.
 pub fn unlocked_effect_targets(s: &Session, clips: &[ClipId]) -> Result<Vec<ClipId>> {
@@ -3907,10 +3915,8 @@ fn build() -> Vec<CommandSpec> {
             if clips.is_empty() {
                 return Err(bad("effects.apply", "select clips first"));
             }
-            // An id named by the caller that the sequence does not hold fails the call, as in `effects.remove`.
-            let named = p.get("clips").is_some_and(Value::is_array) || clip_p(p, "clip").is_some();
-            if named && let Some(c) = clips.iter().find(|c| s.active_sequence().is_none_or(|q| q.find_item(**c).is_none())) {
-                return Err(edit::EditError::NoItem(*c).into());
+            if p.get("clips").is_some_and(Value::is_array) || clip_p(p, "clip").is_some() {
+                refuse_unknown_clips(s, &clips)?;
             }
             let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
             // A locked clip had no part in what a shared name means, so the effect does not reach sound through it either.
