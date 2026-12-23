@@ -91,6 +91,18 @@ fn file_name(key: &Key) -> Option<String> {
     Some(format!("{:016x}-{hash:016x}.json", key.identity.fingerprint))
 }
 
+/// Whether [`store`] makes files of this name: an entry, or the temporary file it is written to
+/// (`.<entry>.<process>-<count>.tmp`).
+pub(crate) fn is_entry_name(name: &str) -> bool {
+    let is_hash = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_job = |s: &str| s.split_once('-').is_some_and(|(process, count)| process.parse::<u32>().is_ok() && count.parse::<u64>().is_ok());
+    let is_entry = |s: &str| s.strip_suffix(".json").and_then(|s| s.split_once('-')).is_some_and(|(file, key)| is_hash(file) && is_hash(key));
+    match name.strip_prefix('.').and_then(|s| s.strip_suffix(".tmp")) {
+        Some(tmp) => tmp.rsplit_once('.').is_some_and(|(entry, job)| is_entry(entry) && is_job(job)),
+        None => is_entry(name),
+    }
+}
+
 /// `dir` exists and is a real folder, not a link to one somewhere else.
 fn real_dir(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir())
