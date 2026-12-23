@@ -480,19 +480,20 @@ fn resolve_effect_alias(name: &str) -> Option<&'static str> {
 /// Effect by id or display name. Names shared by several definitions ("Invert", "Volume",
 /// "Channel Volume") resolve to an applicable (non-intrinsic) effect whose kind matches the
 /// target clips' tracks. A clip on a locked track does not count, unless every target is on one.
-fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<&'static filmcraft_project::EffectDef> {
+/// With the effect comes whether the clips chose it, because its name is shared.
+fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<(&'static filmcraft_project::EffectDef, bool)> {
     if let Some(d) = filmcraft_project::find_effect(name) {
-        return Some(d);
+        return Some((d, false));
     }
     if let Some(alias_id) = resolve_effect_alias(name)
         && let Some(d) = filmcraft_project::find_effect(alias_id)
     {
-        return Some(d);
+        return Some((d, false));
     }
     let n = name.to_ascii_lowercase();
     let cands: Vec<_> = filmcraft_project::effect_defs().iter().filter(|e| e.name.to_ascii_lowercase() == n).collect();
     if cands.len() <= 1 {
-        return cands.first().copied().or_else(|| filmcraft_project::find_effect(&n));
+        return cands.first().copied().or_else(|| filmcraft_project::find_effect(&n)).map(|d| (d, false));
     }
     let on_audio = s.active_sequence().is_some_and(|q| {
         let clips = clips_p(s, p);
@@ -500,7 +501,7 @@ fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<&'static fi
         !clips.is_empty() && clips.iter().all(|c| q.find_item(*c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
     });
     let want = if on_audio { filmcraft_project::EffectKind::Audio } else { filmcraft_project::EffectKind::Video };
-    cands.iter().find(|d| !d.intrinsic && d.kind == want).or_else(|| cands.iter().find(|d| !d.intrinsic)).or(cands.first()).copied()
+    cands.iter().find(|d| !d.intrinsic && d.kind == want).or_else(|| cands.iter().find(|d| !d.intrinsic)).or(cands.first()).map(|d| (*d, true))
 }
 
 pub(crate) fn clips_p(s: &Session, p: &Value) -> Vec<ClipId> {
@@ -3893,7 +3894,7 @@ fn build() -> Vec<CommandSpec> {
         // ================= Effects =================
         cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…"}"#, has_seq, |s, p| {
             let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
-            let def = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
+            let (def, by_clips) = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
             if filmcraft_project::graphic::is_layer_id(def.id) {
                 return Err(bad("effects.apply", "graphic layers are added with graphics.newText / graphics.newShape"));
             }
@@ -3907,6 +3908,8 @@ fn build() -> Vec<CommandSpec> {
                 return Err(bad("effects.apply", "select clips first"));
             }
             let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
+            // A locked clip had no part in what a shared name means, so the effect does not reach sound through it either.
+            let clips = if by_clips { unlocked_effect_targets(s, &clips)? } else { clips };
             // Audio effects belong on audio clips. A video clip in an A/V pair is retargeted to
             // its linked audio so double-click / drop on the picture still applies Parametric EQ.
             let clips = if is_audio { audio_effect_targets(s, &clips) } else { clips };

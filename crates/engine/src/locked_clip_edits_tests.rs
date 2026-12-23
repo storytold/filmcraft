@@ -247,9 +247,57 @@ fn a_locked_clip_does_not_choose_a_shared_effect_name() {
             json!({"clips": [picture.0, sound.0], "effect": "Invert"})
         };
         let r = s.execute("effects.apply", p).unwrap_or_else(|e| panic!("by selection {by_selection}: {e}"));
-        assert!(r["applied"].as_array().unwrap().iter().all(|a| a["effect"] == "invert_a"), "{r}");
+        let applied = r["applied"].as_array().unwrap();
+        assert!(!applied.is_empty() && applied.iter().all(|a| a["effect"] == "invert_a"), "{r}");
+        let q = s.active_sequence().unwrap();
+        assert!(q.find_item(sound).unwrap().1.effects.iter().any(|e| e.effect == "invert_a"), "the open sound takes Invert");
         assert_eq!(s.active_sequence().unwrap().find_item(picture).unwrap().1.effects, kept, "the locked picture is left alone");
     }
+}
+
+/// A shared name that open sound decided goes on that sound only: the sound linked to a locked picture beside it was not
+/// chosen. The audio effect itself, named by its id, still goes from a picture to its linked sound.
+#[test]
+fn a_shared_effect_name_reaches_no_sound_through_a_locked_picture() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (picture, linked, other) = {
+        let q = s.active_sequence().unwrap();
+        let sounds = || q.audio_tracks.iter().flat_map(|t| &t.items);
+        let (picture, linked) = q.video_tracks[0].items.iter().find_map(|v| Some((v.id, sounds().find(|a| v.link.is_some() && a.link == v.link)?.id))).unwrap();
+        (picture, linked, sounds().find(|a| a.id != linked).unwrap().id)
+    };
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let inverted = |s: &Session, c: ClipId| s.active_sequence().unwrap().find_item(c).unwrap().1.effects.iter().any(|e| e.effect == "invert_a");
+    s.execute("effects.apply", json!({"clips": [picture.0, other.0], "effect": "Invert"})).unwrap();
+    assert!(inverted(&s, other), "the selected sound takes Invert");
+    assert!(!inverted(&s, linked), "the sound of the locked picture was not selected");
+    s.execute("effects.apply", json!({"clips": [picture.0], "effect": "invert_a"})).unwrap();
+    assert!(inverted(&s, linked), "an audio effect named by its id goes to the picture's sound");
+}
+
+/// Without a clip named, Color Grading goes to an unlocked clip of the selection, also when a locked one comes first or
+/// is the one that has Color Grading; a selection of locked clips only, or a locked clip named, is refused.
+#[test]
+fn color_grading_takes_the_unlocked_clip_of_a_selection() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (locked, open) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.video_tracks[1].items[0].id)
+    };
+    s.execute("effects.apply", json!({"clips": [locked.0], "effect": "lumetri"})).unwrap();
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let lut = json!({"lut": "builtin:slog3-sgamut3cine-to-rec709"});
+    s.state.selection = vec![locked, open];
+    let r = s.execute("lumetri.setInputLut", lut.clone()).unwrap();
+    assert_eq!(r["clip"], open.0);
+    s.state.selection = vec![locked];
+    let err = s.execute("lumetri.setInputLut", lut).unwrap_err().to_string();
+    assert!(err.contains("locked"), "{err}");
+    s.state.selection = vec![open];
+    let err = s.execute("lumetri.setSection", json!({"clip": locked.0, "section": "basic", "on": false})).unwrap_err().to_string();
+    assert!(err.contains("locked"), "a locked clip named: {err}");
 }
 
 /// The Color Grading commands refuse a locked clip that has Color Grading already, as

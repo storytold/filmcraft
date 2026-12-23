@@ -214,6 +214,8 @@ fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, bool)> {
         Some(_) => return Err(bad(cmd, "not a video clip")),
         None => {
             let sel: Vec<ClipId> = s.state.selection.iter().copied().filter(video).collect();
+            // a locked clip is chosen only when every selected one is locked: the command then refuses it
+            let sel = crate::commands::unlocked_effect_targets(s, &sel).unwrap_or(sel);
             sel.iter().copied().find(has).or(sel.first().copied()).ok_or_else(|| bad(cmd, "select a video clip"))?
         }
     };
