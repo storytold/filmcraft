@@ -61,7 +61,7 @@ fn view_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, key: &str, 
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which).clone();
-    let use_gpu = monitor_view::uses_gpu_compositor(app, which, &view);
+    let use_gpu = monitor_view::meant_for_gpu_compositor(app, which, &view);
     let button = IconButton::new(IconId::new("wrench")).label(tl!("Settings")).automation_key(format!("{prefix}.settings")).show(ui);
     Menu::new(tl!("Settings")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         view_row(app, ui, which, "display.composite", tl!("Composite Video"), view.display_mode() == Some(crate::state::DisplayMode::Composite), false);
@@ -226,7 +226,7 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
     }
     let view = monitor_view::view(app, which);
     let resolution = view.res;
-    let use_gpu = monitor_view::uses_gpu_compositor(app, which, view);
+    let use_gpu = monitor_view::meant_for_gpu_compositor(app, which, view);
     let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, monitor_view::resolution_choice_label(r, use_gpu).to_string())).collect();
     if let Some(pick) = Select::new(tl!("Select Playback Resolution"), Bind::given(resolution), &entries)
         .automation_key(format!("{prefix}.resolution"))
