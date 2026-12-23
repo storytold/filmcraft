@@ -609,8 +609,9 @@ impl MediaPool {
     /// record the flag's last change wrote ([`Self::let_go`]) still holds against a request that
     /// kept the older snapshot, and the item's next open writes its own.
     pub(crate) fn drop_sources(&self, item: ItemId, offline: OfflineChange) {
-        self.replace(item, None, offline, None);
+        // The proxy's goes first: whoever read it under the item's new generation would keep it as the item's now.
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+        self.replace(item, None, offline, None);
     }
 
     /// Let go of the source held for `item` whose clip changed its offline flag — media made
@@ -1650,6 +1651,24 @@ mod tests {
         assert!(job.source(items[0]).is_some_and(|x| Arc::ptr_eq(&x, &monitor)), "shared while the bytes are fetched");
         assert!(filmcraft_media::pending::take());
         assert!(job.source(items[0]).is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "its own copy once they are there");
+    }
+
+    /// A view takes an item's key and then its source, and keeps what it read under that key.
+    #[test]
+    fn an_items_key_moves_only_once_its_old_proxy_is_gone() {
+        let mut s = crate::Session::default();
+        let r = s.execute("file.importDemoFootage", serde_json::json!({"scene": "Aurora"})).unwrap();
+        let item = ItemId(r["items"][0].as_u64().unwrap());
+        let (pool, project) = (&*s.media, &s.project);
+        let before = pool.picture_key(project, item);
+        std::thread::scope(|threads| {
+            let proxies = pool.proxies.read().unwrap();
+            threads.spawn(|| pool.drop_sources(item, OfflineChange::Keep));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert_eq!(pool.picture_key(project, item), before, "the new key finds the old proxy");
+            drop(proxies);
+        });
+        assert_ne!(pool.picture_key(project, item), before);
     }
 
     /// The combined lookup hands back the very source the pool caches for the item, with the
