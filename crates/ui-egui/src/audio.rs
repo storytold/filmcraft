@@ -350,7 +350,8 @@ mod tests {
         }
     }
 
-    /// The device callback must not unwind, nor every block try a file that no decoder survives.
+    /// The device callback must not unwind, nor every block try a file that no decoder survives. A change to one that
+    /// opens is still heard.
     #[test]
     fn the_proxy_plays_on_when_opening_the_original_panics() {
         for which in 0..3 {
@@ -372,6 +373,49 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(files.opens.load(Ordering::Relaxed), opens + 1, "{name}: the original is tried once");
+
+            files.write(LINKED, 0.5);
+            session.execute("media.attachProxies", json!({"item": item.0, "path": LINKED})).unwrap();
+            proxy_until_original(name, &mut mix, 2 * FRAMES as i64);
+        }
+    }
+
+    /// The mix does not ask for a drive that is not there in every block. It is heard once the picture finds it.
+    #[test]
+    fn media_whose_proxy_and_original_are_missing_is_looked_for_once() {
+        for which in 0..3 {
+            let (mut session, files, item, seq_id) = proxied_playback();
+            session.execute("media.attachProxies", json!({"item": item.0, "path": "missing.wav", "force": true})).unwrap();
+            session.media.clear();
+            files.files.lock().unwrap().remove(ORIGINAL);
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            mix_any(&mut mix, 0);
+            for block in 1..4 {
+                assert_eq!(mix_buffer(&mut mix, block * FRAMES as i64, &files), [0.0; FRAMES * CHANNELS], "{name}");
+            }
+
+            files.write("missing.wav", -0.25);
+            session.media.source_for(&session.project, item, &*files).unwrap();
+            assert!(is_proxy(&mix_buffer(&mut mix, 4 * FRAMES as i64, &files)), "{name}: the proxy must play once it is open");
+        }
+    }
+
+    /// In a browser the bytes of a proxy may not be there yet when its clip starts.
+    #[test]
+    fn a_proxy_still_being_fetched_as_its_clip_starts_plays_once_it_is_there() {
+        for which in 0..3 {
+            let (session, files, item, seq_id) = proxied_playback();
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            session.media.clear();
+            session.media.full_res_source(&session.project, item, &*files).unwrap();
+            files.deferred.store(1, Ordering::Relaxed);
+            assert!(is_original(&mix_any(&mut mix, 0)), "{name}: the original stands in for the proxy");
+
+            let started = std::time::Instant::now();
+            while !is_proxy(&mix_any(&mut mix, FRAMES as i64)) {
+                assert!(started.elapsed() < PATIENCE, "{name}: the proxy must play in the end");
+                std::thread::yield_now();
+            }
         }
     }
 
@@ -393,7 +437,7 @@ mod tests {
         source: SharedSource,
         deferred: AtomicUsize,
         /// The frames asked for since this was last taken.
-        asked: AtomicUsize,
+        asked: &'static AtomicUsize,
     }
 
     impl MediaSource for Fetched {
@@ -418,7 +462,7 @@ mod tests {
     fn fetched_original() -> (Session, Arc<AudioFiles>, ItemId, ItemId, Arc<Fetched>) {
         let (session, files, item, seq_id) = proxied_playback();
         let source = session.media.full_res_source(&session.project, item, &*files).unwrap();
-        let original = Arc::new(Fetched { source, deferred: AtomicUsize::new(2), asked: AtomicUsize::new(0) });
+        let original = Arc::new(Fetched { source, deferred: AtomicUsize::new(2), asked: Box::leak(Box::default()) });
         session.media.insert(item, original.clone());
         (session, files, item, seq_id, original)
     }
@@ -458,6 +502,65 @@ mod tests {
         assert!(asked(3) > FRAMES, "the effect starts for the changed source");
         for block in 4..8 {
             assert_eq!(asked(block), FRAMES, "block {block}: the effect goes on");
+        }
+    }
+
+    /// The picture follows the change too: it opens the same file at the same time, and the pool keeps the later open.
+    #[test]
+    fn a_clips_effects_go_on_when_the_picture_opens_the_changed_source_too() {
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let (mut session, files, item, seq_id) = proxied_playback();
+        let clip = session.active_sequence().unwrap().audio_tracks[0].items[0].id;
+        session.execute("effects.apply", json!({"clips": [clip.0], "effect": "highpass"})).unwrap();
+        session.media.clear();
+        session.media.source_for(&session.project, item, &*files).unwrap();
+        session.media.register_opener(|name, bytes| {
+            let original = || {
+                Ok(Arc::new(Fetched { source: filmcraft_media::open_bytes(name, bytes, &[])?, deferred: AtomicUsize::new(0), asked: &ASKED }) as SharedSource)
+            };
+            (name == ORIGINAL).then(original)
+        });
+        let mut mix = playback_mix(&session, seq_id, RATE);
+        mix_buffer(&mut mix, 2 * FRAMES as i64, &files);
+
+        detach_proxy(&mut session, item);
+        let slow = AudioFiles::default();
+        slow.write(ORIGINAL, 0.25);
+        slow.hold(true);
+        std::thread::scope(|threads| {
+            let picture = threads.spawn(|| session.media.source_for(&session.project, item, &slow).unwrap());
+            let started = std::time::Instant::now();
+            while slow.opens.load(Ordering::Relaxed) == 0 || ASKED.load(Ordering::Relaxed) == 0 {
+                mix_any(&mut mix, 3 * FRAMES as i64);
+                assert!(started.elapsed() < PATIENCE, "the original must play in the end");
+            }
+            slow.hold(false);
+            let opened = picture.join().unwrap();
+            assert!(Arc::ptr_eq(&opened, &session.media.cached(item).unwrap()), "the premise: the pool keeps the picture's open");
+        });
+        for block in 4..6 {
+            ASKED.store(0, Ordering::Relaxed);
+            mix_buffer(&mut mix, block * FRAMES as i64, &files);
+            assert_eq!(ASKED.load(Ordering::Relaxed), FRAMES, "block {block}: the effect goes on");
+        }
+    }
+
+    /// Another change comes while the sound of the one before is still being fetched.
+    #[test]
+    fn the_proxy_plays_on_when_the_source_changes_again_before_it_is_heard() {
+        for which in 0..3 {
+            let (mut session, files, item, seq_id, original) = fetched_original();
+            original.deferred.store(usize::MAX, Ordering::Relaxed);
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
+
+            detach_proxy(&mut session, item);
+            assert!(is_proxy(&mix_buffer(&mut mix, FRAMES as i64, &files)), "{name}: the proxy must play on");
+            session.media.insert(item, Arc::new(Fetched { source: original.source.clone(), deferred: AtomicUsize::new(2), asked: original.asked }));
+            for block in 2..4 {
+                assert!(is_proxy(&mix_buffer(&mut mix, block * FRAMES as i64, &files)), "{name}: the proxy must still play on");
+            }
+            assert!(is_original(&mix_buffer(&mut mix, 4 * FRAMES as i64, &files)), "{name}: then the last source must play");
         }
     }
 

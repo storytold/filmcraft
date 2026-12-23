@@ -27,18 +27,19 @@ pub(crate) struct LiveSources {
     project: Arc<Project>,
     /// The items the last block read.
     playing: HashMap<ItemId, Playing>,
-    /// Told of the changed sources being opened away from the mix, once they were all tried.
-    opening: Option<Receiver<Vec<Opened>>>,
+    /// The changed sources being opened away from the mix, each of which tells what it opened.
+    opening: HashMap<Asked, Receiver<Option<SharedSource>>>,
 }
 
-/// An item's changed source, open, and the key it was asked for under.
-type Opened = (ItemId, u64, SharedSource);
-
-/// The source an item is heard from, and the pool's key of it ([`MediaPool::picture_key`]), which moves with every
+/// An item, and the pool's key of the source it was asked for under ([`MediaPool::picture_key`]), which moves with every
 /// change of the source.
+type Asked = (ItemId, u64);
+
+/// The source an item is heard from.
 #[derive(Clone)]
 struct Playing {
-    key: u64,
+    /// The pool's key of it, or none where it is not the one asked for ([`open_source`]).
+    key: Option<u64>,
     source: SharedSource,
     /// What a source that came by a change is read through, from its first block to its last: a clip's effects start
     /// afresh with every other one.
@@ -116,7 +117,14 @@ impl LiveSources {
     pub(crate) fn new(session: &Session) -> Self {
         let live = session.previews.live.clone();
         live.publish_project(session.project.clone());
-        Self { pool: session.media.clone(), services: session.services.clone(), live, project: session.project.clone(), playing: HashMap::new(), opening: None }
+        Self {
+            pool: session.media.clone(),
+            services: session.services.clone(),
+            live,
+            project: session.project.clone(),
+            playing: HashMap::new(),
+            opening: HashMap::new(),
+        }
     }
 
     /// The newest project snapshot, or the last one that `has` what is playing.
@@ -136,34 +144,35 @@ impl LiveSources {
         let Block { read, closed, .. } = block;
         self.playing = read.into_inner().unwrap_or_else(PoisonError::into_inner);
         self.playing.values().filter_map(|p| p.changed.as_ref()).for_each(|changed| changed.end_block());
-        let closed = closed.into_inner().unwrap_or_else(PoisonError::into_inner);
-        if self.opening.is_none() && !closed.is_empty() {
-            self.opening = Some(self.open(project, closed));
+        for asked in closed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            if !self.opening.contains_key(&asked) {
+                self.opening.insert(asked, self.open(project, asked));
+            }
         }
         mixed
     }
 
     /// The changed sources opened since the last block.
-    fn opened(&mut self) -> Vec<Opened> {
-        // An opening that panicked tells nothing and is kept: its file is not tried again, in this mix or beside it.
-        let Some(Ok(opened)) = self.opening.as_ref().map(Receiver::try_recv) else { return Vec::new() };
-        self.opening = None;
+    fn opened(&mut self) -> HashMap<Asked, SharedSource> {
+        let mut opened = HashMap::new();
+        self.opening.retain(|asked, told| {
+            // One still under way is kept. So is one that panicked, which never tells: its file is not tried again.
+            let Ok(source) = told.try_recv() else { return true };
+            opened.extend(source.map(|source| (*asked, source)));
+            false
+        });
         opened
     }
 
-    /// Open the sources of `items`, as `project` names them, on a thread of its own.
-    fn open(&self, project: &Arc<Project>, items: Vec<(ItemId, u64)>) -> Receiver<Vec<Opened>> {
+    /// Open the source `asked` for on a thread of its own: a file that never opens holds up no other. It tells of none
+    /// where another one opened ([`open_source`]), so the one asked for is asked for again.
+    fn open(&self, project: &Arc<Project>, asked: Asked) -> Receiver<Option<SharedSource>> {
         let (tell, opened) = channel();
         let open = {
             let (pool, services, project) = (self.pool.clone(), self.services.clone(), project.clone());
             move || {
-                let open = |(item, key)| {
-                    let _ = pending::take();
-                    let source = pool.source_for(&project, item, &*services)?;
-                    // one still being fetched is asked for again
-                    (!pending::take()).then_some((item, key, source))
-                };
-                let _ = tell.send(items.into_iter().filter_map(open).collect());
+                let source = open_source(&pool, &project, asked, &*services);
+                let _ = tell.send(source.filter(|(_, is_asked)| *is_asked).map(|(source, _)| source));
             }
         };
         // A browser has no threads. A file opened here there is not waited for: a read of bytes that are not there yet
@@ -175,6 +184,15 @@ impl LiveSources {
     }
 }
 
+/// Open the source of the item asked for, as `project` names it, and tell whether it is the one asked for. It is not
+/// where it stands in for one whose file is still being fetched, nor where the item changed again before it was open.
+fn open_source(pool: &MediaPool, project: &Arc<Project>, (item, key): Asked, services: &dyn Services) -> Option<(SharedSource, bool)> {
+    // a deferral marked before this open is not this open's
+    let _ = pending::take();
+    let source = pool.source_for(project, item, services)?;
+    Some((source, !pending::take() && pool.picture_key(project, item) == Some(key)))
+}
+
 /// What one block reads its items through.
 struct Block<'a> {
     pool: &'a MediaPool,
@@ -183,11 +201,11 @@ struct Block<'a> {
     playing: &'a HashMap<ItemId, Playing>,
     project: &'a Arc<Project>,
     /// The changed sources opened since the last block.
-    opened: Vec<Opened>,
+    opened: HashMap<Asked, SharedSource>,
     /// The items read so far.
     read: Mutex<HashMap<ItemId, Playing>>,
     /// The changed sources that have to be opened first.
-    closed: Mutex<Vec<(ItemId, u64)>>,
+    closed: Mutex<Vec<Asked>>,
 }
 
 impl Block<'_> {
@@ -196,24 +214,26 @@ impl Block<'_> {
         let last = self.playing.get(&item);
         let before = last.and_then(Playing::before);
         let known = || last.into_iter().chain(&before);
-        let source = match self.pool.source_if_open(self.project, item) {
-            Ok(source) => source?,
-            Err(NotOpen) => match (known().find(|p| p.key == key), last) {
-                // Its proxy could not be opened, and is not looked for again in every block.
-                (Some(same), _) if !same.source.is_offline_slate() => return Some(same.clone()),
-                // What opened need not be what the pool has open now: it gives the original for a proxy that is missing.
-                (None, Some(last)) => match self.opened.iter().find(|(opened, under, _)| (*opened, *under) == (item, key)) {
-                    Some((.., source)) => source.clone(),
-                    None => {
-                        self.closed.lock().unwrap_or_else(PoisonError::into_inner).push((item, key));
-                        return Some(last.clone());
-                    }
-                },
-                // An item not heard in the last block has nothing to play on from: its file opens here, as at every
-                // cut. So does one heard as the slate, which stands in for a file that is still being fetched.
-                _ => self.pool.source_for(self.project, item, self.services)?,
-            },
+        // One key names one source, even where the pool has another open of its file by now: the picture opens a changed
+        // file too, and going over to its open would start the clip's effects again. A slate stays only while nothing is
+        // open, and its missing files are not looked for in every block.
+        if let Some(same) = known().find(|p| p.key == Some(key))
+            && (!same.source.is_offline_slate() || self.pool.source_if_open(self.project, item).is_err())
+        {
+            return Some(same.clone());
+        }
+        let (source, is_asked) = match (self.pool.source_if_open(self.project, item), self.opened.get(&(item, key)), last) {
+            (Ok(source), ..) => (source?, true),
+            // What opened need not be what the pool has open now: it gives the original for a proxy that is missing.
+            (Err(NotOpen), Some(opened), _) => (opened.clone(), true),
+            (Err(NotOpen), None, Some(last)) => {
+                self.closed.lock().unwrap_or_else(PoisonError::into_inner).push((item, key));
+                return Some(last.clone());
+            }
+            // An item not heard in the last block has nothing to play on from: its file opens here, as at every cut.
+            (Err(NotOpen), None, None) => open_source(self.pool, self.project, (item, key), self.services)?,
         };
+        let key = is_asked.then_some(key);
         if let Some(same) = known().find(|p| Arc::ptr_eq(&p.source, &source)) {
             return Some(Playing { key, ..same.clone() });
         }
