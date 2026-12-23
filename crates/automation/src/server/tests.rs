@@ -597,7 +597,7 @@ async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() 
 type Poll = Result<Value, &'static str>;
 
 /// A stand-in app that starts an export as job 7. Each list in `apps` is what one run of it
-/// answers to `jobs.list` before it closes the connection; nothing listens after the last.
+/// answers to `jobs.list`; it then closes the connection, and nothing listens after the last.
 async fn app_that_answers(apps: Vec<Vec<Poll>>) -> String {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -607,15 +607,12 @@ async fn app_that_answers(apps: Vec<Vec<Poll>>) -> String {
             let (s, _) = listener.accept().await.unwrap();
             let (r, mut w) = s.into_split();
             let mut lines = tokio::io::BufReader::new(r).lines();
-            let mut polls = polls.into_iter();
+            let mut polls = polls.into_iter().peekable();
             while let Ok(Some(line)) = lines.next_line().await {
                 let req: Value = serde_json::from_str(&line).unwrap();
                 let answer = match req["params"]["command"].as_str() {
                     Some("file.exportMedia") => Ok(json!({"job": 7, "path": "/tmp/out.mov"})),
-                    Some("jobs.list") => match polls.next() {
-                        Some(answer) => answer,
-                        None => break,
-                    },
+                    Some("jobs.list") => polls.next().unwrap_or(Ok(json!([]))),
                     _ => Ok(Value::Null),
                 };
                 let reply = match answer {
@@ -623,6 +620,10 @@ async fn app_that_answers(apps: Vec<Vec<Poll>>) -> String {
                     Err(error) => json!({"ok": false, "error": error}),
                 };
                 w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                // This run ends while the connection is quiet, before the next request.
+                if req["method"] == "engine.execute" && polls.peek().is_none() {
+                    break;
+                }
             }
         }
     });
@@ -640,14 +641,20 @@ fn lost_exports() -> [Vec<Vec<Poll>>; 4] {
     [vec![vec![]], vec![vec![Ok(json!([]))]], vec![vec![Err("busy"); 5]], vec![vec![], vec![finished()]]]
 }
 
-/// `command_run` of a waiting export through a server bridged to the app at `addr`.
-async fn export_through_mcp(addr: &str) -> Value {
+/// An initialized MCP client of a server bridged to the app at `addr`.
+async fn bridged_client(addr: &str) -> Client {
     use tokio::io::AsyncBufReadExt;
     let (tx, server_in) = tokio::io::duplex(1 << 20);
     let (server_out, rx) = tokio::io::duplex(1 << 20);
     tokio::spawn(FilmcraftMcp::bridge(addr).unwrap().serve_io(server_in, server_out));
     let mut c = Client { tx, rx: tokio::io::BufReader::new(rx).lines() };
     c.init().await;
+    c
+}
+
+/// `command_run` of a waiting export through a server bridged to the app at `addr`.
+async fn export_through_mcp(addr: &str) -> Value {
+    let mut c = bridged_client(addr).await;
     let params = json!({"path": "/tmp/out.mov", "wait": true});
     c.call(1, "command_run", json!({"id": "file.exportMedia", "params": params})).await["result"].clone()
 }
@@ -681,4 +688,54 @@ async fn a_busy_app_does_not_fail_an_export() {
     assert_ne!(r["isError"], true, "{r}");
     let reply: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(reply["result"]["path"], "/tmp/out.mov", "the finished job's result: {r}");
+}
+
+/// A stand-in app that writes `path`, runs its export until told to cancel and is busy from then
+/// on. Reports its first `jobs.list` and the end of the connection.
+async fn app_too_busy_to_cancel(path: std::path::PathBuf) -> (String, tokio::sync::mpsc::UnboundedReceiver<&'static str>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let (r, mut w) = s.into_split();
+        let mut lines = tokio::io::BufReader::new(r).lines();
+        let mut busy = false;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let command = req["params"]["command"].as_str();
+            busy |= command == Some("jobs.cancel");
+            let result = match command {
+                Some("file.exportMedia") => {
+                    std::fs::write(&path, b"x").unwrap();
+                    json!({"job": 7, "path": path})
+                }
+                Some("jobs.list") => {
+                    let _ = events.send("polled");
+                    json!([{"id": 7, "finished": false}])
+                }
+                _ => Value::Null,
+            };
+            let reply = if busy { json!({"ok": false, "error": "busy"}) } else { json!({"id": req["id"], "ok": true, "result": result}) };
+            w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        }
+        let _ = events.send("closed");
+    });
+    (addr, rx)
+}
+
+/// A cancel the app does not confirm leaves the file: the export may still be writing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfirmed_cancel_keeps_the_export_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.mov");
+    let (addr, mut events) = app_too_busy_to_cancel(path.clone()).await;
+    let mut c = bridged_client(&addr).await;
+    let export = json!({"id": "file.exportMedia", "params": {"path": path, "wait": true}});
+    c.send(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command_run","arguments":export}}).to_string()).await;
+    assert_eq!(events.recv().await, Some("polled"));
+    c.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#).await;
+    while events.recv().await == Some("polled") {}
+    assert!(path.exists(), "the export may still be running");
 }
