@@ -454,3 +454,115 @@ fn deletion_commands_fall_back_to_the_selection_only_when_no_target_is_named() {
     s.execute("timeline.delete", json!({"ripple": true})).unwrap();
     assert!(clip(&s, b.id).is_none(), "timeline.delete ripple falls back to the selection");
 }
+
+/// Three clips with sound in a row, as (video, sound) pairs; the last pair is selected.
+fn three_pairs() -> (Session, [(ClipId, ClipId); 3]) {
+    let mut s = demo();
+    s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Named clips", "video": 1, "audio": 1})).unwrap();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).unwrap().id;
+    for frame in [0, 48, 96] {
+        s.execute("timeline.place", json!({"item": item.0, "frame": frame, "duration": s.sequence_rate().tick_of(48).0})).unwrap();
+    }
+    let (v, a) = (v1(&s), a1(&s));
+    let pairs = [0, 1, 2].map(|n| (v[n].id, a[n].id));
+    s.execute("timeline.select", json!({"clips": [pairs[2].0.0]})).unwrap();
+    (s, pairs)
+}
+
+fn group_of(s: &Session, id: ClipId) -> Option<u64> {
+    clip(s, id).unwrap().group
+}
+
+#[test]
+fn nest_takes_the_named_clips_and_leaves_the_selected_ones() {
+    let (mut s, [(v0, a0), (v1, a1), (v2, a2)]) = three_pairs();
+    let r = s.execute("clip.nest", json!({"clips": [v0.0, v1.0], "name": "Intro"})).unwrap();
+    for c in [v0, a0, v1, a1] {
+        assert!(clip(&s, c).is_none(), "{c:?} went into the nest");
+    }
+    assert!(clip(&s, v2).is_some() && clip(&s, a2).is_some(), "the selected clips stay in the sequence");
+    assert_eq!(s.state.selection, vec![v2, a2], "and stay selected");
+    let nest = s.project.sequence(ItemId(r["sequence"].as_u64().unwrap())).unwrap();
+    assert_eq!(nest.video_tracks[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), vec![v0, v1]);
+}
+
+#[test]
+fn a_selected_clip_nested_by_name_does_not_stay_selected() {
+    let (mut s, [(v0, _), _, (v2, a2)]) = three_pairs();
+    s.execute("clip.nest", json!({"clips": [v0.0, v2.0]})).unwrap();
+    // with a clip between them the nest is picture only: the sound stays, still selected
+    assert_eq!(s.state.selection, vec![a2]);
+}
+
+#[test]
+fn a_transition_that_goes_into_the_nest_does_not_stay_selected() {
+    let mut s = demo();
+    let transition = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.from.is_some() && t.to.is_some()).unwrap().clone();
+    let (Some(from), Some(to)) = (transition.from, transition.to) else { unreachable!() };
+    s.execute("timeline.select", json!({"transitions": [transition.id.0]})).unwrap();
+    assert_eq!(s.state.transition_selection, vec![transition.id]);
+    s.execute("clip.nest", json!({"clips": [from.0, to.0]})).unwrap();
+    assert!(s.state.transition_selection.is_empty());
+}
+
+#[test]
+fn nest_says_that_the_named_clips_are_locked() {
+    let (mut s, [(v0, _), ..]) = three_pairs();
+    for track in ["V1", "A1"] {
+        s.execute("timeline.setTrack", json!({"track": track, "locked": true})).unwrap();
+    }
+    let why = s.execute("clip.nest", json!({"clips": [v0.0]})).unwrap_err().to_string();
+    assert!(why.contains("locked"), "{why}");
+}
+
+#[test]
+fn group_and_ungroup_take_the_named_clips() {
+    let (mut s, [(v0, a0), (v1, a1), (v2, a2)]) = three_pairs();
+    s.execute("clip.group", json!({"clips": [v0.0, v1.0]})).unwrap();
+    let group = group_of(&s, v0);
+    assert!(group.is_some() && [a0, v1, a1].iter().all(|c| group_of(&s, *c) == group), "the named clips and their sound are one group");
+    assert!(group_of(&s, v2).is_none() && group_of(&s, a2).is_none(), "the selected clips join no group");
+
+    s.execute("clip.group", json!({"clips": [v0.0, v2.0]})).unwrap();
+    let group = group_of(&s, v0);
+    assert!([a0, v1, a1, v2, a2].iter().all(|c| group_of(&s, *c) == group), "a clip brings its group into the new one");
+
+    s.execute("clip.ungroup", json!({"clips": [v1.0]})).unwrap();
+    assert!([v0, a0, v1, a1, v2, a2].iter().all(|c| group_of(&s, *c).is_none()), "one clip names its whole group");
+    assert_eq!(s.state.selection, vec![v2, a2], "the selection is left alone");
+}
+
+/// Without `clips`, an Alt-clicked member still leaves its group on its own.
+#[test]
+fn ungroup_without_clips_only_changes_the_selected_member() {
+    let (mut s, [(v0, _), (v1, _), _]) = three_pairs();
+    s.execute("clip.group", json!({"clips": [v0.0, v1.0]})).unwrap();
+    s.execute("timeline.select", json!({"clips": [v1.0], "linked": false})).unwrap();
+    s.execute("clip.ungroup", json!({})).unwrap();
+    assert!(group_of(&s, v1).is_none() && group_of(&s, v0).is_some());
+}
+
+#[test]
+fn scale_to_frame_size_takes_the_named_clips() {
+    let (mut s, [(v0, _), _, (v2, _)]) = three_pairs();
+    let scaled = |s: &Session, c| clip(s, c).unwrap().scale_to_frame;
+    let was = scaled(&s, v0);
+    // a clip named twice still flips once
+    s.execute("clip.scaleToFrameSize", json!({"clips": [v0.0, v0.0]})).unwrap();
+    assert_eq!(scaled(&s, v0), !was);
+    assert_eq!(scaled(&s, v2), was, "the selected clip keeps its size");
+}
+
+/// With clips selected, a `clips` value that can't be read is an error, not the selection.
+#[test]
+fn unreadable_clips_never_fall_back_to_the_selection() {
+    for id in ["clip.nest", "clip.group", "clip.ungroup", "clip.scaleToFrameSize"] {
+        for clips in [json!([]), json!("all"), json!(null), json!([987_654_321u64])] {
+            let (mut s, _) = three_pairs();
+            let before = s.project.clone();
+            assert!(s.execute(id, json!({"clips": clips})).is_err(), "{id} {clips}");
+            assert!(std::sync::Arc::ptr_eq(&before, &s.project), "{id} {clips}: nothing was edited");
+        }
+    }
+}

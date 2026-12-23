@@ -533,6 +533,11 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
     }
     Ok(Some(ids.into_iter().map(ClipId).collect()))
 }
+/// The clips named in `clips` with the rest of their groups, as clicking them selects, else the
+/// selection as it is.
+fn named_groups_or_selection(s: &Session, p: &Value, cmd: &str) -> Result<Vec<ClipId>> {
+    Ok(target_clips_p(s, p, cmd)?.map_or_else(|| s.state.selection.clone(), |named| with_groups_and_links(s, &named)))
+}
 /// The project items a destructive command was explicitly told to act on, as [`target_clips_p`]
 /// reads clips: `Ok(None)` only when neither `item` nor `items` is present (the caller then falls
 /// back to the selection, or to every item it acts on). A key that is present must be readable:
@@ -2752,8 +2757,8 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(json!({"linked": !linked}))
         }),
-        cmd!("clip.group", "Group", ["Clip"], Some("Cmd+G"), "{}", has_selection, |s, _| {
-            let sel = s.state.selection.clone();
+        cmd!("clip.group", "Group", ["Clip"], Some("Cmd+G"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
+            let sel = named_groups_or_selection(s, p, "clip.group")?;
             s.edit_sequence("Group", |q, ctx, _| {
                 let g = ctx.alloc();
                 for c in &sel {
@@ -2765,8 +2770,8 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("clip.ungroup", "Ungroup", ["Clip"], Some("Cmd+Shift+G"), "{}", has_selection, |s, _| {
-            let sel = s.state.selection.clone();
+        cmd!("clip.ungroup", "Ungroup", ["Clip"], Some("Cmd+Shift+G"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
+            let sel = named_groups_or_selection(s, p, "clip.ungroup")?;
             s.edit_sequence("Ungroup", |q, _, _| {
                 for c in &sel {
                     if let Some((_, i)) = q.find_item_mut(*c) {
@@ -2777,8 +2782,8 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("clip.scaleToFrameSize", "Scale to Frame Size", ["Clip", "Video Options"], None, "{}", has_selection, |s, _| {
-            let sel = s.state.selection.clone();
+        cmd!("clip.scaleToFrameSize", "Scale to Frame Size", ["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, |s, p| {
+            let sel = target_clips_p(s, p, "clip.scaleToFrameSize")?.map_or_else(|| s.state.selection.clone(), |named| with_links(s, &named));
             s.edit_sequence("Scale to Frame Size", |q, _, _| {
                 for c in &sel {
                     if let Some((_, i)) = q.find_item_mut(*c) {
@@ -2802,7 +2807,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("clip.frameHold", "Add Frame Hold", ["Clip", "Video Options"], None, r#"{"clips":[id]?,"time":ticks?}"#, has_seq, |s, p| {
             crate::clip_ops::add_frame_hold(s, p)
         }),
-        cmd!("clip.nest", "Nest…", ["Clip"], None, r#"{"name":str?}"#, has_selection, |s, p| nest(s, p)),
+        cmd!("clip.nest", "Nest…", ["Clip"], None, r#"{"clips":[id]?,"name":str?}"#, has_selection, |s, p| nest(s, p)),
         // Reveal in Project (clip context menu) and Reveal Sequence in Project (Timeline tab menu):
         // select the item in the Project panel and show it there
         cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?}"#, has_seq, |s, p| {
@@ -5131,7 +5136,8 @@ pub fn next_nested_name(s: &Session) -> String {
 
 fn nest(s: &mut Session, p: &Value) -> Result<Value> {
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    let sel = with_links(s, &s.state.selection.clone());
+    let named = target_clips_p(s, p, "clip.nest")?;
+    let sel = with_links(s, named.as_ref().unwrap_or(&s.state.selection));
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let name = str_p(p, "name").filter(|n| !n.trim().is_empty()).map(str::to_string).unwrap_or_else(|| next_nested_name(s));
     let mut items: Vec<(TrackKind, usize, filmcraft_project::TrackItem)> = Vec::new();
@@ -5150,7 +5156,8 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if items.is_empty() {
-        return Err(EngineError::Other("nothing selected".into()));
+        let why = if named.is_some() { "the clips to nest are on locked tracks" } else { "nothing selected" };
+        return Err(EngineError::Other(why.into()));
     }
     let start = items.iter().map(|i| i.2.start).min().unwrap_or_default();
     let end = items.iter().map(|i| i.2.end()).max().unwrap_or_default();
@@ -5275,7 +5282,9 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
         }
         seq.check().map_err(EngineError::Other)?;
         // like Premiere: nothing stays selected in the timeline; the new sequence is selected in the Project panel
-        st.selection.clear();
+        // (clips nested by name leave the rest of the selection as it was)
+        st.selection.retain(|c| named.is_some() && seq.find_item(*c).is_some());
+        st.transition_selection.retain(|x| seq.all_tracks().any(|t| t.transitions.iter().any(|kept| kept.id == *x)));
         st.project_selection = vec![nid];
         Ok((nid, ids))
     });
