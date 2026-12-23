@@ -829,8 +829,7 @@ impl MediaPool {
     pub fn audio_source_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<String> {
         let (root, media, _) = p.resolve_media(item)?;
         if let Some(path) = proxy_in_use(media, self.use_proxies())
-            && self.proxy_source(root, path, media, services).is_some()
-            && let Some(proxy) = self.open_proxy(root, path)
+            && let Some(proxy) = self.proxy_source(root, path, media, services)
         {
             return self.follow(&proxy.audio_path).ok();
         }
@@ -846,14 +845,13 @@ impl MediaPool {
     /// audio is read instead, or the proxy could not be opened and the source fell back to the
     /// original), never a second open that could succeed where the first fell back.
     pub fn source_and_audio_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, String)> {
-        let src = self.source_for(p, item, services)?;
         let (root, media, _) = p.resolve_media(item)?;
-        // without an open proxy at the path just asked for, the open fell back to the original
         if let Some(path) = proxy_in_use(media, self.use_proxies())
-            && let Some(proxy) = self.open_proxy(root, path)
+            && let Some(proxy) = self.proxy_source(root, path, media, services)
         {
-            return Some((src, self.follow(&proxy.audio_path).unwrap_or(proxy.audio_path)));
+            return Some((proxy.source, self.follow(&proxy.audio_path).unwrap_or(proxy.audio_path)));
         }
+        let src = self.full_res_source(p, item, services)?;
         let audio = match &media.media {
             MediaRef::File { path } if !media.offline => self.follow(path).unwrap_or_else(|_| path.clone()),
             MediaRef::Generator(generator) => format!("generator:{generator:?}"),
@@ -904,9 +902,9 @@ impl MediaPool {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
         if let Some(path) = proxy_in_use(m, proxies)
-            && let Some(s) = self.proxy_source(item, path, m, services)
+            && let Some(proxy) = self.proxy_source(item, path, m, services)
         {
-            return Some(s);
+            return Some(proxy.source);
         }
         let key = media_key(m);
         // An open that lost to a change of the item is dropped, and the item resolved again from
@@ -1092,13 +1090,13 @@ impl MediaPool {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).proxies.get(&item).filter(|proxy| proxy.path == path).cloned()
     }
 
-    fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
+    fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<OpenProxy> {
         // An open that lost to a change of the item may have read the file as it was before, so it is
         // dropped and the file opened again, as [`Self::resolve`] does with the item's own.
         loop {
             let seen = self.generation(item);
             if let Some(proxy) = self.open_proxy(item, path) {
-                return Some(proxy.source);
+                return Some(proxy);
             }
             let proxy = match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
                 Ok(proxy) => proxy,
@@ -1126,12 +1124,13 @@ impl MediaPool {
                 _ => path.to_string(),
             };
             let source: SharedSource = Arc::new(ProxySource { proxy, info: m.info.clone(), audio_from });
+            let proxy = OpenProxy { path: path.to_string(), source, audio_path };
             let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
             if sources.generation(item) == seen {
-                let before = sources.proxies.insert(item, OpenProxy { path: path.to_string(), source: source.clone(), audio_path });
+                let before = sources.proxies.insert(item, proxy.clone());
                 drop(sources);
                 drop(before);
-                return Some(source);
+                return Some(proxy);
             }
         }
     }

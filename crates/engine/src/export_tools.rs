@@ -617,8 +617,7 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
 
 /// Run an export of `seq` as a background job (or now, with `wait`); returns the job id and the
 /// caption sidecar it wrote first, as [`write_sidecar`] reports it. `provider` has the project and
-/// that project's media, at full resolution whatever the proxy toggle says
-/// ([`MediaPool::full_res_provider`]).
+/// that project's media, which is read at full resolution whatever the proxy toggle says.
 pub fn spawn_export(
     s: &mut Session,
     provider: PoolProvider,
@@ -667,7 +666,7 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
 fn start_export(
     s: &mut Session,
-    provider: PoolProvider,
+    mut provider: PoolProvider,
     seq: ItemId,
     settings: ExportSettings,
     label: String,
@@ -677,6 +676,7 @@ fn start_export(
     let format = settings.format;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
+    provider.full_res = true;
     // Its own copies of the files, so the monitors keep their decoders.
     let provider = provider.own_sources().recording();
     let project = provider.project.clone();
