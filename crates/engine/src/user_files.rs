@@ -120,7 +120,7 @@ pub fn set_aside(path: &Path, bytes: &[u8], why: &str) -> Option<UnreadFile> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             _ => continue,
         }
-        return Some(match filmcraft_format::atomic_write_copy(&copy, bytes, path) {
+        return Some(match filmcraft_format::atomic_write_new_private(&copy, bytes) {
             Ok(()) => {
                 log::warn!("{}: {why}; the file as it was is kept as {}", path.display(), copy.display());
                 UnreadFile { path: path.to_path_buf(), copy: Some(copy), reason: why.to_owned() }

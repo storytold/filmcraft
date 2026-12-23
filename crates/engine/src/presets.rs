@@ -1301,6 +1301,13 @@ pub fn import_bytes(s: &mut Session, path: &str, bytes: &[u8]) -> std::result::R
         let suffix = if detail.is_empty() { String::new() } else { format!(": {detail}{more}") };
         return Err(format!("{path}: no supported effects in this preset file{suffix}"));
     }
+    // without the index a preset of the folder looks like one of the user's own, which an import replaces
+    if let Some(index) = s.presets.unread_index.as_ref().filter(|index| index.guard().is_err())
+        && let Some(taken) = parsed.presets.iter().find(|new| s.presets.user.iter().any(|own| own.name == new.name))
+    {
+        let index = index.path.display();
+        return Err(format!("{path}: nothing is imported: there is a preset `{}` already, and none is replaced while {index} cannot be read", taken.name));
+    }
     let mut names = Vec::new();
     let mut incoming = Vec::with_capacity(parsed.presets.len());
     for mut pr in parsed.presets {

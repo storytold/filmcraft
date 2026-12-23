@@ -125,12 +125,12 @@ fn an_effect_preset_index_of_a_newer_version_is_kept_before_a_save() {
 
 #[cfg(unix)]
 #[test]
-fn a_copy_is_as_private_as_the_file() {
+fn a_copy_is_private_even_when_the_file_is_not() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("preferences.json");
     std::fs::write(&file, b"{not json").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     let copy = crate::user_files::set_aside(&file, b"{not json", "damaged").unwrap().copy.unwrap();
     assert_eq!(std::fs::metadata(copy).unwrap().permissions().mode() & 0o777, 0o600);
 }
@@ -278,6 +278,15 @@ fn a_preset_folder_whose_index_is_left_alone_is_not_imported_again() {
     let result = s.execute("presets.import", json!({"path": picked.path().join("picked.json").to_string_lossy()})).unwrap();
     assert_eq!(result["imported"], json!(["Picked"]));
     assert!(s.presets.user.iter().any(|p| p.name == "Picked") && !dir.join("Effect Presets").join("picked.json").exists());
+
+    // one with a name that is there replaces nothing: the preset may be the folder's
+    let mut presets = vec![serde_json::to_value(&crate::presets::builtin_presets()[1]).unwrap(); 2];
+    (presets[0]["name"], presets[1]["name"]) = (json!("Another"), json!("Shared"));
+    write(picked.path(), "picked.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": presets}));
+    let before = s.presets.user.clone();
+    let error = s.execute("presets.import", json!({"path": picked.path().join("picked.json").to_string_lossy()})).unwrap_err().to_string();
+    assert!(error.contains("`Shared`"), "{error}");
+    assert!(s.presets.user == before, "nothing is imported or replaced");
     s.shutdown();
 }
 
