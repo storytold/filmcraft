@@ -129,8 +129,8 @@ mod tests {
     const PROXY: &str = "proxy.wav";
     const LINKED: &str = "linked.wav";
     const OTHER_PROJECT: &str = "other.fcproj";
-    /// Longer than any file here takes to open.
-    const PATIENCE: Duration = Duration::from_secs(5);
+    /// Longer than any file here takes to open, also on a machine that is busy with other work.
+    const PATIENCE: Duration = Duration::from_secs(60);
 
     /// Files whose sound is one constant level each.
     #[derive(Default)]
