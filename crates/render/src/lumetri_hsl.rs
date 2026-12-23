@@ -243,7 +243,8 @@ pub fn key_probe_project(project: &mut filmcraft_project::Project, seq: filmcraf
     let Some(q) = project.sequence_mut(seq) else { return };
     let Some(track) = q.video_tracks.iter().position(|t| t.items.iter().any(|i| i.id == clip)) else { return };
     for (i, t) in q.video_tracks.iter_mut().enumerate() {
-        t.enabled = if full.is_some() { i <= track } else { i == track };
+        // a hidden track below an adjustment layer stays hidden: the layer does not grade it
+        t.enabled = i == track || (full.is_some() && i < track && t.enabled);
     }
     if let Some(t) = q.video_tracks.get_mut(track) {
         t.transitions.clear();

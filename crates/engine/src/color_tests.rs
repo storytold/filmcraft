@@ -654,6 +654,7 @@ fn hsl_key_color_pickers_set_add_and_remove_the_picked_point() {
         // a `clip` that is not a clip id is refused, not read as the selected clip
         json!({"clip": "invalid", "mode": "set", "color": [0.2, 0.2, 0.2]}),
         json!({"clip": {"id": clip.0}, "mode": "set", "color": [0.2, 0.2, 0.2]}),
+        json!({"clip": clip.0 as f64 + 0.7, "mode": "set", "color": [0.2, 0.2, 0.2]}),
     ] {
         assert!(s.execute("lumetri.hslKey", p.clone()).is_err(), "{p}");
     }
@@ -768,11 +769,13 @@ fn hsl_key_color_picker_refused_leaves_no_lumetri_behind() {
     playhead_mid(&mut s, clip);
     let effects = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
     let (before, undo) = (effects(&s), s.history.undo.len());
-    // a transparent point is refused before Lumetri is applied
+    // a transparent point is refused, and takes back the Lumetri applied for it
+    s.saved_revision = s.revision;
     for mode in ["set", "add", "remove"] {
         assert!(s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": mode, "x": 0.8, "y": 0.8})).is_err(), "{mode}");
         assert_eq!(effects(&s), before, "no Lumetri added: {mode}");
         assert_eq!(s.history.undo.len(), undo, "no undo step: {mode}");
+        assert!(!s.is_dirty(), "a refused pick leaves a saved project saved: {mode}");
     }
     // a point on the placed picture applies Lumetri where effects.apply puts it, at the end
     s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.15, "y": 0.2})).unwrap();
@@ -822,6 +825,34 @@ fn hsl_key_color_picker_on_an_adjustment_layer_reads_the_tracks_below() {
     let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.5, "y": 0.5})).unwrap();
     let hue = r["hsl_hue"].as_f64().unwrap();
     assert!((10.0..35.0).contains(&hue), "the orange matte below is keyed: {r}");
+}
+
+/// A hidden track below the adjustment layer is not in the picture it grades, so the pick must not
+/// read it.
+#[test]
+fn hsl_key_color_picker_on_an_adjustment_layer_skips_hidden_tracks_below() {
+    let mut s = demo();
+    let (clip, _) = matte_clip_with_lumetri(&mut s, "#d06020");
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let item = s.execute("file.newAdjustmentLayer", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap();
+    let place = |s: &mut Session, item: u64, track: &str| {
+        s.execute("timeline.place", json!({"item": item, "track": track, "time": start.0})).unwrap()["clips"][0].as_u64().unwrap()
+    };
+    let cover = s.active_sequence().unwrap().find_item(clip).unwrap().1.item.0;
+    let cover = place(&mut s, cover, "V2");
+    s.execute("effects.apply", json!({"clips": [cover], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": cover, "effect": "lumetri", "param": "exposure", "value": -3.0})).unwrap();
+    let layer = place(&mut s, item, "V3");
+    playhead_mid(&mut s, ClipId(layer));
+    let pick = |s: &mut Session| {
+        let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.5, "y": 0.5})).unwrap();
+        r["color"][0].as_f64().unwrap()
+    };
+    let covered = pick(&mut s);
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[1].enabled = false;
+    let hidden = pick(&mut s);
+    assert!(hidden > covered * 4.0, "V2 hidden, the bright V1 is read: {hidden} against {covered}");
 }
 
 /// The pick on an adjustment layer reads the grade before anything mixes it with the picture below

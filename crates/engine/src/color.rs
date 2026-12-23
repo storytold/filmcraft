@@ -16,7 +16,7 @@ use filmcraft_color::{ColorSpace, Lut, LutFormat, WorkingSpace};
 use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackKind};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, finite_p, has_seq, item_p, str_p, time_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, checked_u64_p, finite_p, has_seq, item_p, str_p, time_p};
 use crate::{Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -190,7 +190,7 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
     let size = crate::commands::checked_u32_p(p, "size", CMD)?.unwrap_or(33) as usize;
     let q = s.active_sequence().ok_or_else(|| bad(CMD, "no active sequence"))?;
     let has_lumetri = |c: &ClipId| q.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.enabled && e.effect == "lumetri"));
-    let clip = match clip_p(p, "clip") {
+    let clip = match checked_u64_p(p, "clip").map(ClipId) {
         Some(c) => c,
         None if p.get("clip").is_some_and(|v| !v.is_null()) => return Err(bad(CMD, "`clip` must be a clip id")),
         None => s.state.selection.iter().copied().find(has_lumetri).ok_or_else(|| bad(CMD, "select a clip with Color Grading (or pass `clip`)"))?,
@@ -220,7 +220,7 @@ fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, Option<u
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video));
     let has = |c: &ClipId| seq.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.effect == "lumetri"));
-    let clip = match clip_p(p, "clip") {
+    let clip = match checked_u64_p(p, "clip").map(ClipId) {
         Some(c) if video(&c) => c,
         Some(_) => return Err(bad(cmd, "not a video clip")),
         // a `clip` that is there but not a clip id is refused, not read as "the selection"
