@@ -1,0 +1,309 @@
+//! `history.list` with `details`: which command made each step and what it changed, read from the
+//! project snapshots the undo history already holds (#2874).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Keyframe, Param, Project, ProjectItem, Sequence, Track, TrackItem};
+use serde_json::{Map, Value, json};
+
+use crate::commands::{bad, param_value_to_json};
+use crate::{HistoryStep, Result, Session};
+
+const CMD: &str = "history.list";
+/// How many steps of each stack are detailed without a `limit`: comparing snapshots takes time.
+const DEFAULT_LIMIT: usize = 20;
+/// The most changes one step lists. A ripple edit can move every clip of a sequence.
+const MAX_CHANGES: usize = 50;
+/// Values whose JSON is longer than this (a stabilizer analysis, hundreds of keyframes) are left out.
+const MAX_VALUE: usize = 2000;
+const LONG_VALUE: &str = "(too long to show)";
+/// What FilmCraft itself notes about a media file, also when it reads a changed one again: not an edit.
+const READ_FROM_FILE: [&str; 4] = ["info", "identity", "lastRead", "proxyMadeFrom"];
+
+/// `history.list`: the labels of both stacks, or with `details` the newest steps with what they changed.
+pub(crate) fn list(s: &Session, p: &Value) -> Result<Value> {
+    let (undo, redo) = (&s.history.undo, &s.history.redo);
+    if !wants_details(p)? {
+        let labels = |stack: &[HistoryStep]| stack.iter().map(|step| step.0.clone()).collect::<Vec<_>>();
+        return Ok(json!({"undo": labels(undo), "redo": labels(redo)}));
+    }
+    let limit = limit(p)?;
+    Ok(json!({
+        "undo": detailed(undo, &s.project, limit, changes),
+        "redo": detailed(redo, &s.project, limit, |step, next| changes(next, step)),
+        "undoSteps": undo.len(),
+        "redoSteps": redo.len(),
+    }))
+}
+
+fn wants_details(p: &Value) -> Result<bool> {
+    match p.get("details") {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| bad(CMD, "`details` must be true or false")),
+    }
+}
+
+fn limit(p: &Value) -> Result<usize> {
+    match p.get("limit") {
+        None | Some(Value::Null) => Ok(DEFAULT_LIMIT),
+        Some(v) => v.as_u64().filter(|n| *n > 0).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(CMD, "`limit` must be a whole number above 0")),
+    }
+}
+
+/// The last `limit` steps of `stack`, in its order. `diff` gets a step's own snapshot and the one next to it on the
+/// side of the current project.
+fn detailed(stack: &[HistoryStep], current: &Arc<Project>, limit: usize, diff: impl Fn(&Project, &Project) -> Vec<Value>) -> Vec<Value> {
+    let first = stack.len().saturating_sub(limit);
+    let steps = stack.iter().enumerate().skip(first);
+    steps
+        .map(|(i, (label, snapshot, command, _))| {
+            let next = stack.get(i + 1).map_or(current, |step| &step.1);
+            let mut changes = diff(snapshot, next);
+            // A ripple edit moves every later clip: what else changed goes first, so the cut below leaves it in.
+            changes.sort_by_key(only_moved);
+            let more = changes.len().saturating_sub(MAX_CHANGES);
+            changes.truncate(MAX_CHANGES);
+            let mut step = json!({"label": label, "command": command, "changes": changes});
+            if more > 0 {
+                step["moreChanges"] = json!(more);
+            }
+            step
+        })
+        .collect()
+}
+
+/// Whether all that changed is a clip's start.
+fn only_moved(change: &Value) -> bool {
+    change["fields"].as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("start"))
+}
+
+/// Everything that differs between two snapshots: the clips of each sequence, then project items, then the project itself.
+fn changes(before: &Project, after: &Project) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (id, was, is) in paired(&before.items, &after.items) {
+        match (was, is) {
+            (Some(was), Some(is)) => item_changes(*id, was, is, &mut out),
+            (was, is) => out.extend(was.or(is).map(|item| added_or_removed(json!({"item": id.0, "name": item.name}), is.is_some()))),
+        }
+    }
+    let parts = project_parts(before, after);
+    if !parts.is_empty() {
+        out.push(json!({"change": "edited", "project": parts}));
+    }
+    out
+}
+
+fn item_changes(id: ItemId, was: &ProjectItem, is: &ProjectItem, out: &mut Vec<Value>) {
+    match (&was.kind, &is.kind) {
+        (ItemKind::Sequence(before), ItemKind::Sequence(after)) if !Arc::ptr_eq(before, after) => sequence_changes(id, &is.name, before, after, out),
+        (ItemKind::Sequence(_), ItemKind::Sequence(_)) => {}
+        _ if was == is => return,
+        _ => {}
+    }
+    let mut fields = changed_fields(&item_fields(was), &item_fields(is));
+    fields.retain(|name, _| !READ_FROM_FILE.contains(&name.as_str()));
+    if !fields.is_empty() {
+        out.push(json!({"item": id.0, "name": is.name, "change": "edited", "fields": fields}));
+    }
+}
+
+fn sequence_changes(id: ItemId, name: &str, before: &Sequence, after: &Sequence, out: &mut Vec<Value>) {
+    for (clip, was, is) in paired(&clips(before), &clips(after)) {
+        let about = |(track, item): &(&Track, &TrackItem)| json!({"sequence": id.0, "clip": clip.0, "name": item.name, "track": track.name});
+        match (was, is) {
+            (Some(was), Some(is)) => {
+                let fields = clip_fields(was, is);
+                if !fields.is_empty() {
+                    let mut change = about(is);
+                    change["change"] = json!("edited");
+                    change["fields"] = Value::Object(fields);
+                    out.push(change);
+                }
+            }
+            (was, is) => out.extend(was.or(is).map(|clip| added_or_removed(about(clip), is.is_some()))),
+        }
+    }
+    let parts = sequence_parts(before, after);
+    if !parts.is_empty() {
+        out.push(json!({"sequence": id.0, "name": name, "change": "edited", "parts": parts}));
+    }
+}
+
+fn added_or_removed(mut about: Value, added: bool) -> Value {
+    about["change"] = json!(if added { "added" } else { "removed" });
+    about
+}
+
+/// Every key of either map, with its value in each.
+fn paired<'a, K: Ord, V>(before: &'a BTreeMap<K, V>, after: &'a BTreeMap<K, V>) -> Vec<(&'a K, Option<&'a V>, Option<&'a V>)> {
+    let new = after.iter().filter(|(k, _)| !before.contains_key(k)).map(|(k, v)| (k, None, Some(v)));
+    before.iter().map(|(k, v)| (k, Some(v), after.get(k))).chain(new).collect()
+}
+
+fn clips(q: &Sequence) -> BTreeMap<ClipId, (&Track, &TrackItem)> {
+    q.video_tracks.iter().chain(&q.audio_tracks).flat_map(|track| track.items.iter().map(move |item| (item.id, (track, item)))).collect()
+}
+
+/// The changed fields of a clip as `name: [old, new]`, effect parameters as `effects.<effect>.<parameter>`.
+fn clip_fields((old_track, was): &(&Track, &TrackItem), (new_track, is): &(&Track, &TrackItem)) -> Map<String, Value> {
+    let mut fields = Map::new();
+    if old_track.id != new_track.id {
+        fields.insert("track".into(), json!([old_track.name, new_track.name]));
+    }
+    if was != is {
+        let bare = |clip: &TrackItem| fields_of(&TrackItem { effects: Vec::new(), ..clip.clone() });
+        fields.extend(changed_fields(&bare(was), &bare(is)));
+        if was.effects != is.effects {
+            effect_fields(&was.effects, &is.effects, &mut fields);
+        }
+    }
+    fields
+}
+
+fn effect_fields(before: &[EffectInstance], after: &[EffectInstance], fields: &mut Map<String, Value>) {
+    let ids = |effects: &[EffectInstance]| effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>();
+    if ids(before) != ids(after) {
+        fields.insert("effects".into(), json!([ids(before), ids(after)]));
+    }
+    // With one of several alike added or removed, which of them stayed is not known.
+    let alike = |effects: &[EffectInstance], id: &str| effects.iter().filter(|e| layer_uid(e).is_none() && e.effect == id).count();
+    for (key, was, is) in paired(&named(before), &named(after)) {
+        let (Some(was), Some(is)) = (was, is) else { continue };
+        if was == is || layer_uid(is).is_none() && alike(before, &is.effect) != alike(after, &is.effect) {
+            continue;
+        }
+        for (param, was, is) in paired(&was.params, &is.params) {
+            if was != is {
+                fields.insert(format!("effects.{key}.{param}"), pair(param_value(was), param_value(is)));
+            }
+        }
+        let rest = |e: &EffectInstance| fields_of(&EffectInstance { params: BTreeMap::new(), ..e.clone() });
+        for (field, values) in changed_fields(&rest(was), &rest(is)) {
+            fields.insert(format!("effects.{key}.{field}"), values);
+        }
+    }
+}
+
+/// The id a text or shape layer keeps when the layers are reordered.
+fn layer_uid(effect: &EffectInstance) -> Option<u64> {
+    effect.layer.as_ref().map(|layer| layer.uid).filter(|uid| *uid != 0)
+}
+
+/// Effects by id, a graphic's layers as `id@<layer uid>`. The second other one with the same id is `id#2`, and so on.
+fn named(effects: &[EffectInstance]) -> BTreeMap<String, &EffectInstance> {
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    effects
+        .iter()
+        .map(|effect| {
+            if let Some(uid) = layer_uid(effect) {
+                return (format!("{}@{uid}", effect.effect), effect);
+            }
+            let n = seen.entry(&effect.effect).or_default();
+            *n += 1;
+            (if *n == 1 { effect.effect.clone() } else { format!("{}#{n}", effect.effect) }, effect)
+        })
+        .collect()
+}
+
+/// A still parameter's value as `effects.setParam` takes it, or an animated one's keyframes.
+fn param_value(param: Option<&Param>) -> Value {
+    match param {
+        Some(param) if param.is_animated() => json!({"keyframes": param.keyframes.iter().map(keyframe).collect::<Vec<_>>()}),
+        Some(param) => param_value_to_json(&param.value),
+        None => Value::Null,
+    }
+}
+
+fn keyframe(k: &Keyframe) -> Value {
+    json!({"time": k.time, "value": param_value_to_json(&k.value), "interp": k.interp, "influence": [k.in_influence, k.out_influence]})
+}
+
+/// An item's own fields and its kind's, on one level. A sequence's timeline is compared by [`sequence_changes`].
+fn item_fields(item: &ProjectItem) -> Map<String, Value> {
+    if matches!(item.kind, ItemKind::Sequence(_)) {
+        let own = json!({"name": item.name, "label": item.label, "customLabelColor": item.custom_label_color, "metadata": item.metadata, "split": item.split});
+        return own.as_object().cloned().unwrap_or_default();
+    }
+    let mut fields = fields_of(item);
+    if let Some(Value::Object(kind)) = fields.remove("kind") {
+        fields.extend(kind.into_iter().flat_map(|(_, inner)| fields_of(&inner)));
+    }
+    fields
+}
+
+fn fields_of(value: &impl serde::Serialize) -> Map<String, Value> {
+    match serde_json::to_value(value) {
+        Ok(Value::Object(fields)) => fields.into_iter().map(|(name, value)| (camel_case(&name), value)).collect(),
+        _ => Map::new(),
+    }
+}
+
+/// `source_in` as `sourceIn`, the way `sequence.inspect` names it.
+fn camel_case(name: &str) -> String {
+    let mut words = name.split('_');
+    let first = words.next().unwrap_or_default().to_owned();
+    words.fold(first, |name, word| {
+        let (head, tail) = word.split_at_checked(1).unwrap_or((word, ""));
+        name + &head.to_uppercase() + tail
+    })
+}
+
+/// The fields that differ, each as `[old, new]`.
+fn changed_fields(before: &Map<String, Value>, after: &Map<String, Value>) -> Map<String, Value> {
+    let names = before.keys().chain(after.keys().filter(|name| !before.contains_key(*name)));
+    let value = |fields: &Map<String, Value>, name: &str| fields.get(name).cloned().unwrap_or_default();
+    names
+        .map(|name| (name, value(before, name), value(after, name)))
+        .filter(|(_, was, is)| was != is)
+        .map(|(name, was, is)| (name.clone(), pair(was, is)))
+        .collect()
+}
+
+fn pair(was: Value, is: Value) -> Value {
+    json!([shown(was), shown(is)])
+}
+
+fn shown(value: Value) -> Value {
+    if value.to_string().len() > MAX_VALUE { json!(LONG_VALUE) } else { value }
+}
+
+/// What changed in a sequence beside its clips.
+fn sequence_parts(before: &Sequence, after: &Sequence) -> Vec<&'static str> {
+    let transitions = |q: &Sequence| q.video_tracks.iter().chain(&q.audio_tracks).flat_map(|t| t.transitions.clone()).collect::<Vec<_>>();
+    let marks = |q: &Sequence| (q.mark_in, q.mark_out, q.split, q.work_area);
+    let mix = |q: &Sequence| (q.master_volume_db, q.master_effects.clone(), q.master_mixer.clone(), q.submix_tracks.clone());
+    unequal([
+        ("settings", before.settings == after.settings && before.start_timecode == after.start_timecode),
+        ("tracks", track_settings(before) == track_settings(after)),
+        ("transitions", transitions(before) == transitions(after)),
+        ("markers", before.markers == after.markers),
+        ("inOut", marks(before) == marks(after)),
+        ("captions", before.caption_tracks == after.caption_tracks),
+        ("mix", mix(before) == mix(after)),
+        ("multicam", before.multicam == after.multicam && before.merged == after.merged),
+    ])
+}
+
+/// The tracks without what is on them.
+fn track_settings(q: &Sequence) -> Vec<Track> {
+    q.video_tracks.iter().chain(&q.audio_tracks).map(|t| Track { items: Vec::new(), transitions: Vec::new(), ..t.clone() }).collect()
+}
+
+/// What changed in the project beside its items. Its name, also the root bin's, is not an edit: Save As sets it.
+fn project_parts(before: &Project, after: &Project) -> Vec<&'static str> {
+    unequal([
+        ("bins", before.root.children == after.root.children && before.search_bins == after.search_bins),
+        ("settings", before.settings == after.settings),
+        ("colors", before.custom_colors == after.custom_colors && before.custom_color_names == after.custom_color_names),
+        ("luts", before.luts == after.luts),
+        ("transcripts", before.transcripts == after.transcripts),
+        ("sourceGraphics", before.source_graphics == after.source_graphics),
+        ("narrations", before.narrations == after.narrations),
+        ("notes", before.notes == after.notes),
+    ])
+}
+
+fn unequal<const N: usize>(parts: [(&'static str, bool); N]) -> Vec<&'static str> {
+    parts.into_iter().filter(|(_, equal)| !equal).map(|(name, _)| name).collect()
+}

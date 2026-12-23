@@ -1,0 +1,272 @@
+//! #2874: `history.list` with `details` tells which command made each step and which clips and items it changed, with
+//! the old and new values, so an agent can explain what the person changed by hand.
+
+use filmcraft_project::{ItemId, Sequence, TrackItem};
+use serde_json::{Value, json};
+
+use crate::Session;
+
+/// The demo project with an empty history.
+fn session() -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.history.clear();
+    s
+}
+
+fn active(s: &Session) -> (ItemId, &Sequence) {
+    let id = s.state.active_sequence.unwrap();
+    (id, s.project.sequence(id).unwrap())
+}
+
+/// The last clip of the first video track.
+fn last_clip(s: &Session) -> TrackItem {
+    active(s).1.video_tracks[0].items.last().unwrap().clone()
+}
+
+fn details(s: &mut Session) -> Value {
+    s.execute("history.list", json!({"details": true})).unwrap()
+}
+
+/// The newest undo step.
+fn newest(s: &mut Session) -> Value {
+    details(s)["undo"].as_array().unwrap().last().unwrap().clone()
+}
+
+/// What the newest undo step says about `clip`.
+fn change_of(step: &Value, clip: &TrackItem) -> Value {
+    step["changes"].as_array().unwrap().iter().find(|c| c["clip"] == clip.id.0).unwrap_or_else(|| panic!("no change of the clip in {step}")).clone()
+}
+
+#[test]
+fn a_trim_names_the_clip_and_its_old_and_new_length() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    s.execute("timeline.trim", json!({"clip": clip.id.0, "edge": "out", "mode": "regular", "deltaFrames": -5})).unwrap();
+    let trimmed = last_clip(&s);
+    let step = newest(&mut s);
+    assert_eq!((step["label"].as_str(), step["command"].as_str()), (Some("Trim"), Some("timeline.trim")));
+    let change = change_of(&step, &clip);
+    assert_eq!(change["change"], "edited");
+    assert_eq!(change["name"], json!(clip.name));
+    assert_eq!(change["sequence"], active(&s).0.0);
+    assert_eq!(change["track"], json!(active(&s).1.video_tracks[0].name));
+    assert_eq!(change["fields"], json!({"duration": [clip.duration.0, trimmed.duration.0]}), "only what changed");
+}
+
+#[test]
+fn a_move_to_another_track_gives_both_tracks_and_times() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    let end = active(&s).1.duration();
+    s.execute("timeline.move", json!({"moves": [{"clip": clip.id.0, "track": "V2", "time": end.0}], "insert": false, "linked": false})).unwrap();
+    let names = active(&s).1.video_tracks.iter().take(2).map(|t| t.name.clone()).collect::<Vec<_>>();
+    let change = change_of(&newest(&mut s), &clip);
+    assert_eq!(change["fields"], json!({"track": names, "start": [clip.start.0, end.0]}));
+    assert_eq!(change["track"], json!(names[1]), "where the clip is now");
+}
+
+#[test]
+fn an_effect_parameter_is_named_with_its_values() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    s.execute("effects.setParam", json!({"clip": clip.id.0, "effect": "motion", "param": "rotation", "value": 30.0})).unwrap();
+    assert_eq!(change_of(&newest(&mut s), &clip)["fields"], json!({"effects.motion.rotation": [0.0, 30.0]}));
+
+    let before = last_clip(&s).effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>();
+    s.execute("effects.apply", json!({"clips": [clip.id.0], "effect": "gaussian_blur"})).unwrap();
+    let after = last_clip(&s).effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>();
+    assert_eq!(change_of(&newest(&mut s), &clip)["fields"], json!({"effects": [before, after]}));
+}
+
+/// Two effects of the same kind are told apart, and an animated parameter shows its keyframes.
+#[test]
+fn a_second_effect_of_a_kind_and_keyframes_are_told_apart() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    for _ in 0..2 {
+        s.execute("effects.apply", json!({"clips": [clip.id.0], "effect": "gaussian_blur"})).unwrap();
+    }
+    let id = active(&s).0;
+    s.edit("Two Parameters", |p, _| {
+        let clip = p.sequence_mut(id).unwrap().video_tracks[0].items.last_mut().unwrap();
+        let blur = clip.effects.iter_mut().filter(|e| e.effect == "gaussian_blur").nth(1).unwrap();
+        blur.enabled = false;
+        let opacity = clip.effects.iter_mut().find(|e| e.effect == "opacity").unwrap().params.get_mut("opacity").unwrap();
+        opacity.keyframes.push(filmcraft_project::Keyframe::new(filmcraft_time::Tick::ZERO, opacity.value.clone()));
+        Ok(())
+    })
+    .unwrap();
+    let step = newest(&mut s);
+    assert_eq!(step["command"], Value::Null, "an edit outside a command has none");
+    let fields = change_of(&step, &clip)["fields"].clone();
+    assert_eq!(fields["effects.gaussian_blur#2.enabled"], json!([true, false]));
+    assert_eq!(fields["effects.opacity.opacity"][0], json!(100.0));
+    assert_eq!(fields["effects.opacity.opacity"][1]["keyframes"].as_array().unwrap().len(), 1);
+    assert_eq!(fields.as_object().unwrap().len(), 2, "{fields}");
+}
+
+#[test]
+fn removed_clips_new_items_and_other_edits_are_listed() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    s.execute("timeline.razor", json!({"clip": clip.id.0, "time": clip.start.0 + clip.duration.0 / 2})).unwrap();
+    let cut = newest(&mut s);
+    assert!(cut["changes"].as_array().unwrap().iter().any(|c| c["change"] == "added" && c["clip"] == last_clip(&s).id.0), "{cut}");
+
+    s.execute("markers.add", json!({})).unwrap();
+    let marker = newest(&mut s);
+    assert_eq!(marker["changes"][0]["parts"], json!(["markers"]), "{marker}");
+
+    s.execute("file.newBin", json!({"name": "Takes"})).unwrap();
+    assert_eq!(newest(&mut s)["changes"], json!([{"change": "edited", "project": ["bins"]}]));
+
+    let (id, name) = (active(&s).0, "Final cut");
+    s.edit("Rename", |p, _| {
+        p.items.get_mut(&id).unwrap().name = name.into();
+        Ok(())
+    })
+    .unwrap();
+    let renamed = newest(&mut s);
+    assert_eq!(renamed["changes"][0]["item"], id.0);
+    assert_eq!(renamed["changes"][0]["fields"]["name"][1], name);
+}
+
+/// Undone steps read forwards too: old is before the edit, new is after it.
+#[test]
+fn undone_steps_keep_their_direction_and_nothing_is_changed_by_asking() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    for frames in [-5, -3] {
+        s.execute("timeline.trim", json!({"clip": clip.id.0, "edge": "out", "mode": "regular", "deltaFrames": frames})).unwrap();
+    }
+    let done = details(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let (project, dirty, state) = (s.project.clone(), s.is_dirty(), json!(s.state));
+    let undone = details(&mut s);
+    assert_eq!(undone["undo"], json!([]));
+    assert_eq!((&undone["undoSteps"], &undone["redoSteps"]), (&json!(0), &json!(2)));
+    // The next step to redo is last, as in the plain list.
+    let forwards = undone["redo"].as_array().unwrap().iter().rev().cloned().collect::<Vec<_>>();
+    assert_eq!(json!(forwards), done["undo"]);
+    assert!(std::sync::Arc::ptr_eq(&project, &s.project));
+    assert_eq!((s.is_dirty(), json!(s.state)), (dirty, state));
+    assert_eq!((s.history.undo.len(), s.history.redo.len()), (0, 2));
+}
+
+#[test]
+fn limit_keeps_the_newest_steps_and_bad_options_are_refused() {
+    let mut s = session();
+    for n in 0..25 {
+        s.execute("file.newBin", json!({"name": format!("Bin {n}")})).unwrap();
+    }
+    let all = details(&mut s);
+    assert_eq!((all["undo"].as_array().unwrap().len(), &all["undoSteps"]), (20, &json!(25)));
+    let two = s.execute("history.list", json!({"details": true, "limit": 2})).unwrap();
+    assert_eq!(two["undo"], json!(all["undo"].as_array().unwrap()[18..]));
+    for bad in [json!({"details": "yes"}), json!({"details": true, "limit": 0}), json!({"details": true, "limit": -1}), json!({"details": true, "limit": 1.5})]
+    {
+        assert!(s.execute("history.list", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+/// A listed point goes back in as it is, and a few keyframes are listed whole.
+#[test]
+fn listed_values_can_be_set_again() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    let set = |s: &mut Session, value: Value, extra: Value| {
+        let mut params = json!({"clip": clip.id.0, "effect": "motion", "param": "position", "value": value});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("effects.setParam", params).unwrap();
+        change_of(&newest(s), &clip)["fields"]["effects.motion.position"].clone()
+    };
+    let moved = set(&mut s, json!([100.0, 50.0]), json!({}));
+    assert_eq!(moved[1], json!([100.0, 50.0]));
+    assert_eq!(set(&mut s, moved[0].clone(), json!({})), json!([moved[1], moved[0]]));
+
+    s.execute("effects.toggleAnimation", json!({"clip": clip.id.0, "effect": "motion", "param": "position"})).unwrap();
+    let mut fields = Value::Null;
+    for frame in 1..=5 {
+        fields = set(&mut s, json!([f64::from(frame), 0.0]), json!({"time": clip.start.0 + clip.duration.0 / 10 * i64::from(frame), "keyframe": true}));
+    }
+    let keyframes = fields[1]["keyframes"].as_array().unwrap_or_else(|| panic!("{fields}"));
+    assert_eq!(keyframes.last().unwrap()["value"], json!([5.0, 0.0]), "{fields}");
+}
+
+/// Which of several alike effects went is not guessed, so the ones that stayed don't read as edited.
+#[test]
+fn removing_one_of_two_alike_effects_is_not_an_edit_of_the_other() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    for _ in 0..2 {
+        s.execute("effects.apply", json!({"clips": [clip.id.0], "effect": "gaussian_blur"})).unwrap();
+    }
+    let first = last_clip(&s).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.setParam", json!({"clip": clip.id.0, "effect": first, "param": "blurriness", "value": 40.0})).unwrap();
+    s.execute("effects.remove", json!({"clip": clip.id.0, "index": first})).unwrap();
+    let step = newest(&mut s);
+    let fields = change_of(&step, &clip)["fields"].clone();
+    assert_eq!(fields.as_object().unwrap().keys().collect::<Vec<_>>(), ["effects"], "{step}");
+}
+
+/// Saving under a new name and reading a changed media file again are not edits of the last step.
+#[test]
+fn what_filmcraft_notes_itself_is_not_listed() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    s.execute("timeline.trim", json!({"clip": clip.id.0, "edge": "out", "mode": "regular", "deltaFrames": -5})).unwrap();
+    let before = newest(&mut s);
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    project.name = "v2".into();
+    project.root.name = "v2".into();
+    for item in project.items.values_mut() {
+        if let filmcraft_project::ItemKind::Media(media) = &mut item.kind {
+            media.identity = Some(filmcraft_project::MediaIdentity { size: 1, fingerprint: 2 });
+        }
+    }
+    assert_eq!(newest(&mut s), before);
+}
+
+/// A step that moves more clips than are listed still says what else it did.
+#[test]
+fn the_edit_itself_is_listed_before_the_clips_it_moved() {
+    let mut s = session();
+    let (id, clip) = (active(&s).0, last_clip(&s));
+    s.edit("Many Clips", |p, _| {
+        let ids: Vec<_> = (0..60).map(|_| filmcraft_project::ClipId(p.alloc_id())).collect();
+        let track = &mut p.sequence_mut(id).unwrap().video_tracks[0];
+        track.items.extend(ids.iter().zip(1..).map(|(id, n)| TrackItem {
+            id: *id,
+            start: clip.start + filmcraft_time::Tick(clip.duration.0 * n),
+            ..clip.clone()
+        }));
+        Ok(())
+    })
+    .unwrap();
+    s.edit("Ripple", |p, _| {
+        let track = &mut p.sequence_mut(id).unwrap().video_tracks[0];
+        track.items.iter_mut().for_each(|clip| clip.start.0 += 10);
+        track.items.last_mut().unwrap().duration.0 -= 10;
+        Ok(())
+    })
+    .unwrap();
+    let step = newest(&mut s);
+    assert_eq!(step["changes"].as_array().unwrap().len(), 50);
+    assert!(step["moreChanges"].as_u64().unwrap() >= 11, "{step}");
+    assert_eq!(step["changes"][0]["clip"], last_clip(&s).id.0);
+}
+
+/// Without `details` the answer is the labels alone, as before.
+#[test]
+fn without_details_only_the_labels_are_listed() {
+    let mut s = session();
+    s.execute("file.newBin", json!({"name": "A"})).unwrap();
+    s.execute("file.newBin", json!({"name": "B"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let label = s.history.undo[0].0.clone();
+    for params in [json!({}), json!({"details": false}), json!({"details": null})] {
+        assert_eq!(s.execute("history.list", params).unwrap(), json!({"undo": [label], "redo": [label]}));
+    }
+}
