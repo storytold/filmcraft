@@ -89,7 +89,8 @@ enum Shows {
     /// The slate and nothing else, for this reason: no file is behind the source.
     Slate(OfflineStatus),
     /// No slate a job has to name: a generator, a proxy, a source cached as given, or the slate
-    /// that stands in while the host fetches a file's bytes, whose frame is asked for again.
+    /// that stands in while the host fetches a file's bytes, which says nothing of the media: the
+    /// read is flagged ([`filmcraft_media::pending`]) for the caller to ask again.
     Other,
 }
 
@@ -2134,8 +2135,8 @@ mod tests {
         assert_eq!(t.drawn(), [(t.item.0, t.path.clone(), "offline")]);
     }
 
-    /// The slate that stands in while the host fetches a file's bytes is no offline media: whoever
-    /// asked for the frame asks again once they are there.
+    /// The slate that stands in while the host fetches a file's bytes is no offline media: the read
+    /// is flagged, and an export that asks again once they are there gets the file.
     #[test]
     fn a_file_still_being_fetched_is_not_offline_media_an_export_drew() {
         use filmcraft_render::SourceProvider;
