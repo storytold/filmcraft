@@ -598,6 +598,26 @@ fn saving_after_a_link_is_repointed_leaves_the_other_project_alone() {
     assert_eq!(std::fs::read(&b).unwrap(), kept);
 
     s.execute("file.saveAs", json!({"path": a.to_str().unwrap()})).unwrap();
+    // A folder link repointed to where the project has no file.
+    let [one, two, folder] = ["one", "two", "folder"].map(|n| d.join(n));
+    std::fs::create_dir(&one).unwrap();
+    std::fs::create_dir(&two).unwrap();
+    std::os::unix::fs::symlink(&one, &folder).unwrap();
+    s.execute("file.saveAs", json!({"path": folder.join("cut.fcproj").to_str().unwrap()})).unwrap();
+    // Recovery after a crash remembers where the path led, not where it leads by then.
+    s.execute("prefs.set", json!({"values": {"autoSave.saveCurrentProject": false}})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+    let rev = s.revision;
+    wait_for("journal", || journaled(&mut s) == rev);
+    s.persistence.take().unwrap().simulate_crash();
+    std::fs::remove_file(&folder).unwrap();
+    std::os::unix::fs::symlink(&two, &folder).unwrap();
+    let mut c = Session::default();
+    start(&mut c, &d);
+    c.execute("file.recover", json!({})).unwrap();
+    assert!(c.execute("file.save", json!({})).unwrap_err().to_string().contains("Save As"));
+    assert!(!two.join("cut.fcproj").exists());
+    c.shutdown();
     s.shutdown();
     std::fs::remove_dir_all(&d).unwrap();
 }

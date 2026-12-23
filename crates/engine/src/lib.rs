@@ -676,7 +676,7 @@ pub struct Session {
     pub saved_revision: u64,
     pub path: Option<String>,
     /// The file `path` led to when it was opened or saved ([`doc_path::target`]).
-    path_target: Option<String>,
+    path_target: Option<std::path::PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
     #[cfg(not(target_arch = "wasm32"))]

@@ -96,17 +96,21 @@ pub(crate) fn spelled_out(file: &str) -> String {
     std::fs::canonicalize(file).ok().and_then(|p| p.into_os_string().into_string().ok()).map(ordinary_spelling).unwrap_or_else(|| file.to_string())
 }
 
-/// The file `path` leads to now, symbolic links resolved. None: it reaches no file, or the host
-/// can't tell (the web).
-pub(crate) fn target(path: &str) -> Option<String> {
-    (!cfg!(target_arch = "wasm32") && Path::new(path).exists()).then(|| spelled_out(path))
+/// Where a write to `path` lands now, symbolic links resolved: the file it reaches, or, with no
+/// file there, its name in the folder it reaches. None: not even the folder can be resolved, or the
+/// host can't tell (the web).
+pub(crate) fn target(path: &str) -> Option<PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    std::fs::canonicalize(&path).ok().or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)))
 }
 
 /// Refuses a save over another file than the project came from: a link on the way to `path` was
 /// pointed elsewhere, and writing there would replace that project (#6898).
-pub(crate) fn check_target(path: &str, was: Option<&str>) -> Result<(), String> {
+pub(crate) fn check_target(path: &str, was: Option<&Path>) -> Result<(), String> {
     match (was, target(path)) {
-        (Some(was), Some(now)) if was != now => Err(format!("{path} now leads to {now}, but the open project came from {was}; use Save As")),
+        (Some(was), Some(now)) if was != now => {
+            Err(format!("{path} now leads to {}, but the open project came from {}; use Save As", now.display(), was.display()))
+        }
         _ => Ok(()),
     }
 }

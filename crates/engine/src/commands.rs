@@ -6096,6 +6096,10 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    // where the path led before the crash, not where it leads now
+    if let Some(file) = &c.meta.project_file {
+        s.path_target = Some(file.into());
+    }
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
