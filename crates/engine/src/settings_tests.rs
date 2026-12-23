@@ -665,9 +665,15 @@ fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
         s.execute("file.saveCopy", json!({"path": p.to_string_lossy()})).unwrap();
     }
     s.execute("file.saveAs", json!({"path": film.to_string_lossy()})).unwrap();
-    // so could one of the oldest version, which has no format id
-    let oldest = unsaved.join(format!("{}.mov", "0d".repeat(16)));
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../format/tests/fixtures/v1-minimal.fcproj"), &oldest).unwrap();
+    // so could those of every earlier version
+    let mut foreign = vec![film];
+    for (i, project) in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../format/tests/fixtures")).unwrap().enumerate() {
+        let project = project.unwrap().path();
+        for p in [unsaved.join(format!("{i:032x}.mov")), transcripts.join(format!("{i:016x}-{i:016x}.json"))] {
+            std::fs::copy(&project, &p).unwrap();
+            foreign.push(p);
+        }
+    }
 
     let (hash, key) = ("0a".repeat(16), "0123456789abcdef-0123456789abcdef");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 86_400);
@@ -677,7 +683,6 @@ fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
         path
     };
-    let mut foreign = vec![film, oldest];
     foreign.extend(named_as_ours);
     for p in &foreign {
         std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();

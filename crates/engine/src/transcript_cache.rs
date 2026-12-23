@@ -104,6 +104,15 @@ pub(crate) fn is_entry_name(name: &str) -> bool {
     }
 }
 
+/// Whether the file at `path` starts as [`store`] writes an entry of any version, which no project does.
+pub(crate) fn holds_entry(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(32).read_to_end(&mut head));
+    let version = head.strip_prefix(b"{\"version\":").unwrap_or_default();
+    let digits = version.iter().take_while(|b| b.is_ascii_digit()).count();
+    read.is_ok() && digits > 0 && version[digits..].starts_with(b",\"key\":")
+}
+
 /// `dir` exists and is a real folder, not a link to one somewhere else.
 fn real_dir(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir())
