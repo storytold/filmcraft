@@ -99,9 +99,13 @@ fn named(src: &Mp4Source) -> impl Fn(Tick) -> usize + '_ {
 }
 
 /// Plays the stream back at its own rate (every frame's start), and asks for every frame's
-/// midpoint too; `at` gives the frame shown at a time. Returns what went wrong: frames never
-/// shown, frames shown twice, wrong midpoints.
-fn problems(at: impl Fn(Tick) -> usize, rate: FrameRate) -> Vec<String> {
+/// midpoint too. Returns what went wrong: frames never shown, frames shown twice, wrong midpoints.
+fn problems(src: &dyn MediaSource, rate: FrameRate) -> Vec<String> {
+    problems_at(shown(src), rate)
+}
+
+/// [`problems`] of a stream whose frame at a time `at` gives.
+fn problems_at(at: impl Fn(Tick) -> usize, rate: FrameRate) -> Vec<String> {
     let n = frame_count(rate);
     let mut shown = vec![0usize; n];
     for k in 0..n {
@@ -131,7 +135,7 @@ fn check(container: &str, open: fn(FrameRate, Stamp) -> Arc<[u8]>) {
     for rate in RATES {
         for stamp in [Stamp::Nearest, Stamp::Floor] {
             let src = crate::open_bytes(&format!("synthetic.{container}"), open(rate, stamp)).unwrap();
-            for p in problems(shown(src.as_ref()), rate) {
+            for p in problems(src.as_ref(), rate) {
                 failures.push(format!("{rate}, {stamp:?} ms stamps: {p}"));
             }
         }
@@ -169,7 +173,7 @@ fn check_90k_late(late: i64) {
     let mut failures = Vec::new();
     for rate in RATES {
         let src = Mp4Source::open("synthetic.mov", mp4_90k_late(rate, late)).unwrap();
-        for (what, found) in [("shown", problems(shown(&src), rate)), ("named", problems(named(&src), rate))] {
+        for (what, found) in [("shown", problems(&src, rate)), ("named", problems_at(named(&src), rate))] {
             failures.extend(found.into_iter().map(|p| format!("{rate}, frames {late}/90000 s late, {what}: {p}")));
         }
     }
@@ -227,7 +231,7 @@ fn mp4_ms_rounded_frame_times_get_back_to_a_standard_rate() {
         if got != Some(rate) {
             failures.push(format!("{rate}: reads as {got:?}"));
         }
-        failures.extend(problems(shown(src.as_ref()), rate).into_iter().map(|p| format!("{rate}: {p}")));
+        failures.extend(problems(src.as_ref(), rate).into_iter().map(|p| format!("{rate}: {p}")));
     }
     assert!(failures.is_empty(), "mov:\n{}", failures.join("\n"));
 }
@@ -287,7 +291,12 @@ fn mp4_variable_rate_and_on_grid_frame_times_stay_put() {
 }
 
 /// Asks for every frame at its start, its middle and nine tenths in, expects that frame each time.
-fn inside_frame_problems(at: impl Fn(Tick) -> usize, rate: FrameRate) -> Vec<String> {
+fn inside_frame_problems(src: &dyn MediaSource, rate: FrameRate) -> Vec<String> {
+    inside_frame_problems_at(shown(src), rate)
+}
+
+/// [`inside_frame_problems`] of a stream whose frame at a time `at` gives.
+fn inside_frame_problems_at(at: impl Fn(Tick) -> usize, rate: FrameRate) -> Vec<String> {
     let frame = rate.frame_duration().0;
     let mut wrong = Vec::new();
     for k in 0..frame_count(rate) {
@@ -322,7 +331,7 @@ fn mp4_with_a_timescale_of_one_or_two_units_per_frame_finds_the_frame_inside_it(
     for rate in [FrameRate::FPS_24, FrameRate::FPS_25, FrameRate::FPS_30, FrameRate::FPS_60] {
         for per_frame in [1, 2] {
             let src = Mp4Source::open("synthetic.mov", mp4_units_per_frame(rate, per_frame)).unwrap();
-            for (what, found) in [("shown", inside_frame_problems(shown(&src), rate)), ("named", inside_frame_problems(named(&src), rate))] {
+            for (what, found) in [("shown", inside_frame_problems(&src, rate)), ("named", inside_frame_problems_at(named(&src), rate))] {
                 failures.extend(found.into_iter().take(3).map(|p| format!("{rate}, {per_frame} units per frame, {what}: {p}")));
             }
         }
@@ -356,7 +365,7 @@ fn mkv_with_a_timestamp_unit_of_one_frame_finds_the_frame_inside_it() {
         let ceil = exact.div_ceil(rate.num as u64);
         for scale_ns in if floor == ceil { vec![floor] } else { vec![floor, ceil] } {
             let src = crate::open_bytes("synthetic.mkv", mkv_scale(rate, scale_ns)).unwrap();
-            for p in inside_frame_problems(shown(src.as_ref()), rate).into_iter().take(3) {
+            for p in inside_frame_problems(src.as_ref(), rate).into_iter().take(3) {
                 failures.push(format!("{rate}, {scale_ns} ns units: {p}"));
             }
         }
