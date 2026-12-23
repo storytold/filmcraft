@@ -310,8 +310,19 @@ fn a_labelled_phone_number_is_not_two_years() {
         ] {
             assert!(words(phone, lang).contains(digits), "{phone}: {}", words(phone, lang));
         }
-        for range in ["the 2020-2021 season", "phone sales 2020-2021", "Headphone, 2020-2021", "A+ 2020-2021", "I sold the phone. 2020-2021 was hard."] {
+        for range in [
+            "the 2020-2021 season",
+            "phone sales 2020-2021",
+            "Headphone, 2020-2021",
+            "A+ 2020-2021",
+            "I sold the phone. 2020-2021 was hard.",
+            "Call my phone . 2020-2021",
+        ] {
             assert!(words(range, lang).contains(&years), "{range}: {}", words(range, lang));
+        }
+        // however far the word before is, "Headphone" is no phone
+        for spaces in 1..60 {
+            assert!(words(&format!("Headphone{}2020-2021", " ".repeat(spaces)), lang).ends_with(&years), "{spaces} spaces");
         }
     }
 }
