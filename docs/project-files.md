@@ -347,17 +347,17 @@ exFAT on macOS can't do that in one step: there FilmCraft first claims the name 
 and a crash in between leaves that empty file. One left in a project folder doesn't stop later saves.
 
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
-the one that saves last replaces what the other saved. So a save over the open project's own file
-first compares it with what this session last read or wrote. If it differs, or after a recovery isn't
-known, the file is kept beside the project as `<name> (saved elsewhere).fcproj` (on Unix with the
-project's access mode), and a notice names it. If it can't be read or kept, nothing is saved. Auto Save's option to save the project too leaves
-such a file as it is. The comparison and the write are two steps: a save by another program between
-them is still replaced, and so is a file chosen in Save As that isn't the open project. In Save As
-and Save a Copy the project's file is recognised in other spellings of its path, but not when a
-network path (`\\localhost\C$\…`) and a drive path (`C:\…`) lead to it. After a recovery from the
-journal of a FilmCraft that didn't record what the file held, the first save always keeps a copy.
-`filmcraft-cli --save` runs take turns on a lock to avoid that ([agents.md](agents.md)); the desktop
-app and `mcp` sessions don't.
+the one that saves last replaces what the other saved. So a save over the open project's own file first
+compares it with what this session last read or wrote. If it differs, or after a recovery isn't known,
+the file is kept beside the project as `<name> (saved elsewhere).fcproj` (on Unix readable only by the
+user who saved, even if the project is shared), and a notice names it. If it can't be read or kept,
+nothing is saved. Auto Save's option to save the project too leaves such a file as it is. The
+comparison and the write are two steps: a save by another program between them is still replaced, and
+so is a file chosen in Save As that isn't the open project. In Save As and Save a Copy the project's
+file is recognised in other spellings of its path, but not when a network path (`\\localhost\C$\…`) and
+a drive path (`C:\…`) lead to it. After a recovery from the journal of a FilmCraft that didn't record
+what the file held, the first save always keeps a copy. `filmcraft-cli --save` runs take turns on a
+lock to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
 
 A save through a symbolic link follows it. The file the link points to is replaced, with the temp file
 in that file's folder, and the link stays as it was. A link to a file that doesn't exist is an error,
