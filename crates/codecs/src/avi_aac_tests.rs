@@ -125,8 +125,9 @@ fn adts_frames_are_found_past_a_bad_first_chunk() {
 /// ADTS frames play wherever the chunks put them: several to a chunk, or cut where a chunk ends,
 /// they play as the same frames one a chunk do: as long, the same from the start, and the same
 /// from a read inside a chunk's second frame on a fresh source. Every frame is also found when the
-/// first chunks hold one frame each but the header times a chunk as two, or times the chunks by
-/// their bytes, or a later chunk is larger than one frame can be. Chunks that cut a header short
+/// first chunks hold one frame each and only a later chunk holds more, or part of one: two frames
+/// in a chunk no larger than one can be, whatever the header times a chunk as, a frame cut across
+/// two chunks, or damaged bytes with frames after them. Chunks that cut a header short
 /// hold the same frames: chunks smaller than a header, and a first frame cut after its first byte
 /// with the frames after it one a chunk, a header timing each chunk as one frame. A damaged chunk
 /// among them whose bytes only look like a header (one naming a reserved rate) hides no frame.
@@ -141,14 +142,21 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     // an ADTS sync word and a 7-byte frame length, but sampling frequency index 15, which is reserved
     let mut false_header = packed(&frames, 2);
     false_header.insert(3, vec![0xFF, 0xF1, 0xFC, 0x80, 0x00, 0xE0, 0x00]);
-    // in chunks of two that are no larger than one frame can be, only the header tells
+    // chunks of two that are no larger than one frame can be, which their size does not tell
     let fit = pairable(&frames);
-    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 9] = [
+    let last_two = [frames[..fit - 2].to_vec(), vec![frames[fit - 2..fit].concat()]].concat();
+    let (start, end) = frames[10].split_at(frames[10].len() / 2);
+    let cut_later = [frames[..10].to_vec(), vec![start.to_vec(), end.to_vec()], frames[11..].to_vec()].concat();
+    let after_damage = [frames[..8].to_vec(), vec![[vec![0xA5; 3], frames[8..].concat()].concat()]].concat();
+    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 12] = [
         ("two a chunk", per_chunk(1024), 4, packed(&frames[..4], 2), 1024),
         ("two a chunk, one in the last", per_chunk(1024), frames.len(), packed(&frames, 2), 9 * 1024),
         ("cut every 1000 bytes", per_chunk(1024), frames.len(), cut, 9 * 1024),
         ("cut every 4 bytes, less than a header", per_chunk(1024), frames.len(), tiny, 9 * 1024),
         ("one a chunk, the first cut after its first byte", per_chunk(1024), frames.len(), first_cut, 9 * 1024),
+        ("one a chunk, two in the last", per_chunk(1024), fit, last_two, (fit as i64 - 1) * 1024),
+        ("one a chunk, a later one cut across two", per_chunk(1024), frames.len(), cut_later, 10 * 1024),
+        ("one a chunk, then the rest after damaged bytes", per_chunk(1024), frames.len(), after_damage, 9 * 1024),
         ("one a chunk, then two, the header timing a chunk as two", per_chunk(2048), fit, after_one_a_chunk(2, fit), 9 * 1024),
         ("one a chunk, then two, the header timing the chunks by their bytes", AudioTiming::Bytes, fit, after_one_a_chunk(2, fit), 9 * 1024),
         ("one a chunk, then eight", per_chunk(1024), frames.len(), after_one_a_chunk(8, frames.len()), 9 * 1024),
@@ -161,6 +169,25 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
         assert_eq!(open(&bytes).info().duration, open(&single).info().duration, "{layout}");
         assert!(read(&bytes, 0, n * 1024) == read(&single, 0, n * 1024), "{layout}: from the start");
         assert!(read(&bytes, second + 300, 1500) == read(&single, second + 300, 1500), "{layout}: from inside a chunk's second frame");
+    }
+}
+
+/// An ADTS chunk cut short, at the start of the stream, later in it or at its end, holds a frame
+/// that lost its end, not one that runs on into the next chunk: it costs its own samples and the
+/// next frame's overlap with them, and every other frame keeps its place.
+#[test]
+fn an_adts_chunk_cut_short_costs_only_its_own_frame() {
+    let (asc, units) = aac(48_000);
+    let want = continuous(&asc, 48_000, &units);
+    let frames = adts(&asc, &units);
+    for k in [0, 10, frames.len() - 1] {
+        let mut chunks = frames.clone();
+        chunks[k].truncate(frames[k].len() / 2);
+        let src = avi(0xFF, 48_000, 2, &[], &chunks);
+        assert_eq!(src.info().duration, avi(0xFF, 48_000, 2, &[], &frames).info().duration, "chunk {k}");
+        let got = src.audio(0, want[0].len(), 48_000).unwrap().channels;
+        let after = ((k + 2) * 1024).min(want[0].len());
+        assert!(got.iter().zip(&want).all(|(g, w)| g[..k * 1024] == w[..k * 1024] && g[after..] == w[after..]), "chunk {k}");
     }
 }
 
@@ -332,12 +359,17 @@ fn adts_frames_after_a_chunk_that_cannot_be_read_play() {
 
 /// A chunk read at open that is still being fetched fails the open, which the media pool retries
 /// once the bytes are there, rather than opening the stream without what the chunk holds: the
-/// configuration a first ADTS frame names, or the frames of a later chunk packed several to it.
+/// configuration a first ADTS frame names, or how many frames a later chunk holds.
 #[test]
 fn aac_waits_for_a_chunk_being_fetched() {
     let (asc, units) = aac(48_000);
     let frames = adts(&asc, &units);
-    for (case, n, chunks, k) in [("the first chunk", 1, frames[..1].to_vec(), 0), ("a later chunk of two frames", units.len(), packed(&frames, 2), 10)] {
+    let cases = [
+        ("the first chunk", 1, frames[..1].to_vec(), 0),
+        ("a later chunk of one frame", units.len(), frames.clone(), 10),
+        ("a later chunk of two frames", units.len(), packed(&frames, 2), 10),
+    ];
+    for (case, n, chunks, k) in cases {
         let bytes = avi_bytes(0xFF, 48_000, 2, &[], &chunks);
         let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
         let reader = Arc::new(FetchingOnce::new(bytes, file.streams[0].chunks[k].offset));

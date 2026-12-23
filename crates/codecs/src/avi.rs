@@ -194,7 +194,7 @@ struct Probed {
 
 /// Where the bytes [`aac_codec`] reads at open, `stream`, may end once the first eight chunks are
 /// read (`None` before): past the last one's header, and past every ADTS frame that starts where
-/// one of them does, so that each is judged whole and HE-AAC's SBR data, late in a frame, is seen.
+/// one of them does, so that HE-AAC's SBR data, late in a frame, is seen.
 fn probe_end(probed: &[Probed], stream: &[u8]) -> Option<usize> {
     let last = probed.get(7)?;
     let frames = probed.iter().take(8).filter(|c| c.size > 0).filter_map(|c| {
@@ -214,10 +214,9 @@ fn probe_end(probed: &[Probed], stream: &[u8]) -> Option<usize> {
 /// which only their bitstream could tell apart; played as one a chunk, they would be cut short.
 fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: &[u8], w: &WaveFormat) -> crate::Result<(ACodec, String)> {
     // The first eight chunks tell ADTS frames from raw access units (an empty or damaged chunk
-    // before the first frame hides none), HE-AAC with implicit signalling from AAC-LC, and whether
-    // ADTS frames lie one a chunk. They are read as the one stream they hold: a frame, its header
-    // too, can run on into the chunks after the one it starts in, which are read as far as
-    // [`probe_end`] says.
+    // before the first frame hides none) and HE-AAC with implicit signalling from AAC-LC. They are
+    // read as the one stream they hold: a frame, its header too, can run on into the chunks after
+    // the one it starts in, which are read as far as [`probe_end`] says.
     let mut stream = Vec::new();
     let mut probed: Vec<Probed> = Vec::new();
     for (k, c) in st.chunks.iter().enumerate() {
@@ -254,20 +253,44 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
     if several && !adts {
         return Ok(unsupported("AAC (unsupported: several access units a chunk)".into()));
     }
-    // ADTS frames say where they end: each is found, unless the header times every chunk as one
-    // frame and the first chunks hold one each
-    let scan = adts && (several || st.sample_size != 0 || !first.iter().all(|c| one_adts_frame(head(c), c.size)));
+    // ADTS frames say where they end: each is found, unless every chunk holds one
+    let scan = adts && (several || !one_adts_frame_a_chunk(file, bytes, s, st)?);
     let Ok((rate, channels)) = filmcraft_media::bounded_audio_dimensions(rate, channels) else { return Ok(unreadable()) };
     let label = if crate::audio::decodes_sbr(cfg.sample_rate, rate) { "HE-AAC" } else { "AAC" };
     Ok((ACodec::Aac { asc, adts, scan, rate, channels, frame }, label.into()))
 }
 
-/// Whether a chunk of `size` bytes from whose start the stream reads `head` fits one ADTS frame a
-/// chunk: it is one frame of one access unit, or it starts no frame (empty or damaged: its frame
-/// lost). A header the chunk cuts short is read on into the chunks after it, so a frame they share
-/// is not taken for a lost one.
-fn one_adts_frame(head: &[u8], size: usize) -> bool {
-    craft_audio::aac::AdtsHeader::parse(head).ok().is_none_or(|h| h.raw_data_blocks == 1 && h.frame_length == size)
+/// Whether each chunk of ADTS stream `s` is one packet: one whole frame of one access unit, or a
+/// frame lost, whose place it keeps. A lost one starts no frame (empty, damaged or unreadable), or
+/// ends before its frame does with nothing of that frame in the next chunk, which starts its own.
+/// Every chunk's header is read, as the first chunks don't tell how many frames a later one holds.
+fn one_adts_frame_a_chunk(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream) -> crate::Result<bool> {
+    // the header chunk `k` starts with, read on into the chunks after it when the chunk cuts it
+    // short, so that a frame they share is not taken for a lost one
+    let header = |k: usize| -> crate::Result<Option<craft_audio::aac::AdtsHeader>> {
+        let mut head = Vec::with_capacity(ADTS_HEADER_MAX);
+        if st.chunks.get(k).is_some_and(|c| c.size > 0) {
+            for (k, c) in st.chunks.iter().enumerate().skip(k) {
+                let room = ADTS_HEADER_MAX - head.len();
+                if room == 0 {
+                    break;
+                }
+                extend_at_open(&mut head, file, bytes, s, k, room.min(c.size as usize))?;
+            }
+        }
+        Ok(craft_audio::aac::AdtsHeader::parse(&head).ok())
+    };
+    let mut here = header(0)?;
+    for (k, c) in st.chunks.iter().enumerate() {
+        let next = header(k + 1)?;
+        let (size, last) = (c.size as usize, k + 1 == st.chunks.len());
+        let one = here.is_none_or(|h| h.raw_data_blocks == 1 && (h.frame_length == size || (h.frame_length > size && (last || next.is_some()))));
+        if !one {
+            return Ok(false);
+        }
+        here = next;
+    }
+    Ok(true)
 }
 
 /// Whether the chunks of AAC stream `st` may hold more than one access unit of `frame` samples at
