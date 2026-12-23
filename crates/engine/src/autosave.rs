@@ -1219,6 +1219,7 @@ impl Worker {
                 Some(Msg::Clean) => {
                     self.latest = None;
                     self.first_pending = None;
+                    self.left_alone = None;
                     self.clear_journal();
                 }
                 Some(Msg::Prefs(p)) => {
@@ -1275,7 +1276,7 @@ impl Worker {
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
-        meta.disk_hash = s.path.as_deref().and_then(|p| s.disk_copy.lock().seen(p));
+        meta.disk_hash = s.path.as_deref().and_then(|p| s.disk_copy.lock().seen_by(p, s.revision));
         let start = Instant::now();
         let mut serialize_ms = 0.0;
         let r = (|| -> io::Result<usize> {

@@ -61,6 +61,12 @@ impl Known {
         self.0.as_ref().filter(|r| r.path == path).and_then(|r| r.hash)
     }
 
+    /// [`Known::seen`] for a recovery of the state `revision`: `None` when newer work is in the file,
+    /// which the recovered state must not replace unseen.
+    pub(crate) fn seen_by(&self, path: &str, revision: u64) -> Option<u64> {
+        self.0.as_ref().filter(|r| r.revision <= revision).and_then(|_| self.seen(path))
+    }
+
     /// What is in the project file `path` now, if this session neither read nor wrote it: `read` is
     /// the outcome of reading the file. A file that is not there has nothing to lose; one that can't
     /// be read may have, so that is an error.
@@ -74,7 +80,7 @@ impl Known {
 }
 
 /// Keep `bytes`, a version of the project at `path` this session doesn't know, in a new file beside
-/// it (so the media paths in it still lead to the same files). Returns that file.
+/// it (so the media paths in it still lead to the same files), readable by the same people. Returns that file.
 pub(crate) fn keep_other_version(services: &dyn Services, path: &str, bytes: &[u8]) -> Result<String> {
     let (stem, ext) = match path.len().checked_sub(".fcproj".len()).and_then(|at| path.split_at_checked(at)) {
         Some((stem, ext)) if ext.eq_ignore_ascii_case(".fcproj") => (stem, ext),
@@ -84,7 +90,7 @@ pub(crate) fn keep_other_version(services: &dyn Services, path: &str, bytes: &[u
     loop {
         let number = if n == 1 { String::new() } else { format!(" {n}") };
         let kept = format!("{stem} (saved elsewhere{number}){ext}");
-        match services.write_file_new(&kept, bytes) {
+        match services.write_file_new_like(&kept, path, bytes) {
             Ok(()) => return Ok(kept),
             Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 1000 => n += 1,
             Err(e) => {

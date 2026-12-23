@@ -5914,7 +5914,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
                 })
             })?;
             if let Some(now) = strange {
-                let copy = crate::disk_copy::keep_other_version(&*s.services, path, &now)?;
+                let copy = crate::disk_copy::keep_other_version(&*s.services, own, &now)?;
                 // told now: a save that fails from here on does not keep it a second time
                 known.recall(own, Some(crate::disk_copy::hash(&now)));
                 s.log.push(crate::panels::Level::Info, "app", format!("{path} was changed since it was opened here. The version it held is kept as {copy}"));

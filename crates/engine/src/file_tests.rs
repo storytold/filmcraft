@@ -948,13 +948,28 @@ fn a_save_under_another_spelling_keeps_the_version_another_window_saved() {
             let other = spelling(&path);
             let r = a.execute(command, json!({"path": other})).unwrap();
             let kept = r["keptVersion"].as_str().unwrap_or_else(|| panic!("{command} {other}: not kept: {r}"));
-            assert!(kept.to_ascii_lowercase().ends_with("film (saved elsewhere).fcproj"), "{kept}");
+            // beside the file as the project has it: another spelling can be a link in another folder
+            assert_eq!(Some(kept), d.join("film (saved elsewhere).fcproj").to_str());
             assert_eq!(std::fs::read(kept).unwrap(), theirs);
             a.execute("file.newBin", json!({"name": "Sound"})).unwrap();
             assert!(a.execute("file.save", json!({})).unwrap()["keptVersion"].is_null(), "{other}");
             let _ = std::fs::remove_dir_all(&d);
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_version_of_a_private_project_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp_dir("two-windows-private");
+    let (mut a, path, _) = overtaken(&d);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let r = a.execute("file.save", json!({})).unwrap();
+    for file in [r["keptVersion"].as_str().unwrap_or_else(|| panic!("not kept: {r}")), &path] {
+        assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600, "{file}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A save that keeps another window's version and then fails tells where it kept it.

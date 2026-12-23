@@ -608,6 +608,10 @@ fn auto_save_leaves_a_project_another_window_saved() {
         a.events.iter().filter(|e| matches!(e, Event::Toast { error: true, .. })).count()
     };
     assert_eq!(told(&mut a), 0);
+    // a save settles it; the same version put back is told again
+    a.execute("file.save", json!({})).unwrap();
+    std::fs::write(&path, &theirs).unwrap();
+    assert_eq!(told(&mut a), 1);
     // a file too large to read may be another window's too
     let size = filmcraft_format::MAX_PROJECT_BYTES + 1;
     std::fs::File::create(&path).unwrap().set_len(size).unwrap();
@@ -653,6 +657,32 @@ fn the_first_save_after_a_recovery_keeps_what_another_window_saved() {
         c.shutdown();
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// A save can overtake the journal: a crash then leaves an older state in the journal than in the
+/// project file. The first save after recovering it keeps the newer work.
+#[test]
+fn the_first_save_after_recovering_an_older_state_keeps_the_newer_work() {
+    let d = temp_dir("recover-older");
+    let path = d.join("film.fcproj").to_string_lossy().into_owned();
+    let mut a = demo();
+    start(&mut a, &d);
+    a.execute("file.saveAs", json!({"path": path})).unwrap();
+    a.execute("file.newBin", json!({"name": "Interviews"})).unwrap();
+    let (project, revision) = (a.project.clone(), a.revision);
+    a.execute("file.newBin", json!({"name": "Titles"})).unwrap();
+    a.execute("file.save", json!({})).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let worker = a.persistence.take().unwrap();
+    worker.send_dirty(project, a.media.clone(), a.disk_copy.clone(), revision, a.path.clone());
+    worker.simulate_crash();
+    let mut c = Session::default();
+    start(&mut c, &d);
+    c.execute("file.recover", json!({})).unwrap();
+    let r = c.execute("file.save", json!({})).unwrap();
+    assert!(r["keptVersion"].as_str().is_some_and(|kept| std::fs::read(kept).unwrap() == saved), "{r}");
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// An auto-save that was under way for the old path when the project was saved under another name
