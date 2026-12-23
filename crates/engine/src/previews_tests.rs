@@ -230,6 +230,63 @@ fn previews_survive_save_and_open() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A session with an unsaved project's own preview folder under `root`, one segment rendered.
+fn unsaved_with_preview(root: &std::path::Path) -> (Session, std::path::PathBuf) {
+    let (mut s, a) = session("unsaved");
+    s.previews.set_temp_root(Some(root.to_path_buf()));
+    s.previews.reset_temp();
+    render_tint(&mut s, a);
+    let dir = s.previews.dir().unwrap();
+    assert!(dir.starts_with(root) && dir.is_dir());
+    (s, dir)
+}
+
+#[test]
+fn an_unsaved_projects_previews_go_with_its_session_and_a_saved_ones_stay() {
+    let root = tmp("unsaved-root");
+    let folder = tmp("unsaved-save");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Film.fcproj").to_string_lossy().to_string();
+    let (mut s, first) = unsaved_with_preview(&root);
+    s.execute("file.save", json!({"path": path})).unwrap();
+    drop(s);
+    let (mut s, second) = unsaved_with_preview(&root);
+    s.execute("file.open", json!({"path": path, "force": true})).unwrap();
+    assert_eq!(states(&s), vec!["green", "none"], "the saved project keeps its previews");
+    drop(s);
+    let (s, third) = unsaved_with_preview(&root);
+    drop(s);
+    assert!(![first, second, third].iter().any(|d| d.exists()), "previews nothing can read again stay on disk");
+    assert!(folder.join("FilmCraft Previews").join("Film").is_dir());
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_render_removes_the_previews_crashed_sessions_left_and_no_others() {
+    let root = tmp("crashed-root");
+    let make = |name: &str, lock: bool| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("part.mov.part"), [0u8; 64]).unwrap();
+        if lock {
+            std::fs::write(dir.join("LOCK"), []).unwrap();
+        }
+        dir
+    };
+    let crashed = make("untitled-1-a", true);
+    let unknown = make("untitled-2-b", false);
+    let other = make("Film", true);
+    let (running, in_use) = unsaved_with_preview(&root);
+    assert!(!crashed.exists(), "a crashed session's previews stay for good");
+    assert!(unknown.exists() && other.exists());
+    let (_second, _) = unsaved_with_preview(&root);
+    assert_eq!(states(&running), vec!["green", "none"]);
+    assert!(in_use.join("LOCK").exists(), "another running session's previews were deleted");
+    drop((running, _second));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn saving_without_previews_creates_no_previews_folder() {
     // #2343: a project with nothing rendered leaves only the file it was asked to write
