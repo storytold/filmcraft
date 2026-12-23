@@ -346,8 +346,7 @@ fn link_media_dialog_relinks_moved_media() {
     // the walk is over. A candidate row has parts of its own (`.icon`): count the rows
     let mut candidates: Vec<String> = Vec::new();
     for _ in 0..400 {
-        candidates =
-            d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).collect();
+        candidates = d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).collect();
         if !candidates.is_empty() {
             break;
         }
