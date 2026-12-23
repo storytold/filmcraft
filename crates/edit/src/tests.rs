@@ -1305,6 +1305,26 @@ fn rate_stretch_ends_at_a_neighbour_far_down_the_sequence() {
 }
 
 #[test]
+fn rate_stretch_from_the_in_edge_starts_at_a_neighbour_far_down_the_sequence() {
+    // the same past 2^53 ticks from the In edge: worked out in f64, the neighbour's end rounds up and the clip stops a
+    // tick short of it
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let prev = fx.put(v1, 0, 60, 0);
+    let clip = fx.put(v1, 100, 60, 0);
+    let far = Tick((1 << 53) + 3);
+    let it = fx.seq.find_item_mut(prev).unwrap().1;
+    it.start = far - it.duration;
+    fx.seq.find_item_mut(clip).unwrap().1.start = Tick((1 << 53) + 4) + f(40);
+    let end = fx.seq.find_item(clip).unwrap().1.end();
+    let mut n = fx.next;
+    rate_stretch_items(&mut fx.seq, &[clip], Edge::In, -Tick(1 << 60), &mut Fx::ctx(&mut n)).unwrap();
+    let it = fx.seq.find_item(clip).unwrap().1;
+    assert_eq!((it.start, it.end()), (far, end));
+    fx.seq.check().unwrap();
+}
+
+#[test]
 fn linked_rate_stretch_keeps_the_media_of_a_member_with_no_source_span() {
     // the picture's sound has no source span (speed 0, a frozen member): it gives the group no
     // speed. The picture still stretches as asked and keeps its media; the sound stays as it was.
