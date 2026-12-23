@@ -325,12 +325,17 @@ impl FilmcraftApp {
     /// Rebuild the frame server if the session's media pool was replaced (e.g. project opened).
     fn sync_pool(&mut self) {
         if !Arc::ptr_eq(&self.frames.pool, &self.session.media) || !Arc::ptr_eq(&self.frames.previews, &self.session.previews) {
-            self.frames = Arc::new(FrameServer::new(
-                self.session.media.clone(),
-                self.session.services.clone(),
-                self.session.previews.clone(),
-                FrameServer::default_workers(),
-            ));
+            let before = std::mem::replace(
+                &mut self.frames,
+                Arc::new(FrameServer::new(
+                    self.session.media.clone(),
+                    self.session.services.clone(),
+                    self.session.previews.clone(),
+                    FrameServer::default_workers(),
+                )),
+            );
+            // no poll asks for the next frame, so its finished frames would wait for the mouse
+            self.frames.wake_as(&before);
             // a new server starts with raw 16-bit planes off: keep what the live compositor takes
             self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
             self.textures.clear();
@@ -341,9 +346,9 @@ impl FilmcraftApp {
         }
     }
 
-    /// Follow the project that is open, by whatever way it opened: what plays or scrubs of the one before stops, and
-    /// the panels start afresh. Every pass runs this, and so does every command, as it may start playback of a project
-    /// that one before it in the same pass opened.
+    /// Follow the project that is open, by whatever way it opened: what plays or scrubs of the one before stops, the
+    /// panels start afresh, and pictures are asked of its own media. Every pass runs this. So does all that opens a
+    /// project or starts playback within one: the rest of the pass is the new project's.
     pub(crate) fn sync_document(&mut self) {
         self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
         self.ui.project_panel.sync_project(&self.session.project_instance);
@@ -351,6 +356,7 @@ impl FilmcraftApp {
             return;
         }
         self.document = self.session.document_epoch;
+        self.sync_pool();
         self.stop_source();
         self.stop();
         // An output still opening would play the grain once it is open, and the playhead that comes with the project was
@@ -411,9 +417,6 @@ impl FilmcraftApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         self.sync_pool();
-        // a frame server rebuilt by sync_pool (another project opened) gets its wake-up now: no
-        // poll asks for the next frame, so its finished frames would wait for the mouse (#2438 review)
-        self.frames.set_context(ctx);
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_media_refresh(ctx, now);

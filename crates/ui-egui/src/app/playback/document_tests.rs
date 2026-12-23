@@ -124,6 +124,33 @@ fn what_plays_or_scrubs_goes_on_when_the_project_is_saved() {
     }
 }
 
+/// The rest of the pass that opens a project draws it, before anything else follows it.
+#[test]
+fn the_pass_that_opens_a_project_draws_its_pictures_from_its_own_media() {
+    let command = |o: &mut Opened| {
+        crate::menus::invoke(&mut o.app, &o.ctx, "file.openDemoProject", json!({})).unwrap();
+    };
+    let dialog = |o: &mut Opened| {
+        panels::new_project::Request::unsaved("New").create(&mut o.app, false).unwrap();
+    };
+    let system = |o: &mut Opened| {
+        let path = o.folder.path().join("template.fcproj");
+        let (requests, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(|| {}));
+        o.app.os_requests = Some(std::rc::Rc::new(requests));
+        sender.open(vec![path]);
+        o.pass();
+    };
+    for (way, open) in [("a command", &command as &dyn Fn(&mut Opened)), ("New Project", &dialog), ("the system", &system)] {
+        let mut o = Opened::new();
+        o.pass();
+        let before = o.app.session.media.clone();
+        open(&mut o);
+        assert!(!Arc::ptr_eq(&o.app.session.media, &before), "the premise: another project opened by {way}: {}", o.app.ui.status);
+        assert!(Arc::ptr_eq(&o.app.frames.pool, &o.app.session.media), "{way}");
+        assert!(o.app.frames.wakes_ui(), "{way}: a finished picture must wake the window");
+    }
+}
+
 /// An automation client opens a project and plays it without waiting for a pass in between, and so may a menu command.
 #[test]
 fn playback_asked_for_right_after_a_project_opens_plays_it() {

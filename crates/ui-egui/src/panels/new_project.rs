@@ -41,7 +41,9 @@ impl Request {
         if let Some(path) = self.path() {
             params["path"] = json!(path);
         }
-        app.session.execute("file.newProject", params)
+        let created = app.session.execute("file.newProject", params);
+        app.sync_document();
+        created
     }
 
     /// The project was created, or could not be.

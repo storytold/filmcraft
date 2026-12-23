@@ -189,6 +189,7 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
         After::Start(command) => app.session.execute(command, json!({"force": discard})),
         After::Create(request) => request.create(app, discard),
     };
+    app.sync_document();
     match (result, after) {
         (Ok(_), After::Close) => app.show_home_without_project(),
         (Ok(_), After::Open { edit_after_open, media, .. }) => {
