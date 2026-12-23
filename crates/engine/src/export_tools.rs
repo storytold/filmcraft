@@ -13,8 +13,7 @@
 //! - **Queue** (session state, not saved with the project). `export.queue.add` snapshots the
 //!   project and resolves the settings; `export.queue.start` encodes the ready items one after
 //!   another as ordinary background jobs ([`crate::Job`], visible in `jobs.list`); the frontend's
-//!   per-frame [`Session::poll_persistence`] (or a look at `export.queue.list`, `jobs.list` or
-//!   `events.list`) advances it.
+//!   per-frame [`Session::poll_persistence`] (or `export.queue.list`) advances it.
 //! - **Quick Export** (`export.quick`): the active sequence with a preset (the last one used,
 //!   initially Match Source – Adaptive High Bitrate) to the Default Output Folder preference
 //!   (`general.defaultOutputFolder`) when set, else a default path next to the project.
@@ -658,29 +657,35 @@ pub fn spawn_export(
     }
     let sidecar = write_sidecar(s, &project, seq, &settings)?;
     let started = start_export(s, project, seq, settings, label, kind, wait);
+    // The job never ran: the exclusive sidecar written above would stay behind, and a retry
+    // writes another one under a new name. A failed `write_sidecar` returned before this point.
     if started.is_err()
         && let Some(staged) = sidecar.as_ref().and_then(|x| x.staged.as_ref())
+        && let Err(left) = settle_sidecar(&*s.services, staged, false)
     {
-        // The job never ran: the exclusive sidecar written above would stay behind, and a retry
-        // writes another one under a new name. A failed `write_sidecar` returned before this point.
-        settle_sidecar(&*s.services, staged, false);
+        s.log.push(crate::panels::Level::Warning, "export", left);
     }
     started.map(|id| (id, sidecar))
 }
 
 /// Settle the caption sidecar an exclusive export staged: offer it for download when the export is
-/// `done`, else remove it so that a retry can use its name. False, with nothing touched, when the
-/// file at its path is no longer the export's.
-fn settle_sidecar(services: &dyn crate::Services, sidecar: &StagedSidecar, done: bool) -> bool {
-    if !services.sidecar_is_staged(sidecar) {
-        return false;
+/// `done`, else remove it so that a retry can use its name. An error, with the file left as it is,
+/// when that can't be done or the file is no longer the export's: anyone can write to its path while
+/// the export runs, and their file must stay.
+///
+/// Both looks at the file go by its path, as no portable call removes a file by what it is. A file
+/// that takes the path right between the write and the first look, or between the last look and the
+/// removal, is therefore not noticed.
+fn settle_sidecar(services: &dyn crate::Services, sidecar: &StagedSidecar, done: bool) -> std::result::Result<(), String> {
+    let path = &sidecar.path;
+    if sidecar.mark.is_none() || services.file_mark(path) != sidecar.mark {
+        return Err(format!("the caption file {path} was changed or removed during the export and is not the export's"));
     }
     if done {
-        services.publish_export_sidecar(&sidecar.path);
-    } else {
-        let _ = services.remove_file(&sidecar.path);
+        services.publish_export_sidecar(path);
+        return Ok(());
     }
-    true
+    services.remove_file(path).map_err(|e| format!("the export's caption file {path} could not be removed: {e}"))
 }
 
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
@@ -971,54 +976,63 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
     value
 }
 
+/// What one pass over the queue found ([`settle_queue`]).
+pub(crate) struct Settled {
+    finished_any: bool,
+    /// An encode this pass saw still running.
+    still_running: bool,
+}
+
+/// Settle the queue's finished encodes, without starting the next one.
+pub(crate) fn settle_queue(s: &mut Session) -> Settled {
+    let mut settled = Settled { finished_any: false, still_running: false };
+    for i in 0..s.export_queue.items.len() {
+        let it = &s.export_queue.items[i];
+        if it.status != QueueStatus::Encoding {
+            continue;
+        }
+        let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
+        let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(r) = res else {
+            settled.still_running = true;
+            continue;
+        };
+        let reached = f64::from(j.progress.fraction());
+        let it = &mut s.export_queue.items[i];
+        match r {
+            Ok(_) => it.status = QueueStatus::Done,
+            Err(e) if e == "cancelled" => {
+                it.status = QueueStatus::Cancelled;
+                it.reached = Some(reached);
+            }
+            Err(e) => {
+                it.status = QueueStatus::Failed;
+                it.error = Some(e);
+                it.reached = Some(reached);
+            }
+        }
+        if let Some(sidecar) = it.sidecar.take()
+            && let Err(left) = settle_sidecar(&*s.services, &sidecar, it.status == QueueStatus::Done)
+        {
+            match &mut *j.result.lock().unwrap_or_else(|e| e.into_inner()) {
+                Some(Ok(report)) => report.warnings.push(left),
+                _ => j.progress.warnings.lock().unwrap_or_else(|e| e.into_inner()).push(left),
+            }
+        }
+        settled.finished_any = true;
+    }
+    settled
+}
+
 /// Advance the queue: settle finished encodes, start the next ready item. `wait` encodes all of
 /// them now (blocking), after the encode already running, if any.
 pub fn pump_queue(s: &mut Session, wait: bool) {
     loop {
-        // settle; `unsettled`: an encode this pass saw still running
-        let mut finished_any = false;
-        let mut unsettled = false;
-        for i in 0..s.export_queue.items.len() {
-            let it = &s.export_queue.items[i];
-            if it.status != QueueStatus::Encoding {
-                continue;
-            }
-            let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
-            let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let Some(r) = res else {
-                unsettled = true;
-                continue;
-            };
-            let reached = f64::from(j.progress.fraction());
-            let it = &mut s.export_queue.items[i];
-            match r {
-                Ok(_) => it.status = QueueStatus::Done,
-                Err(e) if e == "cancelled" => {
-                    it.status = QueueStatus::Cancelled;
-                    it.reached = Some(reached);
-                }
-                Err(e) => {
-                    it.status = QueueStatus::Failed;
-                    it.error = Some(e);
-                    it.reached = Some(reached);
-                }
-            }
-            let done = it.status == QueueStatus::Done;
-            if let Some(sidecar) = it.sidecar.take()
-                && !settle_sidecar(&*s.services, &sidecar, done)
-                && done
-            {
-                // in the report, which the queue, the job list and the Events log show
-                if let Some(Ok(report)) = &mut *j.result.lock().unwrap_or_else(|e| e.into_inner()) {
-                    report.warnings.push(format!("the caption file {} was changed or removed during the export and is not the export's", sidecar.path));
-                }
-            }
-            finished_any = true;
-        }
+        let Settled { finished_any, still_running } = settle_queue(s);
         // an encode started earlier without waiting is still running: waiting means seeing it
         // through, then the rest of the queue (there is no encode thread or sleep on wasm32). The
         // pass's own reading decides, so an encode that ends just after it is settled next time
-        if wait && unsettled && !cfg!(target_arch = "wasm32") {
+        if wait && still_running && !cfg!(target_arch = "wasm32") {
             std::thread::sleep(std::time::Duration::from_millis(5));
             continue;
         }

@@ -104,9 +104,10 @@ pub struct Bridge {
 /// Writes waiting for the file service and the document known to the hosting page.
 #[derive(Clone, Default)]
 pub struct Saves {
-    /// Files written since the last frame: their paths (the bytes stay in the file table,
-    /// [`crate::fs::mem_bytes`], so a large export is never copied a second time).
-    written: Rc<RefCell<Vec<String>>>,
+    /// Files written since the last frame, each with the bytes of that write: the path may hold
+    /// another file by the time it is handed over. They are shared with the file table, so a large
+    /// export is never copied a second time.
+    written: Rc<RefCell<Vec<(String, std::sync::Arc<[u8]>)>>>,
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
@@ -165,13 +166,13 @@ impl Saves {
     /// Queue writes for delivery after the session has finished its commands.
     pub fn install(&self) {
         let saves = self.clone();
-        crate::fs::set_on_write(move |path, _| saves.wrote(path));
+        crate::fs::set_on_write(move |path, bytes| saves.wrote(path, bytes));
     }
 
     /// A file the app wrote (saved project, export, …): queued for [`Saves::flush`], and a
     /// repaint in case the write happened outside a frame.
-    fn wrote(&self, path: &str) {
-        self.written.borrow_mut().push(path.to_string());
+    fn wrote(&self, path: &str, bytes: &std::sync::Arc<[u8]>) {
+        self.written.borrow_mut().push((path.to_string(), bytes.clone()));
         crate::repaint();
     }
 
@@ -186,11 +187,7 @@ impl Saves {
             return;
         }
         let current = session.path.clone();
-        for path in written {
-            let Some(bytes) = crate::fs::mem_bytes(&path) else {
-                log::warn!("host save {path}: the written bytes are gone");
-                continue;
-            };
+        for (path, bytes) in written {
             let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
             // Each save is classified against the host's document as it is now, after the
             // previous hand-overs (a failed one changed nothing), and the borrow is dropped before
@@ -266,4 +263,22 @@ fn blob_from_bytes(view: &js_sys::Uint8Array) -> Option<web_sys::Blob> {
     let opts = web_sys::BlobPropertyBag::new();
     opts.set_type("application/octet-stream");
     web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_engine::Services;
+
+    #[test]
+    fn each_write_hands_over_its_own_bytes() {
+        let saves = Saves::default();
+        saves.install();
+        let path = "/exports/handed-over-test.srt";
+        for bytes in [b"the export's", b"another one."] {
+            crate::fs::WebServices.write_file(path, bytes).unwrap();
+        }
+        let written: Vec<_> = saves.written.take().into_iter().map(|(_, bytes)| bytes.to_vec()).collect();
+        assert_eq!(written, [b"the export's".to_vec(), b"another one.".to_vec()]);
+    }
 }

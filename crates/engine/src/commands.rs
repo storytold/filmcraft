@@ -2259,7 +2259,7 @@ fn build() -> Vec<CommandSpec> {
             crate::export_tools::export_media
         ),
         query!("jobs.list", "List Jobs", "{}", |s, _| {
-            crate::export_tools::pump_queue(s, false);
+            crate::export_tools::settle_queue(s);
             Ok(Value::Array(s.jobs.iter().map(|j| crate::export_tools::job_json(s, j)).collect()))
         }),
         query!("perf.stats", "Performance Statistics", "{}", |s, _| Ok(crate::perf::stats(s))),

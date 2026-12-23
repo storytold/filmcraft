@@ -48,7 +48,7 @@ struct Fs {
     /// Called when fetched bytes arrive (repaint the UI so pending frames are retried).
     on_data: Option<Rc<dyn Fn()>>,
     /// Called after a file was written (path, bytes): the app offers it as a download.
-    on_write: Option<Rc<dyn Fn(&str, &[u8])>>,
+    on_write: Option<Rc<dyn Fn(&str, &Arc<[u8]>)>>,
 }
 
 thread_local! {
@@ -61,7 +61,7 @@ pub fn set_on_data(f: impl Fn() + 'static) {
 }
 
 /// Hook for written files (downloads).
-pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
+pub fn set_on_write(f: impl Fn(&str, &Arc<[u8]>) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
@@ -91,16 +91,6 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
-}
-
-/// The in-memory bytes written at `path` (saved projects and exports are held here; host mode
-/// hands them to the host at the next frame instead of downloading them). Blob entries — opened
-/// media — are never written, only registered, so a written path is always in memory.
-pub fn mem_bytes(path: &str) -> Option<Arc<[u8]>> {
-    FS.with(|fs| match fs.borrow().entries.get(path) {
-        Some(Entry::Mem(b)) => Some(b.clone()),
-        _ => None,
-    })
 }
 
 /// (path, size, kind) of every file.
@@ -366,15 +356,16 @@ impl Services for WebServices {
         if let Some(rel) = path.strip_prefix("/opfs/") {
             crate::opfs::write(rel.to_string(), data.to_vec());
         }
+        let held: Arc<[u8]> = Arc::from(data);
         let hook = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
-            fs.entries.insert(path.to_string(), Entry::Mem(Arc::from(data)));
+            fs.entries.insert(path.to_string(), Entry::Mem(held.clone()));
             fs.on_write.clone()
         });
         if !path.starts_with("/opfs/")
             && let Some(h) = hook
         {
-            h(path, data);
+            h(path, &held);
         }
         Ok(())
     }
@@ -404,9 +395,11 @@ impl Services for WebServices {
         })
     }
 
-    fn sidecar_is_staged(&self, sidecar: &StagedSidecar) -> bool {
-        let Some(FileMark::Held(staged)) = &sidecar.mark else { return false };
-        FS.with(|fs| matches!(fs.borrow().entries.get(&sidecar.path), Some(Entry::Mem(now)) if Arc::ptr_eq(now, staged)))
+    fn file_mark(&self, path: &str) -> Option<FileMark> {
+        FS.with(|fs| match fs.borrow().entries.get(path)? {
+            Entry::Mem(bytes) => Some(FileMark::Held(bytes.clone())),
+            Entry::Blob { .. } => None,
+        })
     }
 
     fn publish_export_sidecar(&self, path: &str) {
@@ -549,11 +542,11 @@ mod exclusive_write_tests {
         let path = "/exports/replaced-caption-test.srt";
         FS.with(|fs| fs.borrow_mut().on_write = None);
         let staged = host.stage_export_sidecar(path, b"caption").unwrap();
-        assert!(host.sidecar_is_staged(&staged));
+        assert!(staged.mark.is_some() && host.file_mark(path) == staged.mark);
         host.write_file(path, b"caption").unwrap();
-        assert!(!host.sidecar_is_staged(&staged));
+        assert!(host.file_mark(path) != staged.mark);
         host.remove_file(path).unwrap();
-        assert!(!host.sidecar_is_staged(&staged));
+        assert!(host.file_mark(path).is_none());
     }
 
     #[test]

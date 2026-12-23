@@ -117,16 +117,7 @@ pub fn private_temp_dir() -> std::io::Result<std::path::PathBuf> {
     static DIR: std::sync::Mutex<Option<(std::path::PathBuf, Option<(u64, u64)>)>> = std::sync::Mutex::new(None);
     // Where a folder's identity cannot be read (non-unix) this is `None`, and the check below is only "still a real folder".
     fn identity(p: &std::path::Path) -> Option<(u64, u64)> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = p;
-            None
-        }
+        std::fs::symlink_metadata(p).ok().and_then(|m| filmcraft_media::reader::file_id(&m))
     }
     let mut cached = DIR.lock().unwrap_or_else(|e| e.into_inner());
     // A folder removed or swapped since (a temp cleaner, then another user's folder or link at the
@@ -198,12 +189,24 @@ pub struct StagedSidecar {
     pub mark: Option<FileMark>,
 }
 
-/// What tells a file the app wrote from one that has taken its path since.
+/// What tells a file from one that has taken its path since, whatever the two hold.
 #[derive(Clone, Debug)]
 pub enum FileMark {
-    Stamp(filmcraft_project::FileStamp),
-    /// The very bytes a host without a file system holds for the file, not a copy: equal content is not enough.
+    /// A file on disk: which file it is, where the system says so ([`filmcraft_media::reader::file_id`]: not
+    /// on Windows), and its size and time, which move when it is edited in place.
+    Disk { id: Option<(u64, u64)>, stamp: filmcraft_project::FileStamp },
+    /// The bytes a host without a file system holds for the file: the same ones, not equal ones.
     Held(Arc<[u8]>),
+}
+
+impl PartialEq for FileMark {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Disk { id: a, stamp: x }, Self::Disk { id: b, stamp: y }) => a == b && x == y,
+            (Self::Held(a), Self::Held(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 /// Host services (file access, clipboard…) injected by the frontend.
@@ -239,14 +242,13 @@ pub trait Services: Send + Sync {
     /// media succeeds. Native filesystems create it exclusively now.
     fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> std::io::Result<StagedSidecar> {
         self.write_file_new(path, data)?;
-        let stamp = self.file_stamp(path).ok().flatten();
-        Ok(StagedSidecar { path: path.to_string(), mark: stamp.map(FileMark::Stamp) })
+        Ok(StagedSidecar { path: path.to_string(), mark: self.file_mark(path) })
     }
-    /// Whether the file at a staged sidecar's path is still the one that was staged. Anyone can write
-    /// there while the export runs, and the export must neither remove nor publish their file.
-    fn sidecar_is_staged(&self, sidecar: &StagedSidecar) -> bool {
-        let Some(FileMark::Stamp(staged)) = &sidecar.mark else { return false };
-        self.file_stamp(&sidecar.path).is_ok_and(|now| now.as_ref() == Some(staged))
+    /// What tells the file at `path` from another one there later. `None` where there is no file, or
+    /// the host can't tell.
+    fn file_mark(&self, path: &str) -> Option<FileMark> {
+        let stamp = self.file_stamp(path).ok().flatten()?;
+        Some(FileMark::Disk { id: None, stamp })
     }
     /// Offer a staged sidecar for download after the media succeeds.
     fn publish_export_sidecar(&self, _path: &str) {}
@@ -375,6 +377,12 @@ impl Services for FsServices {
     }
     fn remove_file(&self, path: &str) -> std::io::Result<()> {
         std::fs::remove_file(path)
+    }
+    fn file_mark(&self, path: &str) -> Option<FileMark> {
+        // a link is told from the file it leads to
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        let stamp = filmcraft_project::FileStamp::new(meta.len(), meta.modified().ok()?);
+        Some(FileMark::Disk { id: filmcraft_media::reader::file_id(&meta), stamp })
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;

@@ -286,8 +286,8 @@ Open **Export** and choose **Start Queue** to render the jobs. If a file appears
 destination before FilmCraft writes it, the job reports a conflict. **Retry** picks another
 name when the old destination is occupied. A job that fails or is cancelled removes the caption
 sidecar it wrote (in the browser, a sidecar already offered as a download cannot be recalled). If
-that file was changed or replaced during the export, FilmCraft leaves it alone, and the `warnings` in
-the `result` of a job that succeeds say so.
+that file was changed or replaced during the export, or FilmCraft can't tell whether it was, the file
+stays as it is. The Events log says so, and so do the `warnings` in the `result` of a job that succeeds.
 Choose another destination for any individual queue export whose output would overlap a queued
 bin export. The status bar names each skipped item and the reason.
 
