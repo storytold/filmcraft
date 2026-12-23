@@ -111,7 +111,7 @@ impl StagedFiles {
             let moving = || dir.join(MOVING).exists();
             moving()
                 && match open_lock(&dir.join(LOCK), false) {
-                    Ok(lock) => lock.try_lock().is_ok() && moving(),
+                    Ok(lock) => lock.try_lock().is_ok() && still_there(&lock, &dir.join(LOCK)) && moving(),
                     Err(e) => e.kind() == std::io::ErrorKind::NotFound && moving(),
                 }
         };
@@ -256,14 +256,15 @@ pub(crate) fn earlier_stills(path: &str, count: u64) -> Vec<String> {
 }
 
 /// Whether an export writes its files straight to their places: in-memory output, files that must
-/// not exist yet, or a name this folder keeps for itself.
+/// not exist yet, or a name this folder keeps for itself. A sequence's stills are numbered, so none
+/// of them has such a name.
 fn written_in_place(settings: &ExportSettings) -> bool {
     let name = Path::new(&settings.path).file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     cfg!(target_arch = "wasm32")
         || settings.sink.is_some()
         || settings.output_file.is_some()
         || settings.exclusive_output
-        || [LOCK, MOVING, KEPT, OLD, PROBE].contains(&&*name)
+        || !settings.format.is_image_sequence() && [LOCK, MOVING, KEPT, OLD, PROBE].contains(&&*name)
 }
 
 fn half_moved(settings: &ExportSettings, dir: &Path) -> ExportError {
@@ -869,6 +870,9 @@ mod tests {
         assert!(at("a.mxf").is_some());
         for own in [LOCK, MOVING, KEPT, OLD, PROBE, ".Moving"] {
             assert!(at(own).is_none(), "{own} is written in place");
+            // its stills are `.moving000.png` and so on
+            let stills = settings(Format::PngSequence, &folder_of("staged-names").join(own));
+            assert!(StagedFiles::reserve(&stills, &[]).unwrap().is_some(), "{own}");
         }
         let named = |path| folder(path, 0).to_string_lossy().to_lowercase();
         assert_eq!(named("d/Shot.png") == named("d/shot.PNG"), cfg!(any(windows, target_os = "macos")));
