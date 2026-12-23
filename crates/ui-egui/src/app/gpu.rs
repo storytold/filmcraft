@@ -3,6 +3,13 @@ use std::sync::mpsc::{TryRecvError, channel};
 use super::{FilmcraftApp, FrameKey, GpuState, frames, gpu_compositor_unsupported, plan_side};
 use crate::GpuBuild;
 
+impl GpuBuild {
+    /// Whether a device error has made the compositor useless before it was done.
+    pub(crate) fn failed(&self) -> bool {
+        self.broken.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 impl FilmcraftApp {
     /// Enable the GPU compositor on the eframe wgpu device. It is built in the background
     /// ([`Self::start_gpu_build`]); `ctx` is woken when it is ready.
@@ -64,7 +71,8 @@ impl FilmcraftApp {
     pub(super) fn poll_gpu_build(&mut self) {
         let Some(build) = self.gpu_build.take() else { return };
         let made = build.built.try_recv();
-        if matches!(made, Err(TryRecvError::Empty)) {
+        // one whose device failed is of no use, so it is not waited for
+        if matches!(made, Err(TryRecvError::Empty)) && !build.failed() {
             self.gpu_build = Some(build);
             return;
         }
@@ -249,6 +257,26 @@ mod tests {
             filmcraft_gpu::GpuCompositor::new(device, queue)
         });
         poll_until_built(&mut app);
+        assert!(app.gpu.is_none() && app.gpu_adapter().is_none(), "the CPU compositor stays in charge");
+    }
+
+    /// A device error ends the wait for the compositor at once, and the monitor's controls name what the CPU draws.
+    #[test]
+    fn a_device_error_during_the_build_does_not_wait_for_it() {
+        let Some(rs) = render_state() else { return };
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let (_building, wait) = channel::<()>();
+        app.start_gpu_build(rs, &ctx, move |device, queue| {
+            let _ = wait.recv();
+            filmcraft_gpu::GpuCompositor::new(device, queue)
+        });
+        let gpu_controls = |app: &FilmcraftApp| monitor_view::meant_for_gpu_compositor(app, Which::Program, &app.ui.program);
+        assert!(gpu_controls(&app));
+        app.gpu_build.as_ref().unwrap().broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!gpu_controls(&app), "the controls still name the GPU's resolution");
+        app.poll_gpu_build();
+        assert!(app.gpu_build.is_none(), "still waiting for a compositor that can't be used");
     }
 
     /// A build that panics leaves the CPU compositor in charge.
