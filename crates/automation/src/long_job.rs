@@ -13,6 +13,7 @@ use rmcp::model::{CallToolResult, ContentBlock as Content, ProgressNotificationP
 use rmcp::service::{Peer, RequestContext};
 use serde_json::{Value, json};
 
+use crate::AutomationError;
 use crate::server::FilmcraftMcp;
 
 /// Engine commands that block until a render is written when called with `wait: true`.
@@ -70,16 +71,19 @@ impl FilmcraftMcp {
         };
         let out = partial_output(&start);
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
+        let mut polls = Polls::new(job, &start);
         loop {
-            let state = self.job_state(&on, job).await;
-            let finished = state.as_ref().is_none_or(|j| j["finished"].as_bool() == Some(true));
-            if let Some(j) = &state {
+            let j = match polls.read(self.job_state(&on, job).await) {
+                Ok(j) => j,
+                Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
+            };
+            if let Some(j) = &j {
                 let (done, total) = (j["done"].as_f64().unwrap_or(0.0), j["total"].as_f64().unwrap_or(0.0));
                 rep.report(done, total, j["status"].as_str().unwrap_or_default()).await;
             }
-            if finished {
-                let offline = state.as_ref().and_then(|j| j.get("offlineMedia").cloned());
-                let result = state.map(|j| j["result"].clone()).unwrap_or(Value::Null);
+            if let Some(j) = j.filter(|j| j["finished"].as_bool() == Some(true)) {
+                let offline = j.get("offlineMedia").cloned();
+                let result = j["result"].clone();
                 if let Some(e) = result.get("error").and_then(Value::as_str) {
                     return CallToolResult::error(vec![Content::text(format!("export failed: {e}"))]);
                 }
@@ -100,7 +104,7 @@ impl FilmcraftMcp {
         // Cancelled: stop the encode at the next batch, wait for the worker, delete the partial file.
         let _ = self.run_on(&on, "jobs.cancel", json!({"job": job})).await;
         for _ in 0..600 {
-            if self.job_state(&on, job).await.is_none_or(|j| j["finished"].as_bool() == Some(true)) {
+            if self.job_state(&on, job).await.ok().is_none_or(|j| j["finished"].as_bool() == Some(true)) {
                 break;
             }
             tokio::time::sleep(POLL).await;
@@ -110,9 +114,46 @@ impl FilmcraftMcp {
     }
 
     /// The job's `jobs.list` entry.
-    async fn job_state(&self, on: &crate::server::On, job: u64) -> Option<Value> {
-        let jobs = self.run_on(on, "jobs.list", json!({})).await.ok()?;
-        jobs.as_array()?.iter().find(|j| j["id"].as_u64() == Some(job)).cloned()
+    async fn job_state(&self, on: &crate::server::On, job: u64) -> Result<Value, AutomationError> {
+        find_job(&self.run_on(on, "jobs.list", json!({})).await?, job)
+    }
+}
+
+/// The entry of `job` in a `jobs.list` reply. A job that is gone is not known to have finished.
+pub(crate) fn find_job(jobs: &Value, job: u64) -> Result<Value, AutomationError> {
+    let found = jobs.as_array().and_then(|a| a.iter().find(|j| j["id"].as_u64() == Some(job)));
+    found.cloned().ok_or_else(|| AutomationError::App(format!("job {job} is no longer listed")))
+}
+
+/// Polls in a row without an answer before an export is given up: a busy app can miss one.
+const MAX_MISSED_POLLS: u32 = 5;
+
+/// The polls of one export job.
+pub(crate) struct Polls {
+    export: String,
+    missed: u32,
+}
+
+impl Polls {
+    pub(crate) fn new(job: u64, start: &Value) -> Self {
+        Self { export: format!("job {job}, {}", start["path"].as_str().unwrap_or("no path")), missed: 0 }
+    }
+
+    /// The job's entry, `None` to poll again, or why the export's end is unknown.
+    pub(crate) fn read(&mut self, poll: Result<Value, AutomationError>) -> Result<Option<Value>, AutomationError> {
+        match poll {
+            Ok(job) => {
+                self.missed = 0;
+                Ok(Some(job))
+            }
+            Err(why) => {
+                self.missed += 1;
+                if self.missed < MAX_MISSED_POLLS {
+                    return Ok(None);
+                }
+                Err(AutomationError::App(format!("lost track of the export ({}): {why}. The file may be unfinished", self.export)))
+            }
+        }
     }
 }
 

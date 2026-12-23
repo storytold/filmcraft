@@ -234,6 +234,8 @@ progress and stop it:
   finishes and counting down in between, `null` until a second of progress has been measured (a
   loudness pass, a seek) and once it is done. The app shows it as `37% · 2:05 left` in the status
   bar, the Export queue and the Progress panel, each refreshed once a second.
+- If the app of a bridged server stops answering, or no longer lists the job, five polls in a row,
+  the call returns an error rather than a result: the file may be unfinished.
 - With `"_meta": {"progressToken": T}` on the `tools/call`, the server sends
   `notifications/progress` `{progressToken: T, progress: <frames done>, total: <frames>, message:
   <job status>}` at most every 100 ms while frames advance. Without a token it sends none.

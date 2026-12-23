@@ -592,3 +592,87 @@ async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() 
     assert_eq!(v["write_folder"], json!(dir.path().join("Agents").to_string_lossy()), "an empty setting is the default agent folder");
     assert_eq!(v["confined"], json!(false));
 }
+
+/// What the stand-in app answers to one `jobs.list` poll.
+type Poll = Result<Value, &'static str>;
+
+/// A stand-in app that starts an export as job 7, answers `jobs.list` with `polls` in turn, then
+/// closes for good.
+async fn app_that_answers(polls: Vec<Poll>) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        drop(listener);
+        let (r, mut w) = s.into_split();
+        let mut lines = tokio::io::BufReader::new(r).lines();
+        let mut polls = polls.into_iter();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let answer = match req["params"]["command"].as_str() {
+                Some("file.exportMedia") => Ok(json!({"job": 7, "path": "/tmp/out.mov"})),
+                Some("jobs.list") => match polls.next() {
+                    Some(answer) => answer,
+                    None => return,
+                },
+                _ => Ok(Value::Null),
+            };
+            let reply = match answer {
+                Ok(result) => json!({"id": req["id"], "ok": true, "result": result}),
+                Err(error) => json!({"ok": false, "error": error}),
+            };
+            w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        }
+    });
+    addr
+}
+
+/// The app closed during the export, or it keeps answering without the job.
+fn lost_exports() -> [Vec<Poll>; 2] {
+    [Vec::new(), vec![Ok(json!([])); 5]]
+}
+
+/// `command_run` of a waiting export through a server bridged to the app at `addr`.
+async fn export_through_mcp(addr: &str) -> Value {
+    use tokio::io::AsyncBufReadExt;
+    let (tx, server_in) = tokio::io::duplex(1 << 20);
+    let (server_out, rx) = tokio::io::duplex(1 << 20);
+    tokio::spawn(FilmcraftMcp::bridge(addr).unwrap().serve_io(server_in, server_out));
+    let mut c = Client { tx, rx: tokio::io::BufReader::new(rx).lines() };
+    c.init().await;
+    let params = json!({"path": "/tmp/out.mov", "wait": true});
+    c.call(1, "command_run", json!({"id": "file.exportMedia", "params": params})).await["result"].clone()
+}
+
+/// An export the app no longer answers for is not reported as done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_export_is_an_error() {
+    for polls in lost_exports() {
+        let r = export_through_mcp(&app_that_answers(polls.clone()).await).await;
+        assert_eq!(r["isError"], true, "{polls:?}: {r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("lost track of the export (job 7, /tmp/out.mov)"), "{polls:?}: {text}");
+    }
+}
+
+/// The same through the client's own polling loop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_export_is_an_error_for_the_bridge_client() {
+    for polls in lost_exports() {
+        let client = crate::bridge::BridgeClient::new(app_that_answers(polls.clone()).await).unwrap();
+        let params = json!({"path": "/tmp/out.mov", "wait": true});
+        let error = client.execute("file.exportMedia", params).await.expect_err("the export was lost");
+        assert!(error.to_string().contains("lost track of the export"), "{polls:?}: {error}");
+    }
+}
+
+/// One poll the app could not answer does not fail an export that then finishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_missed_poll_does_not_fail_an_export() {
+    let done = json!([{"id": 7, "finished": true, "result": {"path": "/tmp/out.mov"}}]);
+    let r = export_through_mcp(&app_that_answers(vec![Err("busy"), Ok(done)]).await).await;
+    assert_ne!(r["isError"], true, "{r}");
+    let reply: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(reply["result"]["path"], "/tmp/out.mov", "the finished job's result: {r}");
+}
