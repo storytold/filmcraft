@@ -182,6 +182,48 @@ pub struct Recording {
     pub epoch: u64,
 }
 
+/// Why a finished take has less in it than was said: the device reported no error, but the audio
+/// that arrived from it is not a recording of a voice (#2204).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum InputProblem {
+    /// The recorded channel has no signal; `signal_on` is the loudest input channel (0-based) that clearly has.
+    Silent { signal_on: Option<u32> },
+    /// `seconds` of the audio did not arrive. When they were lost isn't known: a device that started late
+    /// leaves the take out of sync, one that stopped leaves its end silent.
+    Missing { seconds: f64 },
+}
+
+/// Peak below which a channel has no signal (-80 dBFS): a muted or unconnected input, not a quiet voice.
+const NO_SIGNAL: f32 = 1e-4;
+
+/// Peak from which another channel is worth pointing to (-50 dBFS): sound, not the noise of an empty input.
+const CLEAR_SIGNAL: f32 = 3.2e-3;
+
+/// Frames below which nothing is said about the input: half a second, in which a device may still be starting.
+fn too_short_to_judge(rate: u32) -> usize {
+    rate as usize / 2
+}
+
+impl InputProblem {
+    /// The problem of a take of `want` frames of which the first `skip` (the pre-roll) are not
+    /// kept, when `got` (planar) is what arrived and `channel` is recorded.
+    fn of(got: &[Vec<f32>], channel: usize, skip: usize, want: usize, rate: u32) -> Option<Self> {
+        let recorded = got.get(channel).or(got.first())?;
+        // The last buffers are still on their way when a take ends; a second of them is not.
+        let missing = want.saturating_sub(recorded.len());
+        if missing > rate as usize {
+            return Some(Self::Missing { seconds: missing as f64 / f64::from(rate.max(1)) });
+        }
+        let peak = |c: &[f32]| c.get(skip..).unwrap_or_default().iter().fold(0f32, |m, x| m.max(x.abs()));
+        if want.saturating_sub(skip) < too_short_to_judge(rate) || peak(recorded) >= NO_SIGNAL {
+            return None;
+        }
+        let loudest = (0u32..).zip(got).map(|(i, c)| (i, peak(c))).max_by(|a, b| a.1.total_cmp(&b.1));
+        Some(Self::Silent { signal_on: loudest.filter(|l| l.1 >= CLEAR_SIGNAL).map(|l| l.0) })
+    }
+}
+
 /// Voice-over state of a session: the input device and the recording in progress.
 #[derive(Default)]
 pub struct VoiceOver {
@@ -192,6 +234,8 @@ pub struct VoiceOver {
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+    /// What was wrong with the stopped take's input, for the try that saves it.
+    problem: Option<InputProblem>,
 }
 
 impl VoiceOver {
@@ -370,6 +414,7 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = vo.input_channel.min(format.channels.saturating_sub(1) as u32);
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
+    s.voiceover.problem = None;
     s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -548,6 +593,21 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
             },
         ));
     }
+    if s.voiceover.captured.is_empty() {
+        s.voiceover.rec = None;
+        s.voiceover.pending_stop = None;
+        // stopped in the pre-roll, or before the first buffer could arrive
+        if want <= skip || want < too_short_to_judge(rec.format.sample_rate) {
+            return Ok(json!({"recording": false, "placed": false}));
+        }
+        return Err(bad(
+            "audio.voiceover.stop",
+            "no audio arrived from the input, so nothing was recorded; check that the microphone is connected and that the system lets FilmCraft use it, or select another input in Settings > Audio Hardware, then retry",
+        ));
+    }
+    if have == 0 {
+        s.voiceover.problem = InputProblem::of(&got, ch, skip, want, rec.format.sample_rate);
+    }
     s.voiceover.captured.resize(want, 0.0);
     let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
     if samples.is_empty() {
@@ -604,6 +664,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         "start": at.0,
         "duration": dur.0,
         "samples": sample_count,
+        "inputProblem": s.voiceover.problem,
         "sampleRate": sr,
     }))
 }
