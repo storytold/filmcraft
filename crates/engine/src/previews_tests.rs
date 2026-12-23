@@ -262,13 +262,85 @@ fn an_unsaved_projects_previews_go_with_its_session_and_a_saved_ones_stay() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// What a user may keep in an unsaved project's preview folder `dir`: files, some named much like a
+/// preview's, and a folder of their own with a file named exactly like one.
+fn users_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let hash = "0a".repeat(16);
+    let own = dir.join("mine");
+    std::fs::create_dir_all(&own).unwrap();
+    let names = ["notes.txt".to_string(), format!("{hash}.fcproj"), format!("{hash}-cut.mov"), format!("{hash}.mov.txt"), format!("{hash}.wav.mine.part")];
+    let files: Vec<_> = names.iter().map(|n| dir.join(n)).chain([own.join(format!("{hash}.mov"))]).collect();
+    for f in &files {
+        std::fs::write(f, b"mine").unwrap();
+    }
+    files
+}
+
+/// Save As into the unsaved project's own preview folder: only previews are deleted with it.
+#[test]
+fn a_project_saved_in_its_unsaved_preview_folder_outlives_the_session() {
+    let root = tmp("saved-inside");
+    let (mut s, dir) = unsaved_with_preview(&root);
+    let hash = "0b".repeat(16);
+    let previews = [format!("{hash}.mov"), format!("{hash}-3-5.mov"), format!("{hash}-3-5.mov.part"), format!("{hash}.wav"), format!("{hash}.wav.12-0.part")];
+    for n in &previews {
+        std::fs::write(dir.join(n), [0u8; 8]).unwrap();
+    }
+    let mut kept = users_files(&dir);
+    let film = dir.join("Film.fcproj");
+    s.execute("file.save", json!({"path": film.to_string_lossy()})).unwrap();
+    assert_eq!(states(&s), vec!["green", "none"]);
+    drop(s);
+    kept.push(film);
+    for f in &kept {
+        assert!(f.is_file(), "{} was deleted with the previews", f.display());
+    }
+    assert!(dir.join("FilmCraft Previews").join("Film").is_dir(), "the saved project keeps its previews");
+    for n in previews.iter().map(String::as_str).chain(["LOCK"]) {
+        assert!(!dir.join(n).exists(), "{n} stays for good");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A link `link` to the folder `to` (a junction on Windows, which needs no privilege).
+#[cfg(any(unix, windows))]
+fn link_dir(to: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(to).output().unwrap().status.success());
+}
+
+/// Neither a linked preview root nor one in a linked cache folder is cleaned: what the link points
+/// at may not be this app's.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_linked_preview_folder_is_not_cleaned() {
+    let base = tmp("linked");
+    let cache = base.join("cache");
+    let crashed = cache.join("Previews").join("untitled-1-a");
+    std::fs::create_dir_all(&crashed).unwrap();
+    std::fs::write(crashed.join("LOCK"), []).unwrap();
+    link_dir(&cache, &base.join("linked cache"));
+    std::fs::create_dir_all(base.join("other")).unwrap();
+    link_dir(&cache.join("Previews"), &base.join("other").join("Previews"));
+    for root in [base.join("linked cache").join("Previews"), base.join("other").join("Previews")] {
+        let (s, _) = unsaved_with_preview(&root);
+        assert!(crashed.exists(), "cleaned through the link {}", root.display());
+        drop(s);
+    }
+    crate::previews::remove_abandoned(&cache.join("Previews"));
+    assert!(!crashed.exists());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn a_render_removes_the_previews_crashed_sessions_left_and_no_others() {
     let root = tmp("crashed-root");
     let make = |name: &str, lock: bool| {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("part.mov.part"), [0u8; 64]).unwrap();
+        std::fs::write(dir.join(format!("{}.mov.part", "0a".repeat(16))), [0u8; 64]).unwrap();
         if lock {
             std::fs::write(dir.join("LOCK"), []).unwrap();
         }
@@ -277,9 +349,12 @@ fn a_render_removes_the_previews_crashed_sessions_left_and_no_others() {
     let crashed = make("untitled-1-a", true);
     let unknown = make("untitled-2-b", false);
     let other = make("Film", true);
+    let saved_in = make("untitled-3-c", true);
+    let kept = users_files(&saved_in);
     let (running, in_use) = unsaved_with_preview(&root);
     assert!(!crashed.exists(), "a crashed session's previews stay for good");
     assert!(unknown.exists() && other.exists());
+    assert!(kept.iter().all(|f| f.is_file()), "the user's files were deleted with a crashed session's previews");
     let (_second, _) = unsaved_with_preview(&root);
     assert_eq!(states(&running), vec!["green", "none"]);
     assert!(in_use.join("LOCK").exists(), "another running session's previews were deleted");

@@ -13,9 +13,9 @@
 //!
 //! * saved project `/path/Film.fcproj` → `/path/FilmCraft Previews/Film/`;
 //! * unsaved project → a per-process folder in the system temp dir; its files move into the
-//!   project's folder on the first save. No other session ever reads that folder, so it is
-//!   deleted when the session ends, and one a crash left behind by the next session
-//!   ([`remove_abandoned`]).
+//!   project's folder on the first save. No other session ever reads those files, so they are
+//!   deleted when the session ends, and those a crash left behind by the next session
+//!   ([`remove_abandoned`]); the folder goes with them unless something else was saved in it.
 //!
 //! Because files are named by content, an edit simply changes the hash of the segments it touches
 //! (their bar turns yellow/red again) while every other preview stays valid; undo brings the old
@@ -221,9 +221,8 @@ impl PreviewStore {
             if let Some(root) = dir.parent() {
                 remove_abandoned(root);
             }
-            let file = std::fs::File::options().create(true).truncate(false).read(true).write(true).open(dir.join(LOCK))?;
             // where locking is unsupported the folder is never taken for an abandoned one
-            *lock = file.try_lock().is_ok().then_some(file);
+            *lock = hold(dir).ok();
         }
         Ok(())
     }
@@ -614,14 +613,14 @@ fn need_state(seg: &Segment) -> BarState {
 }
 
 impl Drop for PreviewStore {
-    /// The session is over: delete the unsaved projects' folders its renders created.
+    /// The session is over: delete the previews its renders made for unsaved projects.
     fn drop(&mut self) {
         // opened previews hold files of the folders open
         self.sources.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
         for (dir, lock) in self.untitled.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
             if lock.is_some() {
                 drop(lock);
-                let _ = std::fs::remove_dir_all(dir);
+                let _ = remove_untitled(&dir);
             }
         }
     }
@@ -630,10 +629,64 @@ impl Drop for PreviewStore {
 /// Lock file in an unsaved project's preview folder, held by the session that uses it.
 const LOCK: &str = "LOCK";
 
-/// Delete the preview folders under `root` of unsaved projects whose session is gone (it crashed or
-/// was killed): their [`LOCK`] is there and nobody holds it. A folder without one, or whose lock
-/// can't be tested, is left alone: it may be in use.
+/// Create the [`LOCK`] of `dir`, held. It is locked under another name first: a session that finds a
+/// `LOCK` nobody holds takes the folder for an abandoned one.
+fn hold(dir: &Path) -> std::io::Result<std::fs::File> {
+    let new = dir.join("LOCK.new");
+    let file = std::fs::File::options().create(true).truncate(false).read(true).write(true).open(&new)?;
+    let held = file.try_lock().map_err(std::io::Error::from).and_then(|()| std::fs::rename(&new, dir.join(LOCK)));
+    if held.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    held.map(|()| file)
+}
+
+/// Whether a render makes files of this name: a preview, or the `.part` file it is written to.
+fn is_preview_file(name: &str) -> bool {
+    let is_wav = |name: &str| name.strip_suffix(".wav").is_some_and(is_hash);
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match name.strip_suffix(".part") {
+        None => parse_video_name(name).is_some() || is_wav(name),
+        // audio: `<hash>.wav.<process>-<count>.part`
+        Some(whole) => {
+            parse_video_name(whole).is_some()
+                || whole
+                    .rsplit_once('.')
+                    .is_some_and(|(wav, job)| is_wav(wav) && job.split_once('-').is_some_and(|(process, count)| number(process) && number(count)))
+        }
+    }
+}
+
+/// Delete the previews in an unsaved project's folder, its [`LOCK`], then the folder if nothing else
+/// is in it: the user may have saved the project or other files there.
+fn remove_untitled(dir: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if is_preview_file(&e.file_name().to_string_lossy()) && e.file_type()?.is_file() {
+            std::fs::remove_file(e.path())?;
+        }
+    }
+    // after the previews: while one can't be deleted, the next session tries again
+    match std::fs::remove_file(dir.join(LOCK)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    match std::fs::remove_dir(dir) {
+        Err(e) if e.kind() != ErrorKind::DirectoryNotEmpty => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Delete the previews under `root` of unsaved projects whose session is gone (it crashed or was
+/// killed): their folder's [`LOCK`] is there and nobody holds it. A folder without one, or whose
+/// lock can't be tested, is left alone: it may be in use. Nothing is deleted when `root` or the
+/// cache folder it is in is a link, as when the cache is cleaned.
 pub(crate) fn remove_abandoned(root: &Path) {
+    let real = |dir: &Path| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    if !real(root) || !root.parent().is_some_and(real) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(root) else { return };
     for e in rd.flatten() {
         if !e.file_name().to_string_lossy().starts_with(UNTITLED) || !e.file_type().is_ok_and(|t| t.is_dir()) {
@@ -642,7 +695,7 @@ pub(crate) fn remove_abandoned(root: &Path) {
         let Ok(lock) = std::fs::File::options().read(true).write(true).open(e.path().join(LOCK)) else { continue };
         if lock.try_lock().is_ok() {
             drop(lock);
-            if let Err(err) = std::fs::remove_dir_all(e.path()) {
+            if let Err(err) = remove_untitled(&e.path()) {
                 log::warn!("render previews left in {}: {err}", e.path().display());
             }
         }
