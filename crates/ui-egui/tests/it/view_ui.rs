@@ -260,13 +260,43 @@ fn the_wheel_steps_and_zooms_the_monitor_under_the_pointer() {
             assert_eq!(zoom(&mut d), shown, "{id}: the strip keeps its zoom");
         }
         let (bar, before) = (format!("{monitor}.zoomBar.track"), times(&mut d));
-        wheel(&mut d, &bar, 80.0, Modifiers::NONE);
+        wheel(&mut d, &bar, 4000.0, Modifiers::NONE);
         let shown = zoom(&mut d);
         assert!(num(&shown[1]) - num(&shown[0]) < 0.9, "{bar}: zoomed in: {shown}");
-        wheel(&mut d, &bar, -400.0, Modifiers::NONE);
+        wheel(&mut d, &bar, -4000.0, Modifiers::NONE);
         assert!(zoom(&mut d).is_null(), "{bar}: back out to the whole strip");
+        wheel(&mut d, &bar, 4000.0, Modifiers::SHIFT);
+        assert_eq!(zoom(&mut d), shown, "{bar}: Shift+wheel zooms as far as the plain wheel");
+        wheel(&mut d, &bar, -4000.0, Modifiers::SHIFT);
+        assert!(zoom(&mut d).is_null(), "{bar}: Shift+wheel back out to the whole strip");
         assert_eq!(times(&mut d), before, "{bar}: the playheads stay");
     }
+}
+
+/// #6531: the gap between the ruler and the zoom bar steps like the ruler, as in Premiere: only the painted track zooms.
+#[test]
+fn wheel_in_the_gap_between_ruler_and_zoom_bar_steps_the_playhead() {
+    let mut d = Driver::demo();
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.frames(3);
+    let bar = d.rect("program.zoomBar.track");
+    let ruler = d.rect("program.scrubBar");
+    let before = d.app().session.playhead();
+    let zoom_before = d.ok("ui.inspect", json!({}))["ui"]["program"]["time_zoom"].clone();
+    let gap = egui::pos2((bar[0] + bar[2] / 2.0) as f32, (((ruler[1] + ruler[3]) + bar[1]) / 2.0) as f32);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(gap));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -80.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    d.frames(5);
+    let rate = d.app().session.sequence_rate();
+    assert_eq!(rate.frame_at(d.app().session.playhead()) - rate.frame_at(before), 2, "the gap steps like the ruler");
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["program"]["time_zoom"], zoom_before, "the gap does not zoom");
 }
 
 #[test]

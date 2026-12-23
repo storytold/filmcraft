@@ -41,10 +41,13 @@ and overflow controls are `program.transport.editor` and `program.transport.more
 
 ## Mouse wheel over the time controls
 
-Over a monitor's time ruler or its timecode, the wheel steps that monitor's playhead: one frame a notch, or with
-Shift the frames of Step Forward Many (Settings ▸ Playback, 5 by default). Turning it toward you steps forward. Over
-the zoom bar the wheel zooms the ruler about the playhead, or about the middle while the playhead is out of view. Alt and
-the wheel over the ruler zoom about the pointer. Test: `cargo test -p filmcraft-ui-egui --test it the_wheel_steps`.
+Over a monitor's time ruler, the marker row on it, the gap down to the zoom bar or its timecode, the wheel steps that
+monitor's playhead: one frame a notch, or with Shift the frames of Step Forward Many (Settings ▸ Playback, 5 by
+default). Turning it toward you steps forward. With "Play audio while scrubbing" on, each step plays a short grain of
+sound, as a drag scrub does. Over the zoom bar itself the wheel, with or without Shift, zooms the ruler a fixed step of
+the handles a notch (turning it away zooms in), about the playhead, or about the middle while the playhead is out of
+view. Alt and the wheel over the ruler zoom about the pointer. Test: `cargo test -p filmcraft-ui-egui --test it
+the_wheel_steps`.
 
 ## Source playback
 

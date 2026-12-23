@@ -1,6 +1,7 @@
 //! Audio during scrubbing (#211): Settings ▸ Audio ▸ "Play audio while scrubbing in Source and
 //! Program Monitors" (`audio.scrubAudio`, Shift+S), off by default. With it off, holding Alt (Option on a Mac) while the
-//! playhead is dragged plays the sound for as long as the key is held; Shift snaps the playhead.
+//! playhead is dragged plays the sound for as long as the key is held; Shift snaps the playhead. With the setting
+//! on, a wheel step over a monitor's ruler or timecode plays its grain too (`wheel_scrub_grain`).
 //!
 //! While a playhead moves with a mouse button down (the Timeline ruler, a monitor's scrub bar,
 //! a dragged timecode) and playback is stopped, a short grain of sound plays from the new position:
@@ -171,6 +172,27 @@ impl FilmcraftApp {
             self.scrub.open = false;
         }
         self.scrub.open
+    }
+
+    /// Plays one grain at `at` of `which`'s monitor for a wheel step over its ruler or timecode, when the
+    /// scrub-audio setting is on: the wheel holds no button for `scrub_tick` to see, so the step plays its
+    /// grain itself, on the same output and stream a drag scrub uses.
+    pub(crate) fn wheel_scrub_grain(&mut self, which: crate::panels::monitor::Which, at: Tick, now: f64) {
+        use crate::panels::monitor::Which;
+        if !self.session.prefs.audio.scrub_audio {
+            return;
+        }
+        let sound = match which {
+            Which::Source => match self.session.state.source_item {
+                Some(item) => Sound::Source(item),
+                None => return,
+            },
+            Which::Program => match self.session.state.active_sequence {
+                Some(sequence) => Sound::Sequence(sequence),
+                None => return,
+            },
+        };
+        self.scrub_grain(sound, at, now);
     }
 
     /// Aim the scrub stream at `at` of `sound` (opening it if needed) and play one grain.
@@ -379,6 +401,26 @@ mod tests {
         assert!(app.scrub_tick(0.05, false, false), "lingers briefly after release");
         assert!(!app.scrub_tick(0.05 + LINGER_S, false, false), "then closes");
         assert!(fill.lock().unwrap().is_none());
+    }
+
+    /// A wheel step plays its grain with the setting on (no button held, so the drag path never sees it),
+    /// and nothing with it off.
+    #[test]
+    fn wheel_steps_play_a_grain_only_with_the_setting_on() {
+        use crate::panels::monitor::Which;
+        for enabled in [false, true] {
+            let (mut app, fill) = app(enabled);
+            let rate = app.session.sequence_rate();
+            app.wheel_scrub_grain(Which::Program, rate.tick_of(60), 0.0);
+            if enabled {
+                assert!(loudness(&fill) > 0.0, "the wheel step is heard");
+                assert_eq!(loudness(&fill), 0.0, "one grain, then silence");
+                app.wheel_scrub_grain(Which::Program, rate.tick_of(72), 0.02);
+                assert!(loudness(&fill) > 0.0, "the next step plays again");
+            } else {
+                assert_eq!(loudness(&fill), 0.0, "with the setting off, a wheel step is silent");
+            }
+        }
     }
 
     /// Export's seek command feeds the same per-frame pointer scrub path as the monitors.
