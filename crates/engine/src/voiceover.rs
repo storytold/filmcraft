@@ -615,7 +615,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;
     let track = rec.track;
-    let (item, clip) = s.one_undo_step("Record Voice-over", |s| -> Result<_> {
+    let placed = s.one_undo_step("Record Voice-over", |s| -> Result<_> {
         let item = crate::commands::import_bytes(s, &path, bytes.into(), None)?;
         let rate = s.project.sequence(rec.seq).map(|q| q.settings.frame_rate).unwrap_or_default();
         let clip = s.edit("Record Voice-over", |pr, _| {
@@ -638,11 +638,13 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(id)
         })?;
         Ok((item, clip))
-    })?;
-    let track_label = crate::mixer::strip_label(s.project.sequence(rec.seq).ok_or(EngineError::NoSequence)?, track);
+    });
+    // the audio is in its file, placed or not: another try would only write it to a second one
     s.voiceover.rec = None;
     s.voiceover.pending_stop = None;
     s.voiceover.captured.clear();
+    let (item, clip) = placed.map_err(|e| EngineError::Other(format!("{e}; the take was not placed. Its audio is saved in {path}")))?;
+    let track_label = crate::mixer::strip_label(s.project.sequence(rec.seq).ok_or(EngineError::NoSequence)?, track);
     Ok(json!({
         "recording": false,
         "placed": true,

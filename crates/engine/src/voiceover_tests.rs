@@ -172,6 +172,35 @@ fn the_project_stays_open_while_its_take_cannot_be_saved() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A take the timeline refuses once its file is written ends there: the error names the file, and no other try writes
+/// a second one.
+#[test]
+fn a_take_that_cannot_be_placed_ends_in_one_named_file() {
+    let (mut s, track, index) = demo();
+    let dir = tmp("not-placed");
+    s.execute("audio.voiceover.start", json!({"track":track,"time":0,"preroll":0})).unwrap();
+    // two clips on top of each other on another track: the sequence passes no check
+    let seq = s.state.active_sequence.unwrap();
+    let mut project = (*s.project).clone();
+    let other = &mut project.sequence_mut(seq).unwrap().video_tracks[0].items;
+    let start = other[0].start;
+    other[1].start = start;
+    s.project = std::sync::Arc::new(project);
+    let clips = track_clips(&s, index).len();
+    let stop = json!({"time":sec(1.0),"dir":dir});
+
+    let error = s.execute("audio.voiceover.stop", stop.clone()).unwrap_err().to_string();
+
+    let (path, samples) = only_wav(&dir);
+    assert_eq!(samples.len(), 48_000);
+    assert!(error.contains(&path), "{error}");
+    assert_eq!(track_clips(&s, index).len(), clips);
+    assert!(!s.voiceover.recording(), "the take is over");
+    assert!(s.execute("audio.voiceover.stop", stop).is_err());
+    assert_eq!(wavs(&dir), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A take whose record track is locked or deleted can't be placed. A stop keeps it until the track is back; when the
 /// project closes, its audio goes to a file and the refused command names that, once.
 #[test]
