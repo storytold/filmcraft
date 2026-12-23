@@ -318,7 +318,7 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
                     && backend == Some(eframe::wgpu::Backend::BrowserWebGpu)
                     && !query_flag("cpu")
                 {
-                    app.set_wgpu(rs);
+                    app.set_wgpu(rs, &cc.egui_ctx);
                     set_info("compositor", json!("gpu"));
                 } else {
                     set_info("compositor", json!("cpu"));
