@@ -42,7 +42,8 @@ type Asked = (ItemId, u64);
 struct Playing {
     /// The pool's key of it, or none where it is not the one asked for ([`open_source`]).
     key: Option<u64>,
-    /// It is not what the pool has open for the item: it is the original, or its slate, for a proxy that is missing.
+    /// The pool may still come to have another source under the same key: this is the original for a proxy that is
+    /// missing, or a slate, which gives way to the file where the picture was opening it at the same time and found it.
     stands_in: bool,
     source: SharedSource,
     /// What a source that came by a change is read through, from its first block to its last: a clip's effects start
@@ -244,7 +245,7 @@ impl Block<'_> {
         };
         let key = is_asked.then_some(key);
         let is_open = |open: Option<SharedSource>| open.is_some_and(|open| Arc::ptr_eq(&open, &source));
-        let stands_in = !self.pool.source_if_open(self.project, item).is_ok_and(is_open);
+        let stands_in = source.is_offline_slate() || !self.pool.source_if_open(self.project, item).is_ok_and(is_open);
         if let Some(same) = known().find(|p| Arc::ptr_eq(&p.source, &source)) {
             return Some(Playing { key, stands_in, ..same.clone() });
         }

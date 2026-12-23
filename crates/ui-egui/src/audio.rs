@@ -537,6 +537,26 @@ mod tests {
         }
     }
 
+    /// Do `meanwhile` after the picture began to open the original and before it has it open.
+    fn while_the_picture_opens_the_original(session: &Session, item: ItemId, meanwhile: impl FnOnce()) -> SharedSource {
+        let slow = AudioFiles::default();
+        slow.write(ORIGINAL, 0.25);
+        slow.hold(true);
+        let (pool, project) = (&session.media, &session.project);
+        std::thread::scope(|threads| {
+            let picture = threads.spawn(|| pool.source_for(project, item, &slow).unwrap());
+            let started = std::time::Instant::now();
+            // the picture is first to open it: it would take the mix's open once that is there
+            while slow.opens.load(Ordering::Relaxed) == 0 {
+                assert!(started.elapsed() < PATIENCE, "the picture must open the original");
+                std::thread::yield_now();
+            }
+            meanwhile();
+            slow.hold(false);
+            picture.join().unwrap()
+        })
+    }
+
     /// The picture follows the change too: it opens the same file at the same time, and the pool keeps the later open.
     #[test]
     fn a_clips_effects_go_on_when_the_picture_opens_the_changed_source_too() {
@@ -556,29 +576,41 @@ mod tests {
         mix_buffer(&mut mix, 2 * FRAMES as i64, &files);
 
         detach_proxy(&mut session, item);
-        let slow = AudioFiles::default();
-        slow.write(ORIGINAL, 0.25);
-        slow.hold(true);
-        std::thread::scope(|threads| {
-            let picture = threads.spawn(|| session.media.source_for(&session.project, item, &slow).unwrap());
+        let opened = while_the_picture_opens_the_original(&session, item, || {
             let started = std::time::Instant::now();
-            // the picture is first to open it: it would take the mix's open once that is there
-            while slow.opens.load(Ordering::Relaxed) == 0 {
-                assert!(started.elapsed() < PATIENCE, "the picture must open the original");
-                std::thread::yield_now();
-            }
             while ASKED.load(Ordering::Relaxed) == 0 {
                 mix_any(&mut mix, 3 * FRAMES as i64);
                 assert!(started.elapsed() < PATIENCE, "the original must play in the end");
             }
-            slow.hold(false);
-            let opened = picture.join().unwrap();
-            assert!(Arc::ptr_eq(&opened, &session.media.cached(item).unwrap()), "the premise: the pool keeps the picture's open");
         });
+        assert!(Arc::ptr_eq(&opened, &session.media.cached(item).unwrap()), "the premise: the pool keeps the picture's open");
         for block in 4..6 {
             ASKED.store(0, Ordering::Relaxed);
             mix_buffer(&mut mix, block * FRAMES as i64, &files);
             assert_eq!(ASKED.load(Ordering::Relaxed), FRAMES, "block {block}: the effect goes on");
+        }
+    }
+
+    /// A drive can come back between the two opens. The pool then has the file, and its key has not moved.
+    #[test]
+    fn an_original_the_mix_found_missing_plays_once_the_picture_has_it_open() {
+        for which in 0..3 {
+            let (mut session, files, item, seq_id) = proxied_playback();
+            session.media.clear();
+            session.media.source_for(&session.project, item, &*files).unwrap();
+            files.files.lock().unwrap().remove(ORIGINAL);
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
+
+            detach_proxy(&mut session, item);
+            while_the_picture_opens_the_original(&session, item, || {
+                let started = std::time::Instant::now();
+                while mix_any(&mut mix, FRAMES as i64) != [0.0; FRAMES * CHANNELS] {
+                    assert!(started.elapsed() < PATIENCE, "{name}: the mix must find the original missing");
+                    std::thread::yield_now();
+                }
+            });
+            assert!(is_original(&mix_buffer(&mut mix, 2 * FRAMES as i64, &files)), "{name}: the original must play once it is open");
         }
     }
 
