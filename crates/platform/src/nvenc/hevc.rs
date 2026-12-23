@@ -385,6 +385,10 @@ fn parse_sps_missing_extension_flag(rbsp: &[u8]) -> Option<Sps> {
 
 /// The bit spans and values of the `sps_max_dec_pic_buffering_minus1[i]` fields in an SPS
 /// RBSP, walked to the sub-layer ordering information, or `None` when the RBSP runs out first.
+///
+/// The DPB helpers below have one production caller, the Linux VA-API encoder; on other
+/// platforms only the tests here exercise them.
+#[cfg(any(target_os = "linux", test))]
 fn sps_dpb_spans(rbsp: &[u8]) -> Option<Vec<(usize, usize, u32)>> {
     let mut r = Walker { data: rbsp, pos: 0 };
     r.bits(4)?;
@@ -428,6 +432,7 @@ fn sps_dpb_spans(rbsp: &[u8]) -> Option<Vec<(usize, usize, u32)>> {
 /// Raising the signalled size changes no slice parsing: reference lists govern which pictures
 /// are referenced, the buffer only bounds how many may be kept. An SPS the walker cannot read
 /// is returned unchanged.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn raise_sps_dpb(nal: &[u8]) -> Vec<u8> {
     const MIN_DPB_MINUS1: u32 = 4;
     let Some(rbsp) = nal.get(2..).map(filmcraft_bitstream::unescape_rbsp) else { return nal.to_vec() };
@@ -436,6 +441,7 @@ pub(crate) fn raise_sps_dpb(nal: &[u8]) -> Vec<u8> {
 }
 
 /// The `vps_max_dec_pic_buffering_minus1[i]` values of a VPS RBSP, walked like the SPS ones.
+#[cfg(any(target_os = "linux", test))]
 fn vps_dpb_spans(rbsp: &[u8]) -> Option<Vec<(usize, usize, u32)>> {
     let mut r = Walker { data: rbsp, pos: 0 };
     r.bits(4)?;
@@ -461,6 +467,7 @@ fn vps_dpb_spans(rbsp: &[u8]) -> Option<Vec<(usize, usize, u32)>> {
 /// `floor_minus1`, so the stored pair stays legal (`sps_max_dec_pic_buffering_minus1[i]`
 /// must not exceed the VPS value for the same sub-layer) after [`raise_sps_dpb`] lifts the
 /// SPS. A VPS the walker cannot read is returned unchanged.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn raise_vps_dpb(nal: &[u8], floor_minus1: u32) -> Vec<u8> {
     let Some(rbsp) = nal.get(2..).map(filmcraft_bitstream::unescape_rbsp) else { return nal.to_vec() };
     let Some(spans) = vps_dpb_spans(&rbsp) else { return nal.to_vec() };
@@ -469,6 +476,7 @@ pub(crate) fn raise_vps_dpb(nal: &[u8], floor_minus1: u32) -> Vec<u8> {
 
 /// The `sps_max_dec_pic_buffering_minus1` values a (raised) SPS signals, per walked
 /// sub-layer; `None` when the walker cannot read the SPS.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn sps_dpb_values(nal: &[u8]) -> Option<Vec<u32>> {
     let rbsp = nal.get(2..).map(filmcraft_bitstream::unescape_rbsp)?;
     sps_dpb_spans(&rbsp).map(|spans| spans.into_iter().map(|(_, _, v)| v).collect())
@@ -476,6 +484,7 @@ pub(crate) fn sps_dpb_values(nal: &[u8]) -> Option<Vec<u32>> {
 
 /// Splice `floor_minus1` ue(v) codes over the span values below it, repacking the RBSP
 /// through its trailing stop bit so a non-byte-aligned rewrite stays aligned.
+#[cfg(any(target_os = "linux", test))]
 fn raise_dpb_spans(nal: &[u8], rbsp: &[u8], spans: &[(usize, usize, u32)], floor_minus1: u32) -> Vec<u8> {
     if spans.iter().all(|&(_, _, v)| v >= floor_minus1) {
         return nal.to_vec();
