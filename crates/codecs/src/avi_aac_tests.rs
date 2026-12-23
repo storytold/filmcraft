@@ -1,13 +1,16 @@
 //! AAC in AVI, written with craft-media's AviWriter from our encoder's access units: raw after the
 //! AudioSpecificConfig in the format header, one a chunk, or in ADTS frames, one a chunk or packed.
-//! Read back, the sound is the access units decoded back to back.
+//! Read back, the sound is the access units decoded back to back. MP3 is here for what it shares
+//! with ADTS: the scan that finds the frames.
 
 use std::io::Cursor;
+use std::ops::Range;
 use std::sync::Arc;
 
-use craft_media::avi::{AudioSpec, AudioTiming, AviWriter, MuxOptions, StreamSpec, WaveFormat};
+use craft_media::avi::{AudioSpec, AudioTiming, AviWriter, Chunk, MuxOptions, StreamSpec, WaveFormat};
+use craft_media::mpegts::{Codec, frame_bytes};
 use filmcraft_media::MediaSource;
-use filmcraft_media::reader::ByteReader;
+use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
 use filmcraft_time::Tick;
 
 use crate::AviSource;
@@ -42,6 +45,12 @@ fn avi(tag: u16, rate: u32, channels: u16, extra: &[u8], chunks: &[Vec<u8>]) -> 
     AviSource::open("aac.avi", avi_bytes(tag, rate, channels, extra, chunks)).unwrap()
 }
 
+/// Where the chunks of AVI `bytes`'s one stream lie.
+fn chunks_of(bytes: &Arc<[u8]>) -> Vec<Chunk> {
+    let file = craft_media::avi::open(&crate::Src(Arc::new(MemReader(bytes.clone())))).unwrap();
+    file.streams[0].chunks.clone()
+}
+
 /// `units` as ADTS frames.
 fn adts(asc: &[u8], units: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let cfg = craft_audio::aac::AdtsConfig::from_asc_prefix(asc).unwrap();
@@ -59,6 +68,24 @@ fn adts_blocks(asc: &[u8], units: &[Vec<u8>]) -> Vec<u8> {
 /// `units` joined `n` to a chunk (the last chunk takes what is left).
 fn packed(units: &[Vec<u8>], n: usize) -> Vec<Vec<u8>> {
     units.chunks(n).map(<[Vec<u8>]>::concat).collect()
+}
+
+/// The frames of `codec` that `stream` holds back to back.
+fn split(codec: &Codec, mut stream: &[u8]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    while let Some(n) = frame_bytes(codec, stream) {
+        let (frame, after) = stream.split_at(n);
+        frames.push(frame.to_vec());
+        stream = after;
+    }
+    frames
+}
+
+/// A second of a 48 kHz stereo tone as MP3 frames, from craft-audio's encoder.
+fn mp3() -> Vec<Vec<u8>> {
+    let tone: Vec<f32> = (0..48_000).map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin()).collect();
+    let mut enc = craft_audio::mp3::Encoder::new(craft_audio::mp3::Config::cbr(48_000, 2, 128)).unwrap();
+    split(&Codec::MpegAudio, &[enc.encode(&[&tone, &tone]), enc.flush()].concat())
 }
 
 /// How many of `units` come before the first larger than half of what a stereo access unit can
@@ -218,14 +245,7 @@ fn packed_he_aac_frames_play_at_their_output_rate() {
     let args =
         ["-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=48000", "-ac", "2", "-c:a", "aac_at", "-profile:a", "4", "-b:a", "48k", "-f", "adts"];
     let Some(path) = crate::tests::fixture_path("he_aac_for_avi.aac", &args) else { return };
-    let stream = std::fs::read(path).unwrap();
-    let mut frames = Vec::new();
-    let mut rest = stream.as_slice();
-    while let Some(n) = craft_media::mpegts::frame_bytes(&craft_media::mpegts::Codec::AacAdts, rest) {
-        let (frame, after) = rest.split_at(n);
-        frames.push(frame.to_vec());
-        rest = after;
-    }
+    let frames = split(&Codec::AacAdts, &std::fs::read(path).unwrap());
     let (single, pairs) = (avi(0xFF, 48_000, 2, &[], &frames), avi(0xFF, 48_000, 2, &[], &packed(&frames, 2)));
     let n = frames.len() * 2048;
     assert_eq!(described(&pairs), ("HE-AAC".into(), 48_000, 2));
@@ -291,8 +311,7 @@ fn a_packet_waits_for_the_packet_before_it_being_fetched() {
     let bytes = avi_bytes(0xFF, 48_000, 2, &asc, &units);
     let whole = AviSource::open("whole.avi", bytes.clone()).unwrap();
     let read = |src: &AviSource, at: i64| src.audio(at * 1024, 1024, 48_000).map(|b| b.channels);
-    let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
-    let reader = Arc::new(FetchingOnce::new(bytes, file.streams[0].chunks[19].offset));
+    let reader = Arc::new(FetchingOnce::new(bytes.clone(), chunks_of(&bytes)[19].offset));
     let src = AviSource::open_reader("fetching.avi", reader).unwrap();
     assert_eq!(read(&src, 4).unwrap(), read(&whole, 4).unwrap());
     let _ = filmcraft_media::pending::take();
@@ -354,26 +373,78 @@ fn a_configuration_the_header_does_not_declare_is_not_played() {
     }
 }
 
-/// A chunk the frame scan can't read costs only the ADTS frames in it: the frames packed in the
-/// chunks after it play as they do in the whole file, each from its own bytes, the first of them
-/// unprimed by the lost frame before it.
+/// A reader of a file of which one part can't be read: a read of any of it fails with `error`.
+struct Unreadable {
+    bytes: Arc<[u8]>,
+    part: Range<u64>,
+    error: fn() -> std::io::Error,
+}
+
+impl ByteReader for Unreadable {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset < self.part.end && self.part.start < offset + buf.len() as u64 {
+            return Err((self.error)());
+        }
+        MemReader(self.bytes.clone()).read_at(offset, buf)
+    }
+}
+
+impl Unreadable {
+    /// AVI `bytes` without chunk `k` of its one stream, from the byte at `from` in it.
+    fn chunk(bytes: &Arc<[u8]>, k: usize, from: u64, error: fn() -> std::io::Error) -> Self {
+        let c = chunks_of(bytes)[k];
+        Self { bytes: bytes.clone(), part: c.offset + from..c.offset + u64::from(c.size), error }
+    }
+}
+
+fn damaged() -> std::io::Error {
+    std::io::Error::other("unreadable")
+}
+
+/// A chunk that can't be read costs only the ADTS frames in it: the frames packed in the chunks
+/// after it play as they do in the whole file, each from its own bytes, the first of them unprimed
+/// by the lost frame before it.
 #[test]
 fn adts_frames_after_a_chunk_that_cannot_be_read_play() {
     let (asc, units) = aac(48_000);
-    let chunks = packed(&adts(&asc, &units), 2);
-    let bytes = avi_timed(per_chunk(2048), 0xFF, 48_000, 2, &[], &chunks);
-    let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
     let want = continuous(&asc, 48_000, &units);
-    // past the chunks read to tell how the stream is stored, so the scan is the read that fails
+    let bytes = avi_timed(per_chunk(2048), 0xFF, 48_000, 2, &[], &packed(&adts(&asc, &units), 2));
+    // past the chunks read to tell how the stream is stored
     let k = 10;
-    let reader = Arc::new(FetchingOnce::failing(bytes, file.streams[0].chunks[k].offset, || std::io::Error::other("unreadable")));
-    let src = AviSource::open_reader("aac.avi", reader).unwrap();
+    let src = AviSource::open_reader("aac.avi", Arc::new(Unreadable::chunk(&bytes, k, 0, damaged))).unwrap();
     assert_eq!(described(&src).0, "AAC");
     // the frames after the lost chunk start where its two would have
     let (after, lost) = (2 * (k + 1) * 1024, 2 * 1024);
     let got = src.audio((after - lost) as i64, 4 * 1024, 48_000).unwrap().channels;
     for (g, w) in got.iter().zip(&want) {
         assert!(g[1024..] == w[after + 1024..after + 4 * 1024], "the frames after the lost chunk are not their own");
+    }
+}
+
+/// MP3, whose frames the ADTS scan finds too, neither waits for a chunk at open nor is refused for
+/// one: with a chunk still being fetched in a file too large to be kept, or one that can't be read,
+/// it opens as MP3, and the frames around the missing one play in their time.
+#[test]
+fn mp3_opens_without_a_missing_chunk_and_keeps_its_time() {
+    let bytes = avi_bytes(0x55, 48_000, 2, &[], &mp3());
+    let whole = AviSource::open("whole.avi", bytes.clone()).unwrap();
+    // past the bytes the scan reads before it looks for a frame
+    let k = 20;
+    let readers: [(&str, SharedReader); 2] = [
+        ("still being fetched", Arc::new(LargeFile(FetchingOnce::new(bytes.clone(), chunks_of(&bytes)[k].offset)))),
+        ("unreadable", Arc::new(Unreadable::chunk(&bytes, k, 0, damaged))),
+    ];
+    for (case, reader) in readers {
+        let src = AviSource::open_reader("mp3.avi", reader).unwrap();
+        assert_eq!(described(&src), ("MP3".into(), 48_000, 2), "{case}");
+        // up to the frame before it, and from the first that borrows no bytes from it or from one that did
+        for (from, to) in [(0, k - 1), (k + 5, 2 * k)] {
+            let read = |src: &AviSource| src.audio(from as i64 * 1152, (to - from) * 1152, 48_000).unwrap().channels;
+            assert!(read(&src) == read(&whole), "{case}: frames {from} to {to}");
+        }
     }
 }
 
@@ -391,8 +462,7 @@ fn aac_waits_for_a_chunk_being_fetched() {
     ];
     for (case, n, chunks, k) in cases {
         let bytes = avi_bytes(0xFF, 48_000, 2, &[], &chunks);
-        let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
-        let reader = Arc::new(FetchingOnce::new(bytes, file.streams[0].chunks[k].offset));
+        let reader = Arc::new(FetchingOnce::new(bytes.clone(), chunks_of(&bytes)[k].offset));
         let _ = filmcraft_media::pending::take();
         assert!(AviSource::open_reader("aac.avi", reader.clone()).is_err(), "{case}: opened while it was being fetched");
         assert!(filmcraft_media::pending::take(), "{case}: the deferred read is left for the caller to retry");
@@ -402,9 +472,9 @@ fn aac_waits_for_a_chunk_being_fetched() {
 }
 
 /// A reader of a file larger than its fetched bytes can be kept, as the web app reads one.
-struct LargeFile(FetchingOnce);
+struct LargeFile<R>(R);
 
-impl ByteReader for LargeFile {
+impl<R: ByteReader> ByteReader for LargeFile<R> {
     fn len(&self) -> u64 {
         self.0.len() + (1 << 30)
     }
@@ -415,20 +485,20 @@ impl ByteReader for LargeFile {
 
 /// An open does not wait for every ADTS chunk of a file too large to be kept while it is fetched,
 /// which would never end: the file opens, its sound listed unsupported and refused, not timed by
-/// the chunks that were there. Nothing is left pending, as nothing is retried. MP3, whose frames
-/// are found the same way, does the same.
+/// the chunks that were there, whether a chunk's header is missing or bytes the search for its frames
+/// comes to later. Nothing is left pending, as nothing is retried.
 #[test]
-fn a_large_file_still_being_fetched_opens_with_its_framed_sound_refused() {
+fn a_large_file_still_being_fetched_opens_with_its_adts_sound_refused() {
     let (asc, units) = aac(48_000);
     let frames = adts(&asc, &units);
-    for (case, tag, chunks) in [("one a chunk", 0xFF, frames.clone()), ("two a chunk", 0xFF, packed(&frames, 2)), ("MP3", 0x55, frames.clone())] {
-        let bytes = avi_bytes(tag, 48_000, 2, &[], &chunks);
-        let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
+    let cases = [("one a chunk", frames.clone(), 0), ("two a chunk", packed(&frames, 2), 0), ("two a chunk, the header there", packed(&frames, 2), 20)];
+    for (case, chunks, from) in cases {
+        let bytes = avi_bytes(0xFF, 48_000, 2, &[], &chunks);
         let _ = filmcraft_media::pending::take();
-        let reader = LargeFile(FetchingOnce::new(bytes, file.streams[0].chunks[10].offset));
+        let reader = LargeFile(Unreadable::chunk(&bytes, 10, from, filmcraft_media::pending::would_block));
         let src = AviSource::open_reader("aac.avi", Arc::new(reader)).unwrap();
         assert!(!filmcraft_media::pending::take(), "{case}: left pending");
-        assert!(described(&src).0.contains("(unsupported"), "{case}: listed {:?}", described(&src));
+        assert!(described(&src).0.starts_with("AAC (unsupported"), "{case}: listed {:?}", described(&src));
         assert!(src.audio(0, 4_800, 48_000).is_err(), "{case}");
     }
 }

@@ -177,9 +177,9 @@ fn unsupported(name: String) -> (ACodec, String) {
     (ACodec::Unsupported(name.clone()), name)
 }
 
-/// A stream of `codec` whose frames can't all be found at open: refused, not played short.
-fn past_scan(codec: &str) -> (ACodec, String) {
-    unsupported(format!("{codec} (unsupported: frames past the scan limit)"))
+/// An ADTS stream whose frames can't all be found at open: refused, not played short.
+fn past_scan() -> (ACodec, String) {
+    unsupported("AAC (unsupported: frames past the scan limit)".into())
 }
 
 /// Bytes of an ADTS header with its CRC.
@@ -265,7 +265,7 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
     let scan = if adts {
         match found_while_loading(bytes, || one_adts_frame_a_chunk(file, bytes, s, st))? {
             Some(one) => !one,
-            None => return Ok(past_scan("AAC")),
+            None => return Ok(past_scan()),
         }
     } else {
         false
@@ -445,9 +445,9 @@ type FramedPackets = (Vec<Piece>, Vec<usize>, Vec<u32>, Option<craft_media::mpeg
 /// The packets of a framed audio stream (MPEG audio, AC-3, ADTS): every frame header found in the
 /// stream of chunks, and the samples each frame decodes to. Bytes that start no frame are skipped
 /// (resynchronisation), and so are bytes that only look like a header, one whose rate or length
-/// can't be read (damaged bytes can name a reserved rate), and the zeros a chunk that can't be read
-/// stands in as ([`extend_at_open`]). `None` when the chunks hold more bytes than are scanned at open; a chunk
-/// still being fetched fails it.
+/// can't be read (damaged bytes can name a reserved rate). `None` when the chunks hold more bytes
+/// than are scanned at open. ADTS chunks are read as [`extend_at_open`] does, so one still being
+/// fetched fails the scan.
 fn split_frames(file: &AviFile, bytes: &crate::Src, s: usize, ts: &craft_media::mpegts::Codec) -> crate::Result<Option<FramedPackets>> {
     let Some(st) = file.streams.get(s) else { return Ok(Some(Default::default())) };
     let budget = scan_budget(bytes);
@@ -473,7 +473,13 @@ fn split_frames(file: &AviFile, bytes: &crate::Src, s: usize, ts: &craft_media::
     while pos < total {
         // keep at least a header's worth (and the frame, when we know its length) in the window
         while win.len() < (pos - base) + 4096 && next < st.chunks.len() {
-            extend_at_open(&mut win, file, bytes, s, (next, 0, st.chunks.get(next).map_or(0, |c| c.size as usize)))?;
+            if matches!(ts, craft_media::mpegts::Codec::AacAdts) {
+                extend_at_open(&mut win, file, bytes, s, (next, 0, st.chunks.get(next).map_or(0, |c| c.size as usize)))?;
+            } else {
+                // MPEG audio and AC-3 open without a chunk that isn't there. Their frames mostly are
+                // of one size, a chunk each, so those after it still land on chunks, in their time.
+                win.extend(file.read_chunk(bytes, s, next).unwrap_or_default());
+            }
             next += 1;
         }
         let Some(here) = win.get(pos - base..) else { break };
@@ -661,16 +667,12 @@ impl AviSource {
                     (pieces, first, running_starts(st.chunks.iter().map(|c| (c.size as usize / block) as i64)))
                 }
                 ACodec::Framed { ts, .. } => {
-                    if let Some((pieces, first, samples, info)) = found_while_loading(&bytes, || split_frames(&file, &bytes, s, ts))? {
-                        if let Some(i) = info {
-                            sample_rate = i.sample_rate.max(1);
-                            channels = i.channels.max(1);
-                        }
-                        (pieces, first, running_starts(samples.iter().map(|&k| i64::from(k))))
-                    } else {
-                        (codec, label) = past_scan(&label);
-                        Default::default()
+                    let (pieces, first, samples, info) = split_frames(&file, &bytes, s, ts)?.unwrap_or_default();
+                    if let Some(i) = info {
+                        sample_rate = i.sample_rate.max(1);
+                        channels = i.channels.max(1);
                     }
+                    (pieces, first, running_starts(samples.iter().map(|&k| i64::from(k))))
                 }
                 ACodec::Aac { rate, channels: n, frame, scan: false, .. } => {
                     (sample_rate, channels) = (*rate, *n);
@@ -692,7 +694,7 @@ impl AviSource {
                         }
                         // its frames cannot all be found: refused rather than played short
                         None => {
-                            (codec, label) = past_scan("AAC");
+                            (codec, label) = past_scan();
                             Default::default()
                         }
                     }
