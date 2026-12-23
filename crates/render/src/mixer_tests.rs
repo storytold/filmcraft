@@ -808,8 +808,9 @@ fn a_nest_trimmed_in_starts_later_in_its_sequence() {
 /// a read the question leaves out would put silence into the effects. The fade starts with a block,
 /// so there the outgoing clip is read twice from one place, as it is and into its handles, and only
 /// one of the two goes on from where the block before left the effects and the stretched clip. On
-/// three tracks one nested sequence is read nine times in a block, each time from its own state. And
-/// where it is cut in the middle of a block, the second piece goes on from what the first one left.
+/// three tracks one nested sequence is read twelve times in that block, more often than a store with
+/// limits keeps its states. And where it is cut in the middle of a block, the second piece goes on from
+/// what the first one left.
 #[test]
 fn asking_for_a_block_reads_what_its_mix_reads() {
     struct Logged(filmcraft_media::SharedSource, Arc<std::sync::Mutex<Vec<(i64, usize)>>>);
@@ -1076,7 +1077,10 @@ fn a_stretched_noise_clip_reads_the_same_whole_or_in_blocks() {
         let a0 = 48_000 + 4_321;
         let whole = stretched(&stretched_clip(0x1684_0100 + i as u64, speed, reverse), &src, a0, 30_000, 30_000);
         assert!(whole[0].iter().any(|s| s.abs() > 0.1), "{speed}×: not silent");
-        for (j, block) in [1024usize, 997, 4096, 333].into_iter().enumerate() {
+        // blocks that end within a hop, and one that ends with it: the next goes on from another grain
+        let hop = filmcraft_audio_dsp::stretch::Wsola::new(48_000).hop();
+        let to_hop = hop - a0 as usize % hop;
+        for (j, block) in [1024usize, 997, 4096, 333, to_hop].into_iter().enumerate() {
             let id = 0x1684_0200 + (i as u64) * 16 + j as u64;
             let cut = stretched(&stretched_clip(id, speed, reverse), &src, a0, 30_000, block);
             assert_eq!(whole, cut, "{speed}× (reversed: {reverse}) in blocks of {block}");
