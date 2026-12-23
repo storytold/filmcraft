@@ -629,6 +629,11 @@ pub fn spawn_export(
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
+    // A stepped export goes on after this command. Of two to one file, the one that waits longer for
+    // its media would replace what the other wrote, and the host might hand over one of them twice.
+    if s.stepped.iter().any(|job| !job.cancelled() && job.output.holds(&project, seq, &settings)) {
+        return Err(EngineError::Other(format!("{} is still being exported: wait for that export to end, or cancel it", settings.path)));
+    }
     if s.services.export_in_memory() {
         let services = s.services.clone();
         let exclusive = settings.exclusive_output;
@@ -696,10 +701,13 @@ fn export_provider(s: &Session, project: &Arc<Project>) -> crate::media_pool::Po
 /// waits for media that is still loading.
 pub(crate) fn start_stepped(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: &ExportSettings, job: crate::Job) -> Result<()> {
     let provider = export_provider(s, &project);
+    let mut output = OutputClaims::default();
+    output.add(&project, seq, settings);
     let mut exporter = filmcraft_export::SteppedExport::new(project, seq, settings, &job.progress).map_err(|e| EngineError::Other(e.to_string()))?;
     exporter.set_batch(1);
     let outcome = ExportOutcome::new(s, &job);
-    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome, waiting: false, asked_last: 0 });
+    let stepped_at = web_time::Instant::now();
+    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome, output, waiting: false, stepped_at, asked_last: 0 });
     s.jobs.push(job);
     Ok(())
 }
@@ -1154,19 +1162,20 @@ impl Stills {
     }
 }
 
-/// The outputs queue items hold: an item that will write or has written its file keeps it, so
-/// another with the same output gets the next free `_N` instead of overwriting it (#4175).
-/// Cancelled and failed items let go. Image sequences hold the stills they write.
-struct QueueClaims {
+/// The outputs exports hold. Image sequences hold the stills they write.
+#[derive(Default)]
+pub(crate) struct OutputClaims {
     /// As [`queue_path_key`]s.
     paths: Vec<String>,
     stills: Vec<Stills>,
 }
 
-impl QueueClaims {
-    /// What the queue's items hold, except item `except`.
-    fn of(s: &Session, except: Option<u64>) -> QueueClaims {
-        let mut c = QueueClaims { paths: Vec::new(), stills: Vec::new() };
+impl OutputClaims {
+    /// What the queue's items hold, except item `except`: an item that will write or has written its
+    /// file keeps it, so another with the same output gets the next free `_N` instead of overwriting
+    /// it (#4175). Cancelled and failed items let go.
+    fn of_queue(s: &Session, except: Option<u64>) -> Self {
+        let mut c = Self::default();
         for i in
             s.export_queue.items.iter().filter(|i| Some(i.id) != except && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding | QueueStatus::Done))
         {
@@ -1180,12 +1189,12 @@ impl QueueClaims {
         self.stills.extend(Stills::of(project, seq, settings));
     }
 
-    /// Whether an export of `seq` with `settings` would write what the queue holds.
+    /// Whether an export of `seq` with `settings` would write what these hold.
     fn holds(&self, project: &Project, seq: ItemId, settings: &ExportSettings) -> bool {
         self.paths.contains(&queue_path_key(&settings.path)) || Stills::of(project, seq, settings).is_some_and(|x| self.stills.iter().any(|t| t.overlap(&x)))
     }
 
-    /// `settings.path`, or when the queue or a file holds it, the first free `_N` of it.
+    /// When these hold `settings.path`, the first `_N` of it that neither they nor a file holds.
     fn free_path(&self, s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<String> {
         if !self.holds(project, seq, settings) {
             return None;
@@ -1240,7 +1249,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     bin::check_output_reservations(s, &project, &items)?;
-    let mut claims = QueueClaims::of(s, None);
+    let mut claims = OutputClaims::of_queue(s, None);
     for item in &mut items {
         if let Some(path) = claims.free_path(s, &project, item.sequence, &item.settings) {
             item.settings.path = path;
@@ -1368,7 +1377,7 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
         Some(bin::retry_path(s, it)?)
     } else {
         // a cancelled or failed item let go of its file: if another item has it since, number this one
-        let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
+        let renamed = OutputClaims::of_queue(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
         if renamed.is_some() {
             warnings.push(RENAMED_WARNING);
         }

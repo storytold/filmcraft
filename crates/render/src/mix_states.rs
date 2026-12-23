@@ -65,7 +65,9 @@ impl MixStates {
 
 /// Where the states of a [`MixStates`] stand, and how far ahead of its output each reads. A question
 /// ([`MixStates::loaded`]) takes these and puts them back as its mix does the states themselves, so
-/// it finds one wherever the mix will and reads a pre-roll wherever the mix starts anew.
+/// it finds one wherever the mix will and reads a pre-roll wherever the mix starts anew. That takes
+/// both to read the tracks in one order, which they do in the browser, where media can still be
+/// loading: it has a single thread.
 pub(crate) struct Standing {
     pub graphs: Mutex<Kept<u64, usize>>,
     pub effects: Mutex<Kept<audio_fx::Key, usize>>,
