@@ -862,8 +862,8 @@ impl Session {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
         // Every document has a media pool of its own: what still plays or draws the one before goes on with that one's.
-        let before = std::mem::replace(&mut self.media, Arc::new(MediaPool::default()));
-        self.media.set_use_proxies(before.use_proxies());
+        let next = Arc::new(self.media.for_next_document());
+        let before = std::mem::replace(&mut self.media, next);
         self.export_queue.close_media(&before);
         // A recording pass left open would write its fader moves or cuts into this document when playback stops.
         self.mixrec = Default::default();

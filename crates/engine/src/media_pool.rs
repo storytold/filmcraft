@@ -429,6 +429,16 @@ fn file_name(path: &str) -> String {
 }
 
 impl MediaPool {
+    /// An empty pool for the document that replaces this one's. What the program set up stays: the openers it
+    /// registered, and whether proxies are shown.
+    pub(crate) fn for_next_document(&self) -> Self {
+        Self {
+            openers: RwLock::new(self.openers.read().unwrap_or_else(PoisonError::into_inner).clone()),
+            use_proxies: AtomicBool::new(self.use_proxies()),
+            ..Self::default()
+        }
+    }
+
     pub fn register_opener(&self, o: Opener) {
         self.openers.write().unwrap_or_else(PoisonError::into_inner).push(o);
     }
@@ -717,9 +727,8 @@ impl MediaPool {
 
     /// A pool for the same document as this one, with nothing open.
     pub(crate) fn unopened(&self) -> Self {
-        let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         let stored = self.stored.read().unwrap_or_else(PoisonError::into_inner).clone();
-        Self { openers: RwLock::new(openers), stored: RwLock::new(stored), ..Self::default() }
+        Self { stored: RwLock::new(stored), ..self.for_next_document() }
     }
 
     /// Forget every opened source (files are re-read on next use).

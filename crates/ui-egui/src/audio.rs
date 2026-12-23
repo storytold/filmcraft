@@ -225,8 +225,17 @@ mod tests {
     /// The mixes that play `item`'s sound: the sequence's, played or scrubbed in the Program monitor, and what the
     /// Source monitor scrubs of the sequence and of the clip.
     fn mixes(session: &Session, seq_id: ItemId, item: ItemId) -> [(&'static str, Mix); 3] {
+        [0, 1, 2].map(|which| start(session, seq_id, item, which))
+    }
+
+    /// Start one of [`mixes`] alone.
+    fn start(session: &Session, seq_id: ItemId, item: ItemId, which: usize) -> (&'static str, Mix) {
         let source = |id| crate::source_playback::scrub_mix(session, id, RATE, |err| panic!("{err}")).unwrap().unwrap();
-        [("Program", Box::new(playback_mix(session, seq_id, RATE))), ("Source sequence", source(seq_id)), ("Source clip", source(item))]
+        match which {
+            0 => ("Program", Box::new(playback_mix(session, seq_id, RATE))),
+            1 => ("Source sequence", source(seq_id)),
+            _ => ("Source clip", source(item)),
+        }
     }
 
     fn mix_any(mix: &mut impl FnMut(i64, &mut [f32], usize), cursor: i64) -> [f32; FRAMES * CHANNELS] {
@@ -332,7 +341,7 @@ mod tests {
             // only the proxy is open, as in a project opened with it attached
             session.media.clear();
             session.media.source_for(&session.project, item, &*files).unwrap();
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             files.hold(true);
@@ -365,13 +374,13 @@ mod tests {
     fn the_original_plays_for_a_proxy_that_is_missing() {
         for which in 0..3 {
             let (mut session, files, item, seq_id) = proxied_playback();
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             session.execute("media.attachProxies", json!({"item": item.0, "path": "missing.wav", "force": true})).unwrap();
             proxy_until_original(name, &mut mix, FRAMES as i64);
             assert!(is_original(&mix_buffer(&mut mix, 2 * FRAMES as i64, &files)), "{name}: the original must play on");
-            let (_, mut started) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (_, mut started) = start(&session, seq_id, item, which);
             assert!(is_original(&mix_any(&mut started, 2 * FRAMES as i64)), "{name}: the original must play from the start");
 
             files.write("missing.wav", -0.25);
@@ -380,6 +389,16 @@ mod tests {
                 assert!(is_proxy(&mix_buffer(mix, 3 * FRAMES as i64, &files)), "{name}: the proxy must play once it is open");
             }
         }
+    }
+
+    /// The device callback opens no file for a clip that starts: it has the source the start found, also where that is
+    /// the original for a proxy that is missing.
+    #[test]
+    fn a_clip_starts_with_the_source_it_was_found_to_have() {
+        let (mut session, files, item, seq_id) = proxied_playback();
+        session.execute("media.attachProxies", json!({"item": item.0, "path": "missing.wav", "force": true})).unwrap();
+        let (_, mut mix) = start(&session, seq_id, item, 2);
+        assert!(is_original(&mix_buffer(&mut mix, 0, &files)));
     }
 
     /// The device callback must not unwind, nor every block try a file that no decoder survives. A change to one that
@@ -391,7 +410,7 @@ mod tests {
             session.media.clear();
             session.media.source_for(&session.project, item, &*files).unwrap();
             session.media.register_opener(|name, _| (name == ORIGINAL).then(|| panic!("a damaged file")));
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             let opens = files.opens.load(Ordering::Relaxed);
@@ -420,7 +439,7 @@ mod tests {
             session.execute("media.attachProxies", json!({"item": item.0, "path": "missing.wav", "force": true})).unwrap();
             session.media.clear();
             files.files.lock().unwrap().remove(ORIGINAL);
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             mix_any(&mut mix, 0);
             for block in 1..4 {
                 assert_eq!(mix_buffer(&mut mix, block * FRAMES as i64, &files), [0.0; FRAMES * CHANNELS], "{name}");
@@ -437,10 +456,10 @@ mod tests {
     fn a_proxy_still_being_fetched_as_its_clip_starts_plays_once_it_is_there() {
         for which in 0..3 {
             let (session, files, item, seq_id) = proxied_playback();
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
             session.media.clear();
             session.media.full_res_source(&session.project, item, &*files).unwrap();
             files.deferred.store(1, Ordering::Relaxed);
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_original(&mix_any(&mut mix, 0)), "{name}: the original stands in for the proxy");
 
             let started = std::time::Instant::now();
@@ -503,7 +522,7 @@ mod tests {
     fn the_proxy_plays_on_while_the_originals_sound_is_fetched() {
         for which in 0..3 {
             let (mut session, files, item, seq_id, _) = fetched_original();
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             detach_proxy(&mut session, item);
@@ -599,7 +618,7 @@ mod tests {
             session.media.clear();
             session.media.source_for(&session.project, item, &*files).unwrap();
             files.files.lock().unwrap().remove(ORIGINAL);
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             detach_proxy(&mut session, item);
@@ -621,7 +640,7 @@ mod tests {
         for which in 0..3 {
             let (mut session, files, item, seq_id, original) = fetched_original();
             original.deferred.store(1, Ordering::Relaxed);
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             detach_proxy(&mut session, item);
@@ -641,12 +660,12 @@ mod tests {
     fn sound_never_plays_into_a_project_opened_after_it_started() {
         for which in 0..3 {
             let (mut session, files, item, seq_id) = proxied_playback();
-            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (name, mut mix) = start(&session, seq_id, item, which);
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             let before = session.media.clone();
             open_other_project(&mut session, &files, 0.5);
-            let (_, mut opened) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            let (_, mut opened) = start(&session, seq_id, item, which);
             assert!(is_original(&mix_any(&mut opened, 0)), "{name}: the premise: the other project has a clip to play there");
             // open where the first mix looks too, so that it would be heard at once
             before.source_for(&session.project, item, &*files).unwrap();

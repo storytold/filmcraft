@@ -33,8 +33,9 @@ fn media_mix(
     sr: u32,
     failed: impl Fn(String) + Send + 'static,
 ) -> Option<impl FnMut(i64, &mut [f32], usize) + Send + 'static> {
-    session.source(id)?;
     let mut sources = LiveSources::new(session);
+    // Found here, where a file may take its time to open: the first block starts with it.
+    sources.mix(&session.project, |sources| sources.source(id))?;
     let channels = media.interpret.audio_channels.as_ref().and_then(|m| m.clips.first()).cloned().unwrap_or_default();
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
     let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
