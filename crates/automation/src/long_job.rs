@@ -73,7 +73,7 @@ impl FilmcraftMcp {
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
         let mut polls = Polls::new(job, &start);
         loop {
-            let j = match polls.read(self.job_state(&on, job).await) {
+            let j = match polls.read(self.run_on(&on, "jobs.list", json!({})).await) {
                 Ok(j) => j,
                 Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
             };
@@ -104,7 +104,7 @@ impl FilmcraftMcp {
         // Cancelled: stop the encode at the next batch, wait for the worker, delete the partial file.
         let _ = self.run_on(&on, "jobs.cancel", json!({"job": job})).await;
         for _ in 0..600 {
-            if self.job_state(&on, job).await.ok().is_none_or(|j| j["finished"].as_bool() == Some(true)) {
+            if self.job_state(&on, job).await.is_none_or(|j| j["finished"].as_bool() == Some(true)) {
                 break;
             }
             tokio::time::sleep(POLL).await;
@@ -114,46 +114,50 @@ impl FilmcraftMcp {
     }
 
     /// The job's `jobs.list` entry.
-    async fn job_state(&self, on: &crate::server::On, job: u64) -> Result<Value, AutomationError> {
-        find_job(&self.run_on(on, "jobs.list", json!({})).await?, job)
+    async fn job_state(&self, on: &crate::server::On, job: u64) -> Option<Value> {
+        find_job(&self.run_on(on, "jobs.list", json!({})).await.ok()?, job)
     }
 }
 
-/// The entry of `job` in a `jobs.list` reply. A job that is gone is not known to have finished.
-pub(crate) fn find_job(jobs: &Value, job: u64) -> Result<Value, AutomationError> {
-    let found = jobs.as_array().and_then(|a| a.iter().find(|j| j["id"].as_u64() == Some(job)));
-    found.cloned().ok_or_else(|| AutomationError::App(format!("job {job} is no longer listed")))
+/// The entry of `job` in a `jobs.list` reply.
+fn find_job(jobs: &Value, job: u64) -> Option<Value> {
+    jobs.as_array()?.iter().find(|j| j["id"].as_u64() == Some(job)).cloned()
 }
 
-/// Polls in a row without an answer before an export is given up: a busy app can miss one.
-const MAX_MISSED_POLLS: u32 = 5;
+/// Polls in a row the app may answer with an error, as a busy one does, before an export is given up.
+const MAX_BUSY_POLLS: u32 = 5;
 
 /// The polls of one export job.
 pub(crate) struct Polls {
-    export: String,
-    missed: u32,
+    job: u64,
+    path: String,
+    busy: u32,
 }
 
 impl Polls {
     pub(crate) fn new(job: u64, start: &Value) -> Self {
-        Self { export: format!("job {job}, {}", start["path"].as_str().unwrap_or("no path")), missed: 0 }
+        Self { job, path: start["path"].as_str().unwrap_or("no path").to_owned(), busy: 0 }
     }
 
-    /// The job's entry, `None` to poll again, or why the export's end is unknown.
+    /// The job's entry in a `jobs.list` reply, `None` to poll again, or why the export's end is unknown.
     pub(crate) fn read(&mut self, poll: Result<Value, AutomationError>) -> Result<Option<Value>, AutomationError> {
         match poll {
-            Ok(job) => {
-                self.missed = 0;
-                Ok(Some(job))
+            Ok(jobs) => {
+                self.busy = 0;
+                find_job(&jobs, self.job).map(Some).ok_or_else(|| self.lost("the app no longer lists the job"))
             }
-            Err(why) => {
-                self.missed += 1;
-                if self.missed < MAX_MISSED_POLLS {
-                    return Ok(None);
-                }
-                Err(AutomationError::App(format!("lost track of the export ({}): {why}. The file may be unfinished", self.export)))
+            // The app answered, so it is still the one that runs the export.
+            Err(AutomationError::App(_)) if self.busy + 1 < MAX_BUSY_POLLS => {
+                self.busy += 1;
+                Ok(None)
             }
+            // A closed app is not waited for: the next one on its port may reuse the job id.
+            Err(why) => Err(self.lost(&why.to_string())),
         }
+    }
+
+    fn lost(&self, why: &str) -> AutomationError {
+        AutomationError::App(format!("lost track of the export (job {}, {}): {why}. The file may be unfinished", self.job, self.path))
     }
 }
 

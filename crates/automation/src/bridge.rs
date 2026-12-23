@@ -17,7 +17,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
 use crate::AutomationError;
-use crate::long_job::{Polls, find_job};
+use crate::long_job::Polls;
 
 /// How often a blocking export's app job is polled.
 const JOB_POLL: Duration = Duration::from_millis(250);
@@ -86,8 +86,7 @@ impl BridgeClient {
         let (result, offline) = loop {
             tokio::time::sleep(JOB_POLL).await;
             let jobs = self.call("engine.execute", json!({"command": "jobs.list", "params": {}})).await;
-            let j = polls.read(jobs.and_then(|jobs| find_job(&jobs, job)))?;
-            if let Some(j) = j.filter(|j| j["finished"].as_bool() == Some(true)) {
+            if let Some(j) = polls.read(jobs)?.filter(|j| j["finished"].as_bool() == Some(true)) {
                 break (j["result"].clone(), j.get("offlineMedia").cloned());
             }
         };
