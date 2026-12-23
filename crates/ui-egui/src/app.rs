@@ -429,7 +429,11 @@ impl FilmcraftApp {
                     }
                 }
                 filmcraft_engine::Event::RevealInProject(item) => self.reveal_in_project(item),
-                filmcraft_engine::Event::Toast { message, .. } => self.status(message),
+                filmcraft_engine::Event::Toast { message, .. } => {
+                    self.status(message);
+                    // shown for its full time, also when it says what the last one said
+                    self.status_seen.0.clear();
+                }
                 filmcraft_engine::Event::ProjectChanged { .. } => {}
             }
         }
