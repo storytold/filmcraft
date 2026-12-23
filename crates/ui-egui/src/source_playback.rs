@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use filmcraft_engine::Session;
 use filmcraft_engine::clip_ops::source_view;
 use filmcraft_project::{ItemId, ItemKind, MediaClip};
-use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
 use serde_json::json;
 
+use crate::live_sources::LiveSources;
 use crate::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Playback, shuttle};
 
 #[derive(Default)]
@@ -23,8 +23,8 @@ pub struct SourcePlayback {
 }
 
 /// The sound of `media`, the file of item `id`, up to `end` in frames at rate `sr`: fills a buffer from a cursor at that
-/// rate, as the Source monitor plays it. A frame that does not decode is silence, and `failed` is told. `None` when the
-/// file is not there.
+/// rate, as the Source monitor plays it, from the file the live project names. A frame that does not decode is silence,
+/// and `failed` is told. `None` when the file is not there.
 fn media_mix(
     session: &Session,
     id: ItemId,
@@ -33,7 +33,8 @@ fn media_mix(
     sr: u32,
     failed: impl Fn(String) + Send + 'static,
 ) -> Option<impl FnMut(i64, &mut [f32], usize) + Send + 'static> {
-    let source = session.media.provider(session.project.clone(), session.services.clone()).source(id)?;
+    session.source(id)?;
+    let mut sources = LiveSources::new(session);
     let channels = media.interpret.audio_channels.as_ref().and_then(|m| m.clips.first()).cloned().unwrap_or_default();
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
     let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
@@ -43,8 +44,9 @@ fn media_mix(
             return;
         }
         let frames = (buf.len() / ch).min(usize::try_from(end.saturating_sub(cursor)).unwrap_or(0));
-        match source.audio(cursor, frames, sr) {
-            Ok(mut sound) => {
+        let project = sources.newest(|p| p.item(id).is_some());
+        match sources.mix(&project, |sources| sources.source(id).map(|source| source.audio(cursor, frames, sr))) {
+            Some(Ok(mut sound)) => {
                 if !channels.is_empty() {
                     sound.channels = channels.iter().filter_map(|c| sound.channels.get(usize::from(*c)).cloned()).collect();
                 }
@@ -53,7 +55,8 @@ fn media_mix(
                 let right = sound.channels.get(1).unwrap_or(left);
                 filmcraft_engine::settings::map_output(left, right, buf, ch, map);
             }
-            Err(e) => failed(e.to_string()),
+            Some(Err(e)) => failed(e.to_string()),
+            None => {}
         }
     })
 }
@@ -78,7 +81,7 @@ pub(crate) fn scrub_mix(
                 .ok_or("Source audio is unavailable: check Link Media")?;
             Ok(Some(Box::new(mix)))
         }
-        ItemKind::Sequence(_) => Ok(Some(Box::new(crate::audio::scrub_mix(session, view.media, sr)))),
+        ItemKind::Sequence(_) => Ok(Some(Box::new(crate::playback_mix(session, view.media, sr)))),
         _ => Ok(None),
     }
 }

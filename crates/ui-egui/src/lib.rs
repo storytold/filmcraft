@@ -103,6 +103,7 @@ mod app;
 mod audio;
 mod gpu;
 mod hooks;
+mod live_sources;
 
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};

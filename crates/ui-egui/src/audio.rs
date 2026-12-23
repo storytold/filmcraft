@@ -1,4 +1,5 @@
 use super::{Session, panels};
+use crate::live_sources::LiveSources;
 
 /// How long (s) the audio clock may stand still during playback before the wall clock takes over.
 /// An output stream can open and then never call back (ALSA with a busy or misconfigured device,
@@ -40,55 +41,38 @@ pub(crate) fn shuttle_mix_rate(device_rate: u32, speed: f64) -> Option<u32> {
     Some(rate as u32)
 }
 
-/// The program mix that playback plays: `mix(device_frame, interleaved, channels)` renders the
-/// active sequence at device rate `sr` from `device_frame`, with the live project snapshot (edits
-/// made while playing are heard), Output Mapping, the 5.1 mixdown and voice-over cues.
+/// The program mix that playback and scrubbing play: `mix(device_frame, interleaved, channels)`
+/// renders the active sequence at device rate `sr` from `device_frame`, with the live project
+/// snapshot (edits made while playing are heard, and media is read from where it names it now),
+/// Output Mapping, the 5.1 mixdown and voice-over cues.
 pub fn playback_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u32) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static {
-    // Desktop Program playback resolves and decodes on its mix-ahead worker. Web mixes in
-    // the output callback, where switching to a cold source could open a file.
-    playback_mix_with_sources(session, seq_id, sr, !cfg!(target_arch = "wasm32"))
-}
-
-/// Scrubbing mixes directly in the output callback and keeps its startup sources.
-pub(super) fn scrub_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u32) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static {
-    playback_mix_with_sources(session, seq_id, sr, false)
-}
-
-fn playback_mix_with_sources(
-    session: &Session,
-    seq_id: filmcraft_project::ItemId,
-    sr: u32,
-    update_sources: bool,
-) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static {
-    let project = session.project.clone();
-    let mut provider = session.media.provider(project.clone(), session.services.clone());
+    let mut sources = LiveSources::new(session);
     let previews = session.previews.clone();
     // Settings ▸ Audio Hardware ▸ Output Mapping
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
     // Preferences ▸ Audio ▸ 5.1 Mixdown Type: how a 5.1 Mix plays on a stereo device
     let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
     let cues = panels::voiceover::cues(session, sr);
-    previews.live.publish_project(project.clone());
     let mut resampler = None;
     move |cursor: i64, buf: &mut [f32], ch: usize| {
         // the newest project snapshot: mixer moves and other edits are heard while playing
-        let project = previews.live.project().filter(|p| p.sequence(seq_id).is_some()).unwrap_or_else(|| project.clone());
+        let project = sources.newest(|p| p.sequence(seq_id).is_some());
         let Some(seq) = project.sequence(seq_id) else {
             buf.fill(0.0);
             return;
         };
-        // New pulls use the same snapshot as the sequence, with any samples
-        // retained for interpolation still owned by the resampler.
-        if update_sources && !std::sync::Arc::ptr_eq(&project, &provider.project) {
-            provider.project = project.clone();
-        }
         let n = buf.len() / ch.max(1);
         let seq_sr = seq.settings.sample_rate;
         // a 5.1 Mix plays as six channels (L, R, C, LFE, Ls, Rs) on a device with at least six
         use filmcraft_audio_dsp::channels::Layout;
         let layout = if ch >= 6 && seq.settings.audio_master == filmcraft_project::AudioChannels::Surround51 { Layout::Surround51 } else { Layout::Stereo };
+        let mut mix = |start: i64, frames: usize| {
+            sources.mix(&project, |sources| {
+                previews.mix_layout(&project, seq_id, start, frames, sources, filmcraft_engine::previews::MixOutput { layout, mixdown })
+            })
+        };
         let mix = if seq_sr == sr {
-            previews.mix_layout(&project, seq_id, cursor, n, &provider, filmcraft_engine::previews::MixOutput { layout, mixdown })
+            mix(cursor, n)
         } else {
             // Mix at the sequence rate as one continuous stream, interpolated to the device rate
             // (started afresh when the rate or the channel layout changes while playing).
@@ -100,9 +84,8 @@ fn playback_mix_with_sources(
                 buf.fill(0.0);
                 return;
             };
-            let channels = r.process(cursor, n, |s0, m| {
-                previews.mix_layout(&project, seq_id, s0, m, &provider, filmcraft_engine::previews::MixOutput { layout, mixdown }).channels
-            });
+            // samples kept for interpolation stay the resampler's when a source changes
+            let channels = r.process(cursor, n, |start, frames| mix(start, frames).channels);
             filmcraft_frame::AudioBuffer { sample_rate: sr, channels }
         };
         if layout == Layout::Surround51 {
@@ -121,13 +104,17 @@ fn playback_mix_with_sources(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::collections::BTreeMap;
     use std::io;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, SystemTime};
 
     use filmcraft_engine::Services;
+    use filmcraft_frame::{AudioBuffer, VideoFrame};
     use filmcraft_media::wav::write_wav16;
-    use filmcraft_project::ItemId;
+    use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedSource};
+    use filmcraft_project::{FileStamp, ItemId};
     use serde_json::json;
 
     use super::{Session, playback_mix};
@@ -138,37 +125,71 @@ mod tests {
     const FRAMES: usize = 512;
     const ORIGINAL: &str = "original.wav";
     const PROXY: &str = "proxy.wav";
+    const LINKED: &str = "linked.wav";
+    /// Longer than any file here takes to open.
+    const PATIENCE: Duration = Duration::from_secs(5);
 
+    /// Files whose sound is one constant level each.
+    #[derive(Default)]
     struct AudioFiles {
-        original: Vec<u8>,
-        proxy: Vec<u8>,
+        /// Each file's bytes, and how often it was written.
+        files: Mutex<BTreeMap<String, (Vec<u8>, u32)>>,
         opens: AtomicUsize,
+        /// While set, a read waits, as one of a slow disk does.
+        held: Mutex<bool>,
+        released: Condvar,
+        /// How many reads find the bytes still being fetched, as a browser's first ones of a file do.
+        deferred: AtomicUsize,
+    }
+
+    impl AudioFiles {
+        fn write(&self, path: &str, level: f32) {
+            let mut files = self.files.lock().unwrap();
+            let file = files.entry(path.to_owned()).or_default();
+            *file = (write_wav16(&[level; 9600 * CHANNELS], CHANNELS as u16, RATE), file.1 + 1);
+        }
+
+        fn hold(&self, held: bool) {
+            *self.held.lock().unwrap() = held;
+            self.released.notify_all();
+        }
+    }
+
+    /// Whether this read is one of the `deferred` ones left.
+    fn fetching(deferred: &AtomicUsize) -> bool {
+        deferred.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok()
     }
 
     impl Services for AudioFiles {
         fn read_file(&self, path: &str) -> io::Result<Vec<u8>> {
             self.opens.fetch_add(1, Ordering::Relaxed);
-            match path {
-                ORIGINAL => Ok(self.original.clone()),
-                PROXY => Ok(self.proxy.clone()),
-                _ => Err(io::ErrorKind::NotFound.into()),
+            if self.released.wait_timeout_while(self.held.lock().unwrap(), PATIENCE, |held| *held).unwrap().1.timed_out() {
+                return Err(io::ErrorKind::TimedOut.into());
             }
+            if fetching(&self.deferred) {
+                return Err(filmcraft_media::pending::would_block());
+            }
+            self.files.lock().unwrap().get(path).map(|(bytes, _)| bytes.clone()).ok_or_else(|| io::ErrorKind::NotFound.into())
         }
 
         fn write_file(&self, _: &str, _: &[u8]) -> io::Result<()> {
             Err(io::ErrorKind::Unsupported.into())
         }
+
+        fn file_stamp(&self, path: &str) -> io::Result<Option<FileStamp>> {
+            let files = self.files.lock().unwrap();
+            let (bytes, written) = files.get(path).ok_or(io::ErrorKind::NotFound)?;
+            Ok(Some(FileStamp::new(bytes.len() as u64, SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(*written)))))
+        }
     }
 
     fn proxied_playback() -> (Session, Arc<AudioFiles>, ItemId, ItemId) {
-        // Synthetic stereo WAVs with matching stream layouts and opposite nonzero PCM.
-        let files = Arc::new(AudioFiles {
-            original: write_wav16(&[0.25; 4800 * CHANNELS], CHANNELS as u16, RATE),
-            proxy: write_wav16(&[-0.25; 4800 * CHANNELS], CHANNELS as u16, RATE),
-            opens: AtomicUsize::new(0),
-        });
+        let files = Arc::new(AudioFiles::default());
+        files.write(ORIGINAL, 0.25);
+        files.write(PROXY, -0.25);
         let mut session = Session::new(files.clone());
-        let item = filmcraft_engine::commands::import_bytes(&mut session, ORIGINAL, files.original.clone().into(), None).unwrap();
+        let original = files.read_file(ORIGINAL).unwrap();
+        let item = filmcraft_engine::commands::import_bytes(&mut session, ORIGINAL, original.into(), None).unwrap();
         session.execute("file.newSequence", json!({"fromItem": item.0, "video": 1, "audio": 1})).unwrap();
         let seq_id = session.state.active_sequence.unwrap();
         assert_eq!(session.active_sequence().unwrap().settings.sample_rate, RATE);
@@ -180,12 +201,34 @@ mod tests {
         (session, files, item, seq_id)
     }
 
-    fn mix_buffer(mix: &mut impl FnMut(i64, &mut [f32], usize), cursor: i64, files: &AudioFiles) -> [f32; FRAMES * CHANNELS] {
-        let opens = files.opens.load(Ordering::Relaxed);
+    type Mix = Box<dyn FnMut(i64, &mut [f32], usize) + Send>;
+
+    /// The mixes that play `item`'s sound: the sequence's, played or scrubbed in the Program monitor, and what the
+    /// Source monitor scrubs of the sequence and of the clip.
+    fn mixes(session: &Session, seq_id: ItemId, item: ItemId) -> [(&'static str, Mix); 3] {
+        let source = |id| crate::source_playback::scrub_mix(session, id, RATE, |err| panic!("{err}")).unwrap().unwrap();
+        [("Program", Box::new(playback_mix(session, seq_id, RATE))), ("Source sequence", source(seq_id)), ("Source clip", source(item))]
+    }
+
+    fn mix_any(mix: &mut impl FnMut(i64, &mut [f32], usize), cursor: i64) -> [f32; FRAMES * CHANNELS] {
         let mut buffer = [0.0; FRAMES * CHANNELS];
         mix(cursor, &mut buffer, CHANNELS);
+        buffer
+    }
+
+    fn mix_buffer(mix: &mut impl FnMut(i64, &mut [f32], usize), cursor: i64, files: &AudioFiles) -> [f32; FRAMES * CHANNELS] {
+        let opens = files.opens.load(Ordering::Relaxed);
+        let buffer = mix_any(mix, cursor);
         assert_eq!(files.opens.load(Ordering::Relaxed), opens, "mixing prewarmed media must not open either file");
         buffer
+    }
+
+    fn is_proxy(buffer: &[f32]) -> bool {
+        buffer.iter().all(|&sample| sample < -0.05)
+    }
+
+    fn is_original(buffer: &[f32]) -> bool {
+        buffer.iter().all(|&sample| sample > 0.05)
     }
 
     fn detach_proxy(session: &mut Session, item: ItemId) {
@@ -197,13 +240,178 @@ mod tests {
     }
 
     #[test]
-    fn same_rate_playback_mixes_original_in_next_block_after_detaching_proxy() {
+    fn the_next_block_is_the_original_after_detaching_the_proxy() {
         let (mut session, files, item, seq_id) = proxied_playback();
-        let mut mix = playback_mix(&session, seq_id, RATE);
-        assert!(mix_buffer(&mut mix, 0, &files).iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
+        let mut mixes = mixes(&session, seq_id, item);
+        for (name, mix) in &mut mixes {
+            assert!(is_proxy(&mix_buffer(mix, 0, &files)), "{name}: the first block must come from the proxy");
+        }
 
         detach_proxy(&mut session, item);
-        assert!(mix_buffer(&mut mix, FRAMES as i64, &files).iter().all(|&sample| sample > 0.05), "the next block must come from the original");
+        for (name, mix) in &mut mixes {
+            assert!(is_original(&mix_buffer(mix, FRAMES as i64, &files)), "{name}: the next block must come from the original");
+        }
+    }
+
+    /// The watcher refreshes a file between commands, from the interface's own tick.
+    #[test]
+    fn the_next_block_is_the_original_after_a_refresh_makes_the_proxy_stale() {
+        let (mut session, files, item, seq_id) = proxied_playback();
+        let look = |session: &mut Session| {
+            session.start_media_scan();
+            let started = std::time::Instant::now();
+            loop {
+                if let Some(refreshed) = session.poll_media_scan() {
+                    return refreshed.unwrap()["refreshed"].clone();
+                }
+                assert!(started.elapsed() < PATIENCE, "the look never finished");
+                std::thread::yield_now();
+            }
+        };
+        look(&mut session);
+        let mut mixes = mixes(&session, seq_id, item);
+        for (name, mix) in &mut mixes {
+            assert!(is_proxy(&mix_buffer(mix, 0, &files)), "{name}: the first block must come from the proxy");
+        }
+
+        files.write(ORIGINAL, 0.5);
+        assert_eq!(look(&mut session), json!([item.0]));
+        for (name, mix) in &mut mixes {
+            let next = mix_buffer(mix, FRAMES as i64, &files);
+            assert!(is_original(&next), "{name}: the next block must come from the original");
+        }
+    }
+
+    #[test]
+    fn the_next_block_is_the_linked_file() {
+        let (mut session, files, item, seq_id) = proxied_playback();
+        detach_proxy(&mut session, item);
+        files.write(LINKED, -0.5);
+        let mut mixes = mixes(&session, seq_id, item);
+        for (name, mix) in &mut mixes {
+            assert!(is_original(&mix_buffer(mix, 0, &files)), "{name}: the first block must come from the original");
+        }
+
+        session.execute("media.relink", json!({"item": item.0, "path": LINKED, "force": true})).unwrap();
+        for (name, mix) in &mut mixes {
+            let next = mix_buffer(mix, FRAMES as i64, &files);
+            assert!(next.iter().all(|&sample| sample < -0.05), "{name}: the next block must come from the linked file");
+        }
+    }
+
+    /// The device callback, and the interface in a browser, mix the sound: they go on with the proxy, without waiting,
+    /// until the original is open, however often its bytes have to be asked for.
+    #[test]
+    fn the_proxy_plays_on_while_the_original_opens() {
+        for which in 0..3 {
+            let (mut session, files, item, seq_id) = proxied_playback();
+            // only the proxy is open, as in a project opened with it attached
+            session.media.clear();
+            session.media.source_for(&session.project, item, &*files).unwrap();
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
+
+            files.hold(true);
+            files.deferred.store(2, Ordering::Relaxed);
+            detach_proxy(&mut session, item);
+            for block in 1..4 {
+                assert!(is_proxy(&mix_any(&mut mix, block * FRAMES as i64)), "{name}: the proxy must play on while the original opens");
+            }
+            files.hold(false);
+            proxy_until_original(name, &mut mix, 4 * FRAMES as i64);
+        }
+    }
+
+    /// Mix the block at `cursor` again until it is the original's: until then it is the proxy's, never silent.
+    fn proxy_until_original(name: &str, mix: &mut Mix, cursor: i64) {
+        let started = std::time::Instant::now();
+        loop {
+            let next = mix_any(mix, cursor);
+            if is_original(&next) {
+                return;
+            }
+            assert!(is_proxy(&next), "{name}: no block may be silent");
+            assert!(started.elapsed() < PATIENCE, "{name}: the original must play in the end");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn the_original_plays_for_a_proxy_that_is_missing() {
+        for which in 0..3 {
+            let (mut session, files, item, seq_id) = proxied_playback();
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
+
+            session.execute("media.attachProxies", json!({"item": item.0, "path": "missing.wav", "force": true})).unwrap();
+            proxy_until_original(name, &mut mix, FRAMES as i64);
+        }
+    }
+
+    /// A source whose sound is still being fetched for its first reads, as a file's in a browser is.
+    struct Fetched {
+        source: SharedSource,
+        deferred: AtomicUsize,
+    }
+
+    impl MediaSource for Fetched {
+        fn info(&self) -> &MediaInfo {
+            self.source.info()
+        }
+
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            self.source.video_frame(req)
+        }
+
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+            if fetching(&self.deferred) {
+                return Err(MediaError::Io(filmcraft_media::pending::would_block().to_string()));
+            }
+            self.source.audio(start, frames, sample_rate)
+        }
+    }
+
+    /// Playback of a proxy whose original opens, but has its first two reads of sound deferred.
+    fn fetched_original() -> (Session, Arc<AudioFiles>, ItemId, ItemId) {
+        let playback = proxied_playback();
+        let (session, files, item, _) = &playback;
+        let source = session.media.full_res_source(&session.project, *item, &**files).unwrap();
+        session.media.insert(*item, Arc::new(Fetched { source, deferred: AtomicUsize::new(2) }));
+        playback
+    }
+
+    #[test]
+    fn the_proxy_plays_on_while_the_originals_sound_is_fetched() {
+        for which in 0..3 {
+            let (mut session, files, item, seq_id) = fetched_original();
+            let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
+
+            detach_proxy(&mut session, item);
+            for block in 1..3 {
+                let next = mix_buffer(&mut mix, block * FRAMES as i64, &files);
+                assert!(is_proxy(&next), "{name}: the proxy must play on while the original is fetched");
+            }
+            assert!(is_original(&mix_buffer(&mut mix, 3 * FRAMES as i64, &files)), "{name}: then the original must play");
+        }
+    }
+
+    /// A clip's effects start afresh with every new source.
+    #[test]
+    fn a_source_being_fetched_is_the_same_one_from_block_to_block() {
+        let (mut session, _, item, _) = fetched_original();
+        let mut sources = super::LiveSources::new(&session);
+        let mut block = |project: &Arc<filmcraft_project::Project>| {
+            sources.mix(project, |sources| {
+                let source = sources.source(item).unwrap();
+                source.audio(0, FRAMES, RATE).unwrap();
+                source
+            })
+        };
+        block(&session.project);
+        detach_proxy(&mut session, item);
+        let (first, second) = (block(&session.project), block(&session.project));
+        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[test]
@@ -211,24 +419,10 @@ mod tests {
         let (session, files, _, seq_id) = proxied_playback();
         let mut mix = playback_mix(&session, seq_id, RATE);
         let first = mix_buffer(&mut mix, 0, &files);
-        assert!(first.iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
+        assert!(is_proxy(&first), "first block must come from the proxy");
         assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
         let second = mix_buffer(&mut mix, FRAMES as i64, &files);
         assert_eq!(first, second);
-    }
-
-    #[test]
-    fn sequence_scrub_in_both_monitors_keeps_startup_sources() {
-        let (mut session, files, item, seq_id) = proxied_playback();
-        let mut program = super::scrub_mix(&session, seq_id, RATE);
-        let mut source = crate::source_playback::scrub_mix(&session, seq_id, RATE, |err| panic!("{err}")).unwrap().unwrap();
-        let first = mix_buffer(&mut program, 0, &files);
-        assert!(first.iter().all(|&sample| sample < -0.05), "the startup source must be the proxy");
-        assert_eq!(mix_buffer(&mut source, 0, &files), first);
-
-        detach_proxy(&mut session, item);
-        assert_eq!(mix_buffer(&mut program, FRAMES as i64, &files), first);
-        assert_eq!(mix_buffer(&mut source, FRAMES as i64, &files), first);
     }
 
     #[test]
@@ -236,11 +430,11 @@ mod tests {
         let (mut session, files, item, seq_id) = proxied_playback();
         let mut mix = playback_mix(&session, seq_id, DEVICE_RATE);
         let before = mix_buffer(&mut mix, 0, &files);
-        assert!(before[CHANNELS..].iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
+        assert!(is_proxy(&before[CHANNELS..]), "first block must come from the proxy");
 
         detach_proxy(&mut session, item);
         let after = mix_buffer(&mut mix, FRAMES as i64, &files);
-        assert!(after[CHANNELS..].iter().all(|&sample| sample > 0.05), "new source pulls must use the original");
+        assert!(is_original(&after[CHANNELS..]), "new source pulls must use the original");
         for channel in 0..CHANNELS {
             // Output frame 512 is at source position 557 + 41/147. It
             // interpolates from retained proxy frame 556 to new original frame 557.
@@ -256,7 +450,7 @@ mod tests {
         let (session, files, _, seq_id) = proxied_playback();
         let mut mix = playback_mix(&session, seq_id, DEVICE_RATE);
         let first = mix_buffer(&mut mix, 0, &files);
-        assert!(first[CHANNELS..].iter().all(|&sample| sample < -0.05), "first block must come from the proxy");
+        assert!(is_proxy(&first[CHANNELS..]), "first block must come from the proxy");
         assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
         let second = mix_buffer(&mut mix, FRAMES as i64, &files);
         let proxy_frame = &first[CHANNELS..2 * CHANNELS];

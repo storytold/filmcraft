@@ -76,6 +76,10 @@ struct CachedSource {
     reopened_for: Option<RawSettings>,
 }
 
+/// An item's source has to be opened before it can be read ([`MediaPool::source_if_open`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotOpen;
+
 /// A file as the host gives it to read: a random-access reader over the open file, or its bytes
 /// read whole (a host without readers). Its path is resolved once, before the open
 /// ([`crate::doc_path::spelled_out`]), and the file opened is the file its record names, so a
@@ -209,6 +213,11 @@ struct Sources {
 }
 
 impl Sources {
+    /// The source `item` has open under `key`, its [`media_key`].
+    fn open(&self, item: ItemId, key: &str) -> Option<SharedSource> {
+        self.cached.get(&item).filter(|cached| cached.key.is_empty() || cached.key == key).map(|cached| cached.source.clone())
+    }
+
     fn generation(&self, item: ItemId) -> u64 {
         self.changed.get(&item).copied().unwrap_or(self.cleared)
     }
@@ -773,6 +782,16 @@ impl MediaPool {
         self.resolve(p, item, services, self.use_proxies())
     }
 
+    /// What [`Self::source_for`] gives for an item when it opens no file for it: for a reader that can't wait for one.
+    pub fn source_if_open(&self, p: &Project, item: ItemId) -> Result<Option<SharedSource>, NotOpen> {
+        let Some((item, m, _)) = p.resolve_media(item) else { return Ok(None) };
+        let source = match proxy_in_use(m, self.use_proxies()) {
+            Some(path) => self.open_proxy(item, path),
+            None => self.sources.read().unwrap_or_else(PoisonError::into_inner).open(item, &media_key(m)),
+        };
+        source.map(Some).ok_or(NotOpen)
+    }
+
     /// The path whose bytes supply audio for the resolved source, including proxy audio or the
     /// original audio used when a proxy has fewer streams. This is for stable resume identities.
     pub fn audio_source_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<String> {
@@ -867,8 +886,10 @@ impl MediaPool {
         loop {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+                if let Some(source) = sources.open(item, &key) {
+                    return Some(source);
+                }
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
@@ -1037,13 +1058,17 @@ impl MediaPool {
         Some(OwnCopy { source, state })
     }
 
+    /// The source `item`'s proxy at `path` has open.
+    fn open_proxy(&self, item: ItemId, path: &str) -> Option<SharedSource> {
+        let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
+        proxies.get(&item).filter(|(key, ..)| key.strip_prefix("proxy:") == Some(path)).map(|(_, source, _)| source.clone())
+    }
+
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
-        let key = format!("proxy:{path}");
-        if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
-            && *k == key
-        {
-            return Some(s.clone());
+        if let Some(source) = self.open_proxy(item, path) {
+            return Some(source);
         }
+        let key = format!("proxy:{path}");
         match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
             Ok(s) => {
                 // a proxy with fewer audio streams than the original (say one track of an OBS

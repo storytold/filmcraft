@@ -1698,6 +1698,11 @@ impl Session {
     fn bump(&mut self) {
         self.revision += 1;
         self.events.push(Event::ProjectChanged { revision: self.revision });
+        // A command publishes the project it ends with. A change from outside one (a file read again, a finished
+        // proxy) is whole here, and is heard while playing too.
+        if self.exec_depth == 0 {
+            self.previews.live.publish_project(self.project.clone());
+        }
     }
 
     fn bump_edit(&mut self, display_only: bool) {
