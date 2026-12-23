@@ -21,7 +21,8 @@ use filmcraft_audio_dsp::effects::Limiter;
 use filmcraft_audio_dsp::{AudioEffect, LoudnessMeter};
 use filmcraft_project::{ItemId, Project, Sequence};
 use filmcraft_render::SourceProvider;
-use filmcraft_render::audio::{loaded, mix_sequence_layout};
+use filmcraft_render::audio::to_layout;
+use filmcraft_render::mix_states::MixStates;
 use filmcraft_time::TimeRange;
 
 use crate::mix_store::MixStore;
@@ -111,6 +112,9 @@ pub(crate) struct AudioOut {
     store: Option<MixStore>,
     /// The loudness pass, while it runs.
     measuring: Option<Measuring>,
+    /// Where the sequence's effects stand after the last block mixed. This output's own, so that what
+    /// plays between its blocks changes nothing in it.
+    states: MixStates,
     /// See [`Self::set_waits`].
     waits: bool,
     #[cfg(test)]
@@ -152,6 +156,7 @@ impl AudioOut {
             loudness: None,
             store: None,
             measuring: None,
+            states: MixStates::default(),
             waits: true,
             #[cfg(test)]
             store_enabled: true,
@@ -186,7 +191,7 @@ impl AudioOut {
 
     /// Whether a block that is still loading is asked for again (the default). All its sound is then
     /// read before any of it is mixed, so the sequence's effects stay as they were
-    /// ([`filmcraft_render::audio::loaded`]); an export that never comes back for a block has no
+    /// ([`MixStates::loaded`]); an export that never comes back for a block has no
     /// use for reading everything twice.
     pub fn set_waits(&mut self, on: bool) {
         self.waits = on;
@@ -302,8 +307,8 @@ impl AudioOut {
         let mut st = if real > 0 {
             let layout = Layout::from_channels(out_ch);
             let (mix, deferred) = filmcraft_media::pending::watch(|| {
-                let ready = !self.waits || loaded(&self.project, &self.seq, pos, real, sources);
-                ready.then(|| mix_sequence_layout(&self.project, &self.seq, pos, real, sources, layout, Mixdown::FrontRear))
+                let ready = !self.waits || self.states.loaded(&self.project, &self.seq, pos, real, sources);
+                ready.then(|| to_layout(self.states.mix(&self.project, &self.seq, pos, real, sources), layout, Mixdown::FrontRear))
             });
             let Some(mix) = mix.filter(|_| !deferred) else {
                 filmcraft_media::pending::mark();

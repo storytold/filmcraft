@@ -502,7 +502,7 @@ stereo / mono track ──5.1 panner───┼─► 5.1 submix / 5.1 Mix ─�
 - **Graph.** Buses are 2 or 6 channels wide (`render::mixer::width_of`); inserts are built for the
   strip's width; routes convert between widths (5.1 panner into 5.1 buses, BS.775 into stereo
   buses); meters have one value per channel. `mix_graph` returns the Mix's width;
-  `audio::mix_sequence` always returns stereo, `mix_sequence_layout` any layout and mixdown. Clips
+  `audio::mix_sequence` always returns stereo, `to_layout` folds a mix to any layout and mixdown. Clips
   on 5.1 tracks play the source's first six channels (or the six picked with Modify ▸ Audio
   Channels), mono/stereo sources upmixed; clip effects run on all six channels.
 - **Playback.** On a device with ≥ 6 output channels a 5.1 Mix plays as six channels; on a stereo

@@ -19,15 +19,13 @@
 //! Positions count along the clip's playing direction: `q = s` forwards and `q = -s` reversed,
 //! where `s` is the source sample (at the sequence rate). Grains always read forwards in `q`.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-
 use filmcraft_audio_dsp::stretch::Wsola;
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::TrackItem;
 use filmcraft_time::Tick;
 
 use crate::audio::{Pass, SourceAudio};
+use crate::mixer::lock;
 
 /// Grains a new chain starts before the first hop it plays.
 const WARMUP: i64 = 4;
@@ -36,20 +34,11 @@ const WARMUP: i64 = 4;
 const MAX_SPAN: i64 = 1 << 24;
 
 /// Clip id, what the grain positions depend on, sample rate.
-type Key = (u64, u64, u32);
-
-/// Clips whose chains are kept. Past this many, the clip read longest ago loses its chains (its
-/// next reads start new ones); the chains of the clips playing stay.
-const MAX_CHAINS: usize = 256;
-/// Chains kept per clip, one per reader (playback, export, a loudness pass, scrubs, a nest used
-/// several times). Past this many, the clip's chain read longest ago goes.
-const MAX_READERS: usize = 8;
+pub(crate) type Key = (u64, u64, u32);
 
 /// Where one reader's chain stands after its last read.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Chain {
-    /// The timeline sample a read starts at to continue this chain (where the last one ended).
-    next_a0: i64,
+pub(crate) struct Chain {
     /// `(grain, q)` of the chain's last two grains.
     last: [(i64, i64); 2],
 }
@@ -59,55 +48,6 @@ impl Chain {
     fn position(&self, g: i64) -> Option<i64> {
         self.last.iter().find(|(k, _)| *k == g).map(|(_, q)| *q)
     }
-}
-
-/// The readers' chains, per clip, with when each clip was last read.
-#[derive(Default)]
-struct Chains {
-    clock: u64,
-    map: HashMap<Key, (u64, Vec<Chain>)>,
-}
-
-impl Chains {
-    /// Takes out `key`'s chain that a read starting at timeline sample `a0` continues (the one whose
-    /// last read ended at `a0`), and marks the clip as just read. The chain is back only when its
-    /// read [`put`](Self::put)s it, so no other reader continues it meanwhile.
-    fn take(&mut self, key: Key, a0: i64) -> Option<Chain> {
-        self.clock += 1;
-        let (used, v) = self.map.get_mut(&key)?;
-        *used = self.clock;
-        let i = v.iter().position(|c| c.next_a0 == a0)?;
-        Some(v.remove(i))
-    }
-
-    /// The chain [`take`](Self::take) would take out, left where it is.
-    fn find(&self, key: Key, a0: i64) -> Option<Chain> {
-        self.map.get(&key)?.1.iter().find(|c| c.next_a0 == a0).copied()
-    }
-
-    /// Keeps `chain` for `key`, making room for the clip first when it is new and the cache is full.
-    fn put(&mut self, key: Key, chain: Chain) {
-        self.clock += 1;
-        if !self.map.contains_key(&key)
-            && self.map.len() >= MAX_CHAINS
-            && let Some(oldest) = self.map.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| *k)
-        {
-            self.map.remove(&oldest);
-        }
-        let (used, v) = self.map.entry(key).or_default();
-        *used = self.clock;
-        // two readers that ended at the same sample: the next read there continues the newer one
-        v.retain(|c| c.next_a0 != chain.next_a0);
-        v.push(chain);
-        if v.len() > MAX_READERS {
-            v.remove(0);
-        }
-    }
-}
-
-fn cache() -> &'static Mutex<Chains> {
-    static C: OnceLock<Mutex<Chains>> = OnceLock::new();
-    C.get_or_init(Default::default)
 }
 
 fn key(item: &TrackItem, sr: u32, w: usize) -> Key {
@@ -146,14 +86,7 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
     let key = key(item, sr, w);
     // this reader's chain: the one its previous read left off at `a0`
-    let taken = {
-        let mut chains = cache().lock().unwrap_or_else(|e| e.into_inner());
-        match pass.asks {
-            // no two chains of a clip end at the same sample
-            Some(readers) => chains.find(key, a0).filter(|_| readers.add(key, a0) == 0),
-            None => chains.take(key, a0),
-        }
-    };
+    let taken = lock(pass.asks.map_or(&pass.states.stretches, |standing| &standing.stretches)).take(&key, a0);
     // `before`: the position of grain `first - 1`, which the chain continues from
     let (first, before) = match taken.and_then(|c| c.position(k0 - 1)) {
         Some(q) => (k0, q),
@@ -230,58 +163,8 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
         }
     }
     if let (Some(q0), Some(q1)) = (at(k1 - 1), at(k1)) {
-        let chain = Chain { next_a0: last + 1, last: [(k1 - 1, q0), (k1, q1)] };
-        cache().lock().unwrap_or_else(|e| e.into_inner()).put(key, chain);
+        // two readers that ended at the same sample: the next read there continues the newer one
+        lock(&pass.states.stretches).put_only(key, last + 1, Chain { last: [(k1 - 1, q0), (k1, q1)] });
     }
     Some(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn chain(next_a0: i64, q: i64) -> Chain {
-        Chain { next_a0, last: [(0, q), (1, q + 1)] }
-    }
-
-    /// A full cache drops the clip read longest ago, not every chain at once: a chain dropped in the
-    /// middle of playback restarts a few grains early and its samples change there (a click).
-    #[test]
-    fn a_full_cache_drops_only_the_clip_read_longest_ago() {
-        let mut c = Chains::default();
-        let key = |i: u64| (i, 0, 48_000);
-        for i in 0..MAX_CHAINS as u64 {
-            c.put(key(i), chain(10, i as i64));
-        }
-        // clip 0 plays on: it is read again before the cache overflows
-        assert_eq!(c.take(key(0), 10), Some(chain(10, 0)));
-        c.put(key(0), chain(20, 0));
-        c.put(key(MAX_CHAINS as u64), chain(10, 7));
-        assert_eq!(c.map.len(), MAX_CHAINS);
-        assert_eq!(c.take(key(0), 20), Some(chain(20, 0)), "the clip still playing keeps its chain");
-        assert_eq!(c.take(key(1), 10), None, "the clip read longest ago lost its chain");
-        assert_eq!(c.take(key(MAX_CHAINS as u64), 10), Some(chain(10, 7)));
-    }
-
-    /// A read continues only the chain whose last read ended where it starts, and holds it while it
-    /// runs: another reader starting there meanwhile starts its own chain.
-    #[test]
-    fn a_read_continues_only_its_own_chain() {
-        let mut c = Chains::default();
-        let k = (1, 0, 48_000);
-        c.put(k, chain(1024, 100));
-        c.put(k, chain(5000, 900));
-        assert_eq!(c.take(k, 2048), None, "no reader left off there");
-        assert_eq!(c.take(k, 1024), Some(chain(1024, 100)));
-        assert_eq!(c.take(k, 1024), None, "the chain is taken while its read runs");
-        assert_eq!(c.take(k, 5000), Some(chain(5000, 900)));
-        // past MAX_READERS chains, the oldest goes
-        for i in 0..=MAX_READERS as i64 {
-            c.put(k, chain(i, i));
-        }
-        assert_eq!(c.take(k, 0), None);
-        assert_eq!(c.take(k, MAX_READERS as i64), Some(chain(MAX_READERS as i64, MAX_READERS as i64)));
-        assert_eq!(chain(7, 3).position(1), Some(4));
-        assert_eq!(chain(7, 3).position(2), None);
-    }
 }

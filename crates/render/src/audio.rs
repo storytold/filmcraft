@@ -10,14 +10,13 @@
 //! 5.1 clips, and Channel Volume's left/right levels apply to L and R.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Mutex;
 
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown};
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::{AudioChannels, Project, Sequence, Track, TrackId, TrackItem};
 use filmcraft_time::{Tick, TimeRange};
 
+use crate::mix_states::{MixStates, Standing};
 use crate::mixer::Override;
 use crate::{SourceProvider, transitions};
 
@@ -33,66 +32,27 @@ pub fn db_to_gain(db: f64) -> f32 {
 
 /// Mix `frames` stereo samples of sequence audio starting at sample `start` (sequence rate), through
 /// the full mixer graph ([`crate::mixer`]). A 5.1 Mix is folded to stereo with the ITU-R BS.775
-/// downmix. Export and playback use [`mix_sequence_layout`] for other channel counts.
+/// downmix. Export and playback fold the graph's own mix to other channel counts ([`to_layout`]).
 pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
     to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), Layout::Stereo, Mixdown::FrontRear)
 }
 
-/// The sequence mix in `layout` (mono, stereo or 5.1): a 5.1 Mix is downmixed with `mixdown`
-/// (BS.775 for [`Mixdown::FrontRear`]), a stereo Mix is upmixed onto the front speakers.
-pub fn mix_sequence_layout(
-    project: &Project,
-    seq: &Sequence,
-    start: i64,
-    frames: usize,
-    sources: &dyn SourceProvider,
-    layout: Layout,
-    mixdown: Mixdown,
-) -> AudioBuffer {
-    to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), layout, mixdown)
-}
-
-/// Read all the sound that mixing `[start, start + frames)` would, and mix none of it: the effects
-/// and the time-stretched clips stay where the last mix left them. Whether everything was there;
-/// if not, some of it is still loading ([`filmcraft_media::pending`]).
-///
-/// A mix goes on from the state of the one before it (reverb tails, a compressor's envelope), and
-/// one that runs over missing sound takes the silence into that state for good. So a caller that
-/// can wait asks first, and mixes once this says yes.
-pub fn loaded(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> bool {
-    let readers = Readers::default();
-    let pass = Pass { asks: Some(&readers), ..Pass::default() };
-    let (_, deferred) = filmcraft_media::pending::watch(|| crate::mixer::mix_graph_at(project, seq, start, frames, sources, None, pass));
-    !deferred
-}
-
 /// Where a mix stands in the nest it belongs to, and what it is for.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Pass<'a> {
     /// How many nested sequences down from the one asked for ([`crate::MAX_NEST_DEPTH`] ends the
     /// descent).
     pub depth: u32,
-    /// Set to only read the sources ([`loaded`]): no effect runs and no state kept between mixes
-    /// moves. What is returned is silence.
-    pub asks: Option<&'a Readers>,
+    /// Set to only read the sources ([`MixStates::loaded`]): no effect runs and no state kept between
+    /// mixes moves. What is returned is silence.
+    pub asks: Option<&'a Standing>,
+    /// What the mixes before this one left behind.
+    pub states: &'a MixStates,
 }
 
-/// Who a question ([`loaded`]) has found wanting to go on from the states that mixes keep. A mix
-/// takes a state out of its cache while it uses it, so where two read one clip or nested sequence
-/// from the same sample (as it is and into its handles, or the same nest on two tracks), the second
-/// starts a new state, and reads the pre-roll that needs.
-#[derive(Debug, Default)]
-pub(crate) struct Readers(Mutex<HashMap<(u64, i64), usize>>);
-
-impl Readers {
-    /// Add a reader of the states of `key` at sample `start`: how many came before it.
-    pub fn add(&self, key: impl Hash, start: i64) -> usize {
-        let mut h = DefaultHasher::new();
-        key.hash(&mut h);
-        let mut readers = crate::mixer::lock(&self.0);
-        let before = readers.entry((h.finish(), start)).or_default();
-        *before += 1;
-        *before - 1
+impl Default for Pass<'_> {
+    fn default() -> Self {
+        Self { depth: 0, asks: None, states: MixStates::shared() }
     }
 }
 

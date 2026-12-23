@@ -12,6 +12,7 @@ use filmcraft_project::{
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::audio::Pass;
+use crate::mix_states::MixStates;
 use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
 use crate::{SourceMap, mixer};
 
@@ -579,12 +580,8 @@ fn a_51_track_passes_through_a_51_mix_and_folds_into_stereo() {
     assert_eq!(folded.channels.len(), 2);
     assert!(close(folded.channels[0][9], st[0][9], 1e-6) && close(folded.channels[1][9], st[1][9], 1e-6));
     // Front Only mixdown for playback devices drops the surrounds
-    let front = crate::audio::mix_sequence_layout(
-        &r.p,
-        r.p.sequence(r.seq).unwrap(),
-        0,
-        256,
-        &r.map,
+    let front = crate::audio::to_layout(
+        mix_graph(&r.p, r.p.sequence(r.seq).unwrap(), 0, 256, &r.map, None),
         filmcraft_audio_dsp::channels::Layout::Stereo,
         filmcraft_audio_dsp::channels::Mixdown::Front,
     );
@@ -810,7 +807,9 @@ fn a_nest_trimmed_in_starts_later_in_its_sequence() {
 /// A caller that waits for media asks for a block's sound first and mixes it when all of it is there:
 /// a read the question leaves out would put silence into the effects. The fade starts with a block,
 /// so there the outgoing clip is read twice from one place, as it is and into its handles, and only
-/// one of the two goes on from where the block before left the effects and the stretched clip.
+/// one of the two goes on from where the block before left the effects and the stretched clip. On
+/// three tracks one nested sequence is read nine times in a block, each time from its own state. And
+/// where it is cut in the middle of a block, the second piece goes on from what the first one left.
 #[test]
 fn asking_for_a_block_reads_what_its_mix_reads() {
     struct Logged(filmcraft_media::SharedSource, Arc<std::sync::Mutex<Vec<(i64, usize)>>>);
@@ -828,7 +827,8 @@ fn asking_for_a_block_reads_what_its_mix_reads() {
     }
     let sec = Tick::from_seconds_f64;
     // where a clip's or a track's effects need a pre-roll, and where only the stretched clip does
-    for (on_clips, on_track) in [(true, false), (false, true), (false, false)] {
+    let films = [(true, false, 1, false), (false, true, 1, false), (false, false, 1, false), (true, true, 3, false), (false, true, 1, true)];
+    for (on_clips, on_track, tracks, cut) in films {
         let (mut p, outer, mut map, _) = nested_tone(48_000);
         let log = Arc::default();
         for source in map.0.values_mut() {
@@ -838,14 +838,21 @@ fn asking_for_a_block_reads_what_its_mix_reads() {
         let inner = p.sequence(outer).unwrap().audio_tracks[0].items[0].item;
         let track = &mut p.sequence_mut(inner).unwrap().audio_tracks[0];
         track.effects.extend(effects(on_track));
-        (track.items[0].speed, track.items[0].maintain_pitch) = (1.25, true);
-        let (next, fade) = (filmcraft_project::ClipId(p.alloc_id()), TransitionId(p.alloc_id()));
+        track.items[0].effects.extend(effects(cut));
+        // a stretched clip that goes on in the middle of a block is asked for as if it started anew
+        (track.items[0].speed, track.items[0].maintain_pitch) = (1.25, !cut);
+        let (next, piece, fade) = (filmcraft_project::ClipId(p.alloc_id()), filmcraft_project::ClipId(p.alloc_id()), TransitionId(p.alloc_id()));
         let track = &mut p.sequence_mut(outer).unwrap().audio_tracks[0];
         let from = &mut track.items[0];
         from.effects.extend(effects(on_clips));
         let mut to = from.clone();
         (to.id, to.start, to.source_in) = (next, sec(2.5), sec(5.0));
+        let mut start = from.clone();
+        (start.id, start.duration) = (piece, sec(0.5));
         from.duration = sec(2.5);
+        if cut {
+            (from.start, from.source_in, from.duration) = (sec(0.5), sec(0.5), sec(2.0));
+        }
         track.transitions.push(Transition {
             id: fade,
             effect: filmcraft_project::vtransition::find_transition("constant_gain", filmcraft_project::EffectKind::AudioTransition).unwrap().instance(),
@@ -856,19 +863,29 @@ fn asking_for_a_block_reads_what_its_mix_reads() {
             align: Default::default(),
             reverse: false,
         });
+        track.items.splice(0..0, cut.then_some(start));
         track.items.push(to);
+        let first = track.clone();
+        for shift in 1..tracks {
+            let mut track = first.clone();
+            track.id = filmcraft_project::TrackId(p.alloc_id());
+            // another part of the nest on each track, so that none goes on from another's state
+            track.items.iter_mut().for_each(|i| i.source_in += sec(f64::from(shift) * 0.3));
+            p.sequence_mut(outer).unwrap().audio_tracks.push(track);
+        }
         let seq = p.sequence(outer).unwrap();
+        let states = MixStates::default();
         let reads = || {
             let mut reads = std::mem::take(&mut *log.lock().unwrap());
             reads.sort_unstable();
             reads
         };
         for block in 0..4 {
-            assert!(crate::audio::loaded(&p, seq, block * SR, SR as usize, &map));
+            assert!(states.loaded(&p, seq, block * SR, SR as usize, &map));
             let asked = reads();
-            mix_graph(&p, seq, block * SR, SR as usize, &map, None);
+            states.mix(&p, seq, block * SR, SR as usize, &map);
             assert!(!asked.is_empty());
-            assert_eq!(asked, reads(), "effects on the clips: {on_clips}, on the track: {on_track}, block {block}");
+            assert_eq!(asked, reads(), "effects on the clips: {on_clips}, on the track: {on_track}, {tracks} tracks, cut: {cut}, block {block}");
         }
     }
 }

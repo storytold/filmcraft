@@ -76,9 +76,6 @@ fn film() -> (Arc<Project>, ItemId, SourceMap) {
     let effect = |id: &str| filmcraft_project::find_effect(id).unwrap().instance();
     let length = |s: f64| TimeRange::new(Tick::ZERO, Tick::from_seconds_f64(s));
     let mut p = Project::new("film");
-    // the mixer keeps its effects' state by track and clip id: another film's must not go on here
-    static FILMS: AtomicU64 = AtomicU64::new(0);
-    p.next_id = FILMS.fetch_add(1000, Ordering::Relaxed) + 1;
     let mut sources = SourceMap::default();
     let mut add = |p: &mut Project, generator: Generator| {
         let g = GeneratorSource::new(generator, 64, 36, rate, Tick(8 * TICKS_PER_SECOND));
@@ -249,4 +246,23 @@ fn loudness_passes_that_mix_live_go_on_from_the_block_that_was_loading() {
     assert!(waits > 0, "nothing was waited for");
     assert_eq!(late_loudness, loudness);
     assert!(late_sound == sound, "other sound than with everything loaded");
+}
+
+/// Playback while media loads mixes silence, and leaves its effects standing there. An export that
+/// comes to the same sample goes on from its own.
+#[test]
+fn an_export_does_not_go_on_from_what_playback_left() {
+    let (p, seq, sources) = film();
+    let sound = || {
+        let (settings, files) = to_memory(Format::Wav, false);
+        export(&p, seq, &settings, &sources, &Progress::default()).unwrap();
+        std::mem::take(&mut *files.lock().unwrap())
+    };
+    let alone = sound();
+    let q = p.sequence(seq).unwrap();
+    let sr = q.settings.sample_rate;
+    // up to the end of the export's first block
+    let played = filmcraft_render::mixer::mix_graph(&p, q, 0, sr as usize, &arriving(&sources, 0, 0), None);
+    assert!(pending::take() && played.channels.iter().flatten().all(|s| *s == 0.0), "played before anything had loaded");
+    assert!(sound() == alone, "other sound after playback");
 }

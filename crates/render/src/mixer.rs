@@ -17,8 +17,8 @@
 //!   their strip; every route into a bus gets a compensation delay so all inputs of a bus line up,
 //!   and the whole graph is read ahead by its total latency, so the output is aligned with the
 //!   timeline. Automation is evaluated at *content* time (input time minus the latency so far).
-//! * **Stateful and pull-based.** Graph state (insert DSP, compensation delays) is cached per graph
-//!   structure and keyed by the next sample it will produce. Sequential consumers (playback, export,
+//! * **Stateful and pull-based.** Graph state (insert DSP, compensation delays) is kept
+//!   ([`crate::mix_states`]) per graph structure and keyed by the next sample it will produce. Sequential consumers (playback, export,
 //!   meters) continue it; any other request starts fresh with a pre-roll long enough for effect
 //!   tails and the graph latency.
 //! * **Solo.** When any strip is soloed, a strip stays audible if it is soloed or solo-safe, feeds
@@ -564,10 +564,9 @@ struct StripState {
     delays: Vec<DelayLine>,
 }
 
-struct GraphState {
-    next_out: i64,
+pub(crate) struct GraphState {
     strips: Vec<StripState>,
-    latency: usize,
+    pub latency: usize,
 }
 
 /// The graph's state, or None when its latency or compensation delays are past the limits above.
@@ -611,12 +610,7 @@ fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
     }
     let m = strips.len() - 1;
     let latency = strips[m].in_lat + strips[m].lat_pre + strips[m].lat_post;
-    Some(GraphState { next_out: 0, strips, latency })
-}
-
-fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
-    static C: OnceLock<Mutex<HashMap<u64, Vec<GraphState>>>> = OnceLock::new();
-    C.get_or_init(Default::default)
+    Some(GraphState { strips, latency })
 }
 
 /// Keys of graphs [`build_state`] refused (same key and sample rate: same refusal).
@@ -974,20 +968,17 @@ pub(crate) fn mix_graph_at(
             filmcraft_media::pending::mark();
         }
     };
-    if let Some(readers) = pass.asks {
-        let before = readers.add(key, start);
-        let kept = lock(cache()).get(&key).and_then(|v| v.iter().filter(|g| g.next_out == start).nth(before)).map(|g| (g.latency, 0));
+    if let Some(standing) = pass.asks {
+        let kept = lock(&standing.graphs).take(&key, start).map(|latency| (latency, 0));
         if let Some((latency, pre)) = kept.or_else(|| new_state(&plan, key, start, sr).map(|(st, pre)| (st.latency, pre))) {
             let win = Window { start: start + latency as i64 - pre as i64, frames: pre + frames, sr };
             tracks.par_iter().for_each(|s| drop(clips(s, win)));
             pass_on();
+            lock(&standing.graphs).put(key, start + frames as i64, latency);
         }
         return silence();
     }
-    let taken = {
-        let mut c = lock(cache());
-        c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
-    };
+    let taken = lock(&pass.states.graphs).take(&key, start);
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
         None => match new_state(&plan, key, start, sr) {
@@ -1055,18 +1046,7 @@ pub(crate) fn mix_graph_at(
             out = fin;
         }
     }
-    st.next_out = start + frames as i64;
-    {
-        let mut c = lock(cache());
-        let v = c.entry(key).or_default();
-        v.push(st);
-        if v.len() > 4 {
-            v.remove(0);
-        }
-        if c.len() > 64 {
-            c.clear();
-        }
-    }
+    lock(&pass.states.graphs).put(key, start + frames as i64, st);
     if let Some(l) = live {
         l.post_meters(&meters);
     }
