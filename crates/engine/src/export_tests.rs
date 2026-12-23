@@ -1961,7 +1961,7 @@ fn caption_sidecars_keep_only_the_exported_interval() {
 /// offline named. A cancelled one ends too.
 #[test]
 fn an_export_advanced_by_the_host_waits_for_media_and_ends_like_a_blocking_one() {
-    use crate::media_test_util::{FetchingFirst, make_movie, session_with};
+    use crate::media_test_util::{Fetching, make_movie, session_with};
     use filmcraft_export::Format;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
@@ -1976,7 +1976,7 @@ fn an_export_advanced_by_the_host_waits_for_media_and_ends_like_a_blocking_one()
         let file = |name: &str| dir.path(&format!("{name}.{ext}"));
         let blocking = s.execute("file.exportMedia", json!({"path": file("blocking"), "format": ext, "wait": true})).unwrap();
         assert_eq!(blocking["offlineMedia"].as_array().map(Vec::len), Some(1), "{blocking}");
-        s.services = Arc::new(FetchingFirst::new(&first));
+        s.services = Arc::new(Fetching::default());
         let start = |s: &mut Session, name: &str| {
             let settings = filmcraft_export::ExportSettings { format, path: file(name), ..Default::default() };
             let (id, project) = (s.next_job_id(), s.project.clone());
@@ -2010,6 +2010,71 @@ fn an_export_advanced_by_the_host_waits_for_media_and_ends_like_a_blocking_one()
             }
         }
     }
+}
+
+/// An export that waits for its media holds up none of those behind it: another finishes, and a
+/// cancelled one ends with the next call. When several wait, the first is asked last, so a host that
+/// drops what was read longest ago gets the first one's media together first.
+#[test]
+fn an_export_that_waits_for_media_does_not_hold_up_the_others() {
+    use crate::media_test_util::{Fetching, make_movie, session_with};
+    use filmcraft_export::Format;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let dir = Scratch::new("waiting");
+    let (first, second) = (PathBuf::from(dir.path("a.mov")), PathBuf::from(dir.path("b.mov")));
+    make_movie(&first, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+    make_movie(&second, filmcraft_media::DemoScene::CityNight, 64, 36, 6);
+    let (mut s, items, seq) = session_with(&[&first, &second]);
+    let cut = s.project.item(items[0]).unwrap().duration();
+    let end = s.project.sequence(seq).unwrap().duration();
+    let (zero, range) = (filmcraft_time::Tick::ZERO, filmcraft_time::TimeRange::from_bounds);
+    let start = |s: &mut Session, name: &str, format: Format, range| {
+        let settings = filmcraft_export::ExportSettings { format, path: dir.path(name), range: Some(range), ..Default::default() };
+        let (id, project) = (s.next_job_id(), s.project.clone());
+        crate::export_tools::start_stepped(s, project, seq, &settings, crate::Job::new(id, name.into(), crate::JobKind::Export)).unwrap();
+        id
+    };
+    // finished, frames or seconds done, and the error
+    let state = |s: &Session, id: u64| {
+        let job = crate::export_tools::job_json(s, s.jobs.iter().find(|j| j.id == id).unwrap());
+        (job["finished"] == true, job["done"].as_u64().unwrap(), job["result"]["error"].as_str().map(str::to_string))
+    };
+    start(&mut s, "alone.wav", Format::Wav, range(zero, cut));
+    assert!(!s.pump_jobs(Duration::from_secs(3600)));
+    let host = Arc::new(Fetching::held_back());
+    s.services = host.clone();
+    let sound = start(&mut s, "a.wav", Format::Wav, range(zero, cut));
+    let pictures = start(&mut s, "b.png", Format::PngSequence, range(cut, end));
+
+    // both wait: each is asked once a call, however much time there is, the first one last
+    assert!(s.pump_jobs(Duration::from_secs(3600)));
+    host.asked.lock().unwrap().clear();
+    assert!(s.pump_jobs(Duration::from_secs(3600)));
+    let mut asked = std::mem::take(&mut *host.asked.lock().unwrap());
+    asked.dedup();
+    assert_eq!(asked, [&second, &first].map(|f| f.to_string_lossy()));
+
+    // the second one's media comes: a step a call, although the first one's never does
+    host.arrive(&second);
+    for frame in 1..=3 {
+        assert!(s.pump_jobs(Duration::ZERO));
+        assert_eq!((state(&s, sound), state(&s, pictures)), ((false, 0, None), (false, frame, None)));
+    }
+    let cancelled = start(&mut s, "c.png", Format::PngSequence, range(cut, end));
+    s.jobs.last().unwrap().progress.cancel.store(true, Ordering::Relaxed);
+    assert!(s.pump_jobs(Duration::ZERO));
+    assert_eq!(state(&s, cancelled), (true, 0, Some("cancelled".into())), "behind one that waits and one that runs");
+    assert_eq!(state(&s, pictures), (false, 4, None));
+    assert!(s.pump_jobs(Duration::from_secs(3600)), "the first one still waits");
+    assert_eq!((state(&s, sound), state(&s, pictures)), ((false, 0, None), (true, 6, None)));
+
+    host.arrive(&first);
+    assert!(!s.pump_jobs(Duration::from_secs(3600)));
+    assert_eq!((state(&s, sound).0, state(&s, sound).2), (true, None));
+    assert!(std::fs::read(dir.path("a.wav")).unwrap() == std::fs::read(dir.path("alone.wav")).unwrap(), "another file than by itself");
 }
 
 /// #1216: `maxThreads` reaches the export settings from the command parameters (CLI, MCP, control

@@ -783,6 +783,8 @@ pub struct SteppedJob {
     pub exporter: filmcraft_export::SteppedExport,
     pub provider: media_pool::PoolProvider,
     pub outcome: export_tools::ExportOutcome,
+    /// Its last step found media still loading.
+    pub(crate) waiting: bool,
 }
 
 /// What a background job is, so readers need not parse its label.
@@ -936,26 +938,44 @@ impl Session {
     }
 
     /// Advance stepped jobs ([`SteppedJob`]) for up to `budget` (at least one step). Returns
-    /// whether jobs remain. A job whose media is still loading waits for the next call.
+    /// whether jobs remain. The first job that can go on has the time; one whose media is still
+    /// loading is asked again once a call, and holds up none of the others.
     pub fn pump_jobs(&mut self, budget: std::time::Duration) -> bool {
         export_tools::pump_queue(self, false);
         let t0 = web_time::Instant::now();
-        while let Some(j) = self.stepped.first_mut() {
-            let ended = match j.exporter.step(&j.provider, &j.outcome.progress) {
-                Ok(filmcraft_export::Step::Progress) => None,
-                Ok(filmcraft_export::Step::Pending) => return true,
-                Ok(filmcraft_export::Step::Done(r)) => Some(Ok(r)),
-                Err(e) => Some(Err(e)),
-            };
-            if let Some(r) = ended {
-                j.outcome.settle(&j.provider, r);
-                self.stepped.remove(0);
-            }
-            if t0.elapsed() >= budget {
-                break;
+        let mut stepped = false;
+        // The first of those that wait is asked last: a host that keeps only so much of its files
+        // drops what was read longest ago, so the first gets its media together before the others.
+        for i in (0..self.stepped.len()).rev() {
+            let job = &self.stepped[i];
+            if job.waiting || job.outcome.progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                stepped |= self.step_job(i);
             }
         }
+        while !(stepped && t0.elapsed() >= budget)
+            && let Some(i) = self.stepped.iter().position(|job| !job.waiting)
+        {
+            stepped |= self.step_job(i);
+        }
         !self.stepped.is_empty() || self.export_queue.is_active()
+    }
+
+    /// Do the next step of stepped job `i`, which leaves the list when that ends it. Whether it got
+    /// any further: not when its media is still loading, or when it failed or was cancelled.
+    fn step_job(&mut self, i: usize) -> bool {
+        let job = &mut self.stepped[i];
+        let step = job.exporter.step(&job.provider, &job.outcome.progress);
+        job.waiting = matches!(step, Ok(filmcraft_export::Step::Pending));
+        let ended = match step {
+            Ok(filmcraft_export::Step::Progress) => return true,
+            Ok(filmcraft_export::Step::Pending) => return false,
+            Ok(filmcraft_export::Step::Done(report)) => Ok(report),
+            Err(e) => Err(e),
+        };
+        let finished = ended.is_ok();
+        let job = self.stepped.remove(i);
+        job.outcome.settle(&job.provider, ended);
+        finished
     }
 
     /// Start auto-save and the crash-recovery journal (native frontends). Loads preferences from

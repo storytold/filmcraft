@@ -1,9 +1,9 @@
 //! Test media made with our own encoders (no ffmpeg needed): short movies of the procedural demo
 //! scenes, written to temporary folders; and sessions holding test media.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
@@ -81,32 +81,45 @@ pub fn make_movie_at(path: &Path, scene: DemoScene, w: u32, h: u32, rate: FrameR
     filmcraft_export::export(&Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
 }
 
-/// A host whose first reader is still fetching the file (the browser's `BlobReader`): it marks
-/// the read pending, then reads the file.
-pub struct FetchingFirst {
-    file: Arc<[u8]>,
-    asked: AtomicBool,
+/// A host that fetches files as the browser's `BlobReader` does: a read of one that is not there yet
+/// is marked pending.
+#[derive(Default)]
+pub struct Fetching {
+    /// Files come only with [`Self::arrive`]. Otherwise the first read of one fetches it for the next.
+    held_back: bool,
+    there: Mutex<HashSet<String>>,
+    /// The files asked for, in order.
+    pub asked: Mutex<Vec<String>>,
 }
 
-impl FetchingFirst {
-    pub fn new(file: &Path) -> Self {
-        Self { file: std::fs::read(file).unwrap().into(), asked: AtomicBool::new(false) }
+impl Fetching {
+    /// One whose files come only with [`Self::arrive`].
+    pub fn held_back() -> Self {
+        Self { held_back: true, ..Self::default() }
+    }
+
+    pub fn arrive(&self, file: &Path) {
+        self.there.lock().unwrap().insert(file.to_string_lossy().into_owned());
     }
 }
 
-impl Services for FetchingFirst {
+impl Services for Fetching {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
         Err(std::io::Error::other(format!("{path}: read whole")))
     }
     fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Ok(())
     }
-    fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-        if !self.asked.swap(true, Ordering::Relaxed) {
-            filmcraft_media::pending::mark();
-            return Some(Err(filmcraft_media::pending::would_block()));
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        self.asked.lock().unwrap().push(path.into());
+        if self.there.lock().unwrap().contains(path) {
+            return Some(std::fs::read(path).map(|file| Arc::new(filmcraft_media::reader::MemReader(file.into())) as _));
         }
-        Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.file.clone()))))
+        if !self.held_back {
+            self.arrive(Path::new(path));
+        }
+        filmcraft_media::pending::mark();
+        Some(Err(filmcraft_media::pending::would_block()))
     }
 }
 

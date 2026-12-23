@@ -1601,7 +1601,7 @@ mod tests {
         crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
         let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
         let monitor = s.media.full_res_source(&s.project, items[0], &*s.services).unwrap();
-        let host = Arc::new(crate::media_test_util::FetchingFirst::new(&movie));
+        let host = Arc::new(crate::media_test_util::Fetching::default());
         let job = s.media.full_res_provider(s.project.clone(), host).own_sources();
         assert!(job.source(items[0]).is_some_and(|x| Arc::ptr_eq(&x, &monitor)), "shared while the bytes are fetched");
         assert!(filmcraft_media::pending::take());
