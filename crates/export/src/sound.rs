@@ -10,7 +10,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::{AudioOut, interleave};
-use crate::{ExportError, ExportSettings, Format, Out, PoisonError, Progress, Result, SampleFormat, Step, aac_out, export_range, mp3_out, pcm};
+use crate::{ExportError, ExportSettings, Format, Out, Progress, Result, SampleFormat, Step, aac_out, export_range, mp3_out, pcm};
 
 /// The encoder and the file of one sound-only export.
 pub(crate) trait SoundFile: Send {
@@ -33,6 +33,7 @@ pub(crate) struct SoundExporter {
     audio: AudioOut,
     /// Samples per channel of the whole export.
     frames: u64,
+    /// Until the loudness pass is over.
     open: Option<Open>,
     file: Option<Box<dyn SoundFile>>,
     t0: web_time::Instant,
@@ -58,28 +59,41 @@ impl SoundExporter {
         Ok(Self { settings: settings.clone(), audio, frames, open: Some(open), file: None, t0 })
     }
 
-    /// Mix, encode and write the next second; the last one finishes the file.
+    /// See [`AudioOut::set_waits`].
+    pub fn set_waits(&mut self, on: bool) {
+        self.audio.set_waits(on);
+    }
+
+    /// Mix, encode and write the next second, or measure it for the loudness pass; the last one
+    /// finishes the file.
     pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
-        let cancelled = || progress.cancel.load(Ordering::Relaxed);
+        let _ = filmcraft_media::pending::take();
+        if self.open.is_some()
+            && let Some(step) = self.audio.measure_step(&self.settings, sources, progress)?
+        {
+            return Ok(step);
+        }
         if let Some(open) = self.open.take() {
-            self.audio.measure(&self.settings, sources, &cancelled)?;
-            *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = self.audio.loudness;
             self.file = Some(open(&self.settings)?);
         }
-        let mut file = self.file.take().ok_or_else(|| ExportError::Encode("internal: the sound file is closed".into()))?;
-        if let Some(planar) = self.audio.pull(self.audio.out.saturating_add(i64::from(self.audio.sr.max(1))), sources) {
-            if cancelled() {
-                return Err(ExportError::Cancelled);
-            }
+        let file = self.file.as_mut().ok_or_else(|| ExportError::Encode("internal: the sound file is not open".into()))?;
+        let second = self.audio.pull(self.audio.out.saturating_add(i64::from(self.audio.sr.max(1))), sources);
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        if filmcraft_media::pending::take() {
+            return Ok(Step::Pending);
+        }
+        if let Some(planar) = second {
             file.write(&planar)?;
             if !self.settings.part_of_batch {
                 progress.done.fetch_add(1, Ordering::Relaxed);
             }
         }
         if self.audio.remaining() > 0 {
-            self.file = Some(file);
             return Ok(Step::Progress);
         }
+        let file = self.file.take().ok_or_else(|| ExportError::Encode("internal: the sound file is not open".into()))?;
         let bytes = file.finish(&self.settings)?;
         if self.settings.part_of_batch {
             progress.done.store(1, Ordering::Relaxed);

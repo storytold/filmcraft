@@ -14,15 +14,18 @@
 //! after a seek can differ by a rounding step or a fraction of a sample.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use filmcraft_audio_dsp::AudioEffect;
+use filmcraft_audio_dsp::channels::{Layout, Mixdown};
 use filmcraft_audio_dsp::effects::Limiter;
+use filmcraft_audio_dsp::{AudioEffect, LoudnessMeter};
 use filmcraft_project::{ItemId, Project, Sequence};
 use filmcraft_render::SourceProvider;
+use filmcraft_render::audio::{loaded, mix_sequence_layout};
 use filmcraft_time::TimeRange;
 
 use crate::mix_store::MixStore;
-use crate::{ExportError, ExportSettings, Result};
+use crate::{ExportError, ExportSettings, PoisonError, Progress, Result, Step};
 
 /// What loudness normalization measured and did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
@@ -30,6 +33,62 @@ pub struct LoudnessReport {
     pub measured_lufs: f64,
     /// Applied gain before the limiter, including bounded loudness correction.
     pub gain_db: f64,
+}
+
+/// A loudness pass under way ([`AudioOut::measure_step`]).
+struct Measuring {
+    /// The first sample of the range, which every pass over it starts from.
+    start: i64,
+    /// What the current pass has measured so far.
+    meter: LoudnessMeter,
+    /// The store the first pass writes the mix to.
+    filling: Option<MixStore>,
+    /// `None` during the first pass, which measures the mix as it is.
+    trial: Option<Trial>,
+}
+
+/// The search for the gain that brings the *limited* signal to the target: limiting changes the
+/// integrated loudness, so the actual limited signal is measured and its INPUT gain refined; the
+/// peak ceiling remains in force on every pass. Four trials and at most 9 dB of extra drive bound
+/// both work and compression.
+struct Trial {
+    /// Integrated loudness of the mix as it is.
+    measured: f64,
+    /// The gain being tried (dB).
+    gain: f64,
+    best_gain: f64,
+    best_error: f64,
+    /// What the trial before this one reached.
+    previous: Option<f64>,
+    /// Trials left, with this one.
+    left: u32,
+}
+
+impl Trial {
+    fn new(measured: f64, gain: f64) -> Self {
+        Self { measured, gain, best_gain: gain, best_error: f64::INFINITY, previous: None, left: 4 }
+    }
+
+    /// The gain to try after this one `achieved` its loudness; `None` ends the search.
+    fn next(&mut self, achieved: f64, target: f64) -> Option<f64> {
+        if !achieved.is_finite() {
+            return None;
+        }
+        let error = target - achieved;
+        if error.abs() < self.best_error {
+            self.best_error = error.abs();
+            self.best_gain = self.gain;
+        }
+        // Stop on convergence or a ceiling-limited plateau. An impossible target
+        // must not cause unbounded passes or ever bypass the limiter.
+        if error.abs() <= 0.1 || self.previous.is_some_and(|last| (achieved - last).abs() < 0.02) {
+            return None;
+        }
+        self.previous = Some(achieved);
+        self.gain += error.clamp(-3.0, 3.0);
+        self.left = self.left.saturating_sub(1);
+        (self.left > 0).then_some(self.gain)
+    }
 }
 
 pub(crate) struct AudioOut {
@@ -50,8 +109,10 @@ pub(crate) struct AudioOut {
     pub loudness: Option<LoudnessReport>,
     /// The completed mix of the range, once the first measuring pass has written it.
     store: Option<MixStore>,
-    /// True while measuring passes re-pull the range: the store must outlive their ends.
-    measuring: bool,
+    /// The loudness pass, while it runs.
+    measuring: Option<Measuring>,
+    /// See [`Self::set_waits`].
+    waits: bool,
     #[cfg(test)]
     store_enabled: bool,
     #[cfg(test)]
@@ -90,7 +151,8 @@ impl AudioOut {
             end,
             loudness: None,
             store: None,
-            measuring: false,
+            measuring: None,
+            waits: true,
             #[cfg(test)]
             store_enabled: true,
             #[cfg(test)]
@@ -122,85 +184,90 @@ impl AudioOut {
         MixStore::create(self.out, self.channels, None)
     }
 
-    /// The loudness pass: measure the integrated loudness of the whole range and set the gain
-    /// that brings it to the target. `cancel` is polled between chunks.
+    /// Whether a block that is still loading is asked for again (the default). All its sound is then
+    /// read before any of it is mixed, so the sequence's effects stay as they were
+    /// ([`filmcraft_render::audio::loaded`]); an export that never comes back for a block has no
+    /// use for reading everything twice.
+    pub fn set_waits(&mut self, on: bool) {
+        self.waits = on;
+    }
+
+    /// The whole loudness pass at once.
+    #[cfg(test)]
     pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<()> {
-        let ln = &settings.effects.loudness;
-        if !ln.enabled {
-            return Ok(());
-        }
-        let mut meter = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
-        let mut pos = self.out;
-        self.store = None;
-        let mut store = if pos < self.end { self.new_store() } else { None };
-        while pos < self.end {
-            if cancel() {
-                return Err(ExportError::Cancelled);
-            }
-            let n = (self.end - pos).min(self.sr as i64) as usize;
-            // live: the store being filled is not readable yet
-            let buf = self.mix_live(pos, n, sources);
-            if store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
-                store = None;
-            }
-            let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
-            meter.process(&refs);
-            pos += n as i64;
-        }
-        if store.as_mut().is_some_and(|s| s.finish().is_err()) {
-            store = None;
-        }
-        self.store = store;
-        self.measuring = true;
-        let measured = meter.integrated();
-        let gain_db = filmcraft_audio_dsp::normalize_gain_db(measured, ln.target_lufs);
-        // Limiting changes integrated loudness. Measure the actual limited signal and
-        // refine its INPUT gain; the peak ceiling remains in force on every pass.
-        // Four trials and at most 9 dB of extra drive bound both work and compression.
-        let start = self.out;
-        let mut trial_gain = gain_db;
-        let mut best_gain = gain_db;
-        let mut best_error = f64::INFINITY;
-        let mut previous = None;
-        if measured.is_finite() && ln.target_lufs.is_finite() {
-            for _ in 0..4 {
-                self.rewind(start, trial_gain);
-                let mut limited = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
-                while self.out < self.end {
-                    if cancel() {
-                        self.measuring = false;
-                        self.store = None;
-                        self.rewind(start, best_gain);
-                        return Err(ExportError::Cancelled);
-                    }
-                    let until = self.out.saturating_add(self.sr as i64).min(self.end);
-                    if let Some(buf) = self.pull(until, sources) {
-                        let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
-                        limited.process(&refs);
-                    }
-                }
-                let achieved = limited.integrated();
-                if !achieved.is_finite() {
-                    break;
-                }
-                let error = ln.target_lufs - achieved;
-                if error.abs() < best_error {
-                    best_error = error.abs();
-                    best_gain = trial_gain;
-                }
-                // Stop on convergence or a ceiling-limited plateau. An impossible target
-                // must not cause unbounded passes or ever bypass the limiter.
-                if error.abs() <= 0.1 || previous.is_some_and(|last: f64| (achieved - last).abs() < 0.02) {
-                    break;
-                }
-                previous = Some(achieved);
-                trial_gain += error.clamp(-3.0, 3.0);
-            }
-        }
-        self.measuring = false;
-        self.rewind(start, best_gain);
-        self.loudness = Some(LoudnessReport { measured_lufs: measured, gain_db: best_gain });
+        while !self.measure_block(settings, sources, cancel)? {}
         Ok(())
+    }
+
+    /// Advance the loudness pass of an export: `None` once it is over (at once when loudness is not
+    /// normalized) and `progress.loudness` says what it found.
+    pub fn measure_step(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Option<Step>> {
+        if !self.measure_block(settings, sources, &|| progress.cancel.load(Ordering::Relaxed))? {
+            return Ok(Some(if filmcraft_media::pending::take() { Step::Pending } else { Step::Progress }));
+        }
+        *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = self.loudness;
+        Ok(None)
+    }
+
+    /// One second of the loudness pass: measure the integrated loudness of the whole range, then
+    /// set the gain that brings it to the target. Whether the pass is over. A block that is still
+    /// loading ([`Self::pull`]) is measured by the next call. `cancel` is polled once.
+    fn measure_block(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<bool> {
+        let ln = &settings.effects.loudness;
+        if !ln.enabled || self.loudness.is_some() {
+            return Ok(true);
+        }
+        let mut pass = match self.measuring.take() {
+            Some(pass) => pass,
+            None => Measuring { start: self.out, meter: self.meter(), filling: self.new_store(), trial: None },
+        };
+        if cancel() {
+            self.store = None;
+            self.rewind(pass.start, 0.0);
+            return Err(ExportError::Cancelled);
+        }
+        let until = self.out.saturating_add(self.sr as i64).min(self.end);
+        if until > self.out {
+            let block = match pass.trial {
+                Some(_) => self.limited(until, sources),
+                // live: the store being filled is not readable yet
+                None => self.mix_live(self.out, (until - self.out) as usize, sources),
+            };
+            let Some(block) = block else {
+                self.measuring = Some(pass);
+                return Ok(false);
+            };
+            pass.meter.process(&block.iter().map(Vec::as_slice).collect::<Vec<_>>());
+            if pass.trial.is_none() && pass.filling.as_mut().is_some_and(|s| s.append(&block).is_err()) {
+                pass.filling = None;
+            }
+            self.out = until;
+        }
+        if self.out < self.end {
+            self.measuring = Some(pass);
+            return Ok(false);
+        }
+        let loudness = pass.meter.integrated();
+        let (gain, trial) = match pass.trial.take() {
+            Some(mut trial) => (trial.next(loudness, ln.target_lufs), trial),
+            None => {
+                self.store = pass.filling.take().and_then(|mut s| s.finish().is_ok().then_some(s));
+                let trial = Trial::new(loudness, filmcraft_audio_dsp::normalize_gain_db(loudness, ln.target_lufs));
+                ((loudness.is_finite() && ln.target_lufs.is_finite()).then_some(trial.gain), trial)
+            }
+        };
+        let Some(gain) = gain else {
+            self.rewind(pass.start, trial.best_gain);
+            self.loudness = Some(LoudnessReport { measured_lufs: trial.measured, gain_db: trial.best_gain });
+            return Ok(true);
+        };
+        self.rewind(pass.start, gain);
+        self.measuring = Some(Measuring { meter: self.meter(), trial: Some(trial), ..pass });
+        Ok(false)
+    }
+
+    fn meter(&self) -> LoudnessMeter {
+        LoudnessMeter::new(self.sr as f64, self.channels)
     }
 
     /// Restore the output cursor and limiter history between measuring passes and delivery.
@@ -215,34 +282,34 @@ impl AudioOut {
 
     /// Mix `n` samples from `pos`, folded to the output channels (silence past the range end).
     /// Stereo output of a 5.1 Mix is the ITU-R BS.775 downmix; 5.1 output of a stereo Mix places it
-    /// on L and R; 5.1 is in L, R, C, LFE, Ls, Rs order.
-    fn mix(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Vec<Vec<f32>> {
+    /// on L and R; 5.1 is in L, R, C, LFE, Ls, Rs order. `None`, with [`filmcraft_media::pending`]
+    /// marked, when some of it is still loading.
+    fn mix(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
         if let Some(store) = &self.store {
             // a failed read falls back to mixing live for just this call (the same samples
             // wherever the sources do not depend on request boundaries: see the module docs)
             if let Ok(buf) = store.read(pos, n) {
-                return buf;
+                return Some(buf);
             }
         }
         self.mix_live(pos, n, sources)
     }
 
     /// [`Self::mix`] straight from the sequence.
-    fn mix_live(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Vec<Vec<f32>> {
+    fn mix_live(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
         let real = (self.end - pos).clamp(0, n as i64) as usize;
         let out_ch = if self.channels == 6 { 6 } else { 2 };
         let mut st = if real > 0 {
-            let layout = filmcraft_audio_dsp::channels::Layout::from_channels(out_ch);
-            filmcraft_render::audio::mix_sequence_layout(
-                &self.project,
-                &self.seq,
-                pos,
-                real,
-                sources,
-                layout,
-                filmcraft_audio_dsp::channels::Mixdown::FrontRear,
-            )
-            .channels
+            let layout = Layout::from_channels(out_ch);
+            let (mix, deferred) = filmcraft_media::pending::watch(|| {
+                let ready = !self.waits || loaded(&self.project, &self.seq, pos, real, sources);
+                ready.then(|| mix_sequence_layout(&self.project, &self.seq, pos, real, sources, layout, Mixdown::FrontRear))
+            });
+            let Some(mix) = mix.filter(|_| !deferred) else {
+                filmcraft_media::pending::mark();
+                return None;
+            };
+            mix.channels
         } else {
             vec![Vec::new(); out_ch]
         };
@@ -250,18 +317,30 @@ impl AudioOut {
         for c in st.iter_mut() {
             c.resize(n, 0.0);
         }
-        if self.channels == 1 { vec![st[0].iter().zip(&st[1]).map(|(l, r)| 0.5 * (l + r)).collect()] } else { st }
+        Some(if self.channels == 1 { vec![st[0].iter().zip(&st[1]).map(|(l, r)| 0.5 * (l + r)).collect()] } else { st })
     }
 
-    /// Output samples up to `until` (exclusive), planar; None when there is nothing new.
+    /// Output samples up to `until` (exclusive), planar; None when there is nothing new, or when
+    /// some of them are still loading. [`filmcraft_media::pending`] is marked then and nothing has
+    /// moved: the same call later gives the samples this one would have.
     pub fn pull(&mut self, until: i64, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
+        let buf = self.limited(until, sources)?;
+        if self.out >= self.end {
+            // delivery is done: free the temporary file now
+            self.store = None;
+        }
+        Some(buf)
+    }
+
+    /// [`Self::pull`] for a pass that goes over the range again.
+    fn limited(&mut self, until: i64, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
         let until = until.min(self.end);
         if until <= self.out {
             return None;
         }
         let want_in = until + self.latency;
         let n_in = (want_in - self.next_in).max(0) as usize;
-        let mut buf = self.mix(self.next_in, n_in, sources);
+        let mut buf = self.mix(self.next_in, n_in, sources)?;
         // the first call also fills the limiter's look-ahead
         let drop = (self.latency - (self.next_in - self.out)).clamp(0, n_in as i64) as usize;
         self.next_in = want_in;
@@ -278,10 +357,6 @@ impl AudioOut {
             c.resize(n_out, 0.0);
         }
         self.out = until;
-        if self.out >= self.end && !self.measuring {
-            // delivery is done: free the temporary file now
-            self.store = None;
-        }
         Some(buf)
     }
 

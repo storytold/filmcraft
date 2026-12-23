@@ -1956,6 +1956,62 @@ fn caption_sidecars_keep_only_the_exported_interval() {
     }
 }
 
+/// An export the host advances between its frames, as the browser does, waits for a file that is
+/// still being fetched and then ends as a blocking one: the same file, with the media that was
+/// offline named. A cancelled one ends too.
+#[test]
+fn an_export_advanced_by_the_host_waits_for_media_and_ends_like_a_blocking_one() {
+    use crate::media_test_util::{FetchingFirst, make_movie, session_with};
+    use filmcraft_export::Format;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let dir = Scratch::new("stepped");
+    let (first, second) = (PathBuf::from(dir.path("a.mov")), PathBuf::from(dir.path("b.mov")));
+    make_movie(&first, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+    make_movie(&second, filmcraft_media::DemoScene::CityNight, 64, 36, 6);
+    let (mut s, items, seq) = session_with(&[&first, &second]);
+    s.execute("media.makeOffline", json!({"items": [items[1].0]})).unwrap();
+    for (format, ext) in [(Format::Gif, "gif"), (Format::PngSequence, "png"), (Format::Wav, "wav")] {
+        let file = |name: &str| dir.path(&format!("{name}.{ext}"));
+        let blocking = s.execute("file.exportMedia", json!({"path": file("blocking"), "format": ext, "wait": true})).unwrap();
+        assert_eq!(blocking["offlineMedia"].as_array().map(Vec::len), Some(1), "{blocking}");
+        s.services = Arc::new(FetchingFirst::new(&first));
+        let start = |s: &mut Session, name: &str| {
+            let settings = filmcraft_export::ExportSettings { format, path: file(name), ..Default::default() };
+            let (id, project) = (s.next_job_id(), s.project.clone());
+            crate::export_tools::start_stepped(s, project, seq, &settings, crate::Job::new(id, name.into(), crate::JobKind::Export)).unwrap();
+            id
+        };
+        let job = |s: &Session, id: u64| crate::export_tools::job_json(s, s.jobs.iter().find(|j| j.id == id).unwrap());
+        let id = start(&mut s, "stepped");
+        assert!(s.pump_jobs(std::time::Duration::from_secs(60)), "{ext}: the media was not there yet");
+        assert_eq!((&job(&s, id)["finished"], &job(&s, id)["done"]), (&json!(false), &json!(0)), "{ext}");
+        assert!(!s.pump_jobs(std::time::Duration::from_secs(60)), "{ext}: the export goes on");
+        let ended = job(&s, id);
+        assert_eq!((&ended["finished"], &ended["result"]["error"], &ended["offlineMedia"]), (&json!(true), &json!(null), &blocking["offlineMedia"]), "{ended}");
+        let written = |name: &str| {
+            let shared = dir.path(name);
+            let mut files: Vec<_> =
+                std::fs::read_dir(&dir.0).unwrap().map(|f| f.unwrap().path()).filter(|f| f.to_string_lossy().starts_with(&shared)).collect();
+            files.sort();
+            files.iter().map(|f| std::fs::read(f).unwrap()).collect::<Vec<_>>()
+        };
+        assert!(written("stepped") == written("blocking") && !written("stepped").is_empty(), "{ext}: another file");
+
+        let id = start(&mut s, "cancelled");
+        s.jobs.last().unwrap().progress.cancel.store(true, Ordering::Relaxed);
+        assert!(!s.pump_jobs(std::time::Duration::from_secs(60)), "{ext}: the cancelled job ends");
+        let ended = job(&s, id);
+        assert!(ended["finished"] == true && ended["result"]["error"].is_string(), "{ended}");
+        for f in std::fs::read_dir(&dir.0).unwrap().map(|f| f.unwrap().path()) {
+            if f != first && f != second {
+                std::fs::remove_file(f).unwrap();
+            }
+        }
+    }
+}
+
 /// #1216: `maxThreads` reaches the export settings from the command parameters (CLI, MCP, control
 /// channel), as a flat parameter or inside `settings`.
 #[test]

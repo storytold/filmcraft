@@ -54,7 +54,7 @@ panic on `wasm32-unknown-unknown` (use `filmcraft_engine::temp_dir`, `web_time`,
 | Desktop | Web |
 |---|---|
 | frame worker threads | `FrameServer::pump`: queued frame jobs run on the UI thread between egui frames, highest priority first, within a time budget (24 ms while playing, 40 ms otherwise) |
-| export on a worker thread | `filmcraft_export::Exporter`: the export advances one frame per step from `Session::pump_jobs`, 30 ms per UI frame; progress shows in the header like on the desktop |
+| export on a worker thread | `filmcraft_export::SteppedExport`: an export of any format advances one frame (sound alone: one second) per step from `Session::pump_jobs`, 30 ms per UI frame; progress shows in the header like on the desktop |
 | `std::fs` (`FsServices`) | `fs::WebServices`: a virtual file table. `BrowserFiles` handles picks and drops by reference and paces downloads |
 | file dialogs | `BrowserFiles` opens the browser picker; files can also be dropped on the canvas |
 | crash-recovery journal | OPFS: the framework autosave timer writes `recovery/snapshot.fcproj` every 5 s while there are unsaved changes, plus copies of imported media in `media/`; the next visit reopens the snapshot |
@@ -79,9 +79,10 @@ never loaded whole. Browser `Blob` reads are asynchronous, so `BlobReader` keeps
 of 1 MiB chunks: a read whose chunks are missing starts fetching them (plus three chunks of
 read-ahead) and fails with `WouldBlock`, setting `filmcraft_media::pending`. The frame server then
 drops that frame's result and retries the job after the bytes arrive (the fetch wakes the UI);
-the stepped exporter re-renders the frame; an import retries `file.import`. Before importing, the
-container index is prefetched (an MP4's `moov` box wherever it is, a small Matroska file whole).
-Stills, WAV and compressed-audio files are decoded whole, as on the desktop.
+an export of any format draws the frame or mixes the sound again before it encodes or writes it; an
+import retries `file.import`. Before importing, the container index is prefetched (an MP4's `moov`
+box wherever it is, a small Matroska file whole). Stills, WAV and compressed-audio files are decoded
+whole, as on the desktop.
 
 Limits: Matroska/WebM files larger than the chunk cache import slowly (opening scans every
 cluster header); a file the user picked is only readable while the page is open, unless its OPFS

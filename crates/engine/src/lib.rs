@@ -782,8 +782,7 @@ pub struct SteppedJob {
     pub job: u64,
     pub exporter: filmcraft_export::SteppedExport,
     pub provider: media_pool::PoolProvider,
-    pub progress: Arc<filmcraft_export::Progress>,
-    pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
+    pub outcome: export_tools::ExportOutcome,
 }
 
 /// What a background job is, so readers need not parse its label.
@@ -942,20 +941,15 @@ impl Session {
         export_tools::pump_queue(self, false);
         let t0 = web_time::Instant::now();
         while let Some(j) = self.stepped.first_mut() {
-            match j.exporter.step(&j.provider, &j.progress) {
-                Ok(filmcraft_export::Step::Progress) => {}
+            let ended = match j.exporter.step(&j.provider, &j.outcome.progress) {
+                Ok(filmcraft_export::Step::Progress) => None,
                 Ok(filmcraft_export::Step::Pending) => return true,
-                Ok(filmcraft_export::Step::Done(r)) => {
-                    *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r));
-                    self.stepped.remove(0);
-                }
-                Err(e) => {
-                    let e = e.to_string();
-                    *j.progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
-                    j.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
-                    *j.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(e));
-                    self.stepped.remove(0);
-                }
+                Ok(filmcraft_export::Step::Done(r)) => Some(Ok(r)),
+                Err(e) => Some(Err(e)),
+            };
+            if let Some(r) = ended {
+                j.outcome.settle(&j.provider, r);
+                self.stepped.remove(0);
             }
             if t0.elapsed() >= budget {
                 break;

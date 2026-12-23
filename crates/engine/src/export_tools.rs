@@ -663,31 +663,18 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
 
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
 fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
-    let format = settings.format;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
-    // Export always renders full-resolution media, whatever the proxy toggle says, from its own
-    // copies of the files so the monitors keep their decoders.
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
-    let (prog, res) = (job.progress.clone(), job.result.clone());
-    let offline = s.export_offline.entry(id).or_default().clone();
-    if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
-        // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
-        let mut exporter = filmcraft_export::SteppedExport::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
-        exporter.set_batch(1);
-        s.jobs.push(job);
-        s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
+    if cfg!(target_arch = "wasm32") && !wait {
+        // no threads
+        start_stepped(s, project, seq, &settings, job)?;
         return Ok(id);
     }
+    let provider = export_provider(s, &project);
+    let outcome = ExportOutcome::new(s, &job);
     let run = move || {
-        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
-            .map_err(|e| e.to_string());
-        *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
-        if let Err(e) = &r {
-            *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
-            prog.finished.store(true, Ordering::Relaxed);
-        }
-        *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
+        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &outcome.progress));
+        outcome.settle(&provider, r);
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
@@ -697,6 +684,47 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         spawn_job(s, id, "filmcraft-export", run)?;
     }
     Ok(id)
+}
+
+/// The media an export reads: always full resolution, whatever the proxy toggle says, from its own
+/// copies of the files so the monitors keep their decoders.
+fn export_provider(s: &Session, project: &Arc<Project>) -> crate::media_pool::PoolProvider {
+    s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording()
+}
+
+/// Start `job` as an export the host advances between UI frames ([`Session::pump_jobs`]), which
+/// waits for media that is still loading.
+pub(crate) fn start_stepped(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: &ExportSettings, job: crate::Job) -> Result<()> {
+    let provider = export_provider(s, &project);
+    let mut exporter = filmcraft_export::SteppedExport::new(project, seq, settings, &job.progress).map_err(|e| EngineError::Other(e.to_string()))?;
+    exporter.set_batch(1);
+    let outcome = ExportOutcome::new(s, &job);
+    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome });
+    s.jobs.push(job);
+    Ok(())
+}
+
+/// Where an export job reports how it goes and how it ended.
+pub struct ExportOutcome {
+    pub(crate) progress: Arc<filmcraft_export::Progress>,
+    result: Arc<crate::narration::JobResult>,
+    /// The job's entry in [`Session::export_offline`].
+    offline: Arc<std::sync::Mutex<Vec<crate::media_pool::OfflineMedia>>>,
+}
+
+impl ExportOutcome {
+    fn new(s: &mut Session, job: &crate::Job) -> Self {
+        Self { progress: job.progress.clone(), result: job.result.clone(), offline: s.export_offline.entry(job.id).or_default().clone() }
+    }
+
+    /// End the job as `r` says, after naming the offline items `provider` had to stand in for.
+    pub(crate) fn settle(&self, provider: &crate::media_pool::PoolProvider, r: filmcraft_export::Result<filmcraft_export::Report>) {
+        *self.offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
+        match r {
+            Ok(report) => *self.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Ok(report)),
+            Err(e) => fail_job(&self.progress, &self.result, e.to_string()),
+        }
+    }
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the

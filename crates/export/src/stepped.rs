@@ -48,7 +48,17 @@ impl SteppedExport {
         }
     }
 
-    /// Do the next batch, or finish the file.
+    /// Whether the host calls [`Self::step`] again after [`Step::Pending`] (the default).
+    pub(crate) fn set_waits(&mut self, on: bool) {
+        match &mut self.0 {
+            Kind::Video(job) => job.set_waits(on),
+            Kind::Sound(job) => job.set_waits(on),
+            Kind::Pictures(_) => {}
+        }
+    }
+
+    /// Do the next batch, or finish the file. After [`Step::Pending`] nothing was written and the
+    /// next call does the same batch again.
     pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         match &mut self.0 {
             Kind::Video(job) => job.step(sources, progress),

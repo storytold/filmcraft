@@ -111,6 +111,9 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
 /// [`export`] on the threads it is called from.
 fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     let mut job = SteppedExport::new(project.clone(), seq, settings, progress)?;
+    // media is only ever still loading in the browser, where the next export or playback must not
+    // find the silence this one mixed for it
+    job.set_waits(cfg!(target_arch = "wasm32"));
     loop {
         match job.step(sources, progress)? {
             Step::Progress => {}

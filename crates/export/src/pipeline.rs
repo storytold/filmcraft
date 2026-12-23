@@ -6,6 +6,7 @@
 
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_geom::Vec2;
 use filmcraft_project::{ItemId, Project};
@@ -25,6 +26,24 @@ use crate::{
 pub(crate) enum Frame {
     Pixels(Vec<u8>, Vec<f32>),
     Resident(Box<dyn GpuRgba8Frame>),
+}
+
+/// Draw frames `f..end` in parallel with `draw`. `None` when a source was not ready for one of them
+/// (the pending flag, watched on the thread that drew the frame because it is per thread): the
+/// batch is incomplete and must be drawn again.
+pub(crate) fn draw_batch<T: Send>(f: i64, end: i64, draw: impl Fn(i64) -> T + Sync) -> Option<Vec<T>> {
+    let pending = AtomicBool::new(false);
+    let frames: Vec<T> = (f..end)
+        .into_par_iter()
+        .map(|fi| {
+            let (frame, deferred) = filmcraft_media::pending::watch(|| draw(fi));
+            if deferred {
+                pending.store(true, Ordering::Relaxed);
+            }
+            frame
+        })
+        .collect();
+    (!pending.load(Ordering::Relaxed)).then_some(frames)
 }
 
 /// Image overlays originate outside the project and are expanded to f32 working images. This

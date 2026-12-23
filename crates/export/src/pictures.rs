@@ -9,7 +9,7 @@ use filmcraft_time::FrameRate;
 use rayon::prelude::*;
 
 use crate::output::{SharedBuf, write_output};
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Pipeline, draw_batch};
 use crate::{ExportError, ExportSettings, Format, PoisonError, Progress, Result, Step, encode_still_with, export_range, frame_span, pcm};
 
 /// An export of pictures without sound, advanced one batch at a time.
@@ -57,18 +57,21 @@ impl PictureExporter {
             }
             let (f, end) = (self.next, self.next.saturating_add(self.pipe.render_batch_limit(self.batch)).min(self.f1));
             let (pipe, settings, f0) = (&self.pipe, &self.settings, self.f0);
+            // the whole batch before any of it is encoded: a source still loading leaves it to the
+            // next step
+            let Some(frames) = draw_batch(f, end, |fi| pipe.frame(fi, sources).0) else { return Ok(Step::Pending) };
             if let Some(gif) = self.gif.as_mut() {
-                let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
                 for (fi, rgba) in (f..end).zip(frames) {
                     gif.add(rgba, pipe.w, pipe.h, gif_delay_cs(pipe.rate, fi - f0), settings.keeps_alpha())?;
                 }
             } else {
-                let written: Vec<Result<u64>> = (f..end)
+                let first = (f - f0) as u64;
+                let written: Vec<Result<u64>> = frames
                     .into_par_iter()
-                    .map(|fi| {
-                        let rgba = pipe.frame(fi, sources).0;
+                    .enumerate()
+                    .map(|(k, rgba)| {
                         let data = encode_still_with(settings.format, rgba, pipe.w, pipe.h, settings.alpha, settings.quality, settings.exr_compression)?;
-                        write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
+                        write_output(settings, &pcm::image_sequence_path(&settings.path, first + k as u64, count), data)
                     })
                     .collect();
                 for r in written {
