@@ -42,6 +42,8 @@ type Asked = (ItemId, u64);
 struct Playing {
     /// The pool's key of it, or none where it is not the one asked for ([`open_source`]).
     key: Option<u64>,
+    /// It is not what the pool has open for the item: it is the original, or its slate, for a proxy that is missing.
+    stands_in: bool,
     source: SharedSource,
     /// What a source that came by a change is read through, from its first block to its last: a clip's effects start
     /// afresh with every other one.
@@ -217,10 +219,10 @@ impl Block<'_> {
         let before = last.and_then(Playing::before);
         let known = || last.into_iter().chain(&before);
         // One key names one source, even where the pool has another open of its file by now: the picture opens a changed
-        // file too, and going over to its open would start the clip's effects again. A slate stays only while nothing is
-        // open, and its missing files are not looked for in every block.
+        // file too, and going over to its open would start the clip's effects again. One that stands in stays only until
+        // the one asked for is open, and a missing file is not looked for in every block.
         if let Some(same) = known().find(|p| p.key == Some(key))
-            && (!same.source.is_offline_slate() || self.pool.source_if_open(self.project, item).is_err())
+            && (!same.stands_in || self.pool.source_if_open(self.project, item).is_err())
         {
             return Some(same.clone());
         }
@@ -236,15 +238,17 @@ impl Block<'_> {
             (Err(NotOpen), None, None) => open_source(self.pool, self.project, (item, key), self.services)?,
         };
         let key = is_asked.then_some(key);
+        let is_open = |open: Option<SharedSource>| open.is_some_and(|open| Arc::ptr_eq(&open, &source));
+        let stands_in = !self.pool.source_if_open(self.project, item).is_ok_and(is_open);
         if let Some(same) = known().find(|p| Arc::ptr_eq(&p.source, &source)) {
-            return Some(Playing { key, ..same.clone() });
+            return Some(Playing { key, stands_in, ..same.clone() });
         }
         let changed = before
             .as_ref()
             .or(last)
             .cloned()
             .map(|before| Arc::new(Changed { source: source.clone(), before: Mutex::new(Some(before)), missed: AtomicBool::new(false) }));
-        Some(Playing { key, source, changed })
+        Some(Playing { key, stands_in, source, changed })
     }
 }
 

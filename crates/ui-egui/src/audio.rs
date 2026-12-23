@@ -360,6 +360,7 @@ mod tests {
         }
     }
 
+    /// It stands in only until the picture finds the proxy, both where it took over and where the clip started on it.
     #[test]
     fn the_original_plays_for_a_proxy_that_is_missing() {
         for which in 0..3 {
@@ -370,6 +371,14 @@ mod tests {
             session.execute("media.attachProxies", json!({"item": item.0, "path": "missing.wav", "force": true})).unwrap();
             proxy_until_original(name, &mut mix, FRAMES as i64);
             assert!(is_original(&mix_buffer(&mut mix, 2 * FRAMES as i64, &files)), "{name}: the original must play on");
+            let (_, mut started) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
+            assert!(is_original(&mix_any(&mut started, 2 * FRAMES as i64)), "{name}: the original must play from the start");
+
+            files.write("missing.wav", -0.25);
+            session.media.source_for(&session.project, item, &*files).unwrap();
+            for mix in [&mut mix, &mut started] {
+                assert!(is_proxy(&mix_buffer(mix, 3 * FRAMES as i64, &files)), "{name}: the proxy must play once it is open");
+            }
         }
     }
 
