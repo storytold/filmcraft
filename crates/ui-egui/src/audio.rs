@@ -573,17 +573,19 @@ mod tests {
         }
     }
 
-    /// Another change comes while the sound of the one before is still being fetched.
+    /// Another change comes while the sound of the one before is still being fetched. Nothing names that one any more, so
+    /// it is not heard when its sound is there first.
     #[test]
     fn the_proxy_plays_on_when_the_source_changes_again_before_it_is_heard() {
         for which in 0..3 {
             let (mut session, files, item, seq_id, original) = fetched_original();
-            original.deferred.store(usize::MAX, Ordering::Relaxed);
+            original.deferred.store(1, Ordering::Relaxed);
             let (name, mut mix) = mixes(&session, seq_id, item).into_iter().nth(which).unwrap();
             assert!(is_proxy(&mix_buffer(&mut mix, 0, &files)), "{name}: the first block must come from the proxy");
 
             detach_proxy(&mut session, item);
             assert!(is_proxy(&mix_buffer(&mut mix, FRAMES as i64, &files)), "{name}: the proxy must play on");
+            assert_eq!(original.deferred.load(Ordering::Relaxed), 0, "{name}: the premise: the sound of the first change is there");
             session.media.insert(item, Arc::new(Fetched { source: original.source.clone(), deferred: AtomicUsize::new(2), asked: original.asked }));
             for block in 2..4 {
                 assert!(is_proxy(&mix_buffer(&mut mix, block * FRAMES as i64, &files)), "{name}: the proxy must still play on");
