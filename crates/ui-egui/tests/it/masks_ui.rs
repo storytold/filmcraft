@@ -148,6 +148,40 @@ fn feather_and_expansion_handles_follow_the_whole_drag() {
     }
 }
 
+/// The feather and expansion handles move along the direction their drag is measured in, whatever the distance does to
+/// the contour: another peak of the mask becomes its highest, or a rectangle is shrunk past its middle.
+#[test]
+fn feather_and_expansion_handles_stay_on_their_point_of_the_mask() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let id = clip["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"time": clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse"}));
+    // a snap to the frame's middle or edge would bend the drag
+    d.menu("view.snapInProgramMonitor");
+    let ellipse = d.masks()[0].clone();
+    let (points, n) = (|i| v0(&ellipse, i), ellipse["path"]["vertices"].as_array().unwrap().len());
+    let (left, right) = ((0..n).map(|i| points(i).0).fold(f64::MAX, f64::min), (0..n).map(|i| points(i).0).fold(f64::MIN, f64::max));
+    let (top, bottom) = ((0..n).map(|i| points(i).1).fold(f64::MAX, f64::min), (0..n).map(|i| points(i).1).fold(f64::MIN, f64::max));
+    let (x, y, r) = ((left + right) / 2.0, (top + bottom) / 2.0, (right - left).min(bottom - top) / 2.0);
+    let peaks = &[(-1.0, 0.9), (-0.5, -1.0), (-0.1, -0.2), (0.5, -0.97), (1.1, -0.2), (1.0, 0.9)][..];
+    let square = &[(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)][..];
+    for (shape, expansion, handle) in [(peaks, 0.0, "program.mask.offset.0"), (square, -0.8 * r, "program.mask.expansion.offset.0")] {
+        let vertices: Vec<_> = shape.iter().map(|(px, py)| json!({"p": [x + px * r, y + py * r], "in": [0, 0], "out": [0, 0]})).collect();
+        let path = json!({"closed": true, "vertices": vertices});
+        d.exec("masks.set", json!({"clip": id, "effect": "opacity", "mask": 0, "path": path, "expansion": expansion}));
+        d.frames(3);
+        let (at, dy) = (d.center(handle), -30.0);
+        d.drag(handle, 0.0, dy);
+        let to = d.center(handle);
+        // the drag's part along the handle's direction, and nothing across it
+        let (mx, my) = (to.0 - at.0, to.1 - at.1);
+        assert!(my < -5.0 && (mx.hypot(my) - (my * dy).sqrt()).abs() < 1.0, "{handle}: dragged up by 30, moved by {mx}, {my}");
+    }
+}
+
 /// A mask's properties stand in their effect's property column, as production's did: the mask's stopwatches line up
 /// with the effect's own, so a mask's longer names keep the same room.
 #[test]
