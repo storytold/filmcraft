@@ -110,6 +110,11 @@ pub fn sniff(b: &[u8]) -> bool {
 /// How many pictures at the start of a track are looked at to tell whether its stream reorders.
 const REORDER_PROBE: usize = 300;
 
+/// The longest stretch of a file whose pictures are put in order ([`order_pictures`]). The web build
+/// reads from a cache of 384 MiB and starts the open again whenever a read has to be fetched: over a
+/// longer stretch the start is gone before the end is there, and the file would never open.
+const ORDER_SPAN: u64 = if cfg!(target_arch = "wasm32") { 256 << 20 } else { u64::MAX };
+
 /// Give the pictures of an H.264 track that has no composition offsets their presentation times,
 /// and tell whether that moved any (#5320).
 ///
@@ -120,7 +125,8 @@ const REORDER_PROBE: usize = 300;
 /// they get the track's times in that order. A track whose times already go back somewhere has
 /// composition offsets and is left as it is, and so is one whose pictures can't be told apart.
 /// Times that only repeat (samples of no duration) say nothing about the order.
-fn order_pictures(t: &mut filmcraft_isobmff::Track, held: usize, bytes: &crate::Src) -> crate::Result<bool> {
+/// Pictures spread over more than `span` bytes keep the order they are stored in ([`ORDER_SPAN`]).
+fn order_pictures(t: &mut filmcraft_isobmff::Track, held: usize, bytes: &crate::Src, span: u64) -> crate::Result<bool> {
     use craft_video::h264::decode::params::Sps;
     let Some(samples) = t.samples.get(..held).filter(|s| s.len() > 1) else { return Ok(false) };
     if samples.windows(2).any(|w| w[1].pts < w[0].pts) || samples.iter().any(|s| s.description_index != samples[0].description_index) {
@@ -156,6 +162,12 @@ fn order_pictures(t: &mut filmcraft_isobmff::Track, held: usize, bytes: &crate::
     };
     let reorders = |r: &[i64]| r.windows(2).any(|w| w[1] < w[0]);
     if !ranks(REORDER_PROBE)?.is_some_and(|r| reorders(&r)) {
+        return Ok(false);
+    }
+    let ends = |s: &Sample| s.offset.saturating_add(u64::from(s.size));
+    let stretch = samples.iter().map(ends).max().unwrap_or(0).saturating_sub(samples.iter().map(|s| s.offset).min().unwrap_or(0));
+    if stretch > span {
+        log::warn!("track {}: too long to put its B-frames in order here ({stretch} bytes); they show in stored order", t.id);
         return Ok(false);
     }
     let Some(ranks) = ranks(held)? else { return Ok(false) };
@@ -359,7 +371,7 @@ impl Mp4Source {
             return Err(CodecError::Unsupported("no playable tracks".into()));
         }
         let reordered = match vtrack.and_then(|i| Some((file.tracks.get_mut(i)?, *held.get(i)?))) {
-            Some((t, n)) => order_pictures(t, n, &bytes)?,
+            Some((t, n)) => order_pictures(t, n, &bytes, ORDER_SPAN)?,
             None => false,
         };
         let mut color = ColorInfo::REC709;
