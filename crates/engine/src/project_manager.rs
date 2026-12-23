@@ -348,7 +348,6 @@ fn execute(
     let mut behind: BTreeMap<&'static str, usize> = BTreeMap::new();
     // what a trimmed copy's transcode reported (a timecode it couldn't write)
     let mut notes: Vec<String> = Vec::new();
-    let openers = filmcraft_codecs::openers();
     for w in &work {
         if prog.cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
@@ -375,9 +374,8 @@ fn execute(
                 notes.extend(rep.warnings);
                 // the clip now starts at the range start: shift its uses, take the new file's info
                 proj.shift_media_time(w.item, r.start);
-                let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
-                let fname = Path::new(&w.out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
+                // opened as media is, through a reader: a long transcode can be larger than memory
+                let info = media.open_file(&w.out, services).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
                 if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
                     mm.info = info;
                     mm.detach_proxy();
