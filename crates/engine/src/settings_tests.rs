@@ -657,6 +657,13 @@ fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
     let unsaved = s.previews.dir().unwrap();
     std::fs::create_dir_all(&unsaved).unwrap();
     let film = unsaved.join("Film.fcproj");
+    // a project can be saved under any name, a cache file's included
+    let transcripts = crate::transcript_cache::dir(&cache);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    let named_as_ours = [unsaved.join(format!("{}.mov", "0c".repeat(16))), transcripts.join(format!("{0}-{0}.json", "0c".repeat(8)))];
+    for p in &named_as_ours {
+        s.execute("file.saveCopy", json!({"path": p.to_string_lossy()})).unwrap();
+    }
     s.execute("file.saveAs", json!({"path": film.to_string_lossy()})).unwrap();
 
     let (hash, key) = ("0a".repeat(16), "0123456789abcdef-0123456789abcdef");
@@ -667,9 +674,11 @@ fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
         path
     };
-    std::fs::File::options().write(true).open(&film).unwrap().set_modified(old).unwrap();
-    let transcripts = crate::transcript_cache::dir(&cache);
     let mut foreign = vec![film];
+    foreign.extend(named_as_ours);
+    for p in &foreign {
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+    }
     foreign.extend(
         [
             cache.join("notes.txt"),
