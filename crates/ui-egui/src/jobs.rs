@@ -104,14 +104,18 @@ pub fn running_export(app: &FilmcraftApp) -> Option<&Job> {
     })
 }
 
-/// Whether an export has finished its file but not reported its result yet.
+/// Whether an export has finished its file but not reported its result yet, or the queue has not
+/// taken that result yet: it may have come just after the queue looked.
 pub fn export_settling(session: &filmcraft_engine::Session) -> bool {
-    use filmcraft_engine::JobKind;
-    session.jobs.iter().any(|job| {
-        matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue)
-            && job.progress.finished.load(std::sync::atomic::Ordering::Relaxed)
-            && job.result.lock().unwrap_or_else(|e| e.into_inner()).is_none()
-    })
+    use filmcraft_engine::{JobKind, export_tools::QueueStatus};
+    let reported = |id| session.jobs.iter().any(|job| job.id == id && job.result.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+    let not_taken = session.export_queue.items.iter().any(|item| item.status == QueueStatus::Encoding && item.job.is_some_and(reported));
+    not_taken
+        || session.jobs.iter().any(|job| {
+            matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue)
+                && job.progress.finished.load(std::sync::atomic::Ordering::Relaxed)
+                && job.result.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        })
 }
 
 /// Cancels a job.
@@ -147,6 +151,32 @@ mod tests {
         assert_eq!(views[3].phase, JobPhase::Running);
         assert!(matches!(&views[4].phase, JobPhase::Failed(message) if message.contains("internal error")), "{:?}", views[4].phase);
         assert!(matches!(&views[5].phase, JobPhase::Failed(_)), "{:?}", views[5].phase);
+    }
+
+    /// An export settles from its file's end until the queue has taken its result.
+    #[test]
+    fn an_export_settles_until_the_queue_has_its_result() {
+        use filmcraft_engine::export_tools::QueueStatus;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.newBarsAndTone", serde_json::json!({"name": "Bars", "width": 64, "height": 36, "seconds": 0.25})).unwrap();
+        s.execute("file.newSequence", serde_json::json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+        s.execute(
+            "export.queue.add",
+            serde_json::json!({"format": "wav", "path": "never-written.wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+        let job = Job::new(7, "Queue: a".into(), JobKind::Queue);
+        s.export_queue.items[0].status = QueueStatus::Encoding;
+        s.export_queue.items[0].job = Some(7);
+        s.jobs.push(job.clone());
+        assert!(!export_settling(&s), "it still encodes");
+        job.progress.finished.store(true, Relaxed);
+        assert!(export_settling(&s));
+        // the result comes after the queue looked for it
+        *job.result.lock().unwrap() = Some(Ok(Default::default()));
+        assert!(export_settling(&s));
+        s.export_queue.items[0].status = QueueStatus::Done;
+        assert!(!export_settling(&s));
     }
 
     /// The running text's share and counts are one reading: a worker that moves on in between does not pair one
