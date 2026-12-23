@@ -179,7 +179,9 @@ impl LiveSources {
         let open = {
             let (pool, services, project) = (self.pool.clone(), self.services.clone(), project.clone());
             move || {
-                let source = open_source(&pool, &project, asked, &*services);
+                // The item may have changed before this thread came round: its file is then no longer to be touched.
+                let is_wanted = pool.picture_key(&project, asked.0) == Some(asked.1);
+                let source = if is_wanted { open_source(&pool, &project, asked, &*services) } else { None };
                 let _ = tell.send(source.filter(|(_, is_asked)| *is_asked).map(|(source, _)| source));
             }
         };
