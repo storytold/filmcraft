@@ -249,6 +249,15 @@ fn an_export_that_failed_or_missed_media_shows_a_message() {
     let failed = messages(&mut s, &dir.join("good.wav").join("a.wav"), false);
     assert!(matches!(&failed[..], [m] if m.starts_with("Export ") && m.contains(" failed: I/O")), "{failed:?}");
     assert_eq!(messages(&mut s, &dir.join("cancelled.wav"), true), Vec::<String>::new());
+    // two that fail between two polls share one message: a window shows only the last
+    for (id, name) in [(901, "one"), (902, "two")] {
+        let job = crate::Job::new(id, format!("Export {name}"), crate::JobKind::Export);
+        *job.result.lock().unwrap() = Some(Err("disk full".into()));
+        s.jobs.push(job);
+    }
+    s.poll_persistence();
+    let toasts: Vec<_> = s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).collect();
+    assert_eq!(toasts, ["Export one failed: disk full; Export two failed: disk full"]);
     let tone = s.execute("file.import", json!({"paths": [gone.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
     s.execute("timeline.place", json!({"item": tone, "audioTrack": "A1", "time": 0})).unwrap();
     // gone since the project was last open: the session reads no kept copy of it

@@ -167,7 +167,10 @@ pub fn log_jobs(s: &mut Session) {
     for (l, m) in out {
         s.log.push(l, "job", m);
     }
-    s.events.extend(messages.into_iter().map(|message| crate::Event::Toast { message, error: true }));
+    // one message: the window shows the last of those that come together
+    if !messages.is_empty() {
+        s.events.push(crate::Event::Toast { message: messages.join("; "), error: true });
+    }
 }
 
 fn events_list(s: &mut Session, p: &Value) -> Result<Value> {
