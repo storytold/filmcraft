@@ -152,6 +152,20 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
 }
 
+/// [`atomic_write_new`] for a copy of the file `like`: on Unix the new file gets its access mode, so a
+/// copy of a private file is private too.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn atomic_write_new_like(path: &Path, like: &Path, data: &[u8]) -> io::Result<()> {
+    let permissions = fs::metadata(like)?.permissions();
+    atomic_write_new_with(path, |file| {
+        if cfg!(unix) {
+            file.set_permissions(permissions)?;
+        }
+        file.write_all(data)?;
+        sync_file(file, path)
+    })
+}
+
 /// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
 /// syncs it once.
 #[cfg(not(target_arch = "wasm32"))]
