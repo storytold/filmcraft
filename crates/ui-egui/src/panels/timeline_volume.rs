@@ -170,7 +170,7 @@ mod tests {
             enabled: true,
             link: None,
             group: None,
-            effects: filmcraft_project::effect::intrinsic_audio(),
+            effects: filmcraft_project::effect::intrinsic_audio().into(),
             markers: Vec::new(),
             gain_db: 0.0,
             frame_hold: None,
