@@ -52,6 +52,7 @@ mod format;
 mod output;
 mod registry;
 mod run;
+mod staged;
 mod stats;
 mod still_encode;
 

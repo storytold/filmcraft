@@ -1,5 +1,6 @@
 use super::format::{ExportSettings, Format};
 use super::output::{AudioWriter, Out, SharedBuf, write_output};
+use super::staged::{StagedFiles, earlier_stills};
 use super::still_encode::encode_still_with;
 use super::{
     Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
@@ -222,6 +223,10 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 progress.total.store(count, Ordering::Relaxed);
                 progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
             }
+            // Stills over earlier ones replace them only once all are complete.
+            let still = |i: u64| pcm::image_sequence_path(&settings.path, i, count);
+            let earlier = if settings.format == Format::Gif { Vec::new() } else { earlier_stills(&settings.path, count) };
+            let staged = if earlier.is_empty() { None } else { StagedFiles::reserve(settings, &earlier)? };
             let mut total = 0u64;
             let gif_buf = SharedBuf::default();
             let mut gif = if settings.format == Format::Gif {
@@ -268,7 +273,8 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                                 settings.quality,
                                 settings.exr_compression,
                             )?;
-                            write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
+                            let still = still((fi - f0) as u64);
+                            write_output(settings, &staged.as_ref().map_or_else(|| still.clone(), |s| s.path(&still)), data)
                         })
                         .collect();
                     for r in written {
@@ -283,6 +289,9 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 drop(enc);
                 let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
                 total = write_output(settings, &settings.path, data)?;
+            }
+            if let Some(staged) = staged {
+                staged.publish()?;
             }
             (total, count)
         }
