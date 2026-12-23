@@ -267,6 +267,24 @@ fn an_export_that_failed_or_missed_media_shows_a_message() {
     let mut s = Session::default();
     s.execute("file.open", json!({"path": saved})).unwrap();
     assert_eq!(messages(&mut s, &dir.join("missing.wav"), false), ["Export missing.wav finished without some of its media: gone.wav (missing)"]);
+    // the same of an export the host advances step by step, as the browser does
+    let (project, seq) = (s.project.clone(), s.state.active_sequence.unwrap());
+    let settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::Mjpeg,
+        path: dir.join("stepped.mov").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let job = crate::Job::new(990, "Export stepped.mov".into(), crate::JobKind::Export);
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
+    let exporter = filmcraft_export::Exporter::new(project, seq, &settings, &job.progress).unwrap();
+    s.export_offline.entry(990).or_default();
+    s.stepped.push(crate::SteppedJob { job: 990, exporter, provider, progress: job.progress.clone(), result: job.result.clone() });
+    s.jobs.push(job);
+    while s.pump_jobs(std::time::Duration::from_millis(1)) {}
+    s.drain_events();
+    s.poll_persistence();
+    let toasts: Vec<_> = s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).collect();
+    assert_eq!(toasts, ["Export stepped.mov finished without some of its media: gone.wav (missing)"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
