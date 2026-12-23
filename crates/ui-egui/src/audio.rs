@@ -530,7 +530,12 @@ mod tests {
         std::thread::scope(|threads| {
             let picture = threads.spawn(|| session.media.source_for(&session.project, item, &slow).unwrap());
             let started = std::time::Instant::now();
-            while slow.opens.load(Ordering::Relaxed) == 0 || ASKED.load(Ordering::Relaxed) == 0 {
+            // the picture is first to open it: it would take the mix's open once that is there
+            while slow.opens.load(Ordering::Relaxed) == 0 {
+                assert!(started.elapsed() < PATIENCE, "the picture must open the original");
+                std::thread::yield_now();
+            }
+            while ASKED.load(Ordering::Relaxed) == 0 {
                 mix_any(&mut mix, 3 * FRAMES as i64);
                 assert!(started.elapsed() < PATIENCE, "the original must play in the end");
             }
