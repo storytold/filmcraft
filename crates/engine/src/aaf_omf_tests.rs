@@ -404,6 +404,8 @@ mod selected_streams {
     struct Tones {
         info: MediaInfo,
         calls: Calls,
+        /// A stream whose reads fail, as a deferred web read does.
+        unreadable: Option<usize>,
     }
 
     impl Tones {
@@ -419,7 +421,7 @@ mod selected_streams {
             info.kind = MediaKind::AudioOnly;
             info.video = None;
             info.audio_streams = vec![info.audio_streams[0].clone(); streams];
-            Self { info, calls: Arc::default() }
+            Self { info, calls: Arc::default(), unreadable: None }
         }
 
         fn sample(stream: usize, channel: usize, frame: i64, rate: u32) -> f32 {
@@ -440,7 +442,7 @@ mod selected_streams {
             self.audio_stream(0, start, frames, sample_rate)
         }
         fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-            if stream >= self.info.audio_streams.len() {
+            if stream >= self.info.audio_streams.len() || self.unreadable == Some(stream) {
                 return Err(MediaError::NoStream("audio"));
             }
             self.calls.lock().unwrap().push((stream, start, frames, sample_rate));
@@ -577,5 +579,17 @@ mod selected_streams {
             s.execute("file.exportAaf", json!({"path": "must-not-be-written.aaf", "sequence": sequence.0, "audio": "linked", "trimAudio": false})).unwrap_err();
         assert!(error.to_string().contains("embedded") || error.to_string().contains("separate"));
         assert!(files.writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_media_read_leaves_no_companion_files() {
+        let (mut s, item, sequence, _, files) = fixture();
+        place(&mut s, item, 0.0);
+        // the earlier streams read fine, so their audio files are ready before the failure
+        s.media.insert(item, Arc::new(Tones { unreadable: Some(2), ..Tones::new(3) }));
+        for (command, path) in [("file.exportAaf", "out.aaf"), ("file.exportOmf", "out.omf")] {
+            assert!(s.execute(command, json!({"path": path, "sequence": sequence.0, "audio": "separate"})).is_err(), "{command}");
+            assert!(files.writes.lock().unwrap().is_empty(), "{command} left files behind");
+        }
     }
 }
