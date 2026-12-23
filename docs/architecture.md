@@ -466,7 +466,8 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   during playback are heard. The sources of that snapshot are read too (`ui-egui`'s
   `live_sources`): media whose proxy is detached or goes stale, or that is linked to another file,
   is heard from its new source as soon as that is open and has the samples asked for, and from the
-  one it was playing until then, so neither a device callback nor the browser waits for a file.
+  one it was playing until then, so neither a device callback nor the browser waits for the new
+  file. Media not heard in the block before opens in the mix, as at any cut.
 - **Audio Clip Mixer automation.** Each audio track has a Clip Mixer mode (`clipMixer.setMode`,
   session state `EditorState::clip_mixer_modes`, Read by default). During a pass the Clip Mixer's
   fader and pan knob are gestures on the track's `clip.volume` / `clip.pan` lanes
