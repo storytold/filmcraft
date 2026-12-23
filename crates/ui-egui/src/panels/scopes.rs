@@ -37,6 +37,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::with_env;
+use craft::ui::style::DataChannel;
 use egui::{Rect, Response};
 use filmcraft_scopes::{self as sc, Brightness, ColorSpace, ParadeType, Params, Scale, ScopeKind, Signal, Targets, WaveformType};
 
@@ -550,10 +551,10 @@ pub(super) fn show_scopes(
         .or_else(|| (live && shown.contains(&ScopeKind::Histogram)).then_some([&[0, 0][..]; 4]))
         .map(|[y, r, g, b]| {
             vec![
-                ScopeChannel::new("luma", tl!("Luma"), ChannelColor::Neutral, y, false),
-                ScopeChannel::new("red", tl!("Red"), ChannelColor::Red, r, true),
-                ScopeChannel::new("green", tl!("Green"), ChannelColor::Green, g, true),
-                ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Blue, b, true),
+                ScopeChannel::new("luma", tl!("Luma"), ChannelColor::Channel(DataChannel::Luma), y, false),
+                ScopeChannel::new("red", tl!("Red"), ChannelColor::Channel(DataChannel::Red), r, true),
+                ScopeChannel::new("green", tl!("Green"), ChannelColor::Channel(DataChannel::Green), g, true),
+                ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Channel(DataChannel::Blue), b, true),
             ]
         })
         .unwrap_or_default();
