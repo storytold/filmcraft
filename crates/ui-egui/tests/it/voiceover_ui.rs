@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::support::{Drive, Launch, driver};
-use filmcraft_engine::voiceover::{AudioInput, InputFormat};
+use filmcraft_engine::voiceover::{AudioInput, InputFormat, Synthetic, SyntheticInput};
 use serde_json::{Value, json};
 
 struct FailedInput;
@@ -181,6 +181,25 @@ fn settings_dialog_from_the_track_header_persists_on_ok() {
     d.click("voiceover.cancel");
     assert!(d.ids("voiceover.ok").is_empty());
     assert_eq!(d.settings()["countdownSoundCues"], false);
+}
+
+/// #2204: a take without a voice in it is not announced as recorded.
+#[test]
+fn a_take_without_signal_says_what_is_wrong_with_the_input() {
+    let mut d = Driver::demo();
+    let dir = tempfile::tempdir().unwrap();
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": dir.path().to_string_lossy()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0}));
+    for (signal, says) in [(vec![vec![0.0]], "not muted"), (vec![vec![0.0], vec![0.3]], "Input 2 had sound")] {
+        d.harness.state_mut().session.voiceover.input = Some(Box::new(SyntheticInput::new(Synthetic::Buffer(signal))));
+        d.exec("playhead.set", json!({"seconds": 0}));
+        d.click("timeline.track.A1.voiceover");
+        d.exec("playhead.set", json!({"seconds": 1}));
+        filmcraft_ui_egui::panels::voiceover::on_stop(d.harness.state_mut());
+        let status = &d.harness.state().ui.status;
+        assert!(status.contains(says) && status.contains(".wav"), "what is wrong, and where the take is: {status}");
+        d.ok("ui.playback", json!({"action": "stop"}));
+    }
 }
 
 #[test]
