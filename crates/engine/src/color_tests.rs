@@ -769,13 +769,15 @@ fn hsl_key_color_picker_refused_leaves_no_lumetri_behind() {
     playhead_mid(&mut s, clip);
     let effects = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
     let (before, undo) = (effects(&s), s.history.undo.len());
-    // a transparent point is refused, and takes back the Lumetri applied for it
+    // a transparent point is refused before Lumetri is applied: no revision of the project with it
+    // exists for autosave to write
     s.saved_revision = s.revision;
+    let revision = s.revision;
     for mode in ["set", "add", "remove"] {
         assert!(s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": mode, "x": 0.8, "y": 0.8})).is_err(), "{mode}");
         assert_eq!(effects(&s), before, "no Lumetri added: {mode}");
         assert_eq!(s.history.undo.len(), undo, "no undo step: {mode}");
-        assert!(!s.is_dirty(), "a refused pick leaves a saved project saved: {mode}");
+        assert!(s.revision == revision && !s.is_dirty(), "a refused pick never edits the project: {mode}");
     }
     // a point on the placed picture applies Lumetri where effects.apply puts it, at the end
     s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.15, "y": 0.2})).unwrap();

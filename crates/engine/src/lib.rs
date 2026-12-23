@@ -428,7 +428,6 @@ struct Checkpoint {
     state: EditorState,
     undo: usize,
     redo: Vec<HistoryStep>,
-    revision: u64,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -1477,17 +1476,11 @@ impl Session {
     }
 
     fn checkpoint(&self) -> Checkpoint {
-        Checkpoint {
-            project: self.project.clone(),
-            state: self.state.clone(),
-            undo: self.history.undo.len(),
-            redo: self.history.redo.clone(),
-            revision: self.revision,
-        }
+        Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
     }
 
     /// Take back the edits made since `to`, and their undo steps. No step from before it may have
-    /// left the history since. A project that was saved at `to` is saved again, not left "edited".
+    /// left the history since.
     fn roll_back(&mut self, to: Checkpoint) {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
@@ -1497,11 +1490,7 @@ impl Session {
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
-        let saved = to.revision == self.saved_revision;
         self.bump();
-        if saved {
-            self.saved_revision = self.revision;
-        }
     }
 
     /// Where the undo history stands now, for [`Session::revert_to`].
