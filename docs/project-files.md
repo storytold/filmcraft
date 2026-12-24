@@ -323,6 +323,23 @@ up to a second for that. If the live version is damaged, or a version that shoul
 missing, nothing is deleted, as an older version may be the only whole one. Manifests of retired
 versions stay in the folder.
 
+## What is saved opens again
+
+Before a project replaces anything on disk, `filmcraft_format::encode_checked` reads back what it wrote
+the way opening does. It touches no media and no linked file. A project that opening would refuse (a
+number JSON can't hold, a clip or a mark outside the time range, a file over the size limit) is not
+saved: Save, Save As, Save a Copy, templates, Export Selection and Project Manager answer with an error
+that names the sequence, clip and parameter, the older file stays, and the project still counts as
+unsaved. A save of a project folder checks the records it writes in the same way.
+
+Auto-save and the recovery journal then keep the copies they have and write the project as it is to
+`<name> (cannot be opened <session>).fcproj` in the auto-save folder. Each running FilmCraft has one
+such file for a project name and writes over it each time, unless the file was changed since, as by a
+repair: then it stays, and the next name (`<session>-2`) is used. When there are more than five for a
+name, the oldest are deleted, but none of the last day and none that opens. They are no auto-save versions: they aren't listed, and no
+version is deleted for them. FilmCraft says so once, until a copy that opens has been made again. When
+the file can't be written either, it says that and tries again later.
+
 ## Saving is atomic
 
 Every write of a project file, auto-save, recovery snapshot or preferences file goes through
