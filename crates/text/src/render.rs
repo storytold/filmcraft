@@ -55,14 +55,15 @@ impl OutlinePen for Rec {
     }
 }
 
-/// Outline commands in font units (y up), cached per (face, glyph).
+/// Outline commands in font units (y up), cached per (face serial, glyph).
 fn outline(face: FaceId, gid: u32) -> Option<Arc<Vec<Cmd>>> {
-    static C: OnceLock<Mutex<HashMap<(FaceId, u32), Option<Arc<Vec<Cmd>>>>>> = OnceLock::new();
+    static C: OnceLock<Mutex<HashMap<(u64, u32), Option<Arc<Vec<Cmd>>>>>> = OnceLock::new();
     let c = C.get_or_init(Default::default);
-    if let Some(v) = c.lock().unwrap_or_else(PoisonError::into_inner).get(&(face, gid)) {
+    let f = fonts::face(face);
+    let key = (f.serial, gid);
+    if let Some(v) = c.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return v.clone();
     }
-    let f = fonts::face(face);
     let v = f.font().and_then(|font| {
         let g = font.outline_glyphs().get(GlyphId::new(gid))?;
         let mut rec = Rec(Vec::new());
@@ -73,7 +74,7 @@ fn outline(face: FaceId, gid: u32) -> Option<Arc<Vec<Cmd>>> {
     if m.len() > 20_000 {
         m.clear();
     }
-    m.insert((face, gid), v.clone());
+    m.insert(key, v.clone());
     v
 }
 
@@ -129,7 +130,8 @@ pub struct GlyphMask {
     pub top: i32,
 }
 
-type GKey = (FaceId, u32, u32, u8, bool, bool);
+/// The face's serial, the glyph, its size, phase and synthetic styles.
+type GKey = (u64, u32, u32, u8, bool, bool);
 
 const HORIZONTAL_PHASES: u8 = 4;
 
@@ -166,7 +168,7 @@ pub fn glyph_mask(g: &Glyph, px: f32, frac: f32) -> Option<Arc<GlyphMask>> {
     let size_q = (px * 8.0).round().max(1.0) as u32;
     let phases = f32::from(HORIZONTAL_PHASES);
     let frac_q = ((frac.rem_euclid(1.0) * phases).round() as u8) % HORIZONTAL_PHASES;
-    let key = (g.face, g.id, size_q, frac_q, g.synth_bold, g.synth_italic);
+    let key = (fonts::face(g.face).serial, g.id, size_q, frac_q, g.synth_bold, g.synth_italic);
     if let Some(v) = glyph_cache().lock().unwrap_or_else(PoisonError::into_inner).entries.get(&key) {
         return v.clone();
     }

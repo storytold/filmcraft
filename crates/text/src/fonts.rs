@@ -6,9 +6,12 @@
 //! [`resolve`] maps a family + style name (as stored in projects) to a face and the synthetic
 //! bold/italic needed when the family lacks that style. Unknown families fall back to Inter.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::time::SystemTime;
 
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
@@ -271,6 +274,8 @@ fn info_from(n: FaceNames, data: FaceData, origin: &'static str) -> FaceInfo {
 /// A loaded (or loadable) face.
 pub struct Face {
     pub id: FaceId,
+    /// Unlike `id`, never given to another face: what drawings of its glyphs are cached by.
+    pub(crate) serial: u64,
     pub info: FaceInfo,
     bytes: OnceLock<Option<FaceBytes>>,
     shaper: OnceLock<harfrust::ShaperData>,
@@ -308,7 +313,8 @@ pub struct VMetrics {
 
 impl Face {
     fn new(id: FaceId, info: FaceInfo) -> Self {
-        Self { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() }
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        Self { id, serial: SERIAL.fetch_add(1, Ordering::Relaxed), info, bytes: OnceLock::new(), shaper: OnceLock::new() }
     }
 
     fn bytes(&self) -> Option<&[u8]> {
@@ -457,12 +463,12 @@ fn push(db: &mut Db, info: FaceInfo) -> FaceId {
     id
 }
 
-static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Monotonic counter incremented whenever new font faces are added to the database.
 /// Layout and raster caches include this in their keys so newly registered fonts take effect.
 pub fn generation() -> u64 {
-    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+    GENERATION.load(Ordering::Acquire)
 }
 
 /// Callback invoked when [`fallback_for`] finds no registered face covering a character.
@@ -555,10 +561,11 @@ pub fn bytes_cover_text(bytes: &[u8], text: &str) -> bool {
 /// Add faces from a source (skipping family+style pairs already present). Returns how many were
 /// added.
 pub fn add_source(src: &dyn FontSource) -> usize {
-    add_faces(src.faces())
+    add_faces(src.faces(), HashSet::new())
 }
 
-fn add_faces(faces: Vec<FaceInfo>) -> usize {
+/// Add `faces`, each family+style once. One of the `outdated` faces is replaced, any other is kept.
+fn add_faces(faces: Vec<FaceInfo>, mut outdated: HashSet<FaceId>) -> usize {
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
     let mut n = 0;
     for f in faces {
@@ -566,14 +573,13 @@ fn add_faces(faces: Vec<FaceInfo>) -> usize {
             None => {
                 push(&mut d, f);
             }
-            // the font moved to another file
-            Some(id) if d.faces[id].info.file().is_some_and(|path| !path.exists()) => d.faces[id] = Arc::new(Face::new(id, f)),
+            Some(id) if outdated.remove(&id) => d.faces[id] = Arc::new(Face::new(id, f)),
             Some(_) => continue,
         }
         n += 1;
     }
     if n > 0 {
-        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+        GENERATION.fetch_add(1, Ordering::Release);
     }
     n
 }
@@ -585,7 +591,7 @@ pub fn add_font_data(data: Vec<u8>) -> Vec<FaceId> {
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
     let ids: Vec<FaceId> = names.into_iter().map(|n| push(&mut d, info_from(n, FaceData::Shared(data.clone()), "user"))).collect();
     if !ids.is_empty() {
-        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+        GENERATION.fetch_add(1, Ordering::Release);
     }
     ids
 }
@@ -593,17 +599,17 @@ pub fn add_font_data(data: Vec<u8>) -> Vec<FaceId> {
 /// Scan the system font folders once (native only; a no-op on wasm). Returns the number of faces
 /// added by this call.
 pub fn scan_system() -> usize {
-    let _scan = scan_lock();
+    let mut read = files_read();
     if system_scanned() {
         return 0;
     }
-    let n = if cfg!(target_arch = "wasm32") { 0 } else { add_source(&DirectorySource::system()) };
+    let n = if cfg!(target_arch = "wasm32") { 0 } else { add_new_files(&DirectorySource::system(), &mut read) };
     db().write().unwrap_or_else(PoisonError::into_inner).scanned = true;
     n
 }
 
-/// Look for fonts installed since the system font folders were scanned (that first scan, when there
-/// was none yet, counts as nothing new). Returns the number of faces added.
+/// Look for fonts installed or updated since the system font folders were scanned (that first scan,
+/// when there was none yet, counts as nothing new). Returns the number of faces added.
 pub fn rescan_system() -> usize {
     if !system_scanned() {
         scan_system();
@@ -612,22 +618,41 @@ pub fn rescan_system() -> usize {
     if cfg!(target_arch = "wasm32") {
         return 0;
     }
-    let _scan = scan_lock();
-    add_new_files(&DirectorySource::system())
+    add_new_files(&DirectorySource::system(), &mut files_read())
 }
 
-/// Add the faces of the files in `source` that no registered face comes from.
-fn add_new_files(source: &DirectorySource) -> usize {
-    let faces = all_faces();
-    let known: std::collections::HashSet<&PathBuf> = faces.iter().filter_map(|f| f.info.file()).collect();
-    add_faces(faces_in(source.files().into_iter().filter(|f| !known.contains(f)).collect()))
+/// The size and the date of a file, to notice that it changed.
+type Stamp = Option<(u64, Option<SystemTime>)>;
+/// The font files read so far, as they were then.
+type FilesRead = HashMap<PathBuf, Stamp>;
+
+/// Add the faces of the files in `source` that are new or changed since they were `read`.
+fn add_new_files(source: &DirectorySource, read: &mut FilesRead) -> usize {
+    let files: Vec<PathBuf> = source.files().into_iter().filter(|file| is_unread(file, read)).collect();
+    if files.is_empty() {
+        return 0;
+    }
+    let outdated = outdated_faces(&files);
+    add_faces(faces_in(files), outdated)
+}
+
+/// Whether `file` is new or changed; it counts as read from now on.
+fn is_unread(file: &Path, read: &mut FilesRead) -> bool {
+    let stamp: Stamp = std::fs::metadata(file).ok().map(|m| (m.len(), m.modified().ok()));
+    read.insert(file.to_path_buf(), stamp) != Some(stamp)
+}
+
+/// The faces whose file changed or is gone.
+fn outdated_faces(changed: &[PathBuf]) -> HashSet<FaceId> {
+    let outdated = |face: &Arc<Face>| face.info.file().is_some_and(|file| changed.contains(file) || !file.exists());
+    all_faces().iter().filter(|face| outdated(face)).map(|face| face.id).collect()
 }
 
 /// Held for a whole scan: a concurrent caller waits for the complete list instead of returning
 /// early and resolving against a half-filled database.
-fn scan_lock() -> std::sync::MutexGuard<'static, ()> {
-    static SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    SCAN.lock().unwrap_or_else(PoisonError::into_inner)
+fn files_read() -> std::sync::MutexGuard<'static, FilesRead> {
+    static READ: OnceLock<std::sync::Mutex<FilesRead>> = OnceLock::new();
+    READ.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn system_scanned() -> bool {
@@ -942,9 +967,14 @@ mod tests {
 
     /// `INTER_REGULAR` under the family name `family` (5 letters, like Inter).
     fn renamed_inter(family: &str) -> Vec<u8> {
+        renamed(INTER_REGULAR, "Inter", family)
+    }
+
+    /// `font` with `from` replaced by `to`, of the same length, in its names.
+    fn renamed(font: &[u8], from: &str, to: &str) -> Vec<u8> {
         let utf16 = |name: &str| name.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
-        let (from, to) = (utf16("Inter"), utf16(family));
-        let mut data = INTER_REGULAR.to_vec();
+        let (from, to) = (utf16(from), utf16(to));
+        let mut data = font.to_vec();
         for at in 0..data.len() - from.len() {
             if data[at..].starts_with(&from) {
                 data[at..at + to.len()].copy_from_slice(&to);
@@ -959,25 +989,57 @@ mod tests {
         let root = std::env::temp_dir().join(format!("filmcraft-new-font-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("temp dir");
         let source = DirectorySource { dirs: vec![root.clone()] };
+        let mut read = FilesRead::new();
         std::fs::write(root.join("old.ttf"), renamed_inter("Oldfn")).expect("write");
-        assert_eq!(add_new_files(&source), 1);
+        assert_eq!(add_new_files(&source, &mut read), 1);
         let style = crate::TextStyle { family: "Newfn".into(), ..Default::default() };
         let layout = || crate::layout("Title", &style, &Default::default());
         assert!(resolve("Newfn", "Regular").missing);
         let before = layout();
 
         std::fs::write(root.join("new.ttf"), renamed_inter("Newfn")).expect("write");
-        assert_eq!(add_new_files(&source), 1, "the file already read is left alone");
+        assert_eq!(add_new_files(&source, &mut read), 1, "the file already read is left alone");
         let found = resolve("Newfn", "Regular");
         assert!(!found.missing);
         assert_eq!(face(found.face).info.family, "Newfn");
         assert!(!Arc::ptr_eq(&before, &layout()), "the text is laid out again");
 
-        assert_eq!(add_new_files(&source), 0, "nothing new");
+        assert_eq!(add_new_files(&source, &mut read), 0, "nothing new");
 
         std::fs::rename(root.join("new.ttf"), root.join("moved.ttf")).expect("move");
-        assert_eq!(add_new_files(&source), 1, "the font is read from its new file");
+        assert_eq!(add_new_files(&source, &mut read), 1, "the font is read from its new file");
         assert!(face(resolve("Newfn", "Regular").face).data().is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An installed file that changes is read again: its new faces are found, and a face it already had is drawn with
+    /// its new shapes.
+    #[test]
+    fn a_font_file_that_changes_is_read_again() {
+        let root = std::env::temp_dir().join(format!("filmcraft-changed-font-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let source = DirectorySource { dirs: vec![root.clone()] };
+        let mut read = FilesRead::new();
+        let mut install = |data: Vec<u8>| {
+            std::fs::write(root.join("font.ttf"), data).expect("write");
+            add_new_files(&source, &mut read)
+        };
+        let style = crate::TextStyle { family: "Chgfn".into(), style: "Italic".into(), ..Default::default() };
+        let draw = || {
+            let glyph = crate::layout("a", &style, &Default::default()).glyphs[0];
+            (glyph.id, crate::render::glyph_mask(&glyph, 40.0, 0.0).expect("a drawn glyph").mask.a.clone())
+        };
+
+        assert_eq!(install(renamed(INTER_ITALIC, "Inter", "Chgfn")), 1);
+        let (id, italic) = draw();
+        let upright = renamed(&renamed(INTER_MEDIUM, "Inter", "Chgfn"), "Medium", "Italic");
+        assert_eq!(install(upright), 1, "the same family and style, with other shapes");
+        let (new_id, medium) = draw();
+        assert_eq!(id, new_id, "the caches could mix them up");
+        assert_ne!(italic, medium);
+
+        assert_eq!(install(renamed(INTER_REGULAR, "Inter", "Addfn")), 1);
+        assert!(!resolve("Addfn", "Regular").missing);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -994,7 +1056,7 @@ mod tests {
             data: FaceData::File(path.clone()),
             origin: "system",
         };
-        let f = Face { id: 0, info, bytes: OnceLock::new(), shaper: OnceLock::new() };
+        let f = Face::new(0, info);
         assert!(f.covers_text("A\u{416}"));
         assert!(!f.covers_text("A\u{5d0}"));
         assert!(f.bytes.get().is_none(), "probing coverage must not cache the file");

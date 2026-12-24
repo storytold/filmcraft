@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use craft::font_catalog::app::{OnChange, on_activated};
 use egui::{Context, Id};
@@ -13,6 +14,8 @@ use crate::FilmcraftApp;
 static CHANGED: AtomicBool = AtomicBool::new(false);
 /// The app to wake when it does.
 static APP: OnceLock<Context> = OnceLock::new();
+/// How often a change that waits for a job looks whether it is done.
+const AFTER_A_JOB: Duration = Duration::from_millis(150);
 
 /// Tells the app that the font catalog changed; the catalog calls it on a worker thread.
 pub(crate) fn on_change() -> OnChange {
@@ -32,10 +35,16 @@ impl FilmcraftApp {
             on_activated();
         }
         // Titles look for fonts when the first one is drawn: before that, none waits for a font.
-        let ready = filmcraft_text::fonts::system_scanned() && !self.session.jobs_running();
-        if ready && CHANGED.swap(false, Ordering::AcqRel) {
-            self.session.refresh_fonts();
+        if !CHANGED.load(Ordering::Acquire) || !filmcraft_text::fonts::system_scanned() {
+            return;
         }
+        if self.session.jobs_running() {
+            // An export keeps its fonts: look again once it is done.
+            ctx.request_repaint_after(AFTER_A_JOB);
+            return;
+        }
+        CHANGED.store(false, Ordering::Release);
+        self.session.refresh_fonts();
     }
 }
 
@@ -59,5 +68,32 @@ mod tests {
             ctx.run_ui(input, |ui| seen.push(came_to_front(ui.ctx()))).textures_delta.clear();
         }
         assert_eq!(seen, [true, false, false, true]);
+    }
+
+    /// Fonts that change during a job wait for its end, and the app wakes up for them by itself.
+    #[test]
+    fn new_fonts_wait_for_a_running_job() {
+        use filmcraft_engine::{Job, JobKind, Session};
+        filmcraft_text::fonts::scan_system();
+        let ctx = Context::default();
+        let mut app = FilmcraftApp::new(Session::default(), &ctx);
+        let job = Job::new(1, "Export".into(), JobKind::Other);
+        app.session.jobs.push(job.clone());
+        CHANGED.store(true, Ordering::Release);
+
+        let mut pass = || {
+            let mut output = ctx.run_ui(Default::default(), |ui| app.tick_fonts(ui.ctx()));
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..3 {
+            pass();
+        }
+        assert!(pass() <= AFTER_A_JOB, "the app looks again by itself");
+        assert!(CHANGED.load(Ordering::Acquire));
+
+        job.progress.finished.store(true, Ordering::Relaxed);
+        pass();
+        assert!(!CHANGED.load(Ordering::Acquire));
     }
 }
