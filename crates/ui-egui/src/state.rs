@@ -246,6 +246,8 @@ pub struct TimelineSetup {
     pub show_video_names: bool,
     pub show_audio_names: bool,
     pub dynamic_waveforms: bool,
+    /// The Display Format menu's Audio Samples ([`TimelineView::audio_samples`]); off in a file saved before it.
+    pub audio_samples: bool,
 }
 
 impl Default for TimelineSetup {
@@ -269,6 +271,7 @@ impl TimelineSetup {
             show_video_names: v.show_video_names,
             show_audio_names: v.show_audio_names,
             dynamic_waveforms: extras.dynamic_waveforms,
+            audio_samples: v.audio_samples,
         }
     }
 
@@ -278,6 +281,7 @@ impl TimelineSetup {
         (v.show_thumbnails, v.thumbnail_mode, v.show_waveforms) = (self.show_thumbnails, self.thumbnail_mode, self.show_waveforms);
         (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
         extras.dynamic_waveforms = self.dynamic_waveforms;
+        v.audio_samples = self.audio_samples;
     }
 
     /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought
@@ -1366,5 +1370,29 @@ pub struct TranscriptExportChoice {
 impl Default for TranscriptExportChoice {
     fn default() -> Self {
         Self { format: None, timecodes: false, speakers: true }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TimelineSetup, TimelineView};
+
+    /// Audio Samples comes back at the next start; a setup file saved before it opens with it off.
+    #[test]
+    fn the_timeline_setup_keeps_audio_samples_across_a_restart() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-timeline-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(TimelineSetup::FILE);
+        let mut extras = Default::default();
+        let view = TimelineView { audio_samples: true, ..TimelineView::default() };
+        TimelineSetup::of(&view, &extras).save(&path).unwrap();
+        let mut restarted = TimelineView::default();
+        TimelineSetup::load(&path).show(&mut restarted, &mut extras);
+        assert!(restarted.audio_samples, "saved on, opens on");
+        std::fs::write(&path, b"{\"showWaveforms\": true}").unwrap();
+        let mut older = TimelineView { audio_samples: true, ..TimelineView::default() };
+        TimelineSetup::load(&path).show(&mut older, &mut extras);
+        assert!(!older.audio_samples, "a file without it opens with it off");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
