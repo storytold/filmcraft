@@ -323,8 +323,25 @@ pub fn read_range(r: &dyn ByteReader, offset: u64, len: usize) -> io::Result<Vec
 /// Returns `None` when the format is not this opener's.
 pub type ReaderOpener = fn(name: &str, head: &[u8], reader: &SharedReader) -> Option<Result<SharedSource>>;
 
-/// Bytes sniffed by [`open_reader`].
-pub const HEAD_LEN: usize = 64 * 1024;
+/// Bytes sniffed by [`open_reader`]: past the longest run-in an MXF file may start with (64 KiB).
+pub const HEAD_LEN: usize = 72 * 1024;
+
+/// Why no opener takes a file, where its first bytes (`head`) decide that: every format its extension
+/// stands for is known by them, and they are none of those, nor a still image. Without this a movie
+/// whose start is missing (a download that has not reached it yet) was read whole, and copied, only to
+/// say that it is not recognised.
+fn refused_by_head(name: &str, head: &[u8]) -> Option<MediaError> {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let known_by_head = crate::VIDEO_EXTENSIONS.contains(&ext.as_str()) || matches!(ext.as_str(), "wav" | "wave" | "bwf" | "m4a" | "opus");
+    if !known_by_head || crate::still::exr::sniff(head) || crate::still::sniff(name, head) {
+        return None;
+    }
+    Some(MediaError::Unsupported(if head.iter().all(|b| *b == 0) {
+        format!("{name}: the beginning of the file is missing (it holds only zeros). The download may not be finished, or the copy is damaged")
+    } else {
+        format!("{name}: unrecognised format")
+    }))
+}
 
 /// Open media from a reader: reader openers first, then WAV (read in place); otherwise read the
 /// whole file and use the byte openers (`extra`, then stills).
@@ -345,6 +362,11 @@ pub fn open_reader_within(name: &str, reader: SharedReader, reader_openers: &[Re
     }
     if crate::wav::sniff(&head) {
         return Ok(Arc::new(crate::wav::WavSource::open(name, reader)?));
+    }
+    if reader.len() > HEAD_LEN as u64
+        && let Some(refused) = refused_by_head(name, &head)
+    {
+        return Err(refused);
     }
     if reader.len() > max_whole {
         return Err(MediaError::Unsupported(format!("{name}: no streaming reader for this format, and it is too large to read whole here")));
@@ -566,6 +588,31 @@ mod tests {
         let a = src.audio(rate as i64 * 30, 16, rate as u32).unwrap();
         assert!(a.channels[0].iter().all(|&s| s == 0.0));
         assert_eq!(read(), before);
+    }
+
+    /// A movie or WAV whose start is missing (a download that has not reached it yet) is refused after
+    /// its head on import, which has no size limit. A still under a movie's name still opens, and a
+    /// format that is found anywhere in the file is still read whole.
+    #[test]
+    fn a_file_without_its_start_is_not_read_whole() {
+        let open = |name: &str, bytes: Vec<u8>| {
+            let r = Arc::new(Counting(MemReader(Arc::from(bytes)), Default::default()));
+            let opened = open_reader(name, r.clone(), &[], &[]);
+            (opened, r.1.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        for name in ["half.MP4", "half.mov", "half.mkv", "half.mxf", "half.avi", "half.wav"] {
+            for (fill, says) in [(0, "beginning of the file is missing"), (0xA5, "unrecognised format")] {
+                let (opened, read) = open(name, vec![fill; 4 * HEAD_LEN]);
+                assert!(read <= HEAD_LEN as u64, "{name}: {read} bytes read");
+                let e = opened.err().unwrap();
+                assert!(matches!(&e, MediaError::Unsupported(m) if m.contains(says)), "{name}: {e}");
+            }
+        }
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(200, 200).write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+        assert!(bmp.get_ref().len() > HEAD_LEN);
+        assert!(open("picture.mp4", bmp.into_inner()).0.is_ok());
+        assert!(open("half.mp3", vec![0; 4 * HEAD_LEN]).1 > 4 * HEAD_LEN as u64);
     }
 
     #[test]
