@@ -645,12 +645,21 @@ const PICTURE_TRIES: usize = 3;
 
 impl FilmcraftMcp {
     /// The Program monitor of the open window. The picture is taken again when Mute All Effects changes
-    /// around it, so the caption always tells what it shows.
+    /// around it, so the caption always tells what it shows. A refused one is not.
     async fn program_picture(&self, on: &On, b: &BridgeClient, max: u32) -> Result<CallToolResult, McpError> {
-        let mut muted = self.effects_muted(on).await;
+        let mut muted = match self.effects_muted(on).await {
+            Ok(muted) => muted,
+            Err(e) => return Ok(fail(e)),
+        };
         for _ in 0..PICTURE_TRIES {
             let picture = self.screenshot(b, Some("Program".into()), max, &frame_caption(LIVE_WINDOW, muted)).await;
-            let muted_after = self.effects_muted(on).await;
+            if picture.as_ref().is_ok_and(|picture| picture.is_error == Some(true)) {
+                return picture;
+            }
+            let muted_after = match self.effects_muted(on).await {
+                Ok(muted) => muted,
+                Err(e) => return Ok(fail(e)),
+            };
             if muted_after == muted {
                 return picture;
             }
@@ -659,8 +668,14 @@ impl FilmcraftMcp {
         Ok(fail("Mute All Effects kept changing while the picture was taken"))
     }
 
-    async fn effects_muted(&self, on: &On) -> bool {
-        self.run_on(on, "sequence.inspect", json!({})).await.is_ok_and(|sequence| sequence["effectsMuted"] == json!(true))
+    /// Whether the app leaves the effects out: not when it answers that no sequence is open. An app that
+    /// can't be asked is an error, not a "no".
+    async fn effects_muted(&self, on: &On) -> Result<bool, AutomationError> {
+        match self.run_on(on, "sequence.inspect", json!({})).await {
+            Ok(sequence) => Ok(sequence["effectsMuted"] == json!(true)),
+            Err(AutomationError::App(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     async fn screenshot(&self, b: &BridgeClient, panel: Option<String>, max: u32, caption: &str) -> Result<CallToolResult, McpError> {
