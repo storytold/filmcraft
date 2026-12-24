@@ -40,7 +40,13 @@ impl FilmcraftApp {
         let back = back && self.playback.origin_sequence == self.session.state.active_sequence;
         self.stop();
         if back {
-            self.session.set_playhead(origin);
+            // the Export preview stays inside its range, which can have moved since playback began
+            let bounds = if self.ui.mode == state::Mode::Export { panels::export_mode::preview_bounds(self) } else { None };
+            let rate = self.session.sequence_rate();
+            self.session.set_playhead(match bounds {
+                Some((first, last)) => rate.tick_of(rate.frame_at(origin).clamp(first, last)),
+                None => origin,
+            });
         }
     }
 

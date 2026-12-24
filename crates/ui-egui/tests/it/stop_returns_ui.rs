@@ -316,3 +316,40 @@ fn the_settings_menus_carry_the_checkbox() {
         assert_eq!(d.on(), !before, "{checkbox} switches the setting");
     }
 }
+
+/// The Export preview's range can move while it plays: a stop that returns lands inside the range it
+/// has now, not on a start position the range left behind.
+#[test]
+fn an_export_preview_stop_returns_inside_the_range_it_has_now() {
+    for stop in ["end", "command"] {
+        let mut h = harness(true);
+        let rate = h.state().session.sequence_rate();
+        h.state_mut().session.execute("markers.markIn", json!({"frame": 10, "target": "program"})).unwrap();
+        h.state_mut().session.execute("markers.markOut", json!({"frame": 60, "target": "program"})).unwrap();
+        invoke(&mut h, "mode.export", json!({}));
+        h.step();
+        h.state_mut().ui.export.range = "inOut".into();
+        h.state_mut().session.set_playhead(rate.tick_of(10));
+        h.state_mut().play(1.0);
+        for _ in 0..80 {
+            h.step();
+            if rate.frame_at(h.state().session.playhead()) > 25 {
+                break;
+            }
+        }
+        assert!(h.state().playback.playing && rate.frame_at(h.state().session.playhead()) > 25, "the preview plays past frame 25");
+        h.state_mut().session.execute("markers.markIn", json!({"frame": 20, "target": "program"})).unwrap();
+        // the marks moved: the page takes them on its next frame, and the range picked stays In/Out
+        if stop == "command" {
+            invoke(&mut h, "playback.stop", json!({"monitor": "program"}));
+        }
+        for _ in 0..80 {
+            h.step();
+            if !h.state().playback.playing {
+                break;
+            }
+        }
+        assert!(!h.state().playback.playing, "{stop}: the preview stopped");
+        assert_eq!(rate.frame_at(h.state().session.playhead()), 20, "{stop}: the range's first frame, not frame 10 before it");
+    }
+}
