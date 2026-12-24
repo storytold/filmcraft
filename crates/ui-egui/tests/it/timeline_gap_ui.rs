@@ -82,6 +82,19 @@ impl Driver {
         self.frames(3);
     }
 
+    /// Right click in the empty time after `clip`, the last on its track.
+    fn right_click_after(&mut self, clip: ClipId) {
+        let r = self.rect(&format!("timeline.clip.{}", clip.0)).expect("the clip is shown");
+        self.ok("ui.click", json!({"x": r[0] + r[2] + 40.0, "y": r[1] + r[3] / 2.0, "button": "right"}));
+        self.frames(3);
+    }
+
+    /// Start and end of clip `n` on V1.
+    fn v1_item(&mut self, n: usize) -> (i64, i64) {
+        let item = &self.harness.state().session.active_sequence().unwrap().video_tracks[0].items[n];
+        (item.start.0, item.range().end().0)
+    }
+
     fn start(&mut self, c: ClipId) -> i64 {
         self.harness.state_mut().session.active_sequence().unwrap().find_item(c).map(|(_, i)| i.start.0).unwrap()
     }
@@ -122,6 +135,39 @@ fn right_clicking_a_gap_offers_ripple_delete() {
     d.ok("ui.click", json!({"id": "timeline.gapMenu.edit.rippleDelete"}));
     d.frames(3);
     assert_eq!(d.start(b), f48, "Ripple Delete closes the gap");
+}
+
+/// #6881: the menu of empty time adds a graphic where the click was, no longer than the free time there.
+#[test]
+fn right_clicking_empty_time_adds_a_title_there() {
+    let (mut d, a, b) = Driver::two_clips();
+    let (f48, f96) = (d.frame(48), d.frame(96));
+    d.click_between(a, b, "right");
+    assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_some(), "a gap keeps Ripple Delete");
+    d.click("timeline.gapMenu.newLayer");
+    d.click("timeline.gapMenu.graphics.newText");
+    let title = d.v1_item(1);
+    assert!(title.0 > f48 && title.0 < f96, "it starts at the click: {title:?}");
+    assert_eq!(title.1, f96, "and ends at the next clip");
+
+    d.right_click_after(b);
+    assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_none(), "after the last clip there is no gap to close");
+    d.click("timeline.gapMenu.newLayer");
+    d.click("timeline.gapMenu.graphics.newRectangle");
+    let shape = d.v1_item(3);
+    assert!(shape.0 > d.start(b) + f48);
+    assert_eq!(shape.1 - shape.0, d.frame(120), "five seconds, to the nearest frame");
+    assert_eq!(d.harness.state_mut().session.undo().as_deref(), Some("New Graphic"));
+}
+
+/// Nothing can be added to a locked track, so its empty time after the last clip opens no menu.
+#[test]
+fn empty_time_of_a_locked_track_opens_no_menu() {
+    let (mut d, _, b) = Driver::two_clips();
+    let track = d.harness.state().session.active_sequence().unwrap().video_tracks[0].id;
+    d.ok("engine.execute", json!({"command": "timeline.setTrack", "params": {"track": track.0, "locked": true}}));
+    d.right_click_after(b);
+    assert!(d.rect("timeline.gapMenu.newLayer").is_none());
 }
 
 #[test]

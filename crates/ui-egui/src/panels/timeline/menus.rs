@@ -36,8 +36,13 @@ pub enum MenuTarget {
     EditPoint(EditPointTarget),
     /// A transition: the popup of its settings.
     Transition(TransitionId),
-    /// A selected gap (`gap_selection` of the session).
-    Gap,
+    /// Empty time on a track. Between two clips it is the selected gap (`gap_selection` of the session).
+    Space {
+        /// The track.
+        track: TrackId,
+        /// The time that was clicked.
+        at: Tick,
+    },
     /// The ruler, away from a marker.
     Ruler,
     /// A marker of the ruler.
@@ -117,9 +122,10 @@ fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option
             Some(MenuTarget::Transition(TransitionId(*id)))
         }
         ContextTarget::Gap { track, at, .. } => {
-            // A gap menu opens only on a bounded gap: past the last clip there is none (#648).
-            app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).ok()?;
-            Some(MenuTarget::Gap)
+            // Past the last clip there is no gap to select (#648).
+            let gap = app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_ok();
+            let track = TrackId(track.0);
+            (gap || new_layer_space(app, track, *at).is_some()).then_some(MenuTarget::Space { track, at: *at })
         }
         ContextTarget::Key { line, at, .. } => Some(MenuTarget::Key { line: *line, at: *at }),
         // Production opens the selection's clip menu there; with nothing selected its rows are disabled.
@@ -191,7 +197,7 @@ fn nodes_for(app: &FilmcraftApp, target: &MenuTarget) -> Vec<Node> {
     match target {
         MenuTarget::Clip(clip) => clip_nodes(app, *clip),
         MenuTarget::EditPoint(point) => edit_point_nodes(app, *point),
-        MenuTarget::Gap => gap_nodes(app),
+        MenuTarget::Space { track, at } => space_nodes(app, *track, *at),
         MenuTarget::Ruler => ruler_nodes(app),
         MenuTarget::Marker(marker) => marker_nodes(app, *marker),
         MenuTarget::Track(track) => track_menu(app, *track),
@@ -538,8 +544,63 @@ fn caption_track_menu(app: &FilmcraftApp, track: TrackId) -> Option<Vec<Node>> {
     ])
 }
 
-/// The menu of a right-clicked gap: Ripple Delete closes it, greyed out with the reason as its tooltip when the gap
-/// can't close (a sync-locked track has a clip in the way, #2960).
+/// The menu of right-clicked empty time on a track: the rows of the gap there, if any, and New Layer.
+fn space_nodes(app: &FilmcraftApp, track: TrackId, at: Tick) -> Vec<Node> {
+    let mut groups = Vec::new();
+    if app.session.state.gap_selection.is_some() {
+        groups.push(gap_nodes(app));
+    }
+    groups.extend(new_layer_space(app, track, at).map(|space| vec![new_layer_node(&space)]));
+    separated(groups)
+}
+
+/// Where a graphic made from the menu of empty time goes.
+struct NewLayerSpace {
+    /// Index of the video track.
+    track: usize,
+    at: Tick,
+    seconds: f64,
+}
+
+/// The free time from `at` on the video track `track`, as long as a new graphic at most; `None` where no graphic can go.
+fn new_layer_space(app: &FilmcraftApp, track: TrackId, at: Tick) -> Option<NewLayerSpace> {
+    let seq = app.session.active_sequence()?;
+    let index = seq.video_tracks.iter().position(|t| t.id == track)?;
+    let track = &seq.video_tracks[index];
+    let at = seq.settings.frame_rate.snap(at.max(Tick::ZERO));
+    if track.locked || track.item_at(at).is_some() {
+        return None;
+    }
+    let free = track.items.iter().map(|it| it.start).filter(|start| *start > at).min().map_or(NEW_GRAPHIC_SECONDS, |next| (next - at).seconds());
+    Some(NewLayerSpace { track: index, at, seconds: free.min(NEW_GRAPHIC_SECONDS) })
+}
+
+/// The length of a new graphic with room after it, as the Graphics menu makes it.
+const NEW_GRAPHIC_SECONDS: f64 = 5.0;
+
+/// The rows of Graphics ▸ New Layer that need no file.
+const NEW_LAYER_MENU: &[(&str, &str)] = &[
+    ("Text", "graphics.newText"),
+    ("Vertical Text", "graphics.newVerticalText"),
+    ("Rectangle", "graphics.newRectangle"),
+    ("Ellipse", "graphics.newEllipse"),
+    ("Polygon", "graphics.newPolygon"),
+];
+
+fn new_layer_node(space: &NewLayerSpace) -> Node {
+    let params = json!({"track": space.track, "time": space.at.0, "seconds": space.seconds});
+    let rows = NEW_LAYER_MENU
+        .iter()
+        .map(|&(label, command)| {
+            let item = Item::new(CommandRef::with_params(command, params.clone()), I18N.t(lang(), label).to_string());
+            Node::from(item.key(format!("timeline.gapMenu.{command}")))
+        })
+        .collect();
+    Node::submenu(I18N.t(lang(), "New Layer").to_string(), rows).keyed("timeline.gapMenu.newLayer")
+}
+
+/// The rows of a gap: Ripple Delete closes it, greyed out with the reason as its tooltip when the gap can't close (a
+/// sync-locked track has a clip in the way, #2960).
 fn gap_nodes(app: &FilmcraftApp) -> Vec<Node> {
     let why = filmcraft_engine::find_command("edit.rippleDelete").map_or(Ok(()), |c| (c.enabled)(&app.session)).err();
     let item = plain("edit.rippleDelete", "Ripple Delete", "timeline.gapMenu.edit.rippleDelete".into())
