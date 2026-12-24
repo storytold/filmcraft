@@ -6,7 +6,7 @@
 //! `export-*.png` there; without it no GPU is needed.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc::channel};
+use std::sync::{Arc, Mutex, mpsc::channel};
 
 use crate::support::{Drive, builder, demo_session, driver, save_snapshot, start, with_snapshots};
 use craft::host::{Picked, ScriptedFiles};
@@ -384,6 +384,54 @@ fn queue_panel_send_reorder_cancel_start_retry() {
     d.frames(2);
     d.click("export.queue.clear");
     assert!(d.queue().is_empty());
+}
+
+/// The disk, on which a caption file is written once the test lets go of the lock.
+struct SlowCaptions(Arc<Mutex<()>>);
+impl filmcraft_engine::Services for SlowCaptions {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        filmcraft_engine::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        filmcraft_engine::FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        drop(self.0.lock());
+        filmcraft_engine::FsServices.write_file_new(path, data)
+    }
+    fn exclusive_writes(&self, _dir: &str) -> bool {
+        true
+    }
+}
+
+/// A bin export's progress is at its end while its caption file is still being written. The window looks again by
+/// itself then, as nothing else would start the next item before the mouse moves.
+#[test]
+fn the_window_follows_the_queue_while_an_export_writes_its_caption_file() {
+    let mut d = Driver::new("queue-captions");
+    let disk = Arc::new(Mutex::new(()));
+    d.app().session.services = Arc::new(SlowCaptions(disk.clone()));
+    let bin = d.exec("file.newBin", json!({"name": "Shots"}))["bin"].clone();
+    for name in ["One", "Two"] {
+        d.exec("file.newBarsAndTone", json!({"bin": bin, "name": name, "width": 64, "height": 36, "seconds": 0.25}));
+    }
+    let folder = d.path("");
+    d.exec(
+        "export.queue.addBin",
+        json!({"bin": bin, "path": folder, "format": "wav", "fps": 29.97, "captionSidecar": "mcc", "captionSidecarEveryFrame": true}),
+    );
+    let held = disk.lock().unwrap();
+    d.exec("export.queue.start", json!({}));
+    d.wait_until("the media", |d| d.app().session.jobs.iter().any(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
+    for _ in 0..50 {
+        d.frames(1);
+        let next = d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(next <= std::time::Duration::from_secs(1), "the window sleeps while the queue has work: {next:?}");
+    }
+    drop(held);
+    d.wait_until("the queue", |d| !d.app().session.export_queue.is_active());
+    assert!(d.queue().iter().all(|i| i["status"] == "done"));
+    assert!(Path::new(&d.path("One.mcc")).exists() && Path::new(&d.path("Two.mcc")).exists());
 }
 
 #[test]
