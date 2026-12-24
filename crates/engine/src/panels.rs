@@ -107,10 +107,9 @@ impl EventLog {
 
 /// Report background jobs that started or finished since the last call.
 pub fn log_jobs(s: &mut Session) {
-    crate::export_tools::settle_queue(s);
     let mut out = Vec::new();
     for j in &s.jobs {
-        let finished = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|_| !crate::export_tools::unsettled(s, j.id));
+        let finished = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let known = s.log.jobs.get(&j.id).copied();
         if known.is_none() {
             out.push((Level::Info, format!("Started: {}", j.label)));

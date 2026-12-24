@@ -17,7 +17,7 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use filmcraft_engine::{FileMark, Services, StagedSidecar};
+use filmcraft_engine::Services;
 use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
 use wasm_bindgen_futures::JsFuture;
 
@@ -48,7 +48,7 @@ struct Fs {
     /// Called when fetched bytes arrive (repaint the UI so pending frames are retried).
     on_data: Option<Rc<dyn Fn()>>,
     /// Called after a file was written (path, bytes): the app offers it as a download.
-    on_write: Option<Rc<dyn Fn(&str, &Arc<[u8]>)>>,
+    on_write: Option<Rc<dyn Fn(&str, &[u8])>>,
 }
 
 thread_local! {
@@ -61,7 +61,7 @@ pub fn set_on_data(f: impl Fn() + 'static) {
 }
 
 /// Hook for written files (downloads).
-pub fn set_on_write(f: impl Fn(&str, &Arc<[u8]>) + 'static) {
+pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
@@ -91,6 +91,16 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
+}
+
+/// The in-memory bytes written at `path` (saved projects and exports are held here; host mode
+/// hands them to the host at the next frame instead of downloading them). Blob entries — opened
+/// media — are never written, only registered, so a written path is always in memory.
+pub fn mem_bytes(path: &str) -> Option<Arc<[u8]>> {
+    FS.with(|fs| match fs.borrow().entries.get(path) {
+        Some(Entry::Mem(b)) => Some(b.clone()),
+        _ => None,
+    })
 }
 
 /// (path, size, kind) of every file.
@@ -356,16 +366,15 @@ impl Services for WebServices {
         if let Some(rel) = path.strip_prefix("/opfs/") {
             crate::opfs::write(rel.to_string(), data.to_vec());
         }
-        let held: Arc<[u8]> = Arc::from(data);
         let hook = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
-            fs.entries.insert(path.to_string(), Entry::Mem(held.clone()));
+            fs.entries.insert(path.to_string(), Entry::Mem(Arc::from(data)));
             fs.on_write.clone()
         });
         if !path.starts_with("/opfs/")
             && let Some(h) = hook
         {
-            h(path, &held);
+            h(path, data);
         }
         Ok(())
     }
@@ -375,42 +384,21 @@ impl Services for WebServices {
     }
 
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.stage_export_sidecar(path, data)?;
-        self.publish_export_sidecar(path);
-        Ok(())
-    }
-
-    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> io::Result<StagedSidecar> {
         if path.starts_with("/opfs/") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
         }
-        FS.with(|fs| {
+        let hook = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
             if fs.entries.contains_key(path) {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
-            let held: Arc<[u8]> = Arc::from(data);
-            fs.entries.insert(path.to_owned(), Entry::Mem(held.clone()));
-            Ok(StagedSidecar { path: path.to_owned(), mark: Some(FileMark::Held(held)) })
-        })
-    }
-
-    fn file_mark(&self, path: &str) -> Option<FileMark> {
-        FS.with(|fs| match fs.borrow().entries.get(path)? {
-            Entry::Mem(bytes) => Some(FileMark::Held(bytes.clone())),
-            Entry::Blob { .. } => None,
-        })
-    }
-
-    fn publish_export_sidecar(&self, path: &str) {
-        let written = FS.with(|fs| {
-            let fs = fs.borrow();
-            let Entry::Mem(bytes) = fs.entries.get(path)? else { return None };
-            Some((fs.on_write.clone()?, bytes.clone()))
-        });
-        if let Some((hook, bytes)) = written {
-            hook(path, &bytes);
+            fs.entries.insert(path.to_owned(), Entry::Mem(Arc::from(data)));
+            Ok(fs.on_write.clone())
+        })?;
+        if let Some(hook) = hook {
+            hook(path, data);
         }
+        Ok(())
     }
 
     /// Drop a file the app wrote into the virtual table, so a retry can take its name again. A file
@@ -516,37 +504,33 @@ mod exclusive_write_tests {
     }
 
     #[test]
-    fn an_exclusive_caption_sidecar_is_offered_only_when_published() {
-        let host = WebServices;
-        let path = "/exports/staged-caption-test.srt";
+    fn a_bin_export_offers_its_captions_after_its_movie() {
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::new(Arc::new(WebServices));
         let downloads = Rc::new(RefCell::new(Vec::new()));
         let received = downloads.clone();
-        set_on_write(move |path, bytes| received.borrow_mut().push((path.to_owned(), bytes.to_vec())));
-        host.stage_export_sidecar(path, b"caption").unwrap();
-        assert_eq!(host.write_file_new(path, b"collision").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        assert!(downloads.borrow().is_empty());
-        host.remove_file(path).unwrap();
-        host.publish_export_sidecar(path);
-        assert!(downloads.borrow().is_empty());
-
-        host.stage_export_sidecar(path, b"retry").unwrap();
-        host.publish_export_sidecar(path);
-        assert_eq!(*downloads.borrow(), [(path.to_owned(), b"retry".to_vec())]);
-        host.remove_file(path).unwrap();
-        FS.with(|fs| fs.borrow_mut().on_write = None);
-    }
-
-    #[test]
-    fn a_caption_sidecar_is_told_from_the_same_captions_written_again() {
-        let host = WebServices;
-        let path = "/exports/replaced-caption-test.srt";
-        FS.with(|fs| fs.borrow_mut().on_write = None);
-        let staged = host.stage_export_sidecar(path, b"caption").unwrap();
-        assert!(staged.mark.is_some() && host.file_mark(path) == staged.mark);
-        host.write_file(path, b"caption").unwrap();
-        assert!(host.file_mark(path) != staged.mark);
-        host.remove_file(path).unwrap();
-        assert!(host.file_mark(path).is_none());
+        set_on_write(move |path, bytes| received.borrow_mut().push((path.to_owned(), bytes.len())));
+        let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+        s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36, "seconds": 0.1})).unwrap();
+        let settings = json!({"bin": bin, "path": "/exports", "format": "prores", "fps": 29.97, "captionSidecar": "mcc", "captionSidecarEveryFrame": true});
+        let added = s.execute("export.queue.addBin", settings).unwrap();
+        let movie = added["items"][0]["path"].as_str().unwrap().to_owned();
+        let captions = std::path::Path::new(&movie).with_extension("mcc").to_string_lossy().into_owned();
+        s.execute("export.queue.start", json!({})).unwrap();
+        assert!(downloads.borrow().is_empty() && !s.stepped.is_empty(), "the movie is made between frames");
+        for _ in 0..1000 {
+            if !s.pump_jobs(std::time::Duration::from_millis(5)) {
+                break;
+            }
+        }
+        assert_eq!(downloads.borrow().iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [movie.clone(), captions.clone()]);
+        assert!(downloads.borrow().iter().all(|(_, len)| *len > 0));
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.on_write = None;
+            fs.entries.remove(&movie);
+            fs.entries.remove(&captions);
+        });
     }
 
     #[test]

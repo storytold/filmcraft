@@ -1101,7 +1101,7 @@ fn clip_bin(s: &mut Session) -> Value {
 }
 
 #[test]
-fn a_job_that_does_not_start_discards_only_the_exclusive_caption_sidecar_it_wrote() {
+fn a_bin_job_that_does_not_start_leaves_no_caption_file() {
     use crate::export_tools::REFUSE_NEXT_SPAWN;
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-no-start"));
     let mut s = Session::default();
@@ -1109,7 +1109,7 @@ fn a_job_that_does_not_start_discards_only_the_exclusive_caption_sidecar_it_wrot
     let single = dir.0.join("Single.wav");
     REFUSE_NEXT_SPAWN.set(true);
     s.execute("file.exportMedia", json!({"sequence": sequence, "path": single, "format": "wav", "captionSidecar": "srt"})).unwrap_err();
-    assert!(single.with_extension("srt").exists(), "an ordinary export's sidecar is not this job's to remove");
+    assert!(single.with_extension("srt").exists(), "an ordinary export writes its sidecar first");
 
     let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
     REFUSE_NEXT_SPAWN.set(true);
@@ -1169,143 +1169,59 @@ fn every_frame_mcc(mut params: Value) -> Value {
 }
 
 #[test]
-fn a_bin_job_leaves_a_caption_file_that_took_the_place_of_its_own() {
-    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-replaced"));
-    let mut s = Session::default();
-    let (bin, _) = captioned_bin(&mut s);
-    for status in ["failed", "done"] {
-        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
-        let media = Path::new(added["items"][0]["path"].as_str().unwrap()).to_path_buf();
-        if status == "failed" {
-            std::fs::write(&media, b"another writer").unwrap();
-        }
-        s.execute("export.queue.start", json!({})).unwrap();
-        // the queue settles the job at its next look, so this comes before that however fast the job is
-        let sidecar = media.with_extension("srt");
-        assert!(sidecar.exists());
-        std::fs::write(&sidecar, b"captions from somewhere else").unwrap();
-        s.execute("export.queue.start", json!({"wait": true})).unwrap();
-        let job = &queue(&mut s)[0];
-        assert_eq!(job["status"], status, "{job}");
-        assert_eq!(std::fs::read(&sidecar).unwrap(), b"captions from somewhere else");
-        let told = job["result"]["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().unwrap().contains("Shot")));
-        assert_eq!(told, status == "done", "{job}");
-        let log = s.execute("events.list", json!({"level": "warning"})).unwrap()["entries"].to_string();
-        assert_eq!(log.matches("was changed or removed").count(), if status == "done" { 2 } else { 1 }, "{log}");
-        if status == "failed" {
-            let retried = s.execute("export.queue.retry", json!({"id": job["id"], "start": true, "wait": true})).unwrap();
-            assert_eq!(retried["items"][0]["status"], "done", "{retried}");
-            assert_eq!(std::fs::read(&sidecar).unwrap(), b"captions from somewhere else");
-        }
-        s.execute("export.queue.clear", json!({"all": true})).unwrap();
-    }
-}
-
-/// Its size and time alone don't tell such a copy from the file the export wrote.
-#[cfg(unix)]
-#[test]
-fn a_bin_job_leaves_a_copy_of_its_caption_file_that_kept_the_time() {
-    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-copy"));
+fn a_bin_job_that_fails_leaves_a_caption_file_from_somewhere_else() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-foreign"));
     let mut s = Session::default();
     let (bin, _) = captioned_bin(&mut s);
     let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
-    let media = Path::new(added["items"][0]["path"].as_str().unwrap());
-    std::fs::write(media, b"another writer").unwrap();
+    let media = Path::new(added["items"][0]["path"].as_str().unwrap()).to_path_buf();
+    std::fs::write(&media, b"another writer").unwrap();
     s.execute("export.queue.start", json!({})).unwrap();
-    let (sidecar, copy) = (media.with_extension("srt"), dir.0.join("copy.srt"));
-    let modified = std::fs::metadata(&sidecar).unwrap().modified().unwrap();
-    std::fs::copy(&sidecar, &copy).unwrap();
-    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(modified).unwrap();
-    std::fs::rename(&copy, &sidecar).unwrap();
+    let sidecar = media.with_extension("srt");
+    std::fs::write(&sidecar, b"captions from somewhere else").unwrap();
     let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
     assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
-    assert!(sidecar.exists());
+    assert_eq!(std::fs::read(&sidecar).unwrap(), b"captions from somewhere else");
+
+    let retried = s.execute("export.queue.retry", json!({"id": failed["items"][0]["id"], "start": true, "wait": true})).unwrap();
+    assert_eq!(retried["items"][0]["status"], "done", "{retried}");
+    let retried = Path::new(retried["items"][0]["path"].as_str().unwrap()).with_extension("srt");
+    assert!(std::fs::read_to_string(retried).unwrap().contains("Shot caption"));
+    assert_eq!(std::fs::read(&sidecar).unwrap(), b"captions from somewhere else");
 }
 
 #[test]
-fn reading_the_jobs_or_the_events_settles_an_export_and_starts_none() {
-    let dir = Scratch(crate::media_test_util::tmp_dir("bin-read-starts-none"));
-    let mut s = Session::default();
-    let clips = clip_bin(&mut s);
-    s.execute("file.newBarsAndTone", json!({"bin": clips, "name": "Next", "width": 64, "height": 36, "seconds": 0.25})).unwrap();
-    for reader in ["jobs.list", "events.list"] {
-        s.execute("export.queue.addBin", json!({"bin": clips, "path": dir.0, "format": "wav"})).unwrap();
-        s.execute("export.queue.start", json!({})).unwrap();
-        let result = s.jobs.last().unwrap().result.clone();
-        while result.lock().unwrap().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        s.execute(reader, json!({})).unwrap();
-        let status: Vec<_> = s.export_queue.items.iter().map(|i| i.status).collect();
-        assert_eq!(status, [crate::export_tools::QueueStatus::Done, crate::export_tools::QueueStatus::Ready], "{reader}");
-        s.execute("export.queue.start", json!({"wait": true})).unwrap();
-        s.execute("export.queue.clear", json!({"all": true})).unwrap();
-    }
-}
-
-#[test]
-fn whoever_reads_that_a_bin_job_ended_reads_that_its_caption_file_was_replaced() {
-    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar-told"));
-    let mut s = Session::default();
-    let (bin, _) = captioned_bin(&mut s);
-    for reader in ["jobs.list", "events.list"] {
-        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
-        let sidecar = Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("srt").to_string_lossy().to_string();
-        s.execute("export.queue.start", json!({})).unwrap();
-        std::fs::write(&sidecar, b"captions from somewhere else").unwrap();
-        let job = s.jobs.last().unwrap();
-        let (id, result) = (job.id, job.result.clone());
-        while result.lock().unwrap().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        // the log can look at the jobs when the queue has not looked at them since this one ended
-        crate::panels::log_jobs(&mut s);
-        let told = s.execute(reader, json!({})).unwrap();
-        let told = match reader {
-            "jobs.list" => told.as_array().unwrap().iter().find(|j| j["id"] == id).unwrap()["result"]["warnings"].to_string(),
-            _ => told["entries"].to_string(),
-        };
-        assert!(told.contains(&json!(sidecar).to_string().replace('"', "")), "{reader}: {told}");
-        s.execute("export.queue.clear", json!({"all": true})).unwrap();
-    }
-}
-
-#[test]
-fn a_download_host_offers_the_caption_file_a_bin_job_wrote_and_no_other() {
-    use std::collections::BTreeMap;
+fn a_bin_job_writes_its_caption_file_after_its_media_and_only_to_a_free_name() {
+    use std::io::ErrorKind;
     use std::sync::{Arc, Mutex};
-    /// Files in memory, each with the number of the write that made it as its time.
+    /// Files in memory, in the order they were made.
     #[derive(Default)]
-    struct Downloads {
-        files: Mutex<BTreeMap<String, u64>>,
-        writes: std::sync::atomic::AtomicU64,
-        offered: Mutex<Vec<String>>,
-        /// Written over the caption file as the media arrives.
-        replaces: Mutex<Option<String>>,
-        /// Refuses every file but a caption file.
+    struct Host {
+        files: Mutex<Vec<(String, Vec<u8>)>>,
+        /// Another writer's file, made as the media arrives.
+        intruder: Mutex<Option<String>>,
+        /// Takes no new file.
         full: std::sync::atomic::AtomicBool,
     }
-    impl crate::Services for Downloads {
-        fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
-            Err(std::io::ErrorKind::NotFound.into())
+    impl crate::Services for Host {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            self.files.lock().unwrap().iter().find(|(p, _)| p == path).map(|(_, data)| data.clone()).ok_or_else(|| ErrorKind::NotFound.into())
         }
-        fn write_file(&self, path: &str, _data: &[u8]) -> std::io::Result<()> {
-            let n = self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.files.lock().unwrap().insert(path.to_string(), n);
-            Ok(())
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Err(ErrorKind::Unsupported.into())
         }
         fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
-            if let Some(replaced) = self.replaces.lock().unwrap().take_if(|replaced| replaced != path) {
-                self.write_file(&replaced, data)?;
+            if self.full.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(ErrorKind::StorageFull.into());
             }
-            if self.full.load(std::sync::atomic::Ordering::Relaxed) && !path.ends_with(".mcc") {
-                return Err(std::io::ErrorKind::StorageFull.into());
+            let intruder = self.intruder.lock().unwrap().take();
+            let mut files = self.files.lock().unwrap();
+            files.extend(intruder.map(|p| (p, b"captions from somewhere else".to_vec())));
+            if files.iter().any(|(p, _)| p == path) {
+                return Err(ErrorKind::AlreadyExists.into());
             }
-            self.write_file(path, data)
-        }
-        fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
-            let written = *self.files.lock().unwrap().get(path).ok_or(std::io::ErrorKind::NotFound)?;
-            Ok(Some(filmcraft_project::FileStamp { size: 0, modified: written.into() }))
+            files.push((path.to_string(), data.to_vec()));
+            Ok(())
         }
         fn exclusive_writes(&self, _dir: &str) -> bool {
             true
@@ -1313,31 +1229,36 @@ fn a_download_host_offers_the_caption_file_a_bin_job_wrote_and_no_other() {
         fn export_in_memory(&self) -> bool {
             true
         }
-        fn publish_export_sidecar(&self, path: &str) {
-            self.offered.lock().unwrap().push(path.to_string());
-        }
     }
-    let host = Arc::new(Downloads::default());
+    let host = Arc::new(Host::default());
     let mut s = Session::new(host.clone());
     let bin = clip_bin(&mut s);
-    for replaced in [false, true] {
+    for (intruded, full) in [(false, false), (true, false), (false, true)] {
         let added = s.execute("export.queue.addBin", every_frame_mcc(json!({"bin": bin, "path": "/exports", "format": "wav"}))).unwrap();
-        let mcc = Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("mcc").to_string_lossy().to_string();
-        *host.replaces.lock().unwrap() = replaced.then(|| mcc.clone());
-        let done = s.execute("export.queue.start", json!({"wait": true})).unwrap();
-        assert_eq!(done["items"][0]["status"], "done", "{done}");
-        let offered = std::mem::take(&mut *host.offered.lock().unwrap());
-        assert_eq!(offered, if replaced { vec![] } else { vec![mcc] });
+        let media = added["items"][0]["path"].as_str().unwrap().to_string();
+        let mcc = Path::new(&media).with_extension("mcc").to_string_lossy().to_string();
+        *host.intruder.lock().unwrap() = intruded.then(|| mcc.clone());
+        host.full.store(full, std::sync::atomic::Ordering::Relaxed);
+        s.execute("export.queue.start", json!({"wait": true})).unwrap();
+
+        let job = queue(&mut s)[0].clone();
+        assert_eq!(job["status"], if full { "failed" } else { "done" }, "{job}");
+        let made: Vec<_> = std::mem::take(&mut *host.files.lock().unwrap());
+        let paths: Vec<_> = made.iter().map(|(p, _)| p.clone()).collect();
+        let expected = match (intruded, full) {
+            (false, false) => vec![media, mcc.clone()],
+            (true, false) => vec![mcc.clone(), media],
+            _ => vec![],
+        };
+        assert_eq!(paths, expected);
+
+        // whoever reads that the job is over reads that its captions are missing
+        let told = job["result"]["warnings"].to_string();
+        let log = s.execute("events.list", json!({"level": "warning"})).unwrap()["entries"].to_string();
+        assert_eq!((told.contains(&mcc), log.contains(&mcc)), (intruded, intruded), "{told} {log}");
+        s.execute("events.clear", json!({})).unwrap();
         s.execute("export.queue.clear", json!({"all": true})).unwrap();
     }
-
-    // this host can't remove files: the caption file a failed job leaves behind is not left unsaid
-    host.full.store(true, std::sync::atomic::Ordering::Relaxed);
-    s.execute("export.queue.addBin", every_frame_mcc(json!({"bin": bin, "path": "/exports", "format": "wav"}))).unwrap();
-    let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
-    assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
-    let log = s.execute("events.list", json!({"level": "warning"})).unwrap()["entries"].to_string();
-    assert!(log.contains("could not be removed"), "{log}");
 }
 
 #[test]
@@ -1368,7 +1289,7 @@ fn bin_exports_keep_files_created_after_enqueue_and_retry_to_a_free_name() {
 }
 
 #[test]
-fn a_bin_job_keeps_a_foreign_caption_sidecar_and_removes_its_own_when_it_fails() {
+fn a_bin_job_keeps_a_foreign_caption_sidecar_and_leaves_none_when_it_fails() {
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar"));
     let mut s = Session::default();
     let (bin, _) = captioned_bin(&mut s);
@@ -1379,8 +1300,7 @@ fn a_bin_job_keeps_a_foreign_caption_sidecar_and_removes_its_own_when_it_fails()
     assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
     assert_eq!(std::fs::read(sidecar).unwrap(), b"already here");
 
-    // the job writes its sidecar, then finds its media name taken: the sidecar goes with it, also one
-    // that is written without captions
+    // the job finds its media name taken: no sidecar either, nor one that is written without captions
     let clips = clip_bin(&mut s);
     for (ext, params) in [("srt", json!({"bin": bin, "captionSidecar": "srt"})), ("mcc", every_frame_mcc(json!({"bin": clips})))] {
         s.execute("export.queue.clear", json!({"all": true})).unwrap();

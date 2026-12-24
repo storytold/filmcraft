@@ -212,7 +212,8 @@ pub struct FileReader {
 /// path can tell whether it reached the file it opened or a new one its path now names.
 /// Where the host exposes no file identity (Windows: comparing would need
 /// `GetFileInformationByHandle`, and `unsafe` belongs to `crates/platform` alone) there is none.
-pub fn file_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
+#[cfg(any(unix, windows))]
+fn file_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

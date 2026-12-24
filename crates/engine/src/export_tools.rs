@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
-use crate::{EngineError, Event, Result, Session, StagedSidecar};
+use crate::{EngineError, Event, Result, Session};
 
 mod bin;
 
@@ -532,25 +532,37 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
     }
 }
 
-/// The caption sidecar an export wrote before its media.
-pub struct WrittenSidecar {
-    /// What `captions.export` reports for the file: `path`, `format`, `captions` and `warnings` (what
-    /// the format could not hold as it is).
-    pub report: Value,
-    /// The file itself, when the export is exclusive: it is the export's to settle when it ends
-    /// ([`settle_sidecar`]). Another export's may have replaced a file, and stays.
-    pub staged: Option<StagedSidecar>,
+/// The caption sidecar of an exclusive export (a bin sent to the queue), written once the media is
+/// there. Until then nothing of the export's is at its path, so an export that fails has no caption
+/// file to remove, and cannot take one from somewhere else for its own.
+pub struct PendingSidecar {
+    services: Arc<dyn crate::Services>,
+    path: String,
+    data: Vec<u8>,
+}
+
+impl PendingSidecar {
+    /// Write the file, unless its name was taken during the export. The media is good either way, so
+    /// `report` says what went wrong instead of the export failing.
+    pub(crate) fn write(self, report: &mut filmcraft_export::Report) {
+        if let Err(e) = self.services.write_file_new(&self.path, &self.data) {
+            report.warnings.push(format!("the caption file {} was not written: {e}", self.path));
+        }
+    }
 }
 
 /// Whether an export of `q` that asks for a caption sidecar writes one. A packet on every frame is
-/// asked for a continuous stream, so that MCC is written with or without a caption track (empty
+/// asked for a continuous stream, so the MCC is written with or without a caption track (empty
 /// packets only, then); a sparse sidecar needs captions.
 fn writes_sidecar(q: &filmcraft_project::Sequence, settings: &ExportSettings) -> bool {
     settings.caption_sidecar_every_frame || !q.caption_tracks.is_empty()
 }
 
-/// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
-fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<WrittenSidecar>> {
+/// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`, or
+/// for an exclusive export make it, to be written when the media is done.
+/// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
+/// (what the format could not hold as it is).
+fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<(Value, Option<PendingSidecar>)>> {
     let Some(kind) = settings.caption_sidecar.as_deref() else {
         if settings.caption_sidecar_every_frame {
             return Err(bad("export", "captionSidecarEveryFrame pads an MCC sidecar: set captionSidecar to mcc"));
@@ -611,15 +623,16 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     });
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
     let path = sidecar_path(&settings.path, kind, format);
-    // An exclusive export (a bin sent to the queue) reserves its sidecar's name: the host creates it
-    // only if it is free, and may hold the bytes until the media succeeds.
-    let written = if settings.exclusive_output {
-        s.services.stage_export_sidecar(&path, &filmcraft_captions::write(&doc, format, opts)).map(Some)
-    } else {
+    let pending = if !settings.exclusive_output {
         crate::captions::write_streamed(s, &path, &doc, format, opts).map(|_| None)
+    } else if file_there(s, &path) {
+        // known before the encode, so say it before the encode
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    } else {
+        Ok(Some(PendingSidecar { services: s.services.clone(), path: path.clone(), data: filmcraft_captions::write(&doc, format, opts) }))
     };
-    let staged = written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok(Some(WrittenSidecar { report: json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings}), staged }))
+    let pending = pending.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok(Some((json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings}), pending)))
 }
 
 fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> String {
@@ -628,7 +641,7 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
-/// and the caption sidecar it wrote first.
+/// and its caption sidecar, as [`write_sidecar`] reports it.
 pub fn spawn_export(
     s: &mut Session,
     project: Arc<Project>,
@@ -637,7 +650,7 @@ pub fn spawn_export(
     label: String,
     kind: crate::JobKind,
     wait: bool,
-) -> Result<(u64, Option<WrittenSidecar>)> {
+) -> Result<(u64, Option<Value>)> {
     let format = settings.format;
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
@@ -655,42 +668,8 @@ pub fn spawn_export(
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    let sidecar = write_sidecar(s, &project, seq, &settings)?;
-    let started = start_export(s, project, seq, settings, label, kind, wait);
-    // The job never ran: the exclusive sidecar written above would stay behind, and a retry
-    // writes another one under a new name. A failed `write_sidecar` returned before this point.
-    if started.is_err()
-        && let Some(staged) = sidecar.as_ref().and_then(|x| x.staged.as_ref())
-        && let Err(left) = settle_sidecar(&*s.services, staged, false)
-    {
-        s.log.push(crate::panels::Level::Warning, "export", left);
-    }
-    started.map(|id| (id, sidecar))
-}
-
-/// Settle the caption sidecar an exclusive export staged: offer it for download when the export is
-/// `done`, else remove it so that a retry can use its name. An error, with the file left as it is,
-/// when that can't be done or the file is no longer the export's: anyone can write to its path while
-/// the export runs, and their file must stay.
-///
-/// Both looks at the file go by its path, as no portable call removes a file by what it is. A file
-/// that takes the path right between the write and the first look, or between the last look and the
-/// removal, is therefore not noticed.
-fn settle_sidecar(services: &dyn crate::Services, sidecar: &StagedSidecar, done: bool) -> std::result::Result<(), String> {
-    let path = &sidecar.path;
-    if sidecar.mark.is_none() || services.file_mark(path) != sidecar.mark {
-        return Err(format!("the caption file {path} may not be the export's: it was changed or removed during the export, or FilmCraft can't tell"));
-    }
-    if done {
-        services.publish_export_sidecar(path);
-        return Ok(());
-    }
-    services.remove_file(path).map_err(|e| format!("the export's caption file {path} could not be removed: {e}"))
-}
-
-/// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
-    let format = settings.format;
+    let (sidecar, pending) = write_sidecar(s, &project, seq, &settings)?.unzip();
+    let pending = pending.flatten();
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
@@ -703,16 +682,20 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
         exporter.set_batch(1);
         s.jobs.push(job);
-        s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
-        return Ok(id);
+        s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res, sidecar: pending });
+        return Ok((id, sidecar));
     }
     let run = move || {
-        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
+        let mut r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
             .map_err(|e| e.to_string());
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
             prog.finished.store(true, Ordering::Relaxed);
+        }
+        // before the result, which tells that the export is over
+        if let (Ok(report), Some(pending)) = (&mut r, pending) {
+            pending.write(report);
         }
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
@@ -723,7 +706,7 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     } else {
         spawn_job(s, id, "filmcraft-export", run)?;
     }
-    Ok(id)
+    Ok((id, sidecar))
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
@@ -839,7 +822,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = json!({"job": id, "warnings": warnings});
     output_json(&mut out, &path, files);
     if let Some(sidecar) = sidecar {
-        out["captionSidecar"] = sidecar.report;
+        out["captionSidecar"] = sidecar;
     }
     if let Some(pr) = preset {
         out["preset"] = json!(pr.name);
@@ -894,9 +877,6 @@ pub struct QueueItem {
     pub error: Option<String>,
     /// The share of the encode done when it stopped (failed or cancelled), kept after its job is gone.
     pub reached: Option<f64>,
-    /// The caption sidecar a bin export wrote, while it encodes.
-    #[serde(skip)]
-    pub sidecar: Option<StagedSidecar>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -919,20 +899,10 @@ impl ExportQueue {
     }
 }
 
-/// Whether the queue has yet to settle the item that job `id` encodes. The job's end is not told
-/// before that: settling can add to its report, and whoever has read the end does not look again.
-pub(crate) fn unsettled(s: &Session, id: u64) -> bool {
-    s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding && i.job == Some(id))
-}
-
 /// A `jobs.list` entry: [`crate::Job::to_json`], plus `offlineMedia` for an export job, so callers
 /// that poll an export (the bridge, MCP long exports) can report it like `file.exportMedia` does.
 pub(crate) fn job_json(s: &Session, j: &crate::Job) -> Value {
     let mut v = j.to_json();
-    if unsettled(s, j.id) {
-        v["finished"] = json!(false);
-        v["result"] = Value::Null;
-    }
     if s.export_offline.contains_key(&j.id) {
         v["offlineMedia"] = offline_media_json(s, j.id);
     }
@@ -976,63 +946,44 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
     value
 }
 
-/// What one pass over the queue found ([`settle_queue`]).
-pub(crate) struct Settled {
-    finished_any: bool,
-    /// An encode this pass saw still running.
-    still_running: bool,
-}
-
-/// Settle the queue's finished encodes, without starting the next one.
-pub(crate) fn settle_queue(s: &mut Session) -> Settled {
-    let mut settled = Settled { finished_any: false, still_running: false };
-    for i in 0..s.export_queue.items.len() {
-        let it = &s.export_queue.items[i];
-        if it.status != QueueStatus::Encoding {
-            continue;
-        }
-        let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
-        let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some(r) = res else {
-            settled.still_running = true;
-            continue;
-        };
-        let reached = f64::from(j.progress.fraction());
-        let it = &mut s.export_queue.items[i];
-        match r {
-            Ok(_) => it.status = QueueStatus::Done,
-            Err(e) if e == "cancelled" => {
-                it.status = QueueStatus::Cancelled;
-                it.reached = Some(reached);
-            }
-            Err(e) => {
-                it.status = QueueStatus::Failed;
-                it.error = Some(e);
-                it.reached = Some(reached);
-            }
-        }
-        if let Some(sidecar) = it.sidecar.take()
-            && let Err(left) = settle_sidecar(&*s.services, &sidecar, it.status == QueueStatus::Done)
-        {
-            match &mut *j.result.lock().unwrap_or_else(|e| e.into_inner()) {
-                Some(Ok(report)) => report.warnings.push(left),
-                _ => j.progress.warnings.lock().unwrap_or_else(|e| e.into_inner()).push(left),
-            }
-        }
-        settled.finished_any = true;
-    }
-    settled
-}
-
 /// Advance the queue: settle finished encodes, start the next ready item. `wait` encodes all of
 /// them now (blocking), after the encode already running, if any.
 pub fn pump_queue(s: &mut Session, wait: bool) {
     loop {
-        let Settled { finished_any, still_running } = settle_queue(s);
+        // settle; `unsettled`: an encode this pass saw still running
+        let mut finished_any = false;
+        let mut unsettled = false;
+        for i in 0..s.export_queue.items.len() {
+            let it = &s.export_queue.items[i];
+            if it.status != QueueStatus::Encoding {
+                continue;
+            }
+            let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
+            let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let Some(r) = res else {
+                unsettled = true;
+                continue;
+            };
+            let reached = f64::from(j.progress.fraction());
+            let it = &mut s.export_queue.items[i];
+            match r {
+                Ok(_) => it.status = QueueStatus::Done,
+                Err(e) if e == "cancelled" => {
+                    it.status = QueueStatus::Cancelled;
+                    it.reached = Some(reached);
+                }
+                Err(e) => {
+                    it.status = QueueStatus::Failed;
+                    it.error = Some(e);
+                    it.reached = Some(reached);
+                }
+            }
+            finished_any = true;
+        }
         // an encode started earlier without waiting is still running: waiting means seeing it
         // through, then the rest of the queue (there is no encode thread or sleep on wasm32). The
         // pass's own reading decides, so an encode that ends just after it is settled next time
-        if wait && still_running && !cfg!(target_arch = "wasm32") {
+        if wait && unsettled && !cfg!(target_arch = "wasm32") {
             std::thread::sleep(std::time::Duration::from_millis(5));
             continue;
         }
@@ -1051,11 +1002,10 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
         match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
-            Ok((job, sidecar)) => {
+            Ok((job, _)) => {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Encoding;
                 x.job = Some(job);
-                x.sidecar = sidecar.and_then(|x| x.staged);
                 x.error = None;
             }
             Err(e) => {
@@ -1083,13 +1033,19 @@ fn queue_path_key(path: &str) -> String {
     path.to_lowercase()
 }
 
+/// Whether there is a file at `path`, natively or among the host's (web), which are not on the native
+/// file system.
+fn file_there(s: &Session, path: &str) -> bool {
+    Path::new(path).exists() || s.services.file_size(path).is_ok()
+}
+
 /// Whether an export to `path` would replace a file: the file itself, or for an image sequence any
 /// of its numbered stills ([`filmcraft_export::image_sequence_path`]: the stem, at least three
 /// digits, the extension). Asked of the host too, whose files (web) are not on the native file
 /// system: its listing is searched, and for a host that cannot list, the first still is checked
 /// at every padding width.
 fn output_occupied(s: &Session, path: &str, format: filmcraft_export::Format) -> bool {
-    let there = |f: &str| Path::new(f).exists() || s.services.file_size(f).is_ok();
+    let there = |f: &str| file_there(s, f);
     if !format.is_image_sequence() {
         return there(path);
     }
@@ -1296,7 +1252,6 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             job: None,
             error: None,
             reached: None,
-            sidecar: None,
             project: project.clone(),
         });
         ids.push(id);
