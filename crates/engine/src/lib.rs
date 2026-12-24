@@ -1106,6 +1106,19 @@ impl Session {
         }
     }
 
+    /// Look for newly installed fonts, and draw the titles that waited for one again. Not while a job runs: an
+    /// export would change fonts halfway.
+    pub fn refresh_fonts(&mut self) {
+        if !self.jobs_running() && filmcraft_text::fonts::rescan_system() > 0 {
+            self.bump_view();
+        }
+    }
+
+    /// Whether a background job (an export, a render, a media job) is still running.
+    pub fn jobs_running(&self) -> bool {
+        self.jobs.iter().any(|job| !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// The open project is the demo project, saved nowhere yet: no other document was installed since
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
     pub fn demo_open(&self) -> bool {

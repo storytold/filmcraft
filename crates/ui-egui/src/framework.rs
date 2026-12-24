@@ -137,7 +137,7 @@ pub fn install_headless(ctx: &Context) {
 pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static Arc<craft::font_catalog::Catalog> {
     static STARTED: OnceLock<&'static Arc<craft::font_catalog::Catalog>> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let catalog = craft::font_catalog::app::start(fonts);
+        let catalog = craft::font_catalog::app::start(craft::font_catalog::app::AppFonts { on_change: Some(crate::new_fonts::on_change()), ..fonts });
         let limits = craft::font_catalog::Limits::default();
         for face in [
             filmcraft_text::fonts::INTER_REGULAR,

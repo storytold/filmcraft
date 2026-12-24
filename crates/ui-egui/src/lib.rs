@@ -69,6 +69,7 @@ pub mod links;
 pub mod menu_model;
 pub mod menus;
 pub mod native_dialogs;
+mod new_fonts;
 pub mod notices;
 pub mod os_window;
 pub mod panels;

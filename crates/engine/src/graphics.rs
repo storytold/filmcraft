@@ -1260,9 +1260,9 @@ pub fn commands() -> Vec<CommandSpec> {
             let clip = target_clip(s, p).ok_or_else(|| bad("graphics.list", "no graphic clip"))?;
             list_layers(s, clip)
         }),
-        query("fonts.list", "List Fonts", r#"{"system":bool=true (scan the system font folders)}"#, |_, p| {
+        query("fonts.list", "List Fonts", r#"{"system":bool=true (scan the system font folders)}"#, |s, p| {
             if p.get("system").and_then(Value::as_bool).unwrap_or(true) {
-                filmcraft_text::fonts::scan_system();
+                s.refresh_fonts();
             }
             Ok(json!(filmcraft_text::families().into_iter().map(|(f, st)| json!({"family": f, "styles": st})).collect::<Vec<_>>()))
         }),
