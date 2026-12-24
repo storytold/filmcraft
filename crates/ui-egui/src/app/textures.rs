@@ -1,5 +1,11 @@
 use super::*;
 
+/// `image`, averaged down when a side is over the most a texture may have (a thumbnail of a very
+/// tall picture is far taller than its tile).
+fn within_a_texture(ctx: &egui::Context, image: egui::ColorImage) -> egui::ColorImage {
+    craft::ui::primitives::fit_image(image, u32::try_from(ctx.input(|i| i.max_texture_side)).unwrap_or(u32::MAX))
+}
+
 impl FilmcraftApp {
     // ---------------------------------------------------------------- textures
 
@@ -18,7 +24,7 @@ impl FilmcraftApp {
     /// Fetch or create the named texture and upload only when `key` changed; `alpha` selects
     /// transparent or opaque conversion. Returns the texture's stable id.
     fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool) -> egui::TextureId {
-        let image = || img.color_image(alpha);
+        let image = || within_a_texture(ctx, img.color_image(alpha));
         if let Some((k, tex)) = self.textures.get_mut(name) {
             if *k != key {
                 tex.set(image(), TextureOptions::LINEAR);
@@ -41,16 +47,18 @@ impl FilmcraftApp {
         img: &frames::Rgba,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
+        let image = || {
+            let m = map(img);
+            within_a_texture(ctx, egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px))
+        };
         if let Some((k, tex)) = self.textures.get_mut(name) {
             if *k != key {
-                let m = map(img);
-                tex.set(egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
+                tex.set(image(), TextureOptions::LINEAR);
                 *k = key;
             }
             return tex.id();
         }
-        let m = map(img);
-        let tex = ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
+        let tex = ctx.load_texture(name, image(), TextureOptions::LINEAR);
         let id = tex.id();
         self.textures.insert(name.to_string(), (key, tex));
         id
@@ -179,6 +187,33 @@ mod tests {
     use filmcraft_time::TimeRange;
 
     use super::*;
+
+    /// A picture over the largest side of a texture is shown smaller: such a texture is an error of
+    /// the device, and a panic in egui's checks.
+    #[test]
+    fn a_picture_longer_than_a_texture_may_be_is_shown_smaller() {
+        let ctx = egui::Context::default();
+        let max = ctx.input(|i| i.max_texture_side);
+        let mut app = FilmcraftApp::new(Session::default(), &ctx);
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        for (w, h, size) in [(max * 2 + 2, 6, (max * 2 + 2).div_ceil(3)), (4, max, 4), (6, max * 2, 3)] {
+            let img = frames::Rgba { w, h, px: [9, 8, 7, 255].repeat(w * h) };
+            for frame in 0..2 {
+                for id in [
+                    app.texture_for(&ctx, "plain", key(frame), &img),
+                    app.texture_for_mapped(&ctx, "mapped", key(frame), &img, |i| frames::Rgba { w: i.w, h: i.h, px: i.px.clone() }),
+                ] {
+                    let [tw, th] = ctx.tex_manager().read().meta(id).unwrap().size;
+                    assert_eq!((tw, th <= max), (size, true), "{w}x{h}: {tw}x{th}");
+                }
+            }
+            app.textures.clear();
+        }
+        // a line one pixel wide, as in a screenshot's text, is still there
+        let mut line = egui::ColorImage::filled([max * 2, 1], egui::Color32::BLACK);
+        line.pixels[101] = egui::Color32::WHITE;
+        assert_eq!(within_a_texture(&ctx, line).pixels[50], egui::Color32::from_gray(128));
+    }
 
     /// `still` saved as `name`, whose extension picks the format, and imported from disk by
     /// `session`, then a subclip of it and a subclip of that subclip, in an app. The subclips are
