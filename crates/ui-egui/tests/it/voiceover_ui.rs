@@ -523,7 +523,7 @@ fn a_scripted_command_gets_the_error_of_a_take_that_cannot_be_saved() {
 /// A take a script starts while the save question of a quit is open is not lost with the window, whatever the answer.
 #[test]
 fn a_take_started_over_the_save_question_holds_the_quit() {
-    for (answer, blocked) in [("dontSave", true), ("save", true), ("save", false)] {
+    for (answer, blocked) in [("dontSave", true), ("dontSave", false), ("save", true), ("save", false)] {
         let (mut d, root) = Driver::recording(blocked);
         d.exec("audio.voiceover.stop", json!({"discard": true}));
         d.exec("markers.markIn", json!({"seconds": 0.0}));
@@ -532,8 +532,10 @@ fn a_take_started_over_the_save_question_holds_the_quit() {
         d.exec("audio.voiceover.start", json!({"track": "A1", "time": 0, "preroll": 0}));
         d.exec("playhead.set", json!({"seconds": 1.0}));
         d.confirm(answer);
-        assert!(!d.harness.state().quit_confirmed, "{answer}");
-        if blocked {
+        assert_eq!(d.harness.state().quit_confirmed, answer == "dontSave" && !blocked, "{answer}");
+        if d.harness.state().quit_confirmed {
+            assert_eq!(wavs(root.path()), 1, "the take is saved before the window closes");
+        } else if blocked {
             assert_eq!(d.dialogs(), ["voiceover.unsaved"], "{answer}");
             assert!(d.harness.state().session.voiceover.recording(), "{answer}");
         } else {
