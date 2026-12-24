@@ -173,7 +173,9 @@ pub(super) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which) {
     }
     let target = rate.tick_of(rate.frame_at(time).saturating_add(frames).max(0));
     monitor_time::seek(app, which, target);
-    app.wheel_scrub_grain(which, target, ctx.input(|i| i.time));
+    // The grain plays where the seek landed: a subclip's bounds or the sequence's start clamp the target.
+    let landed = if which == Which::Source { app.session.state.source_playhead } else { app.session.playhead() };
+    app.wheel_scrub_grain(which, landed, ctx.input(|i| i.time));
     ctx.request_repaint();
 }
 

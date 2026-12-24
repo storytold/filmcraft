@@ -179,7 +179,8 @@ impl FilmcraftApp {
     /// grain itself, on the same output and stream a drag scrub uses.
     pub(crate) fn wheel_scrub_grain(&mut self, which: crate::panels::monitor::Which, at: Tick, now: f64) {
         use crate::panels::monitor::Which;
-        if !self.session.prefs.audio.scrub_audio {
+        // Playback owns the playback output, as in `scrub_tick`: a step over the other monitor must not replace it.
+        if !self.session.prefs.audio.scrub_audio || self.playback.playing || self.source_playback.clock.playing {
             return;
         }
         let sound = match which {
