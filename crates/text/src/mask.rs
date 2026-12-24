@@ -105,18 +105,42 @@ fn distance_outside(w: usize, h: usize, reach: f32, coverage: impl Fn(usize) -> 
         let edge = if behind > 0.0 { 0.5 - coverage(touched) } else { -coverage(touched) / 2.0 };
         dx.hypot(dy) + edge
     };
-    // Beside a corner the nearest pixel can be barely touched and its neighbour full.
-    let touched_around = |i: usize| {
-        let (x, y) = (i % w, i / w);
-        let rows = y.saturating_sub(1)..(y + 2).min(h);
-        rows.flat_map(move |v| (x.saturating_sub(1)..(x + 2).min(w)).map(move |u| v * w + u)).filter(|&n| coverage(n) > 0.0)
+    let edge = |(i, (distance, touched)): (usize, (f32, u32))| {
+        let touched = touched as usize;
+        let far = distance == 0.0 || distance > reach + 2.0;
+        (if far { distance + 0.5 - coverage(touched) } else { distance_to_edge(i, touched) }, touched)
     };
-    let nearest = edt(w, h, |i| coverage(i) > 0.0);
-    let distance = |(i, (distance, touched)): (usize, (f32, u32))| match coverage(touched as usize) {
-        covered if distance == 0.0 || covered >= 1.0 || distance > reach + 2.0 => distance + 0.5 - covered,
-        _ => touched_around(touched as usize).map(|n| distance_to_edge(i, n)).fold(INF, f32::min),
+    let mut edges: Vec<(f32, usize)> = edt(w, h, |i| coverage(i) > 0.0).into_iter().enumerate().map(edge).collect();
+    compare_with_neighbours(w, h, reach, &mut edges, distance_to_edge);
+    edges.into_iter().map(|(distance, _)| distance).collect()
+}
+
+/// A pixel farther away can have the nearer edge: let each pixel within `reach` try the ones its
+/// neighbours measure to. `edges` holds the distance and the touched pixel it was measured to.
+fn compare_with_neighbours(w: usize, h: usize, reach: f32, edges: &mut [(f32, usize)], distance_to_edge: impl Fn(usize, usize) -> f32) {
+    let mut compare = |i: usize, neighbours: &[usize]| {
+        for &n in neighbours {
+            let ((distance, touched), (_, other)) = (edges[i], edges[n]);
+            if touched == i || distance > reach + 2.0 {
+                return;
+            }
+            let nearer = if other == touched { distance } else { distance_to_edge(i, other) };
+            if nearer < distance {
+                edges[i] = (nearer, other);
+            }
+        }
     };
-    nearest.into_iter().enumerate().map(distance).collect()
+    let down = (0..h).map(|y| (y, y.saturating_sub(1)));
+    let up = (0..h).rev().map(|y| (y, (y + 1).min(h - 1)));
+    for (row, before) in down.chain(up).map(|(y, before)| (y * w, before * w)) {
+        for x in 0..w {
+            let (left, right) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            compare(row + x, &[before + left, before + x, before + right, row + left]);
+        }
+        for x in (1..w).rev() {
+            compare(row + x - 1, &[row + x]);
+        }
+    }
 }
 
 /// Stroke coverage of width `width` pixels around the shape in `m`.
@@ -241,6 +265,29 @@ mod tests {
             let width = |kind| (0..42).map(|x| stroke(&m, 4.0, kind).get(x, 20)).sum::<f32>();
             let widths = [StrokeKind::Outer, StrokeKind::Inner, StrokeKind::Center].map(width);
             assert!(widths.iter().zip([28.0, 8.0, 8.0]).all(|(got, want)| (got - want).abs() < 0.01), "{widths:?} at {x}");
+        }
+    }
+
+    /// The second shape's faint edge pixels are nearer to some places than the full ones of the first.
+    #[test]
+    fn a_second_shape_takes_nothing_from_the_stroke_of_the_first() {
+        let opposite = [[5.0, 10.0, 11.0, 35.0], [29.9, 24.0, 35.0, 35.0]];
+        let side_by_side = [[5.0, 20.0, 15.0, 35.0], [17.0, 19.9, 27.0, 35.0]];
+        for (rects, width) in [(opposite, 9.5), (side_by_side, 10.0)] {
+            let [first, second] = rects.map(|[x0, y0, x1, y1]| fill(&Path::rect(x0, y0, x1, y1), 40, 40, 0.0, 0.0));
+            let both = Mask { w: 40, h: 40, a: first.a.iter().zip(&second.a).map(|(a, b)| a.max(*b)).collect() };
+            for kind in [StrokeKind::Outer, StrokeKind::Center] {
+                let (alone, together) = (stroke(&first, width, kind), stroke(&both, width, kind));
+                let lost = (0..40 * 40).filter(|&i| both.a[i] == 0.0).map(|i| alone.a[i] - together.a[i]).fold(0.0, f32::max);
+                assert!(lost < 0.01, "{kind:?} loses {lost} beside {:?}", rects[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_mask_has_no_stroke() {
+        for (w, h) in [(0, 0), (0, 5), (5, 0), (1, 1), (7, 3)] {
+            assert!(stroke(&Mask::new(w, h), 4.0, StrokeKind::Outer).a.iter().all(|&a| a == 0.0));
         }
     }
 
