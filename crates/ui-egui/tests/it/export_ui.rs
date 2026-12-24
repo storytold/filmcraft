@@ -204,6 +204,23 @@ fn export_mode_settings_and_summary() {
     d.snapshot("export-mode");
 }
 
+#[test]
+fn a_stored_pcm_preset_for_mp4_applies_as_the_aac_the_window_shows() {
+    use filmcraft_engine::export::presets::ExportPreset;
+    use filmcraft_engine::export::{AudioCodec, ExportSettings, Format, Multiplexer};
+    let mut d = Driver::new("stored-pcm");
+    let mut settings = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mp4, ..Default::default() };
+    settings.audio.codec = AudioCodec::Pcm;
+    let preset = ExportPreset { name: "Stored PCM".into(), category: "User".into(), description: String::new(), settings, builtin: false };
+    d.app().session.export_presets.user.push(preset);
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.ok("ui.set", json!({"export": {"preset": "Stored PCM"}}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.settings.audio.codec, AudioCodec::Auto);
+    assert!(d.app().ui.export.settings.validate().is_ok());
+    assert_eq!(d.app().ui.export.preset, "Stored PCM");
+}
+
 thread_local! {
     /// Whether this test thread has a hardware H.264 encoder that takes constant QP.
     static H264_CQP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

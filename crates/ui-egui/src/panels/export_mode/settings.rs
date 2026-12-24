@@ -1100,10 +1100,15 @@ pub(crate) fn switch_format(settings: &mut ExportSettings, f: Format) {
     };
 }
 
-/// MP4 has no PCM: a PCM choice made for QuickTime or Matroska turns back to Auto, the AAC the
-/// Audio Format field already shows for MP4, so the export is not refused for a hidden setting.
 pub(crate) fn switch_multiplexer(settings: &mut ExportSettings, mux: Multiplexer) {
     settings.multiplexer = mux;
+    drop_mp4_pcm(settings);
+}
+
+/// MP4 has no PCM: a PCM choice left over from QuickTime or Matroska, or stored in a preset, turns
+/// into Auto, the AAC the Audio Format field already shows for MP4, so the export is not refused for
+/// a hidden setting.
+pub(super) fn drop_mp4_pcm(settings: &mut ExportSettings) {
     if settings.audio.codec == AudioCodec::Pcm && settings.format.is_mp4_with(settings.effective_multiplexer()) {
         settings.audio.codec = AudioCodec::Auto;
     }
