@@ -354,6 +354,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             header.max.x = header.max.x.min(row.lane_left);
             header.is_positive().then_some((header, row.kind))
         }));
+        if let Some(axis) = &output.axis {
+            super::voiceover::paint_take(app, ui, &output.rows, axis);
+        }
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;
         app.tl.zones = Some(output.zones);

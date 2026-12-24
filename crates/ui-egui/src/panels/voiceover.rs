@@ -342,6 +342,33 @@ pub(crate) fn step(app: &mut FilmcraftApp) {
     }
 }
 
+/// The span the take in progress covers on the active sequence with the playhead at `playhead`: its track, the record
+/// point, and the playhead or the end of a punch-in span, whichever comes first. `None` before capture reaches the
+/// record point, and for a take on another sequence or project.
+fn take_span(s: &filmcraft_engine::Session, playhead: Tick) -> Option<(TrackId, Tick, Tick)> {
+    let rec = s.voiceover.rec.as_ref().filter(|r| r.epoch == s.document_epoch && Some(r.seq) == s.state.active_sequence)?;
+    let end = rec.punch_out.map_or(playhead, |out| playhead.min(out));
+    (end > rec.record_start).then_some((rec.track, rec.record_start, end))
+}
+
+/// The take in progress on the Timeline (#7136): a solid block on its track from the record point to the playhead, over
+/// the clips there, laid out on the Timeline's last `rows` and `axis`. It is no clip: it takes no input, and the
+/// finished clip replaces it when the take stops. Its access node is `timeline.voiceover.take`.
+pub(crate) fn paint_take(app: &FilmcraftApp, ui: &egui::Ui, rows: &[craft::timeline::ui::TimelineRow], axis: &craft::timeline::ui::TimeAxis) {
+    let Some((track, start, end)) = take_span(&app.session, app.shown_playhead()) else { return };
+    let Some(row) = rows.iter().find(|r| r.track.0 == track.0 && r.visible.height() > 0.0) else { return };
+    let lane = egui::Rect::from_min_max(egui::pos2(row.lane_left, row.visible.min.y), row.visible.max);
+    let block = egui::Rect::from_x_y_ranges(axis.x_of(start, row.lane_left)..=axis.x_of(end, row.lane_left), row.rect.y_range());
+    let shown = block.intersect(lane).intersect(ui.clip_rect());
+    if !shown.is_positive() {
+        return;
+    }
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
+    ui.painter().with_clip_rect(shown).rect_filled(block, 0.0, sx.color(sx.tokens.color.status.bad.solid).egui());
+    crate::automation::access_region(ui, "timeline.voiceover.take", shown, tl!("Voice-over take being recorded"));
+}
+
 /// The countdown overlay at the top of the Program monitor, whose panel is `body`.
 pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) {
     // The countdown's digit is large; the phase words are a title, as production's 20-point phase line.

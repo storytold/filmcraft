@@ -170,6 +170,34 @@ fn microphone_button_records_onto_its_track() {
 }
 
 #[test]
+fn the_take_grows_on_its_track_from_the_record_point_while_it_records() {
+    use filmcraft_time::Tick;
+    const TAKE: &str = "timeline.voiceover.take";
+    let mut d = Driver::demo();
+    let second = Tick::from_seconds_f64(1.0);
+    d.exec("audio.voiceover.start", json!({"track": "A2", "time": 2 * second.0, "preroll": 0.5}));
+    let start = d.harness.state().session.voiceover.rec.as_ref().unwrap().record_start;
+    let at = |d: &mut Driver, t: Tick| {
+        d.harness.state_mut().session.set_playhead(t);
+        d.frames(2);
+        d.element(TAKE)
+    };
+    // The pre-roll shows nothing on the track.
+    assert_eq!(at(&mut d, start - Tick::from_seconds_f64(0.25)), None);
+    let one = at(&mut d, start + second).expect("the take shows once capture passes the record point");
+    let two = at(&mut d, start + Tick::from_seconds_f64(2.0)).expect("the take still shows");
+    assert_eq!(one[0], two[0], "it starts at the record point");
+    assert!(two[2] > one[2], "it grows with the playhead: {one:?} {two:?}");
+    // On the take's track: the row whose header holds A2's microphone button.
+    let mic = d.element("timeline.track.A2.voiceover").unwrap();
+    let mid = mic[1] + mic[3] / 2.0;
+    assert!(two[1] <= mid && mid <= two[1] + two[3], "on A2: {two:?} {mic:?}");
+    d.exec("audio.voiceover.stop", json!({"discard": true}));
+    d.frames(2);
+    assert_eq!(d.element(TAKE), None, "a stopped take leaves no block");
+}
+
+#[test]
 fn recording_past_the_end_of_the_timeline_starts_there_not_at_the_beginning() {
     let mut d = Driver::demo();
     let dir = std::env::temp_dir().join(format!("filmcraft-vo-ui-end-{}", std::process::id()));
