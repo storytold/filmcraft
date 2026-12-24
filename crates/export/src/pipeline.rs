@@ -622,7 +622,7 @@ fn overlay_limits() -> image::Limits {
 
 /// Separable resample of a premultiplied image with a triangle filter widened by the reduction
 /// factor (area-correct when downscaling, bilinear when enlarging).
-pub(crate) fn resample(src: &Image, nw: usize, nh: usize) -> Image {
+pub fn resample(src: &Image, nw: usize, nh: usize) -> Image {
     // Width first holds an `nw` x `src.h` intermediate, height first a `src.w` x `nh` one. Opposing
     // thin shapes (1 x 16384 to 16384 x 1) make the first 16384 x 16384: when it is large and the
     // other order is smaller, take that one (the result is the same filter either way).

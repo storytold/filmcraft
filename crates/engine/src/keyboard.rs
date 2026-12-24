@@ -61,7 +61,7 @@ pub fn poster_frame(item: &filmcraft_project::ProjectItem) -> Option<Tick> {
 // ------------------------------------------------------------------ navigation
 
 /// Edit points on the given tracks (all tracks when `tracks` is None), sorted and unique.
-fn edits_on(seq: &Sequence, tracks: Option<&[TrackId]>) -> Vec<Tick> {
+pub(crate) fn edits_on(seq: &Sequence, tracks: Option<&[TrackId]>) -> Vec<Tick> {
     let mut v: Vec<Tick> =
         seq.all_tracks().filter(|t| tracks.is_none_or(|ts| ts.contains(&t.id))).flat_map(|t| t.items.iter().flat_map(|i| [i.start, i.end()])).collect();
     v.sort_unstable();
@@ -604,20 +604,46 @@ pub fn frame_export_target(s: &Session, p: &Value) -> Result<FrameExportTarget> 
     if rate.num <= 0 || rate.den <= 0 || requested.0 < 0 {
         return Err(bad(CMD, "frame rate must be positive and time non-negative"));
     }
-    let invalid = || bad(CMD, "frame time exceeds the supported range");
-    let unit = i128::from(filmcraft_time::TICKS_PER_SECOND).checked_mul(i128::from(rate.den)).ok_or_else(invalid)?;
-    let fd = unit / i128::from(rate.num);
-    if fd <= 0 || fd > i128::from(i64::MAX) {
-        return Err(invalid());
-    }
     let t = bounds.map(|(a, b)| requested.clamp(a, Tick(b.0.saturating_sub(1)).max(a))).unwrap_or(requested);
-    let frame = i128::from(t.0).checked_mul(i128::from(rate.num)).ok_or_else(invalid)? / unit;
-    let snapped = frame.checked_mul(unit).ok_or_else(invalid)? / i128::from(rate.num);
-    let mut time = Tick(i64::try_from(snapped).map_err(|_| invalid())?);
+    let mut time = rate.snap(t);
     if let Some((a, _)) = bounds {
         time = time.max(a);
     }
     Ok(FrameExportTarget { source, item, time, name: pi.name.clone(), width, height })
+}
+
+/// The full-resolution picture a file gets of `target`; `None` when a Source frame cannot be decoded.
+pub(crate) fn written_frame(
+    s: &Session,
+    target: &FrameExportTarget,
+    provider: &dyn filmcraft_render::SourceProvider,
+) -> Result<Option<filmcraft_render::Image>> {
+    // a written picture: from exact decoders only, like an export's
+    let provider = filmcraft_render::ExactSources(provider);
+    // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
+    // render then leaves that clip out, so saving it would pass a blank or partial picture off as
+    // the requested frame (#228). Report it instead and write nothing; a later call succeeds.
+    let _ = filmcraft_media::pending::take();
+    let img = if target.source {
+        filmcraft_render::render_item(&s.project, target.item, target.time, 1.0, &provider)
+    } else {
+        let opts = filmcraft_render::RenderOptions { scale: 1.0, captions: true, ..Default::default() };
+        Some(filmcraft_render::render_sequence(&s.project, target.item, target.time, opts, &provider))
+    };
+    if filmcraft_media::pending::take() {
+        return Err(EngineError::Other("the frame is still loading; export it again in a moment".into()));
+    }
+    Ok(img)
+}
+
+/// Write an exported picture to `path`.
+pub(crate) fn write_picture(s: &Session, path: &str, bytes: &[u8]) -> Result<()> {
+    // The folder may be missing (a preferred folder that was deleted or unmounted, as the dialog
+    // passes it as an explicit path); create it like video exports do.
+    if let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    s.services.write_file(path, bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 /// Export the captured Source or Program frame as a full-resolution SDR still.
@@ -657,33 +683,13 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
-    // a written picture: from exact decoders only, like an export's
-    let provider = filmcraft_render::ExactSources(&provider);
-    // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
-    // render then leaves that clip out, so saving it would pass a blank or partial picture off as
-    // the requested frame (#228). Report it instead and write nothing; a later call succeeds.
-    let _ = filmcraft_media::pending::take();
-    let img = if target.source {
-        filmcraft_render::render_item(&s.project, target.item, target.time, 1.0, &provider)
-    } else {
-        let opts = filmcraft_render::RenderOptions { scale: 1.0, captions: true, ..Default::default() };
-        Some(filmcraft_render::render_sequence(&s.project, target.item, target.time, opts, &provider))
-    };
-    if filmcraft_media::pending::take() {
-        return Err(EngineError::Other("the frame is still loading; export it again in a moment".into()));
-    }
-    let img = img.ok_or_else(|| bad("file.exportFrame", "cannot decode the Source video frame"))?;
+    let img = written_frame(s, &target, &provider)?.ok_or_else(|| bad("file.exportFrame", "cannot decode the Source video frame"))?;
     let (w, h) = (
         u32::try_from(img.w).map_err(|_| bad("file.exportFrame", "image width exceeds limits"))?,
         u32::try_from(img.h).map_err(|_| bad("file.exportFrame", "image height exceeds limits"))?,
     );
     let bytes = filmcraft_export::still::encode(&img, format, depth).map_err(|e| EngineError::Other(e.to_string()))?;
-    // The folder may be missing (a preferred folder that was deleted or unmounted, as the dialog
-    // passes it as an explicit path); create it like video exports do.
-    if let Some(dir) = std::path::Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    write_picture(s, &path, &bytes)?;
     let mut out =
         json!({"path": path, "width": w, "height": h, "depth": depth, "target": if target.source { "source" } else { "program" }, "time": target.time.0});
     if import {

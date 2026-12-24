@@ -16,6 +16,7 @@ pub mod captions;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
+mod contact_sheet;
 pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
@@ -1907,6 +1908,8 @@ mod clip_mismatch_tests;
 mod clip_ops_tests;
 #[cfg(test)]
 mod color_tests;
+#[cfg(test)]
+mod contact_sheet_tests;
 #[cfg(test)]
 mod dolby_vision_tests;
 #[cfg(test)]

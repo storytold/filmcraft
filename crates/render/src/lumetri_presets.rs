@@ -14,6 +14,7 @@ use filmcraft_time::Tick;
 
 use crate::Image;
 use crate::effects::{FxCtx, apply};
+use crate::sheet::Sheet;
 
 /// One preset: a Color Grading instance with these parameters (the rest at their defaults).
 #[derive(Clone, Debug)]
@@ -240,24 +241,11 @@ pub fn thumbnail(preset: &LumetriPreset, w: usize, h: usize) -> Image {
 /// A grid of thumbnails (`cols` columns of `w`×`h` cells, 4 px gaps over a dark background), in
 /// the order given: the Effects panel's thumbnail view of a Color Grading Presets folder.
 pub fn grid(presets: &[LumetriPreset], cols: usize, w: usize, h: usize) -> Image {
-    const GAP: usize = 4;
-    let cols = cols.max(1);
-    let rows = presets.len().div_ceil(cols).max(1);
-    let (gw, gh) = (cols * (w + GAP) + GAP, rows * (h + GAP) + GAP);
-    let bg = srgb_to_linear(0.11);
-    let mut out = Image::filled(gw, gh, [bg, bg, bg, 1.0]);
+    let mut sheet = Sheet::new(presets.len(), cols, (w, h));
     for (k, p) in presets.iter().enumerate() {
-        let t = thumbnail(p, w, h);
-        let (x0, y0) = (GAP + (k % cols) * (w + GAP), GAP + (k / cols) * (h + GAP));
-        for y in 0..h {
-            // a buffer that could not be allocated comes back empty: skip it rather than panic
-            let d = ((y0 + y) * gw + x0) * 4;
-            if let (Some(src), Some(dst)) = (t.px.get(y * w * 4..(y + 1) * w * 4), out.px.get_mut(d..d + w * 4)) {
-                dst.copy_from_slice(src);
-            }
-        }
+        sheet.put(k, &thumbnail(p, w, h));
     }
-    out
+    sheet.image
 }
 
 #[cfg(test)]

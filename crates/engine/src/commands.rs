@@ -429,18 +429,20 @@ pub(crate) fn sequence_time_p(s: &Session, p: &Value, prefix: &str, cmd: &str) -
 /// `rate`. `Ok(None)` when the key is absent or null; a value in none of those forms is an error
 /// of `cmd`, never silently ignored.
 pub(crate) fn tick_or_time_p(p: &Value, key: &str, rate: FrameRate, drop_frame: bool, cmd: &str) -> Result<Option<Tick>> {
-    let wrong = || bad(cmd, format!("`{key}` must be ticks or a time object like {{\"seconds\": n}}, {{\"frame\": n}} or {{\"timecode\": \"…\"}}"));
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => {
-            if let Some(t) = v.as_i64() {
-                return Ok(Some(Tick(t)));
-            }
-            if !v.is_object() {
-                return Err(wrong());
-            }
-            time_p_at(v, "", rate, drop_frame, Tick::ZERO).map(Some).ok_or_else(wrong)
-        }
+        Some(v) => tick_or_time(v, rate, drop_frame)
+            .map(Some)
+            .ok_or_else(|| bad(cmd, format!("`{key}` must be ticks or a time object like {{\"seconds\": n}}, {{\"frame\": n}} or {{\"timecode\": \"…\"}}"))),
+    }
+}
+
+/// The time `v` gives in one of the forms of [`tick_or_time_p`].
+pub(crate) fn tick_or_time(v: &Value, rate: FrameRate, drop_frame: bool) -> Option<Tick> {
+    match v.as_i64() {
+        Some(t) => Some(Tick(t)),
+        None if v.is_object() => time_p_at(v, "", rate, drop_frame, Tick::ZERO),
+        None => None,
     }
 }
 
@@ -564,22 +566,23 @@ pub(crate) fn track_p(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<Opti
         Some(v) => v,
     };
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let by_name = |name: &str| {
-        let mut rest = name.chars();
-        let tracks = match rest.next()? {
-            'v' | 'V' => &seq.video_tracks,
-            'a' | 'A' => &seq.audio_tracks,
-            _ => return None,
-        };
-        let i: usize = rest.as_str().parse().ok()?;
-        tracks.get(i.checked_sub(1)?).map(|t| t.id)
-    };
-    let found = match v.as_u64() {
-        Some(id) => seq.track(TrackId(id)).map(|t| t.id),
-        None => v.as_str().and_then(by_name),
-    };
+    let found = track_named(seq, v);
     let named = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
     found.map(Some).ok_or_else(|| bad(cmd, format!("no track {named} in this sequence (`{k}`)")))
+}
+/// The track of `seq` that `v` names: a track id, or "V1" / "A2" (kind and 1-based number).
+pub(crate) fn track_named(seq: &filmcraft_project::Sequence, v: &Value) -> Option<TrackId> {
+    if let Some(id) = v.as_u64() {
+        return seq.track(TrackId(id)).map(|t| t.id);
+    }
+    let mut rest = v.as_str()?.chars();
+    let tracks = match rest.next()? {
+        'v' | 'V' => &seq.video_tracks,
+        'a' | 'A' => &seq.audio_tracks,
+        _ => return None,
+    };
+    let i: usize = rest.as_str().parse().ok()?;
+    tracks.get(i.checked_sub(1)?).map(|t| t.id)
 }
 pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
     u64_p(p, k).map(ItemId)
@@ -4596,6 +4599,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::voiceover::commands());
     v.extend(crate::narration::commands());
     v.extend(crate::keyboard::commands());
+    v.extend(crate::contact_sheet::commands());
     v.extend(crate::project_panel::commands());
     v.extend(crate::media_browser::commands());
     v.extend(crate::recent_projects::commands());
