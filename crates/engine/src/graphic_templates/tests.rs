@@ -1052,9 +1052,10 @@ fn a_template_style_leaves_the_clips_of_another_source_graphic_alone() {
     let (source, start) = (item(&s, shared).item, item(&s, shared).start.0);
     let later = start + 20 * filmcraft_time::TICKS_PER_SECOND;
     s.execute("timeline.place", json!({"item": source.0, "track": "V1", "time": later})).unwrap();
+    let styled = title(&mut s, 660, "Styled");
+    // changed on its own last: the two clips of the other source graphic differ
     let layer = filmcraft_project::graphic::layer_indices(&item(&s, shared).effects)[0];
     s.execute("effects.setParam", json!({"clip": shared.0, "effect": layer, "param": "size", "value": 20})).unwrap();
-    let styled = title(&mut s, 660, "Styled");
     s.state.selection = vec![styled];
 
     let clips = |s: &Session| {
