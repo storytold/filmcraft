@@ -623,13 +623,22 @@ fn a_project_saved_after_importing_media_of_an_impossible_size_opens_again() {
 fn a_master_effect_with_a_number_that_is_not_finite_is_repaired() {
     let d = tmp_dir("ix-master-not-finite");
     let file = d.join("cut.otio");
-    let effect = json!({"effect": "tint", "enabled": true, "params": {"color": {"value": {"Color": [1e39, 0.0, 0.0, 1.0]}}}});
-    let doc = json!({"OTIO_SCHEMA": "Timeline.1", "name": "Cut", "metadata": {"filmcraft": {"master_effects": [effect]}},
-        "tracks": {"OTIO_SCHEMA": "Stack.1", "children": []}});
-    std::fs::write(&file, doc.to_string()).unwrap();
-    let mut s = Session::default();
-    let (r, seq) = import(&mut s, &file);
-    assert!(says_not_finite(&r["report"]), "{r}");
+    let red = |red: f64| json!({"Color": [red, 0.0, 0.0, 1.0]});
+    let import_with = |color: serde_json::Value| {
+        let effect = json!({"effect": "tint", "enabled": true, "params": {"color": color}});
+        let doc = json!({"OTIO_SCHEMA": "Timeline.1", "name": "Cut", "metadata": {"filmcraft": {"master_effects": [effect]}},
+            "tracks": {"OTIO_SCHEMA": "Stack.1", "children": []}});
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let mut s = Session::default();
+        let (r, seq) = import(&mut s, &file);
+        assert!(says_not_finite(&r["report"]), "{r}");
+        (s, seq)
+    };
+    // an animated parameter whose own value alone is bad takes its first keyframe's, and says so too
+    let (s, seq) = import_with(json!({"value": red(1e39), "keyframes": [{"time": 0, "interp": "Linear", "value": red(0.5)}]}));
+    let color = s.project.sequence(seq).unwrap().master_effects[0].param("color").unwrap();
+    assert_eq!((color.keyframes.len(), color.value.as_color()), (1, Some([0.5, 0.0, 0.0, 1.0])));
+    let (mut s, seq) = import_with(json!({"value": red(1e39)}));
     assert_eq!(s.project.sequence(seq).unwrap().master_effects.len(), 1);
     let path = d.join("p.fcproj").to_string_lossy().to_string();
     s.execute("file.saveAs", json!({"path": path})).unwrap();
