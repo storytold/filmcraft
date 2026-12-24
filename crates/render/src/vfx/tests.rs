@@ -871,6 +871,25 @@ fn lights_add_light_around_highlights() {
     assert!(close(o.get(6, 0)[0], 1.0, 1e-4) && close(o.get(2, 0)[2], 1.0, 1e-4) && close(o.get(4, 0)[1], 1.0, 1e-4));
 }
 
+/// A glow whose working images cannot be had must fail the frame, not leave it without its glow.
+/// The size is over [`Image::MAX_PIXELS`], where `Image::new` gives the same 0×0 image as without
+/// memory; the picture itself holds no pixels, so nothing large is allocated.
+#[test]
+fn a_glow_without_memory_for_its_layers_fails_the_frame() {
+    let huge = Image { w: 1 << 15, h: 1 << 14, px: Vec::new() };
+    assert_eq!(Image::new(huge.w, huge.h).w, 0);
+    for (id, size) in [("echo_glow", "radius"), ("wonder_glow", "radius"), ("glint", "length")] {
+        // 0: no blur or streak pass runs, so nothing after the allocation could fail
+        for value in [0.0, 40.0] {
+            let mut e = inst(id);
+            setf(&mut e, size, value);
+            let drawn = std::panic::catch_unwind(|| run(id, &e, &huge, &cx()));
+            let why = drawn.err().and_then(|p| p.downcast::<String>().ok()).unwrap_or_else(|| panic!("{id}, {size} {value}: drawn without its glow"));
+            assert!(why.contains("not enough memory"), "{id}, {size} {value}: {why}");
+        }
+    }
+}
+
 /// Noise with see-through parts and highlights over 1.
 fn glow_source() -> Image {
     let mut img = Image::new(37, 23);

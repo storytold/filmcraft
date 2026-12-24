@@ -14,12 +14,21 @@ fn add_weighted(acc: &mut Image, layer: &Image, weight: f32) {
     acc.px.par_iter_mut().zip(layer.px.par_iter()).for_each(|(a, b)| *a += b * weight);
 }
 
+/// An empty image to work in. Where there is no memory for it, `Image::new` gives a 0×0 one, and the
+/// frame would be drawn without its glow. The render path has no error to return, so the frame
+/// fails here instead: an export reports it, the monitors log it and go on.
+fn work_image(w: usize, h: usize) -> Image {
+    let image = Image::new(w, h);
+    assert!((image.w, image.h) == (w, h), "not enough memory for a {w}×{h} layer of a glow");
+    image
+}
+
 /// The weighted sum of `src` blurred by each (sigma, weight). One layer at a time, in the same two
 /// buffers: a layer of a 4K clip is 133 MB, and an export draws a frame per core at once.
 pub(super) fn sum_blurred(src: &Image, glows: impl IntoIterator<Item = (f32, f32)>) -> Image {
-    let mut acc = Image::new(src.w, src.h);
-    let mut layer = Image::new(src.w, src.h);
-    let mut turned = Image::new(src.h, src.w);
+    let mut acc = work_image(src.w, src.h);
+    let mut layer = work_image(src.w, src.h);
+    let mut turned = work_image(src.h, src.w);
     for (sigma, weight) in glows {
         layer.px.par_chunks_mut(1 << 16).zip(src.px.par_chunks(1 << 16)).for_each(|(l, s)| l.copy_from_slice(s));
         let (rx, ry) = gaussian_boxes(src.w, src.h, sigma, sigma);
@@ -140,9 +149,7 @@ pub(super) fn add_streak(acc: &mut Image, src: &Image, dir: (f32, f32), len: f32
         let prev = if passes == 0 { src } else { &*done };
         let k = a.powf(n);
         let (dx, dy) = (dir.0 * n, dir.1 * n);
-        // `next.w`: a buffer there was no memory for (0×0) fails here, not as a missing streak
-        let row_len = next.w * 4;
-        next.px.par_chunks_mut(row_len).zip(prev.px.par_chunks(w * 4)).enumerate().for_each(|(y, (row, before))| {
+        next.px.par_chunks_mut(w * 4).zip(prev.px.par_chunks(w * 4)).enumerate().for_each(|(y, (row, before))| {
             for x in 0..w {
                 let q = prev.sample_bilinear(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
                 for c in 0..4 {
@@ -169,8 +176,8 @@ pub fn glint(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let col = lin(cv(e, "color", cx));
     let colorize = fv(e, "colorize", cx) / 100.0;
     // one streak at a time, all in the same two buffers (see `sum_blurred`)
-    let mut acc = Image::new(img.w, img.h);
-    let mut spare = [Image::new(img.w, img.h), Image::new(img.w, img.h)];
+    let mut acc = work_image(img.w, img.h);
+    let mut spare = [work_image(img.w, img.h), work_image(img.w, img.h)];
     for i in 0..rays {
         let a = rot + std::f32::consts::TAU * i as f32 / rays as f32;
         add_streak(&mut acc, &hi, (a.cos(), a.sin()), len * 0.35, reach * 0.35, &mut spare);
