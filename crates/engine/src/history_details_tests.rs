@@ -269,6 +269,57 @@ fn what_filmcraft_notes_itself_is_not_listed() {
     assert_eq!(newest(&mut s), before);
 }
 
+/// A trim that is still running has no step yet, so it doesn't show as part of the last one.
+#[test]
+fn a_running_dynamic_trim_is_not_listed_under_the_last_step() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    s.execute("clip.rename", json!({"clip": clip.id.0, "name": "Outro"})).unwrap();
+    let before = details(&mut s);
+    s.execute("trim.selectNearest", json!({"kind": "trim"})).unwrap();
+    s.execute("trim.shuttle", json!({"direction": "reverse", "clock": 0.0})).unwrap();
+    let project = s.project.clone();
+    s.execute("trim.tick", json!({"clock": 0.5})).unwrap();
+    assert_ne!(*s.project, *project, "the edit point moves");
+    assert_eq!(details(&mut s), before);
+    s.execute("trim.shuttleStop", json!({"clock": 0.5})).unwrap();
+    assert_ne!(details(&mut s), before, "a step of its own once it stops");
+}
+
+/// A subclip turned into a clip of its own: what only one of the two has is null in the other, not a default.
+#[test]
+fn a_new_kind_of_item_has_no_values_of_the_old_kind() {
+    let mut s = session();
+    let media = s.project.items.values().find(|item| item.as_media().is_some()).unwrap().id;
+    s.execute("source.open", json!({"item": media.0})).unwrap();
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    s.execute("project.setMarks", json!({"item": media.0, "in": second, "out": 2 * second})).unwrap();
+    let sub = s.execute("clip.makeSubclip", json!({})).unwrap()["item"].clone();
+    s.execute("clip.editSubclip", json!({"item": sub, "convertToMaster": true})).unwrap();
+    let step = newest(&mut s);
+    let fields = &step["changes"].as_array().unwrap().iter().find(|c| c["item"] == sub).unwrap()["fields"];
+    assert_eq!(fields["restrictTrims"], json!([true, null]), "{step}");
+    assert_eq!(fields["parent"], json!([media.0, null]), "{step}");
+}
+
+/// A clip with very many effects doesn't flood the answer with their names.
+#[test]
+fn a_long_list_of_effects_is_left_out() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip.id.0], "effect": "gaussian_blur"})).unwrap();
+    let id = active(&s).0;
+    s.edit("Many Effects", |p, _| {
+        let effects = &mut p.sequence_mut(id).unwrap().video_tracks[0].items.last_mut().unwrap().effects;
+        let blur = effects.last().unwrap().clone();
+        effects.extend(vec![blur; 200]);
+        Ok(())
+    })
+    .unwrap();
+    let fields = change_of(&newest(&mut s), &clip)["fields"].clone();
+    assert_eq!(fields["effects"][1], "(too long to show)", "{fields}");
+}
+
 /// A step that moves more clips than are listed still says what else it did.
 #[test]
 fn the_edit_itself_is_listed_before_the_clips_it_moved() {

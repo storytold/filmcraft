@@ -470,6 +470,11 @@ impl TrimPlayback {
     pub fn active(&self) -> bool {
         self.dynamic.is_some() || self.around.is_some()
     }
+
+    /// The project without the dynamic trim that is still running, which has no undo step yet.
+    pub fn project_before(&self) -> Option<&Arc<Project>> {
+        self.dynamic.as_ref().map(|trim| &trim.before)
+    }
 }
 
 /// A J/K/L trim in progress.

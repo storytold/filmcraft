@@ -2,6 +2,7 @@
 //! project snapshots the undo history already holds (#2874).
 
 use std::collections::BTreeMap;
+use std::mem::discriminant;
 use std::sync::Arc;
 
 use filmcraft_project::{
@@ -31,9 +32,10 @@ pub(crate) fn list(s: &Session, p: &Value) -> Result<Value> {
         return Ok(json!({"undo": labels(undo), "redo": labels(redo)}));
     }
     let limit = limit(p)?;
+    let current = s.trim_play.project_before().unwrap_or(&s.project);
     Ok(json!({
-        "undo": detailed(undo, &s.project, limit, changes),
-        "redo": detailed(redo, &s.project, limit, |step, next| changes(next, step)),
+        "undo": detailed(undo, current, limit, changes),
+        "redo": detailed(redo, current, limit, |step, next| changes(next, step)),
         "undoSteps": undo.len(),
         "redoSteps": redo.len(),
     }))
@@ -103,7 +105,10 @@ fn item_changes(id: ItemId, was: &ProjectItem, is: &ProjectItem, out: &mut Vec<V
         _ if was == is => return,
         _ => {}
     }
-    let mut fields = changed_fields(&item_fields(was), &item_fields(is));
+    let mut fields = changed_fields(&own_fields(was), &own_fields(is));
+    let same_kind = discriminant(&was.kind) == discriminant(&is.kind);
+    let missing = if same_kind { left_out } else { |_: &str, _: &Value| Value::Null };
+    fields.extend(changed_fields_or(&kind_fields(was), &kind_fields(is), missing));
     fields.retain(|name, _| !READ_FROM_FILE.contains(&name.as_str()));
     if !fields.is_empty() {
         out.push(json!({"item": id.0, "name": is.name, "change": "edited", "fields": fields}));
@@ -166,7 +171,7 @@ fn clip_fields((old_track, was): &(&Track, &TrackItem), (new_track, is): &(&Trac
 fn effect_fields(before: &[EffectInstance], after: &[EffectInstance], fields: &mut Map<String, Value>) {
     let (old_names, new_names) = (names(before), names(after));
     if old_names != new_names {
-        fields.insert("effects".into(), json!([old_names, new_names]));
+        fields.insert("effects".into(), pair(json!(old_names), json!(new_names)));
     }
     // With one of several alike added or removed, which of them stayed is not known.
     let alike = |effects: &[EffectInstance], id: &str| effects.iter().filter(|e| layer_uid(e).is_none() && e.effect == id).count();
@@ -226,17 +231,18 @@ fn keyframe(k: &Keyframe) -> Value {
     json!({"time": k.time, "value": param_value_to_json(&k.value), "interp": k.interp, "influence": [k.in_influence, k.out_influence]})
 }
 
-/// An item's own fields and its kind's, on one level. A sequence's timeline is compared by [`sequence_changes`].
-fn item_fields(item: &ProjectItem) -> Map<String, Value> {
+/// The fields every kind of item has.
+fn own_fields(item: &ProjectItem) -> Map<String, Value> {
+    let own = json!({"name": item.name, "label": item.label, "customLabelColor": item.custom_label_color, "metadata": item.metadata, "split": item.split});
+    own.as_object().cloned().unwrap_or_default()
+}
+
+/// The fields of an item's kind. A sequence's timeline is compared by [`sequence_changes`].
+fn kind_fields(item: &ProjectItem) -> Map<String, Value> {
     if matches!(item.kind, ItemKind::Sequence(_)) {
-        let own = json!({"name": item.name, "label": item.label, "customLabelColor": item.custom_label_color, "metadata": item.metadata, "split": item.split});
-        return own.as_object().cloned().unwrap_or_default();
+        return Map::new();
     }
-    let mut fields = fields_of(item);
-    if let Some(Value::Object(kind)) = fields.remove("kind") {
-        fields.extend(kind.into_iter().flat_map(|(_, inner)| fields_of(&inner)));
-    }
-    fields
+    fields_of(&item.kind).into_iter().flat_map(|(_, inner)| fields_of(&inner)).collect()
 }
 
 fn fields_of(value: &impl serde::Serialize) -> Map<String, Value> {
@@ -258,9 +264,14 @@ fn camel_case(name: &str) -> String {
 
 /// The fields that differ, each as `[old, new]`.
 fn changed_fields(before: &Map<String, Value>, after: &Map<String, Value>) -> Map<String, Value> {
+    changed_fields_or(before, after, left_out)
+}
+
+/// [`changed_fields`], where `missing` gives the value of a field that one side doesn't have.
+fn changed_fields_or(before: &Map<String, Value>, after: &Map<String, Value>, missing: fn(&str, &Value) -> Value) -> Map<String, Value> {
     let names = before.keys().chain(after.keys().filter(|name| !before.contains_key(*name)));
     let value = |fields: &Map<String, Value>, other: &Map<String, Value>, name: &str| {
-        fields.get(name).cloned().unwrap_or_else(|| left_out(name, other.get(name).unwrap_or(&Value::Null)))
+        fields.get(name).cloned().unwrap_or_else(|| missing(name, other.get(name).unwrap_or(&Value::Null)))
     };
     names
         .map(|name| (name, value(before, after, name), value(after, before, name)))
