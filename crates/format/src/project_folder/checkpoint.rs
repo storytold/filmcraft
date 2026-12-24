@@ -219,7 +219,11 @@ impl CheckpointFile {
             let stored = self.latest.as_ref().and_then(|(old, _, spans)| spans.get(&id).filter(|_| old.item(id).is_some_and(|old| same_item(old, item))));
             let span = match stored {
                 Some(span) => span.clone(),
-                None => out.append(&serde_json::to_vec(item)?)?,
+                None => {
+                    // The checkpoint before this one opens: this one doesn't take its place.
+                    crate::reopen::item_culprit(item).map_err(invalid)?;
+                    out.append(&serde_json::to_vec(item)?)?
+                }
             };
             live += span.len;
             items.insert(id, span);
@@ -230,7 +234,10 @@ impl CheckpointFile {
         let hash = digest(&rest);
         let rest = match &self.latest {
             Some((_, span, _)) if span.sha256 == hash => span.clone(),
-            _ => out.append(&rest)?,
+            _ => {
+                crate::decode(&rest).map_err(invalid)?;
+                out.append(&rest)?
+            }
         };
         live += rest.len;
         // As one document, which is how it's read.
