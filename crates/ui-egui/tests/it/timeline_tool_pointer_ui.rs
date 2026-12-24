@@ -533,3 +533,46 @@ fn the_razor_line_leaves_out_a_linked_clip_that_is_not_at_the_cut() {
     let seq = d.app().session.active_sequence().unwrap();
     assert_eq!(seq.track(audio).unwrap().items.iter().filter(|i| i.start == t).count(), 0, "and the cut leaves it whole");
 }
+
+/// A press on a transition does nothing with the tools that need a clip, so they keep the system
+/// pointer there; Track Select, Hand and Zoom act on it.
+#[test]
+fn a_transition_keeps_the_system_pointer_for_the_tools_that_need_a_clip() {
+    let mut d = Driver::demo();
+    let id = d.app().session.active_sequence().unwrap().video_tracks[0].transitions[0].id.0;
+    let r = d.rect(&format!("timeline.transition.{id}"));
+    let at = pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    assert_eq!(d.ok("ui.timeline.hit", json!({"x": at.x, "y": at.y}))["hit"], "transition");
+    for (tool, own) in [
+        ("Razor", false),
+        ("Ripple", false),
+        ("Rolling", false),
+        ("RateStretch", false),
+        ("Slip", false),
+        ("Slide", false),
+        ("Pen", false),
+        ("TrackSelectForward", true),
+        ("TrackSelectBackward", true),
+        ("Hand", true),
+        ("Zoom", true),
+    ] {
+        d.ok("ui.set", json!({"tool": tool}));
+        d.frames(2);
+        d.hover(at);
+        assert_eq!(d.cursor() == CursorIcon::None, own, "{tool}: {:?}", d.cursor());
+    }
+}
+
+/// A cut at the very start of a clip splits nothing, so no track gets a line.
+#[test]
+fn the_razor_line_leaves_out_a_clip_that_starts_at_the_cut() {
+    let mut d = Driver::demo();
+    let city = d.v1_clip(CITY);
+    let items = |d: &Driver| d.app().session.active_sequence().unwrap().all_tracks().map(|t| t.items.len()).sum::<usize>();
+    let start = d.app().session.active_sequence().unwrap().find_item(ClipId(city)).unwrap().1.start;
+    let shown = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), start, false);
+    assert!(shown.is_empty(), "nothing is cut at {start:?}: {shown:?}");
+    let before = items(&d);
+    let _ = d.harness.state_mut().session.execute("timeline.razor", json!({"time": start.0, "clip": city}));
+    assert_eq!(items(&d), before, "and the click cuts nothing");
+}

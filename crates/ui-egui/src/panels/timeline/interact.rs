@@ -351,11 +351,13 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         // the editing tools show their own icon as the pointer wherever they act in the tracks (the
         // system pointer is hidden); a blocked edit, a volume line, the ruler and the work area bar
         // keep the system one, and so does empty space for every tool but Hand and Zoom, and Track
-        // Select on a track, where it selects from that point on
+        // Select on a track or a transition, where it selects from that point on
         let draws = match g {
             Grab::Volume { .. } | Grab::Other(Hit::Ruler | Hit::WorkArea { .. }) => false,
             Grab::Other(Hit::None) => matches!(tool, Tool::Hand | Tool::Zoom),
-            Grab::Other(Hit::Empty { .. }) => matches!(tool, Tool::Hand | Tool::Zoom | Tool::TrackSelectForward | Tool::TrackSelectBackward),
+            Grab::Other(Hit::Empty { .. } | Hit::Transition { .. }) => {
+                matches!(tool, Tool::Hand | Tool::Zoom | Tool::TrackSelectForward | Tool::TrackSelectBackward)
+            }
             _ => true,
         };
         if !blocked && tool_draws_pointer(tool) && draws {
