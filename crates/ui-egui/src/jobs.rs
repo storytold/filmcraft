@@ -108,14 +108,15 @@ pub fn running_export(app: &FilmcraftApp) -> Option<&Job> {
 /// taken that result yet: it may have come just after the queue looked.
 pub fn export_settling(session: &filmcraft_engine::Session) -> bool {
     use filmcraft_engine::{JobKind, export_tools::QueueStatus};
-    let reported = |id| session.jobs.iter().any(|job| job.id == id && job.result.lock().unwrap_or_else(|e| e.into_inner()).is_some());
-    let not_taken = session.export_queue.items.iter().any(|item| item.status == QueueStatus::Encoding && item.job.is_some_and(reported));
-    not_taken
-        || session.jobs.iter().any(|job| {
-            matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue)
-                && job.progress.finished.load(std::sync::atomic::Ordering::Relaxed)
-                && job.result.lock().unwrap_or_else(|e| e.into_inner()).is_none()
-        })
+    let encodes = |id| session.export_queue.items.iter().any(|item| item.status == QueueStatus::Encoding && item.job == Some(id));
+    session.jobs.iter().any(|job| {
+        // the result is read once: one that comes between two looks would be missed by both
+        if job.result.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            encodes(job.id)
+        } else {
+            matches!(job.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue) && job.progress.finished.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    })
 }
 
 /// Cancels a job.
