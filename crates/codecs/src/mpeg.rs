@@ -657,12 +657,21 @@ impl MpegSource {
             st.dec = Some(AudioDecoder::new(a.codec, a.rate, a.channels, a.latm.clone())?);
         }
         let dec = st.dec.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
+        // false when an ordinary I/O pre-roll read (or, in DVD LPCM, the read of the next unit's
+        // continuing sample group) failed: the unit is concealed for this request without
+        // caching, while a deferred web read stops the request immediately (#5014)
+        let mut primed = true;
         if st.last.is_none_or(|l| l + 1 != i) {
+            st.last = None;
             dec.reset();
-            if i > 0
-                && let Ok(prev) = read(i - 1)
-            {
-                let _ = dec.decode(&prev);
+            // LPCM decodes each unit on its own: there is no history to prime
+            if i > 0 && !matches!(dec, AudioDecoder::Pcm { .. }) {
+                match crate::audio::read_preroll(|| read(i - 1))? {
+                    Some(prev) => {
+                        let _ = dec.decode(&prev);
+                    }
+                    None => primed = false,
+                }
             }
         }
         let data = match a.codec {
@@ -673,10 +682,13 @@ impl MpegSource {
                 let lo = b0.div_ceil(g) * g;
                 let hi = b1.div_ceil(g) * g;
                 let mut d = read(i)?;
-                if hi > b1
-                    && let Ok(next) = read(i + 1)
-                {
-                    d.extend_from_slice(&next);
+                if hi > b1 {
+                    // a deferred read stops the request; an I/O error conceals this unit without
+                    // caching it, so a retry reads the missing sample group again
+                    match crate::audio::read_preroll(|| read(i + 1))? {
+                        Some(next) => d.extend_from_slice(&next),
+                        None => primed = false,
+                    }
                 }
                 let e = ((hi - b0) as usize).min(d.len());
                 d[((lo - b0) as usize).min(e)..e].to_vec()
@@ -687,8 +699,11 @@ impl MpegSource {
             Ok(v) => v,
             Err(_) => vec![vec![0.0; a.lens[i] as usize]; a.channels],
         };
-        st.last = Some(i);
+        st.last = primed.then_some(i);
         let p = Arc::new(out);
+        if !primed {
+            return Ok(p);
+        }
         st.cache.insert(i, p.clone());
         st.order.push_back(i);
         if st.order.len() > 2048
@@ -1046,6 +1061,126 @@ mod tests {
         filmcraft_testkit::cuts::assert_cut_independent("DVD LPCM 48 kHz at 1999 Hz", 1_000, filmcraft_testkit::cuts::FRAMES, |s, n| {
             source.audio(s, n, filmcraft_testkit::cuts::RATE).unwrap().channels
         });
+    }
+
+    /// Serves `data`, but defers every read touching byte `at` (a web Blob read still loading).
+    struct DeferAt {
+        data: Arc<[u8]>,
+        at: u64,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    impl filmcraft_media::reader::ByteReader for DeferAt {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if (offset..offset + buf.len() as u64).contains(&self.at) && self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(filmcraft_media::pending::would_block());
+            }
+            let s = offset as usize;
+            buf.copy_from_slice(self.data.get(s..s + buf.len()).ok_or(std::io::ErrorKind::UnexpectedEof)?);
+            Ok(())
+        }
+    }
+
+    /// A seek in DVD LPCM must not depend on the unit before it (#5018): LPCM keeps no decoder
+    /// history, so a deferred read of only the previous unit still gives the reference samples.
+    #[test]
+    fn lpcm_seek_does_not_read_the_previous_unit() {
+        const TARGET: usize = 6;
+        let mut out = vec![0, 0, 1, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89, 0xC3, 0xF8];
+        let mut at = 0;
+        for k in 0..12usize {
+            let mut payload = vec![0xA0, 1, 0, 4, 0, 0, 0x80];
+            payload.extend((0..1000).flat_map(|i| (((k * 1000 + i) as i16).wrapping_mul(37)).to_be_bytes()));
+            if k == TARGET - 1 {
+                // the middle of this unit's samples
+                at = (out.len() + 9 + 5 + 7 + 1000) as u64;
+            }
+            out.extend(pes(0xBD, Some(90_000 + 1875 * k as i64), &payload));
+        }
+        let data: Arc<[u8]> = out.into();
+        let start = TARGET as i64 * 1000 + 10;
+        let want = MpegSource::open("ref.vob", data.clone()).unwrap().audio(start, 500, 48_000).unwrap().channels;
+        let reader = Arc::new(DeferAt { data, at, armed: false.into() });
+        let source = MpegSource::open_reader("seek.vob", reader.clone()).unwrap();
+        reader.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = filmcraft_media::pending::take();
+        let got = source.audio(start, 500, 48_000);
+        assert!(!filmcraft_media::pending::take(), "the request was deferred on the previous unit");
+        assert_eq!(got.unwrap().channels, want);
+    }
+
+    /// Serves `data`, but defers every read starting at or after byte `from` while armed (the
+    /// units from there on are still loading in the web app).
+    struct DeferFrom {
+        data: Arc<[u8]>,
+        from: u64,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    impl filmcraft_media::reader::ByteReader for DeferFrom {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if offset >= self.from && self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(filmcraft_media::pending::would_block());
+            }
+            let s = offset as usize;
+            buf.copy_from_slice(self.data.get(s..s + buf.len()).ok_or(std::io::ErrorKind::UnexpectedEof)?);
+            Ok(())
+        }
+    }
+
+    /// A DVD LPCM unit whose last sample group continues in the next unit is not cached without
+    /// that group when the next unit's read is deferred (#5014): the retry gets the whole unit.
+    #[test]
+    fn lpcm_deferred_next_unit_read_is_retried_not_cached() {
+        const TARGET: usize = 6;
+        const SAMPLES: usize = 1001;
+        let mut out = vec![0, 0, 1, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89, 0xC3, 0xF8];
+        let mut from = 0;
+        for k in 0..12usize {
+            let mut payload = vec![0xA0, 1, 0, 4, 0, 0, 0x80];
+            // an odd number of samples: the last sample group of every other unit continues in the next
+            payload.extend((0..SAMPLES).flat_map(|i| (((k * SAMPLES + i) as i16).wrapping_mul(37)).to_be_bytes()));
+            if k == TARGET + 1 {
+                from = out.len() as u64;
+            }
+            out.extend(pes(0xBD, Some(90_000 + 1875 * k as i64), &payload));
+        }
+        let data: Arc<[u8]> = out.into();
+        // the last two samples of the target unit (one sample group, split across two units)
+        let start = (TARGET * SAMPLES + SAMPLES - 1) as i64;
+        let want = MpegSource::open("ref.vob", data.clone()).unwrap().audio(start, 2, 48_000).unwrap().channels;
+        assert!(want.iter().flatten().any(|v| *v != 0.0), "the reference samples are silent");
+        let reader = Arc::new(DeferFrom { data, from, armed: false.into() });
+        let source = MpegSource::open_reader("seek.vob", reader.clone()).unwrap();
+        reader.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = filmcraft_media::pending::take();
+        let _ = source.audio(start, 2, 48_000);
+        assert!(filmcraft_media::pending::take(), "the next unit's read was not deferred");
+        reader.armed.store(false, std::sync::atomic::Ordering::SeqCst);
+        let got = source.audio(start, 2, 48_000).unwrap().channels;
+        assert!(!filmcraft_media::pending::take());
+        assert_eq!(got, want);
+    }
+
+    /// A failed read of the unit before a seek target is retried, not cached (#5014): MPEG audio
+    /// needs that unit (the bit reservoir) to decode the target right.
+    #[test]
+    fn failed_preroll_read_is_retried_not_cached() {
+        use crate::audio_preroll_tests::{MP3_REQUEST, TARGET, check, mp3_frames};
+        let frames = mp3_frames();
+        let mut mux = TsMux { out: Vec::new(), cc: Default::default() };
+        mux.psi(&[(0x03, 0x1100)]);
+        for (k, f) in frames.iter().enumerate() {
+            mux.pes(0x1100, &pes(0xC0, Some(90_000 + 2160 * k as i64), f));
+        }
+        // the start of the frame is in the first transport packet of its unit
+        check("ts", mux.out.into(), &frames[TARGET - 1][..64], MP3_REQUEST, |r| Box::new(MpegSource::open_reader("tone.ts", r).unwrap()));
     }
 
     #[test]

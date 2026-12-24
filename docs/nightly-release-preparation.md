@@ -247,6 +247,16 @@ first-argument `--version` or `-V` still answers, and a first-argument `--launch
 forwarded unchanged; the packaged launchers also pass `--profile-root`, `--help` and `-h` through
 untouched, which the plain tar's narrower template does not.
 
+To query the GUI version, use `--version` or `-V` alone, or pass
+`--launch-profile nightly-v1 --profile-root <dir> --version`. Callers of the older
+`--profile-root <dir> -- --version` form must omit the separator for a version query.
+After the file delimiter, `--version` and `-V` are literal filenames and start the GUI.
+The plain Linux tar wrapper keeps a caller-supplied delimiter. FilmCraft consumes it
+once at the default Nightly profile. Use `./--` to open a file named `--` unambiguously.
+Options such as `--graphics <mode>` or `--demo` given through the Linux wrappers (the plain tar
+and the packaged launchers, whose profile root is the wrapper's own) stay options; only
+ArtCraft Launcher's private root reads everything after its `--` as literal files.
+
 | Format | Shape |
 |---|---|
 | deb/rpm | GUI in `/usr/lib/filmcraft-nightly/filmcraft`, launcher at `/usr/bin/filmcraft-nightly`, CLI at `/usr/bin/filmcraft-nightly-cli` |

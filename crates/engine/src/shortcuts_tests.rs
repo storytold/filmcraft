@@ -39,6 +39,20 @@ fn runs(s: &Shortcuts, keys: &str, panel: Option<&str>, platform: Platform) -> O
 }
 
 #[test]
+fn resolving_a_plain_press_ignores_a_panel_double_press() {
+    let keys = "Alt+Shift+Y";
+    let double = format!("{keys} {keys}");
+    let mut s = Session::default();
+    let mut command = CommandInfo::new("playback.previewTest", "Preview", &[], Some(keys));
+    command.defaults.push((double.clone(), Some("Timeline".into())));
+    s.shortcuts.register_external(vec![command]);
+    let bindings = s.shortcuts.for_command("playback.previewTest");
+    assert!(bindings.contains(&(norm(&double), Some("Timeline".into()))), "{bindings:?}");
+    let resolved = s.execute("shortcuts.resolve", json!({"keys": keys, "panel": "Timeline"})).unwrap();
+    assert_eq!(resolved, json!({"command": "playback.previewTest", "panel": null}));
+}
+
+#[test]
 fn clear_close_sequence_also_clears_file_close() {
     // #773: File ▸ Close (`file.close`, Cmd+W) aliases Close Sequence (`sequence.close`).
     // The editor's Clear sends panel Application against `sequence.close`, which had only a
