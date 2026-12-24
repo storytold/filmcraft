@@ -70,6 +70,8 @@ impl FilmcraftApp {
             file_panels: None,
             #[cfg(not(target_arch = "wasm32"))]
             file_service: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved_dialog_folders: Default::default(),
             menu_bar: Default::default(),
             native_menu: None,
             intake: None,
@@ -272,6 +274,7 @@ impl FilmcraftApp {
     /// The file panels the frame pumps with the main window as their parent, and the service they answer.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_file_panels(mut self, service: std::sync::Arc<craft::dialogs::service::FileService>, panels: craft::dialogs::service::FilePanels) -> Self {
+        self.saved_dialog_folders = service.last_folders();
         self.file_service = Some(service);
         self.file_panels = Some(panels);
         self

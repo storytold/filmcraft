@@ -132,16 +132,23 @@ impl FilmcraftApp {
         self.save_dialog_folders();
     }
 
-    /// Saves the folders the file dialogs were last used in for the next start ([`saved_folders`]).
+    /// Saves the folders the file dialogs were used in since the last save, for the next start ([`saved_folders`]).
+    /// The others stay as the preferences have them, so a reset of the preferences forgets them.
     #[cfg(not(target_arch = "wasm32"))]
     fn save_dialog_folders(&mut self) {
         let Some(service) = &self.file_service else { return };
-        let mut folders = self.session.prefs.dialog_folders.clone();
-        folders.extend(service.last_folders().into_iter().filter_map(|(purpose, folder)| Some((purpose, folder.to_str()?.to_owned()))));
-        if folders == self.session.prefs.dialog_folders {
+        let folders = service.last_folders();
+        if folders == self.saved_dialog_folders {
             return;
         }
-        let prefs = Preferences { dialog_folders: folders, ..self.session.prefs.clone() };
+        let chosen = folders.iter().filter(|(purpose, folder)| self.saved_dialog_folders.get(*purpose) != Some(*folder));
+        let chosen: Vec<_> = chosen.filter_map(|(purpose, folder)| Some((purpose.clone(), folder.to_str()?.to_owned()))).collect();
+        self.saved_dialog_folders = folders;
+        let mut prefs = self.session.prefs.clone();
+        prefs.dialog_folders.extend(chosen);
+        if prefs == self.session.prefs {
+            return;
+        }
         if let Err(e) = self.session.set_prefs(prefs) {
             log::warn!("the folders of the file dialogs could not be saved: {e}");
         }

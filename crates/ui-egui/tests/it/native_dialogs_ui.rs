@@ -651,6 +651,26 @@ fn the_folder_of_each_kind_of_dialog_is_kept_for_the_next_start() {
     assert_eq!(saved_folders(data.path()), folders.map(|(purpose, folder)| (purpose.to_owned(), folder)).into());
 }
 
+/// A reset of all preferences forgets the folders: only a dialog used after it is remembered again.
+#[test]
+fn resetting_the_preferences_forgets_the_folders() {
+    let (data, exports) = (fresh_dir("dialog-reset-data"), fresh_dir("dialog-reset-exports"));
+    let mut session = demo_session();
+    session.prefs_path = Some(data.path().join("preferences.json"));
+    let mut d = PanelsDriver::answering(session, vec![Answer::Paths(vec![wav()]), Answer::Paths(vec![exports.path().into()])]);
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(3);
+    assert!(saved_folders(data.path()).contains_key("import"));
+
+    d.exec("prefs.reset", json!({}));
+    d.frames(3);
+    assert_eq!(saved_folders(data.path()), Default::default());
+    let host = Host::try_of_ctx(&d.harness.ctx).unwrap();
+    host.files().pick(PickRequest::folder("exportLocation"));
+    d.frames(3);
+    assert_eq!(saved_folders(data.path()), [("exportLocation".to_owned(), exports.path().into())].into());
+}
+
 /// The desktop app's file service is craft-dialogs' `FileService`, whose requests only the `FilePanels` read: the
 /// app's frame pumps them, so a pick is answered. Here the panels answer from a script instead of a native panel,
 /// through the same pump (`FileService::scripted`); without the pump File ▸ Import waits for ever.

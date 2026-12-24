@@ -268,6 +268,9 @@ pub struct FilmcraftApp {
     /// The service those panels answer: it remembers the folder each kind of dialog was last used in.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_service: Option<Arc<craft::dialogs::service::FileService>>,
+    /// The folders the service had when they were last saved: only a folder chosen since is saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) saved_dialog_folders: std::collections::HashMap<String, std::path::PathBuf>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The native menu on platforms that have one.
