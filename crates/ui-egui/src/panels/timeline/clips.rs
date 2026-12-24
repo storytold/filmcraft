@@ -323,6 +323,11 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
     ensure_contrast(ink, fill, text_contrast_min(contrast))
 }
 
+/// `color` at half its brightness: a disabled clip's block, and a waveform on its clip.
+pub(super) fn darker(color: Color32) -> Color32 {
+    Color32::from_rgb(color.r() / 2, color.g() / 2, color.b() / 2)
+}
+
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
 /// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
 /// item while a gesture changes it, so a waveform stays on its media.
@@ -347,6 +352,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let w = body.width();
     let rate = seq.settings.frame_rate;
     cx.clipped(visible, |cx| {
+        // The lane fills a disabled clip with the theme's disabled fill, which is nearly the track's own colour, so the
+        // clip read as a hole. It stays a solid block in a darker shade of its label colour (#1190).
+        if !it.enabled {
+            cx.painter.rect_filled(body, 0.0, darker(face.fill.0));
+        }
         if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
             thumbnails(app, cx, face, it, stored, rate, visible);
         }
@@ -364,6 +374,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             // The badge stands on the clip's label fill, as the lane paints it.
             let palette = super::label_palette(app).0;
             let fill = palette[usize::from(info.label.unwrap_or_default().0) % palette.len()];
+            let fill = if it.enabled { fill } else { darker(fill) };
             let tone = fx_badge_ink(tokens, it.has_standard_effects(), fill.into(), sx.contrast());
             let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
             cx.with_draw(|draw| {
