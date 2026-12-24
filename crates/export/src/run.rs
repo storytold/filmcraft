@@ -171,7 +171,7 @@ impl Drop for StagingGuard<'_> {
 /// name: a new hidden file next to it, with the same extension (the AAC writer chooses ADTS by it),
 /// created exclusively so two exports to one destination never share it and no other file is
 /// truncated. Returns it with the path it is renamed to. None when the output goes to a sink or an
-/// already reserved file, or is several files (image sequences, MXF OP-Atom).
+/// already reserved file, must not replace one, or is several files (image sequences, MXF OP-Atom).
 ///
 /// A rename needs only the folder's permission, so an existing destination is first opened for
 /// writing, without truncating it: a read-only or locked file refuses the export before anything is
@@ -182,6 +182,8 @@ fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs:
     if cfg!(target_arch = "wasm32")
         || settings.sink.is_some()
         || settings.output_file.is_some()
+        // creates its file only where none is: a rename would replace one made in the meantime
+        || settings.exclusive_output
         || settings.format.is_image_sequence()
         || settings.format == Format::MxfOpAtom
     {
