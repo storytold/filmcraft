@@ -1256,16 +1256,12 @@ fn import_destination(s: &mut Session, p: &Value, paths: &[String], bin: Option<
         && let Some(instance) = destination_instance
     {
         let key = (owner.to_owned(), destination);
-        match s.import_destinations.get(&key).copied() {
-            Some(seen) if seen != instance => {
-                release(s);
-                return Err(bad("file.import", format!("bin {} was replaced", destination.0)));
-            }
-            Some(_) => {}
-            None => {
-                s.import_destinations.insert(key, instance);
-            }
+        if s.import_destinations.get(&key).is_some_and(|binding| binding.instance != instance) {
+            release(s);
+            return Err(bad("file.import", format!("bin {} was replaced", destination.0)));
         }
+        let binding = s.import_destinations.entry(key).or_insert_with(|| crate::ImportDestination { instance, paths: std::collections::BTreeSet::new() });
+        binding.paths.extend(paths.iter().cloned());
     }
     Ok(destination)
 }
@@ -1290,7 +1286,7 @@ fn import_paths(
         Ok(destination) => destination,
         Err(e) => {
             let requested = bin.unwrap_or_else(|| s.project.root.id);
-            release_import_destination(s, owner, requested, false);
+            release_import_destination(s, owner, requested, &paths, &std::collections::BTreeSet::new());
             return Err(e);
         }
     };
@@ -1306,10 +1302,10 @@ fn import_paths(
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|v| Some((v.get("path")?.as_str()?, v.get("imageSequence")?.as_bool()?))).collect())
         .unwrap_or_default();
-    for path in paths {
+    for path in &paths {
         // A project file merges natively, even when the Media Browser asks for image sequences.
-        if crate::project_import::is_project_file(&path) {
-            let (result, deferred) = crate::media_pool::deferring(|| crate::project_import::import(s, &path, bin));
+        if crate::project_import::is_project_file(path) {
+            let (result, deferred) = crate::media_pool::deferring(|| crate::project_import::import(s, path, bin));
             match result {
                 Ok(r) => {
                     sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
@@ -1437,9 +1433,13 @@ fn import_paths(
             }
         }
     }
-    let deferred = outcomes.iter().any(|o| o.get("status").and_then(Value::as_str) == Some("deferred"));
+    let deferred_paths: std::collections::BTreeSet<String> = outcomes
+        .iter()
+        .filter(|o| o.get("status").and_then(Value::as_str) == Some("deferred"))
+        .filter_map(|o| o.get("path").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
-        release_import_destination(s, owner, destination, deferred);
+        release_import_destination(s, owner, destination, &paths, &deferred_paths);
         if !bool_p(p, "allowEmpty").unwrap_or(false) {
             return Err(EngineError::Other(errors.join("; ")));
         }
@@ -1493,7 +1493,7 @@ fn import_paths(
         s.media.remove(*item);
     }
     s.read_anew(&back);
-    release_import_destination(s, owner, destination, deferred);
+    release_import_destination(s, owner, destination, &paths, &deferred_paths);
     Ok(out)
 }
 
@@ -1501,11 +1501,23 @@ fn import_paths(
 /// direct `Session::execute("file.import", ...)` calls do not keep entries until the document
 /// changes. Sibling calls under the same import owner keep their own destination bindings for
 /// their retries; a deferred call keeps its binding too.
-fn release_import_destination(s: &mut Session, owner: Option<&str>, destination: filmcraft_project::BinId, deferred: bool) {
-    if let Some(owner) = owner
-        && !deferred
-    {
-        s.import_destinations.remove(&(owner.to_owned(), destination));
+fn release_import_destination(
+    s: &mut Session,
+    owner: Option<&str>,
+    destination: filmcraft_project::BinId,
+    paths: &[String],
+    deferred_paths: &std::collections::BTreeSet<String>,
+) {
+    let Some(owner) = owner else { return };
+    let key = (owner.to_owned(), destination);
+    let Some(binding) = s.import_destinations.get_mut(&key) else { return };
+    for path in paths {
+        if !deferred_paths.contains(path) {
+            binding.paths.remove(path);
+        }
+    }
+    if binding.paths.is_empty() {
+        s.import_destinations.remove(&key);
     }
 }
 

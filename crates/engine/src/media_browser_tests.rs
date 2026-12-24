@@ -147,6 +147,26 @@ fn a_completed_sibling_import_keeps_a_deferred_siblings_destination_binding() {
 }
 
 #[test]
+fn a_completed_sibling_in_the_same_bin_keeps_the_deferred_binding() {
+    let fs = Arc::new(FakeFs::new());
+    fs.deferred.lock().unwrap().push("/loading.wav".into());
+    let mut s = Session::new(fs);
+    let bin = s.execute("file.newBin", json!({"name": "Shared"})).unwrap()["bin"].as_u64().unwrap();
+    let first = s.execute("file.import", json!({"paths": ["/loading.wav"], "bin": bin, "importId": "same-bin", "allowEmpty": true})).unwrap();
+    assert_eq!(first["outcomes"][0]["status"], "deferred", "{first}");
+    s.execute("file.import", json!({"paths": ["/home/me/Movies/b-roll.wav"], "bin": bin, "importId": "same-bin"})).unwrap();
+    assert!(
+        s.import_destinations.keys().any(|(owner, bound)| owner == "same-bin" && bound.0 == bin),
+        "the completed same-bin sibling removed the deferred destination binding"
+    );
+    s.execute("project.delete", json!({"items": [bin]})).unwrap();
+    let error = s.execute("file.import", json!({"paths": ["/loading.wav"], "bin": bin, "importId": "same-bin", "allowEmpty": true})).unwrap_err();
+    assert!(error.to_string().contains("was replaced"), "{error}");
+    assert!(s.project.root.find_bin(filmcraft_project::BinId(bin)).is_none());
+    assert!(s.import_destinations.keys().all(|(owner, _)| owner != "same-bin"), "terminal failure releases the binding");
+}
+
+#[test]
 fn a_completed_direct_import_releases_its_destination_binding() {
     let mut s = session();
     let bin = s.execute("file.newBin", json!({"name": "Picked"})).unwrap()["bin"].as_u64().unwrap();

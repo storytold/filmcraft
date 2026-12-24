@@ -658,6 +658,14 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// One import owner's destination binding: the bin instance it first chose and the paths still
+/// waiting (in flight or deferred) under that owner/destination.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ImportDestination {
+    pub instance: u64,
+    pub paths: std::collections::BTreeSet<String>,
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -680,8 +688,9 @@ pub struct Session {
     /// build), kept for its next attempt at the same document.
     pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
     /// Destination bin instance each import owner was first given, so a resumed import cannot
-    /// land in a different bin that reused the id.
-    pub(crate) import_destinations: std::collections::HashMap<(String, filmcraft_project::BinId), u64>,
+    /// land in a different bin that reused the id. The outstanding paths keep the binding while
+    /// any sibling subcall is still deferred.
+    pub(crate) import_destinations: std::collections::HashMap<(String, filmcraft_project::BinId), ImportDestination>,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
