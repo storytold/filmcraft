@@ -261,11 +261,20 @@ impl ClipGesture {
                 }
                 g.deltas.push((*clip, *delta));
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
-                for c in Self::partners(app, *clip, *linked) {
-                    if let Some((_, it)) = seq.find_item(c) {
-                        g.edge_moved(it, engine_edge(*edge), *delta);
+                // with dynamic ripple updates on, a ripple shows the whole edit the release makes, later clips
+                // included; off, or where the engine refuses it, only the dragged edges move
+                let rippled = (*kind == TrimKind::Ripple && app.session.prefs.trim.dynamic_ripple_updates)
+                    .then(|| filmcraft_engine::commands::ripple_trim_preview(&app.session, *clip, engine_edge(*edge), *delta, *linked).ok())
+                    .flatten();
+                if let Some(after) = rippled {
+                    g.rippled(seq, &after);
+                } else {
+                    for c in Self::partners(app, *clip, *linked) {
+                        if let Some((_, it)) = seq.find_item(c) {
+                            g.edge_moved(it, engine_edge(*edge), *delta);
+                        }
                     }
                 }
                 g.deltas.push((*clip, *delta));
@@ -329,6 +338,25 @@ impl ClipGesture {
         filmcraft_edit::move_edge(&mut e, edge, delta, true);
         self.spans.insert(e.id, (e.start, e.duration, None));
         self.items.insert(e.id, e);
+    }
+
+    /// Every clip and transition that `after` (the sequence as the edit leaves it) moves or trims, in its new place.
+    fn rippled(&mut self, seq: &Sequence, after: &Sequence) {
+        for t in after.all_tracks() {
+            for it in &t.items {
+                let moved = seq.find_item(it.id).is_none_or(|(_, old)| (old.start, old.duration, old.source_in) != (it.start, it.duration, it.source_in));
+                if moved {
+                    self.spans.insert(it.id, (it.start, it.duration, None));
+                    self.items.insert(it.id, it.clone());
+                }
+            }
+            for trn in &t.transitions {
+                let old = seq.all_tracks().flat_map(|t| &t.transitions).find(|o| o.id == trn.id);
+                if old.is_none_or(|o| (o.start, o.duration) != (trn.start, trn.duration)) {
+                    self.transitions.insert(trn.id, (trn.start, trn.end(), t.id));
+                }
+            }
+        }
     }
 
     /// The transitions a clip move carries, by the rule `edit::move_items` applies: a transition
@@ -413,6 +441,45 @@ mod tests {
                 assert_eq!(shown.source_in, music.source_in + delta, "5 s into the music, not the music squeezed");
             }
             assert_eq!(p.delta(music.id), Some(delta));
+        }
+    }
+
+    #[test]
+    fn a_ripple_drag_shows_the_later_clips_where_the_release_puts_them_only_with_dynamic_updates_on() {
+        let (mut app, seq) = demo();
+        // the demo's sync-locked music bed spans the cuts and would refuse every ripple
+        for t in seq.all_tracks() {
+            app.session.execute("timeline.setTrack", serde_json::json!({"track": t.id.0, "syncLock": false})).unwrap();
+        }
+        let seq = app.session.active_sequence().unwrap().clone();
+        let delta = Tick(-TICKS_PER_SECOND);
+        let v1 = &seq.video_tracks[0].items;
+        // the first V1 clip with a clip after it whose ripple the sync-locked tracks allow
+        let clip = v1
+            .iter()
+            .find(|c| {
+                v1.iter().any(|o| o.start >= c.end())
+                    && filmcraft_engine::commands::ripple_trim_preview(&app.session, c.id, filmcraft_edit::Edge::Out, delta, true).is_ok()
+            })
+            .expect("a V1 clip to ripple")
+            .clone();
+        let later = v1.iter().find(|o| o.start >= clip.end()).expect("a clip after it").clone();
+        let edit = ClipEdit::Trim { clip: fw_clip(clip.id), edge: ClipEdge::Out, kind: TrimKind::Ripple, delta, linked: true };
+
+        app.session.prefs.trim.dynamic_ripple_updates = false;
+        let off = update(&app, edit.clone());
+        assert!(off.span(clip.id).is_some(), "the dragged edge moves");
+        assert_eq!(off.span(later.id), None, "off, the later clips wait for the release");
+
+        app.session.prefs.trim.dynamic_ripple_updates = true;
+        let on = update(&app, edit);
+        assert!(on.span(later.id).is_some_and(|(start, ..)| start < later.start), "on, the later clip moves with the drag");
+        app.session.execute("timeline.trim", serde_json::json!({"clip": clip.id.0, "edge": "out", "mode": "ripple", "delta": delta.0})).unwrap();
+        let done = app.session.active_sequence().unwrap();
+        for it in done.all_tracks().flat_map(|t| &t.items) {
+            let before = seq.find_item(it.id).map(|(_, b)| (b.start, b.duration));
+            let shown = on.span(it.id).map(|(start, duration, _)| (start, duration)).or(before);
+            assert_eq!(shown, Some((it.start, it.duration)), "{}: the drag shows where the release puts it", it.name);
         }
     }
 

@@ -1021,6 +1021,37 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
 }
 
+/// The active sequence as a `timeline.trim` ripple of `clip`'s `edge` by `delta` would leave it,
+/// without editing anything: with Settings ▸ Trim ▸ dynamic ripple updates on, the Timeline's
+/// ripple drag draws the later clips where the release puts them (#7119).
+pub fn ripple_trim_preview(s: &Session, clip: ClipId, edge: Edge, delta: Tick, linked: bool) -> Result<filmcraft_project::Sequence> {
+    let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
+    if q.find_item(clip).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| tr.locked)) {
+        return Err(edit::EditError::Locked.into());
+    }
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut next = s.project.next_id;
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
+    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
+    ripple_trim_clips(&mut q, clip, &clips, edge, delta, &mut ctx)?;
+    Ok(q)
+}
+
+/// A ripple trim of `c`'s `edge` by `delta`, clamped across `clips` (`c` and the linked partners
+/// it takes along), which ripple as one edit. Returns the delta applied. `timeline.trim` and
+/// [`ripple_trim_preview`] both run it, so the drag shows what the release does.
+fn ripple_trim_clips(q: &mut filmcraft_project::Sequence, c: ClipId, clips: &[ClipId], edge: Edge, delta: Tick, ctx: &mut edit::EditCtx<'_>) -> Result<Tick> {
+    let dd = clamp_trim_linked(q, clips, edge, TrimMode::Ripple, delta, ctx)?;
+    let mut group = vec![c];
+    group.extend(clips.iter().copied().filter(|o| *o != c));
+    group.retain(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked)));
+    if group.is_empty() {
+        return Err(edit::EditError::Locked.into());
+    }
+    Ok(edit::ripple_trim_group(q, &group, edge, dd, ctx)?)
+}
+
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
 fn with_links_p(s: &Session, p: &Value, clip: ClipId) -> Vec<ClipId> {
     if bool_p(p, "linked").unwrap_or(true) { with_links(s, &[clip]) } else { vec![clip] }
@@ -3606,16 +3637,12 @@ fn build() -> Vec<CommandSpec> {
                     }
                     let before = q.find_item(c).map(|(_, i)| i.range());
                     // clamp across all linked partners, then apply the common delta
-                    let mut dd = clamp_trim_linked(q, &clips, edge, mode, d, ctx)?;
+                    let dd = if mode == TrimMode::Ripple {
+                        ripple_trim_clips(q, c, &clips, edge, d, ctx)?
+                    } else {
+                        clamp_trim_linked(q, &clips, edge, mode, d, ctx)?
+                    };
                     if mode == TrimMode::Ripple {
-                        // the clip and its linked partners ripple as one edit
-                        let mut group = vec![c];
-                        group.extend(clips.iter().copied().filter(|o| *o != c));
-                        group.retain(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked)));
-                        if group.is_empty() {
-                            return Err(edit::EditError::Locked.into());
-                        }
-                        dd = edit::ripple_trim_group(q, &group, edge, dd, ctx)?;
                         if st.ripple_sequence_markers
                             && let Some(r) = before
                         {
