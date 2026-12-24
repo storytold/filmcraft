@@ -482,23 +482,20 @@ impl FilmcraftMcp {
                 // held until the playhead is back, also for the no-`seconds` screenshot, which must not catch another call's seek
                 let _turn = self.render_lock.lock().await;
                 let on = On::App(b.clone());
-                let before = self.run_on(&on, "sequence.inspect", json!({})).await;
-                let muted = before.as_ref().is_ok_and(|sequence| sequence["effectsMuted"] == json!(true));
-                let caption = frame_caption(LIVE_WINDOW, muted);
                 let Some(sec) = p.seconds else {
-                    return self.screenshot(&b.clone(), Some("Program".into()), max, &caption).await;
+                    return self.program_picture(&on, &b, max).await;
                 };
                 // The Program monitor shows the playhead's frame, so the live playhead has to move
                 // for the screenshot; put it (and the selection, which may follow it) back after,
                 // so the tool stays read-only (#114).
-                let before = match before {
+                let before = match self.run_on(&on, "sequence.inspect", json!({})).await {
                     Ok(v) => v,
                     Err(e) => return Ok(fail(e)),
                 };
                 if let Err(e) = self.run_on(&on, "playhead.set", json!({"seconds": sec})).await {
                     return Ok(fail(e));
                 }
-                let shot = self.screenshot(&b.clone(), Some("Program".into()), max, &caption).await;
+                let shot = self.program_picture(&on, &b, max).await;
                 if let Some(t) = before.get("playhead").and_then(Value::as_i64) {
                     let _ = self.run_on(&on, "playhead.set", json!({"time": t})).await;
                 }
@@ -643,7 +640,29 @@ fn frame_caption(what: &str, muted: bool) -> String {
     if muted { format!("{what}, without the video effects: Mute All Effects is on") } else { what.into() }
 }
 
+/// How many times [`FilmcraftMcp::program_picture`] takes the picture when Mute All Effects changes meanwhile.
+const PICTURE_TRIES: usize = 3;
+
 impl FilmcraftMcp {
+    /// The Program monitor of the open window. The picture is taken again when Mute All Effects changes
+    /// around it, so the caption always tells what it shows.
+    async fn program_picture(&self, on: &On, b: &BridgeClient, max: u32) -> Result<CallToolResult, McpError> {
+        let mut muted = self.effects_muted(on).await;
+        for _ in 0..PICTURE_TRIES {
+            let picture = self.screenshot(b, Some("Program".into()), max, &frame_caption(LIVE_WINDOW, muted)).await;
+            let muted_after = self.effects_muted(on).await;
+            if muted_after == muted {
+                return picture;
+            }
+            muted = muted_after;
+        }
+        Ok(fail("Mute All Effects kept changing while the picture was taken"))
+    }
+
+    async fn effects_muted(&self, on: &On) -> bool {
+        self.run_on(on, "sequence.inspect", json!({})).await.is_ok_and(|sequence| sequence["effectsMuted"] == json!(true))
+    }
+
     async fn screenshot(&self, b: &BridgeClient, panel: Option<String>, max: u32, caption: &str) -> Result<CallToolResult, McpError> {
         // The desktop bridge needs a pathname, so use a freshly-created,
         // owner-only directory rather than exposing image bytes at a
