@@ -408,8 +408,9 @@ fn replace_non_finite(imported: &mut Imported, report: &mut Report) {
                 changed += number(&mut k.out_influence, default.out_influence) + number(&mut k.in_influence, default.in_influence);
             }
             if !storable(&p.value) {
-                // the static value of an animated parameter repeats its first keyframe
-                changed += usize::from(before == 0);
+                // the static value of an animated parameter repeats its first keyframe: the same number
+                // when a keyframe was left out above, one more when none was
+                changed += usize::from(p.keyframes.len() == before);
                 p.value = match (p.keyframes.first(), def.and_then(|d| d.param(id))) {
                     (Some(k), _) => k.value.clone(),
                     (None, Some(d)) => d.default.clone(),
