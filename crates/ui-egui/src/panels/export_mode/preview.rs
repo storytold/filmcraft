@@ -51,10 +51,11 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
     .clamp(first, last);
     app.stop();
     app.stop_source();
+    let moved = app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())?;
     if command.starts_with("export.preview.step") {
-        app.scrub.note_step();
+        app.note_step();
     }
-    app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())
+    Ok(moved)
 }
 
 /// The export transport: the timecode, the scrubber over the export range and the transport buttons. Each runs an

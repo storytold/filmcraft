@@ -745,9 +745,6 @@ fn route_command(
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     app.ui.project_panel.sync_project(&app.session.project_instance);
-    if id.starts_with("playhead.") {
-        app.scrub.forget_step();
-    }
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
@@ -1099,7 +1096,6 @@ fn route_command(
         }
         "playhead.stepBack" | "playhead.stepForward" | "playhead.stepBack5" | "playhead.stepForward5" if targets_source(app, &params) => {
             app.stop_source();
-            app.scrub.note_step();
             let item = app.session.state.source_item.ok_or("Open a Source clip first")?;
             let view = filmcraft_engine::clip_ops::source_view(&app.session, item).ok_or("Source clip is unavailable")?;
             let count = if id.ends_with('5') { i64::from(app.session.prefs.playback.step_many_frames) } else { 1 };
@@ -1110,7 +1106,9 @@ fn route_command(
                 let frame = view.rate.frame_at(app.session.state.source_playhead).saturating_add(count.saturating_mul(direction));
                 view.rate.tick_of(frame)
             };
-            return app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string());
+            let moved = app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string())?;
+            app.note_step();
+            return Ok(moved);
         }
         "playback.forward" => {
             let s = if app.playback.playing && app.playback.speed > 0.0 { (app.playback.speed * 2.0).min(8.0) } else { 1.0 };
@@ -1470,7 +1468,7 @@ fn after_playhead_move(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) {
         reveal_playhead(app, ctx);
     }
     if id.starts_with("playhead.step") {
-        app.scrub.note_step();
+        app.note_step();
         app.meter_step();
     }
 }

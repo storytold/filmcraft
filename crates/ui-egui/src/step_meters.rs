@@ -52,9 +52,10 @@ struct Steps {
 
 impl StepMeters {
     /// Whether the meters show the frame stepped to; `dt` is the time since the last call. Not any more once the
-    /// playhead left `place` some other way.
+    /// playhead left `place` some other way, even when it comes back.
     fn showing(&mut self, dt: f32, place: Place) -> bool {
         if self.place != Some(place) {
+            self.place = None;
             self.shown_for = 0.0;
             return false;
         }
@@ -62,9 +63,9 @@ impl StepMeters {
         self.shown_for > 0.0
     }
 
-    /// The levels at the frame stepped to, once.
-    fn take(&self) -> Option<Peaks> {
-        lock(&self.steps).peaks.take()
+    /// The levels at the frame stepped to, once; none while the playhead is not at that `place`.
+    fn take(&self, place: Place) -> Option<Peaks> {
+        lock(&self.steps).peaks.take().filter(|_| self.place == Some(place))
     }
 
     /// Has `mix` run next for the step to `place`, instead of an older step that still waits.
@@ -113,7 +114,7 @@ fn next_step(steps: &Mutex<Steps>) -> Option<Mix> {
 impl FilmcraftApp {
     /// Shows the sound at the playhead in the Audio Meters, after a command stepped it there.
     pub(crate) fn meter_step(&mut self) {
-        let shown = [PanelKind::AudioMeters, PanelKind::AudioTrackMixer].iter().any(|panel| self.ui.dock.is_visible(*panel));
+        let shown = [PanelKind::AudioMeters, PanelKind::AudioTrackMixer].iter().any(|panel| self.ui.dock.is_visible(*panel) && !self.is_covered(*panel));
         if !shown || self.ui.mode != crate::state::Mode::Edit {
             return;
         }
@@ -127,9 +128,15 @@ impl FilmcraftApp {
         self.step_meters.showing(dt, self.place())
     }
 
+    /// Whether another panel is maximized over `panel`. Floating panels stay visible.
+    fn is_covered(&self, panel: PanelKind) -> bool {
+        let docked = |panel| self.ui.dock.is_docked(panel);
+        docked(panel) && self.ui.keys.maximized.is_some_and(|maximized| maximized != panel && docked(maximized))
+    }
+
     /// The levels at the frame stepped to, once; none while the playhead is elsewhere.
     pub(crate) fn take_step(&self) -> Option<Peaks> {
-        self.step_meters.take().filter(|_| self.step_meters.place == Some(self.place()))
+        self.step_meters.take(self.place())
     }
 
     fn place(&self) -> Place {
@@ -156,11 +163,49 @@ impl FilmcraftApp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{Sender, channel};
+
     use super::*;
 
     impl StepMeters {
         pub(crate) fn is_mixing(&self) -> bool {
             lock(&self.steps).mixing
+        }
+    }
+
+    /// Steps to `place` with a mix of level 1 that is under way and ends when the returned sender is used.
+    fn step_with_a_held_mix(meters: &mut StepMeters, place: Place) -> Sender<()> {
+        let (release, held) = channel::<()>();
+        let (start, started) = channel::<()>();
+        meters.meter(
+            place,
+            Box::new(move || {
+                start.send(()).unwrap();
+                held.recv().unwrap();
+                vec![(1, vec![1.0])]
+            }),
+        );
+        started.recv().unwrap();
+        release
+    }
+
+    /// Levels that are ready only after the playhead was moved away are dropped, also when it is back by then.
+    #[test]
+    fn a_late_level_is_dropped_once_the_playhead_has_moved() {
+        let project = Arc::new(());
+        let place = |playhead| Place { project: project.clone(), sequence: None, playhead: Tick(playhead) };
+        for back in [false, true] {
+            let mut meters = StepMeters::default();
+            let release = step_with_a_held_mix(&mut meters, place(1));
+            assert!(!meters.showing(0.0, place(2)));
+            let now = if back { 1 } else { 2 };
+            assert!(!meters.showing(0.0, place(now)));
+            release.send(()).unwrap();
+            while meters.is_mixing() {
+                std::thread::yield_now();
+            }
+            assert!(!meters.showing(0.0, place(now)));
+            assert_eq!(meters.take(place(now)), None, "back: {back}");
         }
     }
 
@@ -170,26 +215,16 @@ mod tests {
         let project = Arc::new(());
         let place = || Place { project: project.clone(), sequence: None, playhead: Tick::ZERO };
         let mut meters = StepMeters::default();
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let (start, started) = std::sync::mpsc::channel::<()>();
-        meters.meter(
-            place(),
-            Box::new(move || {
-                start.send(()).unwrap();
-                held.recv().unwrap();
-                vec![(1, vec![1.0])]
-            }),
-        );
-        started.recv().unwrap();
+        let release = step_with_a_held_mix(&mut meters, place());
         meters.meter(place(), Box::new(|| vec![(1, vec![0.5])]));
         meters.meter(place(), Box::new(|| vec![(1, vec![0.1])]));
-        assert_eq!(meters.take(), None);
+        assert_eq!(meters.take(place()), None);
         release.send(()).unwrap();
         while meters.showing(0.0, place()) && meters.is_mixing() {
             std::thread::yield_now();
         }
-        assert_eq!(meters.take(), Some(vec![(1, vec![0.1])]));
-        assert_eq!(meters.take(), None, "once");
+        assert_eq!(meters.take(place()), Some(vec![(1, vec![0.1])]));
+        assert_eq!(meters.take(place()), None, "once");
         assert!(meters.showing(0.5, place()) && !meters.showing(0.6, place()), "the level stays for a second");
     }
 }
