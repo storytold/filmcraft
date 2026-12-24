@@ -8,9 +8,12 @@ static site in `filmcraft-web-<version>/`:
 | `index.html` | The page. It loads everything through relative URLs. |
 | `filmcraft_web.js` | wasm-bindgen glue (generated, ES module) |
 | `filmcraft_web_bg.wasm` | The app, about 13 MB, or 5 MB with compression |
+| `filmcraft-cjk-sc.otf`, `filmcraft-cjk-sc.LICENSE.txt` | The Simplified Chinese interface font, fetched when Chinese is chosen (OFL 1.1) |
 | `_headers`, `.htaccess` | Sample header rules for Netlify/Cloudflare Pages and Apache |
 
 There is no server-side code. Upload the folder's contents anywhere that serves static files.
+A release package needs `CRAFT_FONTS_DIR` set to the pinned craft-fonts checkout so the Chinese
+font is included; `package.sh` refuses to package without it.
 
 ## Any path works
 
@@ -146,7 +149,10 @@ canvas.addEventListener("filmcraft:failed", (event) => {
 });
 
 await init({ module_or_path: "./filmcraft_web_bg.wasm?v=<build hash>" });
-await start("filmcraft_canvas"); // the canvas id the app renders on
+// The canvas id the app renders on, then the folder the app's files are in: the Chinese font is
+// fetched from there, not from this page. Leave the second argument out only when the page itself
+// is beside the app's files.
+await start("filmcraft_canvas", new URL("./", import.meta.url).href);
 ```
 
 - Saves are not downloads in this mode: the `bytes` in `filmcraft:save` hold the saved file, and
