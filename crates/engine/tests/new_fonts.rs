@@ -3,8 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering;
 
-use filmcraft_engine::Session;
+use filmcraft_engine::{Job, JobKind, Session};
 use serde_json::json;
 
 const TEST: &str = "fonts_list_finds_a_font_installed_while_the_session_runs";
@@ -30,14 +31,20 @@ fn run_with_an_empty_home() {
 }
 
 fn install_while_the_session_runs(fonts: &Path) {
+    std::fs::create_dir_all(fonts).unwrap();
+    std::fs::write(fonts.join("old.ttf"), inter_named("Oldfn")).unwrap();
     let mut session = Session::default();
-    let listed = |session: &mut Session| session.execute("fonts.list", json!({})).unwrap().to_string().contains("Newfn");
+    let lists = |session: &mut Session, family: &str| session.execute("fonts.list", json!({})).unwrap().to_string().contains(family);
+    let listed = |session: &mut Session| lists(session, "Newfn");
+    let export = Job::new(1, "Export".into(), JobKind::Other);
+    session.jobs.push(export.clone());
+    assert!(lists(&mut session, "Oldfn"), "the first scan is made during a job too");
+    export.progress.finished.store(true, Ordering::Relaxed);
     assert!(!listed(&mut session));
     let revision = session.render_revision();
     assert!(!listed(&mut session));
     assert_eq!(session.render_revision(), revision, "no new font, nothing to draw again");
 
-    std::fs::create_dir_all(fonts).unwrap();
     std::fs::write(fonts.join("new.ttf"), inter_named("Newfn")).unwrap();
     assert!(listed(&mut session));
     assert!(session.render_revision() > revision, "the titles are drawn again");

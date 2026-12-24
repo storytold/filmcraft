@@ -259,6 +259,7 @@ impl FontSource for DirectorySource {
 type Stamp = (u64, Option<SystemTime>);
 
 /// A font file as it was when it was read.
+#[derive(Clone)]
 struct FontFile {
     stamp: Stamp,
     faces: Vec<FaceInfo>,
@@ -581,35 +582,35 @@ pub fn bytes_cover_text(bytes: &[u8], text: &str) -> bool {
 /// Add faces from a source (skipping family+style pairs already present). Returns how many were
 /// added.
 pub fn add_source(src: &dyn FontSource) -> usize {
-    change_faces(&HashSet::new(), &src.faces())
+    change_faces(&HashSet::new(), &src.faces()).unwrap_or(0)
 }
 
-/// Retires the faces of the `outdated` files, then adds those of `faces` whose family+style is missing. Returns how
-/// many faces came and went.
-fn change_faces(outdated: &HashSet<PathBuf>, faces: &[FaceInfo]) -> usize {
+/// Replaces the faces of the `outdated` files with those of `faces` whose family+style is missing. Returns how many
+/// faces came and went, or `None`, with nothing changed, when the successor of a loaded face can't be read.
+fn change_faces(outdated: &HashSet<PathBuf>, faces: &[FaceInfo]) -> Option<usize> {
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
-    let retired: Vec<Arc<Face>> = d.current().filter(|face| face.info.file().is_some_and(|file| outdated.contains(file))).cloned().collect();
-    d.retired.extend(retired.iter().map(|face| face.id));
+    let (retired, kept): (Vec<_>, Vec<_>) = d.current().cloned().partition(|face| face.info.file().is_some_and(|file| outdated.contains(file)));
     // only a loaded face stands in for the characters other fonts lack
     let loaded: HashSet<Name> = retired.iter().filter(|face| face.bytes.get().is_some()).map(|face| name(&face.info)).collect();
-    let mut present: HashSet<Name> = d.current().map(|face| name(&face.info)).collect();
-    let mut changes = retired.len();
+    let mut present: HashSet<Name> = kept.iter().map(|face| name(&face.info)).collect();
+    let mut added = Vec::new();
     for info in faces {
-        let name = name(info);
-        if present.contains(&name) {
+        if !present.insert(name(info)) {
             continue;
         }
-        let face = push(&mut d, info.clone());
-        if loaded.contains(&name) {
-            face.bytes();
+        let face = Face::new(d.faces.len() + added.len(), info.clone());
+        if loaded.contains(&name(info)) && face.bytes().is_none() {
+            return None;
         }
-        present.insert(name);
-        changes += 1;
+        added.push(Arc::new(face));
     }
+    let changes = retired.len() + added.len();
+    d.retired.extend(retired.iter().map(|face| face.id));
+    d.faces.extend(added);
     if changes > 0 {
         GENERATION.fetch_add(1, Ordering::Release);
     }
-    changes
+    Some(changes)
 }
 
 /// Family and style, in lowercase.
@@ -657,20 +658,21 @@ pub fn rescan_system() -> usize {
 }
 
 /// Brings `known`, the font files of `source` read so far, and their faces up to date. Returns how many faces came
-/// and went.
+/// and went. When a font in use can't be read in its new file, all stays as it was until the next time.
 fn update_files(source: &DirectorySource, known: &mut BTreeMap<PathBuf, FontFile>) -> usize {
     let present = source.files();
-    let mut outdated: HashSet<PathBuf> = known.keys().filter(|path| !present.contains(*path) && is_gone(path)).cloned().collect();
-    known.retain(|path, _| !outdated.contains(path));
+    let mut files = known.clone();
+    let mut outdated: HashSet<PathBuf> = files.keys().filter(|path| !present.contains(*path) && is_gone(path)).cloned().collect();
+    files.retain(|path, _| !outdated.contains(path));
     let mut read_any = false;
     for path in present {
-        if known.get(&path).is_some_and(|file| file.is_unchanged(&path)) {
+        if files.get(&path).is_some_and(|file| file.is_unchanged(&path)) {
             continue;
         }
         // a file that can't be read stays as it was known, and is tried again next time
         let Some(file) = FontFile::read(&path) else { continue };
         read_any = true;
-        if known.insert(path.clone(), file).is_some() {
+        if files.insert(path.clone(), file).is_some() {
             outdated.insert(path);
         }
     }
@@ -678,8 +680,10 @@ fn update_files(source: &DirectorySource, known: &mut BTreeMap<PathBuf, FontFile
         return 0;
     }
     // all of them: another file may hold a face that went away with its own
-    let faces: Vec<FaceInfo> = known.values().flat_map(|file| &file.faces).cloned().collect();
-    change_faces(&outdated, &faces)
+    let faces: Vec<FaceInfo> = files.values().flat_map(|file| &file.faces).cloned().collect();
+    let Some(changes) = change_faces(&outdated, &faces) else { return 0 };
+    *known = files;
+    changes
 }
 
 /// Whether `path` was removed; a folder that can't be read for now says nothing about its files.
@@ -1090,6 +1094,30 @@ mod tests {
         assert_eq!(install(renamed(INTER_REGULAR, "Inter", "Addfn")), 2, "one face came, one went");
         assert!(!resolve("Addfn", "Regular").missing);
         assert!(resolve("Chgfn", "Italic").missing);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A font in use whose new file can't be read stays, and is replaced once the file can be.
+    #[test]
+    fn a_font_in_use_stays_until_its_successor_can_be_read() {
+        let root = std::env::temp_dir().join(format!("filmcraft-unread-font-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let (old, new) = (root.join("old.ttf"), root.join("new.ttf"));
+        std::fs::write(&old, renamed_inter("Usefn")).expect("write");
+        let faces = FontFile::read(&old).expect("a font").faces;
+        assert_eq!(change_faces(&HashSet::new(), &faces), Some(1));
+        let in_use = resolve("Usefn", "Regular").face;
+        assert!(face(in_use).data().is_some());
+
+        let outdated = HashSet::from([old.clone()]);
+        let moved: Vec<FaceInfo> = faces.into_iter().map(|info| FaceInfo { data: FaceData::File(new.clone()), ..info }).collect();
+        assert_eq!(change_faces(&outdated, &moved), None, "the new file can't be read yet");
+        assert_eq!(resolve("Usefn", "Regular").face, in_use);
+
+        std::fs::rename(&old, &new).expect("move");
+        assert_eq!(change_faces(&outdated, &moved), Some(2));
+        let found = resolve("Usefn", "Regular");
+        assert!(!found.missing && found.face != in_use && face(found.face).data().is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

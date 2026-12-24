@@ -1106,10 +1106,12 @@ impl Session {
         }
     }
 
-    /// Look for newly installed fonts, and draw the titles that waited for one again. Not while a job runs: an
-    /// export would change fonts halfway.
+    /// Look for newly installed fonts, and draw the titles that waited for one again. While a job runs only the first
+    /// scan is made: an export would change fonts halfway.
     pub fn refresh_fonts(&mut self) {
-        if !self.jobs_running() && filmcraft_text::fonts::rescan_system() > 0 {
+        if self.jobs_running() {
+            filmcraft_text::fonts::scan_system();
+        } else if filmcraft_text::fonts::rescan_system() > 0 {
             self.bump_view();
         }
     }
