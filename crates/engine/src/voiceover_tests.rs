@@ -130,11 +130,13 @@ fn a_command_that_replaces_the_project_saves_the_take_first() {
         ("file.revert", json!({})),
         ("file.closeProject", json!({"force": true})),
         ("file.closeAllProjects", json!({"force": true})),
+        ("file.import", json!({"paths": [format!("{dir}/none.wav")], "replace": true, "force": true})),
     ];
     for (command, params) in commands {
         let (mut s, _) = saved_and_recording(&dir);
         let epoch = s.document_epoch;
-        s.execute(command, params).unwrap();
+        // the import finds no file, but in the new project
+        assert!(s.execute(command, params).is_ok() || command == "file.import", "{command}");
         assert_ne!(s.document_epoch, epoch, "{command}");
         assert!(!s.voiceover.recording(), "{command}: the input is released");
         assert_eq!(wavs(&dir), 1, "{command}: the take is in a file");
