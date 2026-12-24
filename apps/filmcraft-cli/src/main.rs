@@ -217,6 +217,8 @@ impl Backend {
                 // any command can replace the open project (`file.open`, `file.newProject`,
                 // `file.import` with `replace`, ...), and the session renews `project_instance`
                 // when it does, even if the command fails afterwards: unsaved edits are gone then
+                // finished mask tracking is an edit too: apply it before looking, as `execute` would
+                filmcraft_engine::masks::poll(s);
                 let before = (s.is_dirty() && id != DISCARDS_EDITS).then(|| (s.project_instance.clone(), s.path.clone()));
                 let r = s.execute(id, params).map_err(|e| e.to_string());
                 if let Some((instance, path)) = before
@@ -931,6 +933,34 @@ mod format_tests {
         assert!(lost.contains("unsaved changes to a.fcproj") && lost.contains("file.save"), "{lost}");
         let lost_new = super::replaced_warning(None);
         assert!(lost_new.contains("no file") && lost_new.contains("file.saveAs"), "{lost_new}");
+    }
+
+    /// Mask tracking that finishes after a save is an unsaved edit once applied, and the replacing
+    /// command itself applies it: the edit it drops is still reported.
+    #[tokio::test]
+    async fn replacing_the_project_reports_mask_tracking_that_was_not_applied_yet() {
+        use serde_json::json;
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.fcproj").to_str().unwrap().to_string();
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        s.execute("masks.add", json!({"clip": clip.0, "shape": "ellipse", "center": [960, 540], "size": [960, 540]})).unwrap();
+        s.execute("file.saveAs", json!({"path": path})).unwrap();
+        let mut b = super::Backend::Local(Box::new(s), Vec::new());
+        b.exec("masks.track", json!({"clip": clip.0, "frames": 1, "wait": false})).await.unwrap();
+        let super::Backend::Local(s, _) = &b else { panic!("a local backend") };
+        let job = s.jobs.last().unwrap().progress.clone();
+        let start = std::time::Instant::now();
+        while !job.finished.load(Ordering::Relaxed) {
+            assert!(start.elapsed().as_secs() < 60, "tracking one frame did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!s.is_dirty() && s.mask_jobs.len() == 1, "the tracked path is not applied yet");
+        b.exec("file.newProject", json!({})).await.unwrap();
+        let super::Backend::Local(_, replaced) = &b else { panic!("a local backend") };
+        assert_eq!(replaced, &[Some(path)]);
     }
 
     #[test]
