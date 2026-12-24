@@ -16,13 +16,22 @@
 //! also reaches the status line. Save extensions and the Replace question belong to the host's
 //! file service (`ExtensionPolicy`, `ReplaceGuard`).
 //!
+//! Each kind of dialog ([`PickRequest::purpose`]) starts in the folder it was last used in, also after a restart
+//! ([`saved_folders`], #7117), unless its request names a folder.
+//!
 //! One pick is pending at a time; asking for another one meanwhile is refused.
 //! While a pick is open the app is modal ([`FilmcraftApp::dialog_holds_input`], #2018): the window system's input is
 //! dropped, so nothing outside the dialog starts or changes work; Quit still quits.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use craft::host::{FileHandle, PickId, PickRequest, Picked};
+#[cfg(not(target_arch = "wasm32"))]
+use filmcraft_engine::autosave::Preferences;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -120,6 +129,22 @@ impl FilmcraftApp {
     pub(crate) fn pump_file_panels(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(panels) = self.file_panels.as_mut() else { return };
         crate::panels::dialogs::host(ctx).with(|dialogs| panels.pump_with(dialogs, Some(frame)));
+        self.save_dialog_folders();
+    }
+
+    /// Saves the folders the file dialogs were last used in for the next start ([`saved_folders`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_dialog_folders(&mut self) {
+        let Some(service) = &self.file_service else { return };
+        let mut folders = self.session.prefs.dialog_folders.clone();
+        folders.extend(service.last_folders().into_iter().filter_map(|(purpose, folder)| Some((purpose, folder.to_str()?.to_owned()))));
+        if folders == self.session.prefs.dialog_folders {
+            return;
+        }
+        let prefs = Preferences { dialog_folders: folders, ..self.session.prefs.clone() };
+        if let Err(e) = self.session.set_prefs(prefs) {
+            log::warn!("the folders of the file dialogs could not be saved: {e}");
+        }
     }
 
     /// Submits a queued request to the host's `Files` and runs the continuation once the answer is
@@ -160,6 +185,14 @@ impl FilmcraftApp {
         (pending.then)(self, picked);
         ctx.request_repaint();
     }
+}
+
+/// The folder each kind of file dialog was last used in, from the preferences in `data_dir`: what the file service
+/// starts with.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn saved_folders(data_dir: &Path) -> HashMap<String, PathBuf> {
+    let prefs = Preferences::load(&data_dir.join("preferences.json"));
+    prefs.dialog_folders.into_iter().map(|(purpose, folder)| (purpose, folder.into())).collect()
 }
 
 /// Where an export named `file_name` goes on a host that saves only through the browser (it picks no paths, and its

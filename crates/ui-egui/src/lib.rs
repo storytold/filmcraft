@@ -265,6 +265,9 @@ pub struct FilmcraftApp {
     /// The file panels the app's frame pumps on the main window's dialog host each pass; the app is their one owner.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
+    /// The service those panels answer: it remembers the folder each kind of dialog was last used in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_service: Option<Arc<craft::dialogs::service::FileService>>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The native menu on platforms that have one.
