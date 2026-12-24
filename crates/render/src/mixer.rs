@@ -575,7 +575,9 @@ impl<'a> Plan<'a> {
     }
 
     /// Conservative longest tail (seconds) across audible strips that carry signal to the Mix up
-    /// to `end`.
+    /// to `end`. When `include_gain_preroll` is `false`, pure gain inserts (`amplify`, `volume_a`)
+    /// contribute zero so their cold-start ramp settling time does not extend playback past the
+    /// sequence end.
     ///
     /// Inserts in series add up: a reverb feeding an echo on the same strip, or a track reverb
     /// feeding a submix or Mix reverb, rings on for both tails. Only paths starting at an audible
@@ -586,9 +588,11 @@ impl<'a> Plan<'a> {
     /// or insert can never displace a still-audible peak. If an insert's own automation exceeds
     /// [`MAX_TAIL_TIMES`] timestamps before `end`, it conservatively falls back to
     /// `ins.map.max_preroll` (clamped to [`MAX_TAIL_S`]).
-    fn peak_tail_s(&self, end: Tick) -> f64 {
+    fn peak_tail_s(&self, end: Tick, include_gain_preroll: bool) -> f64 {
         let active = self.active_mask();
-        self.longest_tail(&active, |ins| Self::insert_peak_tail_s(ins, end))
+        self.longest_tail(&active, |ins| {
+            if !include_gain_preroll && matches!(ins.effect.effect.as_str(), "amplify" | "volume_a") { 0.0 } else { Self::insert_peak_tail_s(ins, end) }
+        })
     }
 
     fn insert_peak_tail_s(ins: &Insert<'_>, end: Tick) -> f64 {
@@ -647,7 +651,7 @@ impl<'a> Plan<'a> {
 
     /// Longest pre-roll the inserts need for a fresh graph (samples).
     fn preroll(&self, t: Tick, sr: u32) -> usize {
-        (self.peak_tail_s(t).min(MAX_PREROLL_S) * sr as f64).ceil() as usize
+        (self.peak_tail_s(t, true).min(MAX_PREROLL_S) * sr as f64).ceil() as usize
     }
 }
 
@@ -776,7 +780,7 @@ pub fn graph_latency(seq: &Sequence) -> usize {
 pub fn effect_tail(seq: &Sequence) -> Tick {
     let plan = Plan::build(seq, &HashMap::new());
     let sr = seq.settings.sample_rate.max(1);
-    let tail = plan.peak_tail_s(seq.duration()).min(MAX_TAIL_S);
+    let tail = plan.peak_tail_s(seq.duration(), false).min(MAX_TAIL_S);
     if tail <= 0.0 {
         return Tick::ZERO;
     }

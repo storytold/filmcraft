@@ -42,7 +42,12 @@ const GAIN_PREROLL_S: f64 = 0.020;
 
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     Some(match id {
-        "amplify" => Mapping { dsp: "amplify", preroll: |_, _| GAIN_PREROLL_S, max_preroll: GAIN_PREROLL_S, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
+        "amplify" => Mapping {
+            dsp: "amplify",
+            preroll: |_, _| GAIN_PREROLL_S,
+            max_preroll: GAIN_PREROLL_S,
+            apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))),
+        },
         "dynamics" => Mapping {
             dsp: "compressor",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 3.0),
