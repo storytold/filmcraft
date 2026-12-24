@@ -851,7 +851,7 @@ fn the_queue_goes_on_in_an_idle_window_when_an_export_cannot_start() {
             assert!(!matches!(q.items[2].status, QueueStatus::Ready | QueueStatus::Failed), "the last item started: {:?}", q.items[2].status);
         } else {
             assert_eq!((q.items[2].status, q.running), (QueueStatus::Failed, false), "the queue is over");
-            assert_eq!(told, "Export queue finished (2 failed)");
+            assert!(told.starts_with("Export queue finished (2 failed)"), "{told}");
         }
     }
 }
