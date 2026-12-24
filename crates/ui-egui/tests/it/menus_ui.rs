@@ -530,6 +530,19 @@ fn save_as_template_asks_before_it_replaces_one() {
     }
 }
 
+/// File ▸ Save as Template… keeps its form open for a template without a name.
+#[test]
+fn save_as_template_asks_for_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::new();
+    d.app().session.prefs_path = Some(dir.path().join("prefs.json"));
+    std::sync::Arc::make_mut(&mut d.app().session.project).name = " ".into();
+    d.menu("file.saveAsTemplate");
+    d.click("saveTemplate.ok");
+    assert!(d.dialog_open(), "the form stays");
+    assert!(!dir.path().join("Templates").exists(), "nothing is written");
+}
+
 /// Clip ▸ Source Settings… edits camera raw footage (white balance, exposure, demosaic) as one
 /// undo step; for other footage it only says why there are no source settings.
 #[test]
