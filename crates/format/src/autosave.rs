@@ -177,7 +177,7 @@ pub fn write_unopenable(dir: &Path, name: &str, session: &str, data: &[u8]) -> i
         .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "every name for it is taken by a file that was changed since"))?;
     crate::atomic_write(&path, data)?;
     written.insert(path.clone(), (session.to_owned(), hash_of(data)));
-    drop(written);
+    // with the lock still held, so that no other session of this process writes one meanwhile
     remove_old_unopenable(dir, &prefix, &path);
     Ok(path)
 }

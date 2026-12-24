@@ -147,7 +147,8 @@ fn reads<T: Serialize + DeserializeOwned>(part: &T) -> bool {
 
 /// The first thing in `project` that keeps it from opening, for the person to find it by.
 fn culprit(project: &Project) -> Option<String> {
-    project.items.values().find_map(|item| item_culprit(item).err())
+    let settings = || (!reads(&project.settings)).then(|| format!("the project's settings hold {UNREADABLE}"));
+    project.items.values().find_map(|item| item_culprit(item).err()).or_else(settings)
 }
 
 /// Refuse an item that would not be read back, saying what in it.

@@ -86,6 +86,7 @@ fn a_project_that_does_not_open_is_refused_and_says_where() {
                 media.media = filmcraft_project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color: [f32::INFINITY, 0.0, 0.0, 1.0] });
             }),
         ),
+        ("the project's settings hold", Box::new(move |p| p.settings.title_safe.0 = inf)),
         ("project ID space exhausted", Box::new(|p| p.next_id = u64::MAX)),
     ];
     for (place, damage) in cases {
