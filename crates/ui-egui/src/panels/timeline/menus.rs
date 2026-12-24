@@ -547,11 +547,16 @@ fn caption_track_menu(app: &FilmcraftApp, track: TrackId) -> Option<Vec<Node>> {
 /// The menu of right-clicked empty time on a track: the rows of the gap there, if any, and New Layer.
 fn space_nodes(app: &FilmcraftApp, track: TrackId, at: Tick) -> Vec<Node> {
     let mut groups = Vec::new();
-    if app.session.state.gap_selection.is_some() {
+    if gap_selected_at(app, track, at) {
         groups.push(gap_nodes(app));
     }
     groups.extend(new_layer_space(app, track, at).map(|space| vec![new_layer_node(&space)]));
     separated(groups)
+}
+
+/// Whether the selected gap is the one at `at` on `track`: a click outside every gap leaves an earlier one selected.
+fn gap_selected_at(app: &FilmcraftApp, track: TrackId, at: Tick) -> bool {
+    app.session.state.gap_selection.is_some_and(|gap| gap.track == track && gap.range.contains(at))
 }
 
 /// Where a graphic made from the menu of empty time goes.

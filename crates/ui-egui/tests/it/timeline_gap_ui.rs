@@ -160,6 +160,17 @@ fn right_clicking_empty_time_adds_a_title_there() {
     assert_eq!(d.harness.state_mut().session.undo().as_deref(), Some("New Graphic"));
 }
 
+/// Ripple Delete would close the gap selected before, not anything where the click was.
+#[test]
+fn right_clicking_after_the_last_clip_does_not_offer_to_close_an_earlier_gap() {
+    let (mut d, a, b) = Driver::two_clips();
+    d.click_between(a, b, "left");
+    assert!(d.gap().is_object());
+    d.right_click_after(b);
+    assert!(d.rect("timeline.gapMenu.newLayer").is_some());
+    assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_none());
+}
+
 /// Nothing can be added to a locked track, so its empty time after the last clip opens no menu.
 #[test]
 fn empty_time_of_a_locked_track_opens_no_menu() {
