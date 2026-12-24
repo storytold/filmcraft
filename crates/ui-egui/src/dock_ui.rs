@@ -416,15 +416,15 @@ impl FilmcraftApp {
         }
         let app_moved_focus = app_moved_now || ctx.data(|d| d.get_temp::<u64>(moved_frame_id)) == Some(frame);
         // Only input moves it: a frame with no event leaves the focus where the app put it. The key focus
-        // an access click gives a part arrives in the frame's next pass (a Timeline clip) or in the next
-        // frame (a row of a bin panel), neither with events of its own, so the first pass of this frame
-        // and of the one before answer for it.
+        // an access click gives a part arrives in the frame's next pass (a Timeline clip), in the next
+        // frame (a row of a bin panel) or in the one after it (the control a context menu opened on, when
+        // no frame needs a second pass), none with events of its own, so the first pass of this frame and
+        // of the two before answer for it.
         if ctx.current_pass_index() == 0 {
-            let now = ctx.input(|i| !i.events.is_empty());
-            self.dock_frame_input = now || self.dock_last_frame_input;
-            self.dock_last_frame_input = now;
+            let input = ctx.input(|i| !i.events.is_empty());
+            self.dock_frames_since_input = if input { 0 } else { self.dock_frames_since_input.saturating_add(1) };
         }
-        let has_input = self.dock_frame_input;
+        let has_input = self.dock_frames_since_input <= 2;
         let moved = key_focus.filter(|panel| !app_moved_focus && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
         // The key focus blinks off for a pass between two frames of the same control: only a group it
         // names is remembered, so it coming back to the same group is no move.
