@@ -660,8 +660,8 @@ pub fn rescan_system() -> usize {
 /// and went.
 fn update_files(source: &DirectorySource, known: &mut BTreeMap<PathBuf, FontFile>) -> usize {
     let present = source.files();
-    let mut outdated: HashSet<PathBuf> = known.keys().filter(|path| !present.contains(*path)).cloned().collect();
-    known.retain(|path, _| present.contains(path));
+    let mut outdated: HashSet<PathBuf> = known.keys().filter(|path| !present.contains(*path) && is_gone(path)).cloned().collect();
+    known.retain(|path, _| !outdated.contains(path));
     let mut read_any = false;
     for path in present {
         if known.get(&path).is_some_and(|file| file.is_unchanged(&path)) {
@@ -680,6 +680,11 @@ fn update_files(source: &DirectorySource, known: &mut BTreeMap<PathBuf, FontFile
     // all of them: another file may hold a face that went away with its own
     let faces: Vec<FaceInfo> = known.values().flat_map(|file| &file.faces).cloned().collect();
     change_faces(&outdated, &faces)
+}
+
+/// Whether `path` was removed; a folder that can't be read for now says nothing about its files.
+fn is_gone(path: &Path) -> bool {
+    path.try_exists().is_ok_and(|exists| !exists)
 }
 
 /// Held for a whole scan: a concurrent caller waits for the complete list instead of returning
