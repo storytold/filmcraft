@@ -186,6 +186,27 @@ fn close_commands_and_templates() {
     assert!(s.path.is_none() && !s.is_dirty());
 }
 
+/// The name of a new template starts as the project's, so two projects can come to one file name, as can two names.
+#[test]
+fn a_new_template_replaces_no_saved_one_unasked() {
+    let dir = tmp_dir("templates-same-name");
+    let mut s = demo();
+    s.prefs_path = Some(dir.join("prefs.json"));
+    let first = s.execute("file.saveAsTemplate", json!({"name": "News/Intro"})).unwrap()["path"].as_str().unwrap().to_string();
+    let kept = std::fs::read(&first).unwrap();
+    s.execute("file.closeAllProjects", json!({"force": true})).unwrap();
+    for name in ["News/Intro", "News:Intro"] {
+        let refused = s.execute("file.saveAsTemplate", json!({"name": name})).unwrap_err().to_string();
+        assert!(refused.contains("already exists"), "{refused}");
+        assert!(std::fs::read(&first).unwrap() == kept, "{name}: the saved template is as it was");
+    }
+    s.execute("file.saveAsTemplate", json!({"name": "Other"})).unwrap();
+    assert_eq!(s.execute("file.templates", json!({})).unwrap().as_array().unwrap().len(), 2);
+    // asked to, it replaces the template
+    s.execute("file.saveAsTemplate", json!({"name": "News/Intro", "overwrite": true})).unwrap();
+    assert!(std::fs::read(&first).unwrap() != kept);
+}
+
 #[test]
 fn export_selection_project_and_ale() {
     let mut s = demo();
