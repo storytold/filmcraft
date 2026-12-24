@@ -39,10 +39,16 @@ pub(crate) fn aac() -> (Vec<u8>, Vec<Vec<u8>>) {
 }
 
 pub(crate) fn mp4(asc: &[u8], units: &[Vec<u8>]) -> Arc<[u8]> {
+    mp4_timed(asc, units, RATE)
+}
+
+/// As [`mp4`], with the packets timed in `timescale` units a second.
+pub(crate) fn mp4_timed(asc: &[u8], units: &[Vec<u8>], timescale: u32) -> Arc<[u8]> {
     let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
-    let t = w.add_track(TrackConfig::new(SampleEntry::aac(asc.to_vec(), 2, RATE), RATE)).unwrap();
-    for u in units {
-        w.write_sample(t, WriteSample { data: u, duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+    let t = w.add_track(TrackConfig::new(SampleEntry::aac(asc.to_vec(), 2, RATE), timescale)).unwrap();
+    let at = |k: usize| (k as u64 * 1024 * u64::from(timescale) / u64::from(RATE)) as u32;
+    for (k, u) in units.iter().enumerate() {
+        w.write_sample(t, WriteSample { data: u, duration: at(k + 1) - at(k), composition_offset: 0, is_sync: true }).unwrap();
     }
     w.finish().unwrap().into_inner().into()
 }

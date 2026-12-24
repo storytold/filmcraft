@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use filmcraft_media::{MediaSource, stand_in};
 
-use crate::audio_preroll_tests::{aac, avi_mp3, mp3_frames, mp4};
+use crate::audio_preroll_tests::{aac, avi_mp3, mp3_frames, mp4, mp4_timed};
 use crate::{AviSource, Mp4Source};
 
 /// `packets` with those in `which` made undecodable at their length, their first `keep` bytes kept.
@@ -45,6 +45,21 @@ fn an_undecodable_packet_is_noted() {
     check("mp4", units.len(), 1024, |bad| Box::new(Mp4Source::open("tone.mp4", mp4(&asc, &damaged(&units, bad, 0))).unwrap()));
     let frames = mp3_frames();
     check("avi", frames.len(), 1152, |bad| Box::new(AviSource::open("tone.avi", avi_mp3(&damaged(&frames, bad, 4))).unwrap()));
+}
+
+/// An MP4 track counts time in units of its own, milliseconds for one: a request from anywhere in the
+/// packet hears of it, and one that starts right after it does not.
+#[test]
+fn a_hole_is_as_long_as_its_packet_in_any_timescale() {
+    let (asc, units) = aac();
+    for timescale in [1_000, 48_000, 90_000] {
+        let src = Mp4Source::open("tone.mp4", mp4_timed(&asc, &damaged(&units, 10..11, 0), timescale)).unwrap();
+        for (from, heard) in [(0, true), (100, true), (1_000, true), (1_024, false)] {
+            let (sound, note) = stand_in::watch(|| src.audio(10 * 1024 + from, 20, 48_000));
+            assert_eq!(note.is_some(), heard, "timescale {timescale}, {from} samples in");
+            assert_eq!(sound.unwrap().channels[0].iter().all(|&v| v == 0.0), heard, "timescale {timescale}, {from} samples in");
+        }
+    }
 }
 
 /// A packet without data never had any sound: nothing was lost.
