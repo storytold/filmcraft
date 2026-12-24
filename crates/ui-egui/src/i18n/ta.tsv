@@ -420,7 +420,7 @@
 	Join the ArtCraft Discord	ArtCraft Discord-இல் இணையுங்கள்
 	Source code on GitHub	GitHub-இல் மூலநிரல்
 	Report an issue	சிக்கலைப் புகாரளி
-	MIT OR Apache-2.0. Fonts: Inter, Noto Serif and JetBrains Mono (SIL OFL 1.1).	MIT OR Apache-2.0. எழுத்துருக்கள்: Inter, Noto Serif மற்றும் JetBrains ஒற்றைத் தடம் (SIL OFL 1.1).
+	MIT OR Apache-2.0. Fonts: Inter, Noto Serif and JetBrains Mono (SIL OFL 1.1).	MIT OR Apache-2.0. எழுத்துருக்கள்: Inter, Noto Serif மற்றும் JetBrains Mono (SIL OFL 1.1).
 	just now	இப்போதுதான்
 	{n} s ago	{n} வி முன்பு
 	{n} min ago	{n} நிமிடம் முன்
@@ -1146,7 +1146,7 @@
 	Add to Favorites	பிடித்தவையில் சேர்
 	Clear Recent Directories	சமீபத்திய கோப்புறைகளை அழி
 	Open In Source Monitor	மூல திரையில் திற
-	Reveal in Finder	கோப்பு மேலாளரில் காண்பி
+	Reveal in Finder	Finder-இல் காட்டு
 	Edit Columns…	நெடுவரிசைகளைத் திருத்து…
 	Hover Scrub	சுட்டி மேல் ஸ்க்ரப்
 	New Media Browser Panel	புதிய ஊடக உலாவிப் பலகம்
@@ -1187,7 +1187,7 @@
 	User Order	பயனர் வரிசை
 	Descending	இறங்குவரிசை
 	Refresh Project	திட்டத்தைப் புதுப்பி
-	Reveal Project in Finder…	கோப்பு மேலாளரில் திட்டத்தைக் காண்பி…
+	Reveal Project in Finder…	Finder-இல் திட்டத்தைக் காட்டு…
 	New Bin From Selection	தேர்விலிருந்து புதிய கோப்புறை
 	New Search Bin	புதிய தேடல் கோப்புறை
 	New Project Shortcut	புதிய திட்டக் குறுக்குவழி
@@ -1917,7 +1917,7 @@
 	Iris Shape	கண்விழி மாற்ற வடிவம்
 	Italian	இத்தாலியன்
 	Japanese	ஜப்பானியம்
-	JetBrains Mono	JetBrains ஒற்றைத் தடம்
+	JetBrains Mono	JetBrains Mono
 	Join Through Edits	தொடர்ச்சியான வெட்டுகளை இணை
 	Ripple Trim In	அலைவு ஒதுக்கீடு துவக்கம்
 	Ripple Trim Out	அலைவு ஒதுக்கீடு முடிவு
