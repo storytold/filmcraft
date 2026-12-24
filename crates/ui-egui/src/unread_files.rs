@@ -1,4 +1,4 @@
-//! Tells the user in a notice which of their own files (export and effect presets) could not be read whole
+//! Tells the user in a notice which of their own files (preferences, export and effect presets) could not be read whole
 //! ([`filmcraft_engine::user_files`]): once where the copy of a file is, and at every start that a file is left as it
 //! is, as changes to it are not saved then either.
 

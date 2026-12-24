@@ -564,9 +564,7 @@ pub fn save_accepted(app: &mut FilmcraftApp) {
                 return;
             }
         }
-        if let Some(path) = &app.session.prefs_path
-            && let Err(e) = app.session.prefs.save(path)
-        {
+        if let Err(e) = app.session.save_prefs() {
             log::warn!("the suite theme selection could not be saved: {e}");
         }
         return;
@@ -593,6 +591,27 @@ mod tests {
             Mode::Light => SuiteChoice { theme_light: id, mode: Some(ModeChoice::Light), ..SuiteChoice::default() },
         };
         Accepted { suite, ..Accepted::default() }
+    }
+
+    /// The theme choice of another app of the suite, saved without a click, leaves preferences alone that could not be
+    /// read at the start.
+    #[test]
+    fn an_accepted_selection_is_not_saved_over_unread_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preferences.json");
+        std::fs::write(&file, b"the user's settings").unwrap();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.session.prefs_path = Some(file.clone());
+        app.session.unread_files.push(filmcraft_engine::user_files::UnreadFile::left(&file, "locked"));
+        let older = serde_json::json!({"suite": {"mode": "light"}});
+        app.session.prefs.appearance.last_suite = older.clone();
+        save_accepted(&mut app);
+        assert_eq!(std::fs::read(&file).unwrap(), b"the user's settings");
+
+        app.session.unread_files.clear();
+        app.session.prefs.appearance.last_suite = older;
+        save_accepted(&mut app);
+        assert_ne!(std::fs::read(&file).unwrap(), b"the user's settings", "premise: there was a selection to save");
     }
 
     /// Only a highlight of one's own replaces the theme's accent: the saved default, in any case, and
