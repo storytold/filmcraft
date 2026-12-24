@@ -482,8 +482,8 @@ When the user's export presets (`<data dir>/export-presets.json`), their effect 
 whole at the start, FilmCraft keeps the file as it was in `<file>.unreadable` (then `.unreadable.1`, …
 up to 100 copies) before it saves over it, and tells you once. On Unix only you can read the copy; on
 Windows it has the permissions its folder gives. The presets it can read stay in the list. None of them
-can be read from a file that is no valid JSON or whose `version` this version does not know: the list
-is then empty, and the presets are in the copy only.
+can be read from a file that is neither valid JSON nor a Premiere preset file, or whose `version` this
+version does not know: the list is then empty, and the presets are in the copy only.
 
 A file that reads but has settings this version does not have is copied the same way without a message;
 when there are 100 copies already, it is saved over without another one. Any other file that cannot be
