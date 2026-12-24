@@ -1021,7 +1021,7 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
         if !changes.is_empty() {
             unless_left(app.session.execute("prefs.set", json!({ "values": changes })).map(drop).map_err(|e| e.to_string()))
         } else if d.save_pending {
-            app.session.set_prefs(app.session.prefs.clone()).map_err(|e| format!("saving preferences: {e}"))
+            unless_left(app.session.set_prefs(app.session.prefs.clone()).map_err(|e| format!("saving preferences: {e}")))
         } else {
             Ok(())
         }
@@ -1240,6 +1240,10 @@ mod tests {
         assert!(!d.save_pending);
         assert_eq!((app.session.prefs.auto_save.max_versions, app.session.prefs.integrations.read_root.as_str()), (7, "/agents/in"));
         assert!(app.ui.status.contains("until FilmCraft closes"), "{}", app.ui.status);
+        // Nor does the save tried again after an OK that failed for another reason.
+        d.save_pending = true;
+        save(&mut app, &mut d).unwrap();
+        assert!(!d.save_pending);
         assert_eq!(std::fs::read(&file).unwrap(), b"the user's settings");
     }
 
