@@ -554,6 +554,26 @@ fn scale_to_frame_size_takes_the_named_clips() {
     assert_eq!(scaled(&s, v2), was, "the selected clip keeps its size");
 }
 
+/// Each of the four on named clips is one step that Undo takes back and Redo brings again.
+#[test]
+fn edits_of_named_clips_undo_and_redo() {
+    for (id, grouped_before) in [("clip.nest", false), ("clip.group", false), ("clip.ungroup", true), ("clip.scaleToFrameSize", false)] {
+        let (mut s, [(v0, _), (v1, _), _]) = three_pairs();
+        let named = json!({"clips": [v0.0, v1.0]});
+        if grouped_before {
+            s.execute("clip.group", named.clone()).unwrap();
+        }
+        let before = s.project.clone();
+        s.execute(id, named).unwrap();
+        let after = s.project.clone();
+        assert_ne!(*after, *before, "{id}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.project, *before, "{id}: undo");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(*s.project, *after, "{id}: redo");
+    }
+}
+
 /// With clips selected, a `clips` value that can't be read is an error, not the selection.
 #[test]
 fn unreadable_clips_never_fall_back_to_the_selection() {
