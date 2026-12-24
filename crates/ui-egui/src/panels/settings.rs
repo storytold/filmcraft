@@ -998,7 +998,8 @@ const AGENTS: &str = "integrations";
 
 /// OK: the draft's changes saved, the agent settings first ([`apply_agent_settings`]). A save that
 /// fails after the session took the values (`Session::set_prefs` sets them, then writes the file) is
-/// tried again by the next OK, which would otherwise find no difference and close.
+/// tried again by the next OK, which would otherwise find no difference and close. Preferences that are not saved in this
+/// session ([`filmcraft_engine::Session::prefs_left`]) change for the session, and the status says so.
 fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     let mut changes = Map::new();
     diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
@@ -1007,9 +1008,18 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     // shows: the trash can on the card (`home.hideDemoProject`), `prefs.set` and a reset of all settings change it.
     changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
     person_only_agent_settings(app, d, &mut changes)?;
-    let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
+    let left = app.session.prefs_left();
+    let mut session_only = false;
+    let mut unless_left = |saved: Result<(), String>| match &left {
+        Some(why) if saved.as_ref().is_err_and(|e| e.contains(why)) => {
+            session_only = true;
+            Ok(())
+        }
+        _ => saved,
+    };
+    let saved = unless_left(apply_agent_settings(app, &d.values, &mut changes)).and_then(|()| {
         if !changes.is_empty() {
-            app.session.execute("prefs.set", json!({ "values": changes })).map(drop).map_err(|e| e.to_string())
+            unless_left(app.session.execute("prefs.set", json!({ "values": changes })).map(drop).map_err(|e| e.to_string()))
         } else if d.save_pending {
             app.session.set_prefs(app.session.prefs.clone()).map_err(|e| format!("saving preferences: {e}"))
         } else {
@@ -1017,6 +1027,9 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
         }
     });
     d.save_pending = saved.is_err();
+    if session_only {
+        app.ui.status = tl!("The settings apply until FilmCraft closes: the preferences file could not be read and is left as it is").into();
+    }
     saved
 }
 
@@ -1208,6 +1221,26 @@ mod tests {
         std::fs::remove_dir(&file).unwrap();
         save(&mut app, &mut d).unwrap();
         assert_eq!(filmcraft_engine::autosave::Preferences::load(&file).auto_save.max_versions, 7);
+    }
+
+    /// Preferences left as they are for the session do not hold the window open: OK applies the values and says so.
+    #[test]
+    fn ok_applies_the_settings_when_the_preferences_are_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preferences.json");
+        std::fs::write(&file, b"the user's settings").unwrap();
+        let mut app = app();
+        app.session.prefs_path = Some(file.clone());
+        app.session.unread_files.push(filmcraft_engine::user_files::UnreadFile::left(&file, "locked"));
+        open(&mut app, "autoSave").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        put(&mut d.values, "autoSave.maxVersions", json!(7));
+        put(&mut d.values, "integrations.readRoot", json!("/agents/in"));
+        save(&mut app, &mut d).unwrap();
+        assert!(!d.save_pending);
+        assert_eq!((app.session.prefs.auto_save.max_versions, app.session.prefs.integrations.read_root.as_str()), (7, "/agents/in"));
+        assert!(app.ui.status.contains("until FilmCraft closes"), "{}", app.ui.status);
+        assert_eq!(std::fs::read(&file).unwrap(), b"the user's settings");
     }
 
     /// OK saves Settings ▸ AI Integrations although `prefs.set` refuses the agent settings (an agent
