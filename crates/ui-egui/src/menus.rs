@@ -1096,6 +1096,7 @@ fn route_command(
         }
         "playhead.stepBack" | "playhead.stepForward" | "playhead.stepBack5" | "playhead.stepForward5" if targets_source(app, &params) => {
             app.stop_source();
+            app.scrub.note_step();
             let item = app.session.state.source_item.ok_or("Open a Source clip first")?;
             let view = filmcraft_engine::clip_ops::source_view(&app.session, item).ok_or("Source clip is unavailable")?;
             let count = if id.ends_with('5') { i64::from(app.session.prefs.playback.step_many_frames) } else { 1 };
@@ -1425,8 +1426,8 @@ fn route_command(
         // request can run on a hidden logic tick, where egui's input time is stale.
         app.reanchor_playback(app.now());
     }
-    if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
-        reveal_playhead(app, ctx);
+    if r.is_ok() {
+        after_playhead_move(app, ctx, id);
     }
     let filled_clipboard = match id {
         "edit.copy" | "edit.cut" => r.is_ok(),
@@ -1458,6 +1459,17 @@ fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Val
         }
     }
     executed
+}
+
+/// Shows the playhead where `id` sent it, and the sound of the frame it stepped to.
+fn after_playhead_move(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) {
+    if matches!(id, "playhead.start" | "playhead.end") {
+        reveal_playhead(app, ctx);
+    }
+    if id.starts_with("playhead.step") {
+        app.scrub.note_step();
+        app.meter_step();
+    }
 }
 
 /// Commands that move the playhead a frame or to an edit point: playback stops where they land,

@@ -51,6 +51,9 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
     .clamp(first, last);
     app.stop();
     app.stop_source();
+    if command.starts_with("export.preview.step") {
+        app.scrub.note_step();
+    }
     app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())
 }
 

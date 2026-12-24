@@ -103,6 +103,7 @@ impl FilmcraftApp {
             scrub_rate: None,
             scrub_sequence: None,
             scrub: Default::default(),
+            step_meters: Default::default(),
             dialog: None,
             system_info: None,
             updates_rt: Default::default(),

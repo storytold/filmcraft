@@ -170,6 +170,9 @@ fn source_nav(app: &mut FilmcraftApp, command: &str) -> Result<serde_json::Value
         "src.stepBack" => rate.tick_of(rate.frame_at(current).saturating_sub(1)),
         _ => rate.tick_of(rate.frame_at(current).saturating_add(1)),
     };
+    if command.starts_with("src.step") {
+        app.scrub.note_step();
+    }
     app.session.execute("source.setPlayhead", json!({"time":time.0}))
 }
 

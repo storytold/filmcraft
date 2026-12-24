@@ -81,6 +81,7 @@ pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
+mod step_meters;
 pub mod updates_ui;
 mod value_edit;
 pub mod widgets;
@@ -324,6 +325,8 @@ pub struct FilmcraftApp {
     pub(crate) scrub_sequence: Option<filmcraft_project::ItemId>,
     /// Audio during scrubbing (#211).
     pub scrub: scrub::ScrubAudio,
+    /// The Audio Meters after a step of the playhead.
+    pub(crate) step_meters: step_meters::StepMeters,
     pub dialog: Option<Dialog>,
     pub(crate) system_info: Option<panels::info_dialogs::SystemInfo>,
     pub(crate) updates_rt: updates_ui::Runtime,

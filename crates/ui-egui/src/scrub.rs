@@ -6,7 +6,8 @@
 //! a dragged timecode) and playback is stopped, a short grain of sound plays from the new position:
 //! the sequence's, or for the Source playhead the sound of the Source monitor's clip. One output stream stays open for the whole scrub: each move only re-aims it,
 //! so the device is not reopened every frame. The stream closes when the button is released and
-//! the grain has played, or when playback starts.
+//! the grain has played, or when playback starts. With the setting on, a step by whole frames (the arrow keys, a
+//! monitor's step buttons) plays a grain too (#5258).
 //!
 //! The grain plays on [`ScrubOut`], a separate output from playback's: opening an output stream
 //! starts the OS audio engine, which can take most of a second (0.5-1 s measured on WASAPI,
@@ -93,6 +94,8 @@ pub struct ScrubAudio {
     last_tick: Option<Tick>,
     last_source: Option<(ItemId, Tick)>,
     last_move: f64,
+    /// A command stepped a playhead by whole frames since the last frame.
+    stepped: bool,
     /// A grain of the Source clip that did not decode, for the status line.
     failure: Arc<Mutex<Option<String>>>,
 }
@@ -100,6 +103,11 @@ pub struct ScrubAudio {
 impl ScrubAudio {
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// A command steps a playhead by whole frames.
+    pub(crate) fn note_step(&mut self) {
+        self.stepped = true;
     }
 
     /// The output device was stopped under the stream: the next grain reopens it.
@@ -114,7 +122,8 @@ impl ScrubAudio {
 }
 
 impl FilmcraftApp {
-    /// Once a frame: play a grain when a playhead moved under a held mouse button, with the setting on or Alt held.
+    /// Once a frame: play a grain when a playhead was stepped or moved under a held mouse button, with the setting on
+    /// or Alt held.
     pub(crate) fn scrub_audio(&mut self, ctx: &egui::Context) {
         // The linger counts frames' own time (egui's clock), not the host clock, so a slow
         // frame cannot close a stream the next press would reuse.
@@ -131,6 +140,7 @@ impl FilmcraftApp {
         let prev = self.scrub.last_tick.replace(ph);
         let source = self.session.state.source_item.map(|item| (item, self.session.state.source_playhead));
         let prev_source = std::mem::replace(&mut self.scrub.last_source, source);
+        let scrubbed = std::mem::take(&mut self.scrub.stepped) || down;
         if self.playback.playing || self.source_playback.clock.playing {
             // playback (Program or Source) owns the playback output: it stopped the scrub stream
             // when it started, and the scrub must not stop it when the button is released. The
@@ -149,11 +159,11 @@ impl FilmcraftApp {
         let on = self.session.prefs.audio.scrub_audio || hold;
         if !on {
             self.scrub.end_grain();
-        } else if down && prev.is_some_and(|p| p != ph) {
+        } else if scrubbed && prev.is_some_and(|p| p != ph) {
             if let Some(sequence) = self.session.state.active_sequence {
                 self.scrub_grain(Sound::Sequence(sequence), ph, now);
             }
-        } else if down
+        } else if scrubbed
             && let (Some((was, from)), Some((item, at))) = (prev_source, source)
             && was == item
             && from != at
@@ -263,6 +273,7 @@ fn grain_fill(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, grai
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::PanelKind;
 
     fn run(fill: &mut Box<dyn FnMut(&mut [f32], usize) + Send>, frames: usize) -> Vec<f32> {
         let mut buf = vec![9.0; frames * 2];
@@ -379,6 +390,42 @@ mod tests {
         assert!(app.scrub_tick(0.05, false, false), "lingers briefly after release");
         assert!(!app.scrub_tick(0.05 + LINGER_S, false, false), "then closes");
         assert!(fill.lock().unwrap().is_none());
+    }
+
+    /// #5258: a step shows the sound at the new frame in the Audio Meters without an output, and plays it with the
+    /// setting on. A jump that is no step does neither.
+    #[test]
+    fn a_step_shows_in_the_audio_meters_and_is_heard_with_the_setting_on() {
+        let ctx = egui::Context::default();
+        for (enabled, shown) in [(false, true), (true, true), (true, false), (false, false)] {
+            let (mut app, fill) = app(enabled);
+            if !shown {
+                app.apply_dock(craft::behavior::dock::Action::close(PanelKind::AudioMeters)).unwrap();
+            }
+            app.session.set_playhead(app.session.sequence_rate().tick_of(60));
+            app.scrub_tick(0.0, false, false);
+            let mut now = 0.0;
+            let mut after = |app: &mut FilmcraftApp, command: &str| {
+                now += 1.0;
+                crate::menus::invoke(app, &ctx, command, serde_json::json!({"monitor": "program"})).unwrap();
+                app.scrub_tick(now, false, false);
+                let mut level = -90.0f32;
+                while app.step_meters.showing(0.0) && level == -90.0 {
+                    crate::panels::meters::step(app, &ctx, 0.01);
+                    level = app.meters.values().flatten().fold(level, |max, meter| max.max(meter.level));
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let heard = loudness(&fill) > 0.0;
+                app.scrub_tick(now + 0.5, false, false);
+                while app.step_meters.showing(0.5) {}
+                (heard, level > -60.0)
+            };
+            for step in ["playhead.stepForward", "playhead.stepBack", "playhead.stepForward5", "playhead.stepBack5"] {
+                assert_eq!(after(&mut app, step), (enabled, shown), "{step}, setting {enabled}, meters {shown}");
+            }
+            assert_eq!(after(&mut app, "playhead.nextEdit"), (false, false), "a jump");
+            assert!(!app.scrub.is_open(), "the output closes");
+        }
     }
 
     /// Export's seek command feeds the same per-frame pointer scrub path as the monitors.

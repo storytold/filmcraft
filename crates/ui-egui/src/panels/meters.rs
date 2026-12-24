@@ -19,7 +19,9 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
     if !input.is_empty() {
         fresh.push((INPUT_METER, input));
     }
-    let live = app.playback.playing || app.session.voiceover.recording() || app.scrub.is_open();
+    let playing = app.playback.playing || app.session.voiceover.recording() || app.scrub.is_open();
+    let stepped = app.step_meters.showing(dt) && !playing;
+    let live = playing || stepped;
     let (level_fall, peak_fall) = if live { (20.0, 6.0) } else { (360.0, 360.0) };
     let dt = dt.clamp(0.0, 0.1);
     for meter in app.meters.values_mut().flatten() {
@@ -34,6 +36,10 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
             }
             for (meter, sample) in meters.iter_mut().zip(samples) {
                 let db = 20.0 * sample.max(1e-6).log10();
+                if stepped {
+                    // another frame: the level of the last one does not count
+                    *meter = ChannelLevel { level: -90.0, peak: -90.0 };
+                }
                 meter.level = meter.level.max(db);
                 meter.peak = meter.peak.max(db);
             }
