@@ -5857,6 +5857,13 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
     p.name = name;
 }
 
+/// The file `project` is saved as at `path`. One that could not be opened again is an error, before
+/// anything at `path` is replaced.
+pub(crate) fn encode_to_save(path: &str, project: &filmcraft_project::Project, view: Option<&filmcraft_project::ProjectView>) -> Result<Vec<u8>> {
+    filmcraft_format::encode_checked(project, view, false)
+        .map_err(|e| EngineError::Other(format!("{path} was not saved, as {e}. Undo that change or delete it, then save again")))
+}
+
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
     #[cfg(not(target_arch = "wasm32"))]
@@ -5881,9 +5888,9 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
     let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
-    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
-    let written = (|| -> Result<()> {
+    let written = (|| -> Result<usize> {
+        let bytes = encode_to_save(path, &stored, Some(&view))?;
         if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
             let b = schema_backup_path(path, s.loaded_schema);
             if s.services.read_file(&b).is_err()
@@ -5893,17 +5900,21 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
                 backup = Some(b);
             }
         }
-        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        Ok(bytes.len())
     })();
-    if let Err(e) = written {
-        // nothing was saved: the project keeps its name
-        if let Some((name, root)) = renamed_from {
-            let p = std::sync::Arc::make_mut(&mut s.project);
-            p.name = name;
-            p.root.name = root;
+    let bytes = match written {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            // nothing was saved: the project keeps its name
+            if let Some((name, root)) = renamed_from {
+                let p = std::sync::Arc::make_mut(&mut s.project);
+                p.name = name;
+                p.root.name = root;
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
+    };
     if adopt {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -5915,7 +5926,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+    Ok(json!({"path": path, "bytes": bytes, "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
 
 /// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
@@ -6160,6 +6171,7 @@ fn snapshot_if_dirty(s: &mut Session, discard: bool) -> Result<Option<String>> {
             "the project has unsaved changes and nowhere to keep a copy of them: save it first, or pass {\"force\": true} to discard them".into(),
         )),
         Err(_) if discard => Ok(None),
+        Err(e @ EngineError::UnsavedChanges(_)) => Err(e), // a save would be refused too
         Err(e) => Err(EngineError::UnsavedChanges(format!("{e}; save the project first, or pass {{\"force\": true}} to discard its unsaved changes"))),
     }
 }
@@ -6180,7 +6192,21 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
     // Media paths are stored for the auto-save folder the way the auto-save worker stores them, so the
     // snapshot opens with its media wherever the project file is (#3621).
     let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
-    let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
+    let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+    let bytes = match filmcraft_format::encode_checked(&stored, None, false) {
+        Ok(bytes) => bytes,
+        // no copy of it would open, so it stays open itself; what there is of it is on disk too
+        Err(broken) => {
+            let session = s.persistence.as_ref().map_or_else(|| std::process::id().to_string(), |p| p.session_id());
+            let kept = match filmcraft_format::autosave::write_unopenable(&dir, &name, &session, &broken.bytes) {
+                Ok(path) => format!(" (it is in {} as it is)", path.display()),
+                Err(_) => String::new(),
+            };
+            return Err(EngineError::UnsavedChanges(format!(
+                "no copy of the unsaved project that opens can be kept{kept}, as {broken}. Undo that change or delete it, or pass {{\"force\": true}} to discard the unsaved changes"
+            )));
+        }
+    };
     let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
     // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
     // barrier), and with a short version limit its rotation could remove the snapshot just written. So the

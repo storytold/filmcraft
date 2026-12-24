@@ -1954,6 +1954,8 @@ mod mixer_tests;
 #[cfg(test)]
 mod multicam_tests;
 #[cfg(test)]
+mod must_open_tests;
+#[cfg(test)]
 mod named_targets_tests;
 #[cfg(test)]
 mod narration_tests;

@@ -907,7 +907,17 @@ pub struct Persistence {
     failure: Arc<WorkerFailure>,
 }
 
+/// A session's own name: that of its recovery directory.
+fn session_id(session_dir: &Path) -> String {
+    session_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 impl Persistence {
+    /// The name of this session, as no other running or past one has.
+    pub(crate) fn session_id(&self) -> String {
+        session_id(&self.session_dir)
+    }
+
     /// Create this session's journal directory (holding its lock), find recovery candidates left by
     /// dead sessions, and start the worker thread.
     pub fn start(cfg: &AutosaveConfig, prefs: AutoSavePrefs) -> io::Result<Self> {
@@ -927,25 +937,8 @@ impl Persistence {
         let (tx, rx) = channel();
         let (etx, events) = channel();
         let failure = Arc::new(WorkerFailure { reported: AtomicBool::new(false), events: etx.clone() });
-        let mut w = Worker {
-            data_dir: cfg.data_dir.clone(),
-            session_dir: session_dir.clone(),
-            local_offset: cfg.local_offset,
-            debounce: cfg.journal_debounce,
-            prefs,
-            events: etx,
-            latest: None,
-            journaled: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            checkpoints: None,
-            space_retry: Default::default(),
-            autosaved: 0,
-            first_pending: None,
-            last_change: Instant::now(),
-            next_autosave: Instant::now(),
-            meta: JournalMeta { pid, started_unix: started, generator: filmcraft_format::generator(), ..Default::default() },
-        };
-        w.next_autosave = Instant::now() + w.autosave_interval();
+        let meta = JournalMeta { pid, started_unix: started, generator: filmcraft_format::generator(), ..Default::default() };
+        let w = Worker::new(cfg, prefs, session_dir.clone(), etx, meta);
         let worker_failure = failure.clone();
         let thread = std::thread::Builder::new().name("filmcraft-autosave".into()).spawn(move || {
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.run(rx))).is_err() {
@@ -1123,6 +1116,11 @@ impl SpaceRetry {
             *self = Self::default();
             return true;
         }
+        self.wait(now)
+    }
+
+    /// Wait longer each time in a row. Whether this is the first.
+    fn wait(&mut self, now: Instant) -> bool {
         let first = self.deadline.is_none();
         self.delay = if first { Duration::from_secs(2) } else { (self.delay * 2).min(Duration::from_secs(60)) };
         self.deadline = Some(now + self.delay);
@@ -1157,6 +1155,11 @@ struct Worker {
     #[cfg(not(target_arch = "wasm32"))]
     checkpoints: Option<filmcraft_format::project_folder::CheckpointStore>,
     space_retry: SpaceRetry,
+    /// The last revision that could not be opened again and was written beside the copies that can.
+    unopenable: Option<u64>,
+    /// Which file the person was last told it is in (none when it could not be written), if they
+    /// were since the last copy that opens.
+    told_unopenable: Option<Option<PathBuf>>,
     autosaved: u64,
     first_pending: Option<Instant>,
     last_change: Instant,
@@ -1165,13 +1168,38 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(cfg: &AutosaveConfig, prefs: AutoSavePrefs, session_dir: PathBuf, events: Sender<WorkerEvent>, meta: JournalMeta) -> Self {
+        let mut w = Self {
+            data_dir: cfg.data_dir.clone(),
+            session_dir,
+            local_offset: cfg.local_offset,
+            debounce: cfg.journal_debounce,
+            prefs,
+            events,
+            latest: None,
+            journaled: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            checkpoints: None,
+            space_retry: Default::default(),
+            unopenable: None,
+            told_unopenable: None,
+            autosaved: 0,
+            first_pending: None,
+            last_change: Instant::now(),
+            next_autosave: Instant::now(),
+            meta,
+        };
+        w.next_autosave = Instant::now() + w.autosave_interval();
+        w
+    }
+
     fn autosave_interval(&self) -> Duration {
         Duration::from_secs(self.prefs.interval_minutes as u64 * 60)
     }
 
     fn journal_due(&self) -> Option<Instant> {
         let s = self.latest.as_ref()?;
-        if !self.prefs.recovery_journal || s.revision == self.journaled {
+        if !self.prefs.recovery_journal || s.revision == self.journaled || Some(s.revision) == self.unopenable {
             return None;
         }
         let max = self.first_pending.unwrap_or(self.last_change) + Duration::from_secs(self.prefs.recovery_interval_seconds as u64);
@@ -1251,6 +1279,39 @@ impl Worker {
         let _ = self.events.send(WorkerEvent::Error(e));
     }
 
+    /// The folder for auto-saves of `s`, and the name they start with.
+    fn auto_save_place(&self, s: &Snapshot) -> (PathBuf, String) {
+        let scratch = crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &self.prefs.scratch_folders);
+        let named = |p: &Path| p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone());
+        match (&s.path, scratch) {
+            // Project Settings ▸ Scratch Disks ▸ Project Auto Save
+            (Some(p), Some(scratch)) => (scratch, named(Path::new(p))),
+            (Some(p), None) => (names::auto_save_dir(Path::new(p)), named(Path::new(p))),
+            (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
+        }
+    }
+
+    /// `revision` could not be opened again, so it takes the place of no copy that can. What there
+    /// is of it is kept beside those, or stays due when that fails. The person hears of the first of
+    /// such revisions in a row, and when the file they are in is another one, or none.
+    fn keep_unopenable(&mut self, revision: u64, (dir, name): (PathBuf, String), broken: &filmcraft_format::Unopenable) -> String {
+        let written = names::write_unopenable(&dir, &name, &session_id(&self.session_dir), &broken.bytes);
+        if written.is_ok() {
+            self.unopenable = Some(revision);
+        }
+        let kept = match &written {
+            Ok(path) => format!("The project as it is now is in {}", path.display()),
+            Err(e) => format!("The project as it is now could not be written to {} either: {e}", dir.display()),
+        };
+        let message = format!("no copy of the unsaved changes that opens can be made, as {broken}. Earlier copies stay. {kept}. Undo that change or delete it");
+        let file = written.ok();
+        if self.told_unopenable.as_ref() != Some(&file) {
+            self.told_unopenable = Some(file);
+            self.error(message.clone());
+        }
+        message
+    }
+
     fn write_journal(&mut self) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
         let unix = unix_now();
@@ -1261,6 +1322,7 @@ impl Worker {
         meta.project_path = s.path.clone();
         let start = Instant::now();
         let mut serialize_ms = 0.0;
+        let mut unopenable = None;
         let r = (|| -> io::Result<usize> {
             let path = self.session_dir.join(SNAPSHOT);
             #[cfg(not(target_arch = "wasm32"))]
@@ -1276,11 +1338,18 @@ impl Worker {
                         File::open(&self.session_dir)?.sync_all()?;
                         Ok(())
                     })
-                })?;
-                return Ok(written as usize);
+                });
+                if written.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidData) {
+                    unopenable = filmcraft_format::encode_checked(&s.project, None, false).err();
+                }
+                return written.map(|bytes| bytes as usize);
             }
             let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
-            let bytes = filmcraft_format::encode(&stored, false);
+            let bytes = filmcraft_format::encode_checked(&stored, None, false).map_err(|broken| {
+                let e = io::Error::new(io::ErrorKind::InvalidData, broken.to_string());
+                unopenable = Some(broken);
+                e
+            })?;
             serialize_ms = start.elapsed().as_secs_f64() * 1000.0;
             filmcraft_format::atomic_write(&path, &bytes)?;
             Ok(bytes.len())
@@ -1291,9 +1360,24 @@ impl Worker {
             Ok(bytes)
         });
         let write_ms = start.elapsed().as_secs_f64() * 1000.0 - serialize_ms;
+        if let Some(broken) = unopenable {
+            let (revision, place) = (s.revision, self.auto_save_place(s));
+            let message = self.keep_unopenable(revision, place, &broken);
+            if self.unopenable == Some(revision) {
+                self.space_retry = Default::default();
+                self.first_pending = None;
+            } else {
+                // in no file yet: try again, but not at once
+                let now = Instant::now();
+                (self.first_pending, self.last_change) = (Some(now), now);
+                self.space_retry.wait(now);
+            }
+            return Err(message);
+        }
         match r {
             Ok(bytes) => {
                 self.space_retry = Default::default();
+                (self.unopenable, self.told_unopenable) = (None, None);
                 self.journaled = s.revision;
                 self.first_pending = None;
                 let _ = self.events.send(WorkerEvent::Journaled { revision: s.revision, unix, serialize_ms, write_ms, bytes });
@@ -1324,31 +1408,30 @@ impl Worker {
             log_io("clear checkpoint records", store.clear());
         }
         self.space_retry = Default::default();
+        (self.unopenable, self.told_unopenable) = (None, None);
         self.journaled = 0;
     }
 
     fn auto_save(&mut self) -> Result<PathBuf, String> {
         let Some(s) = &self.latest else { return Err("nothing to save".into()) };
-        let scratch = crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &self.prefs.scratch_folders);
-        let (dir, name) = match (&s.path, scratch) {
-            // Project Settings ▸ Scratch Disks ▸ Project Auto Save
-            (Some(p), Some(scratch)) => {
-                let p = Path::new(p);
-                (scratch, p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone()))
-            }
-            (Some(p), None) => {
-                let p = Path::new(p);
-                (names::auto_save_dir(p), p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone()))
-            }
-            (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
-        };
+        let (dir, name) = self.auto_save_place(s);
         let unix = unix_now();
         let t0 = Instant::now();
         // Stored paths are relative to the file holding them: the timestamped copy in the
         // auto-save directory, and the project file when Auto Save also saves the project (#3067).
         let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
         let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
-        let bytes = filmcraft_format::encode(&stored, false);
+        let bytes = match filmcraft_format::encode_checked(&stored, None, false) {
+            Ok(bytes) => bytes,
+            Err(broken) => {
+                let revision = s.revision;
+                let message = self.keep_unopenable(revision, (dir, name), &broken);
+                if self.unopenable == Some(revision) {
+                    self.autosaved = revision;
+                }
+                return Err(message);
+            }
+        };
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
         let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
@@ -1356,6 +1439,7 @@ impl Worker {
         match r {
             Ok(path) => {
                 self.autosaved = s.revision;
+                (self.unopenable, self.told_unopenable) = (None, None);
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
                 // An ordinary version is a complete .fcproj. Only a checked folder
                 // revision can replace the manifest.
@@ -1363,6 +1447,7 @@ impl Worker {
                     && let Some(p) = &s.path
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
+                    // opens again as the version just written does: only its media paths differ
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
                     match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
                         Ok(()) => {
@@ -1558,5 +1643,38 @@ mod worker_failure_tests {
         assert!(s.is_dirty(), "auto-save should not mark the foreground project saved");
         s.shutdown();
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A project that can't be opened again and can't be written beside the good copies either is in
+    /// no file: it stays due, a while later, until it is, and that is said once.
+    #[test]
+    fn an_unopenable_revision_stays_due_until_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let session_dir = data.join("1-2");
+        fs::create_dir(&session_dir).unwrap();
+        let (tx, events) = channel();
+        let mut w = Worker::new(&AutosaveConfig::new(&data), AutoSavePrefs::default(), session_dir, tx, Default::default());
+        let project = Project { next_id: u64::MAX, ..Project::new("Film") };
+        w.latest = Some(Snapshot { project: Arc::new(project), media: crate::Session::default().media.clone(), revision: 7, path: None });
+        let blocked = data.join(names::AUTO_SAVE_DIR);
+        fs::write(&blocked, b"no folder").unwrap();
+
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            assert!(w.write_journal().unwrap_err().contains("could not be written"));
+            assert!(w.auto_save().is_err() && w.autosaved != 7, "the next auto-save tries again");
+            waits.push(w.journal_due().expect("still due") - w.last_change);
+        }
+        assert!(waits[0] >= Duration::from_secs(2) && waits.is_sorted_by(|a, b| a < b), "{waits:?}");
+        assert_eq!(events.try_iter().count(), 1, "said once");
+
+        fs::remove_file(&blocked).unwrap();
+        assert!(w.write_journal().unwrap_err().contains("(cannot be opened 1-2).fcproj"));
+        assert_eq!(w.journal_due(), None, "it is in a file");
+        assert_eq!(events.try_iter().count(), 1, "where it is now is said too");
+        assert!(w.auto_save().is_err() && w.autosaved == 7);
+        assert_eq!(fs::read_dir(&blocked).unwrap().count(), 1);
+        assert_eq!(events.try_iter().count(), 0);
     }
 }
