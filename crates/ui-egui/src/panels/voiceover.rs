@@ -344,8 +344,12 @@ pub(crate) fn step(app: &mut FilmcraftApp) {
 
 /// The span the take in progress covers on the active sequence with the playhead at `playhead`: its track, the record
 /// point, and the playhead or the end of a punch-in span, whichever comes first. `None` before capture reaches the
-/// record point, and for a take on another sequence or project.
+/// record point, once capture has stopped (a take whose save failed waits for a retry), and for a take on another
+/// sequence or project.
 fn take_span(s: &filmcraft_engine::Session, playhead: Tick) -> Option<(TrackId, Tick, Tick)> {
+    if !s.voiceover.capturing() {
+        return None;
+    }
     let rec = s.voiceover.rec.as_ref().filter(|r| r.epoch == s.document_epoch && Some(r.seq) == s.state.active_sequence)?;
     let end = rec.punch_out.map_or(playhead, |out| playhead.min(out));
     (end > rec.record_start).then_some((rec.track, rec.record_start, end))

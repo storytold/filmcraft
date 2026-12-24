@@ -198,6 +198,11 @@ impl VoiceOver {
     pub fn recording(&self) -> bool {
         self.rec.is_some()
     }
+    /// The input is still capturing the take: recording, and not a stopped take waiting for its save to be retried or
+    /// discarded.
+    pub fn capturing(&self) -> bool {
+        self.rec.is_some() && self.pending_stop.is_none()
+    }
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
         self.input.get_or_insert_with(|| Box::new(SyntheticInput::clicks()))
     }
