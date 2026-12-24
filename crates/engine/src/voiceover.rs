@@ -536,26 +536,35 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Err(bad("audio.voiceover.stop", "the project was replaced; the take was not placed"));
     }
-    let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time_p(s, p, "").unwrap_or(s.playhead()));
+    // whatever becomes of the take, the input records no further; what it captured can still be read
+    s.voiceover.input().stop();
+    let failed = s.voiceover.input().error().is_some();
     let sr = rec.format.sample_rate.max(1) as i64;
     let c0 = rec.capture_start.to_units_floor(sr);
     let r0 = rec.record_start.to_units_floor(sr);
-    let end = rec.punch_out.map_or(t_stop, |o| o.min(t_stop)).to_units_floor(sr);
-    // read the input up to the end of the take
-    let want = end.saturating_sub(c0).max(0) as usize;
     let limit = 268_435_456 / usize::from(rec.format.channels).max(1);
-    let want = match s.voiceover.input().error() {
+    // the samples from the capture start to the end of a take stopped at `t`
+    let samples_to = |t: Tick| rec.punch_out.map_or(t, |o| o.min(t)).to_units_floor(sr).saturating_sub(c0).max(0) as usize;
+    // a retry keeps the end of the take, unless it was refused for reaching too far
+    let kept = s.voiceover.pending_stop.filter(|t| failed || samples_to(*t) <= limit);
+    let t_stop = kept.unwrap_or_else(|| time_p(s, p, "").unwrap_or(s.playhead()));
+    s.voiceover.pending_stop = Some(t_stop);
+    // read the input up to the end of the take
+    let want = match samples_to(t_stop) {
         // a failed input holds no more than the limit, however far the timeline went on
-        Some(_) => want.min(limit),
-        None if want > limit => return Err(bad("audio.voiceover.stop", "recording exceeds the input buffer limit")),
-        None => want,
+        want if failed => want.min(limit),
+        want if want > limit => {
+            return Err(bad(
+                "audio.voiceover.stop",
+                "recording exceeds the input buffer limit; the take is kept: move the playhead back to where it ends, then stop the recording again to save it",
+            ));
+        }
+        want => want,
     };
     let have = s.voiceover.captured.len();
     s.voiceover.captured.try_reserve(want.saturating_sub(have)).map_err(|e| bad("audio.voiceover.stop", format!("unable to allocate the recording: {e}")))?;
-    s.voiceover.pending_stop = Some(t_stop);
     let (got, input_error) = {
         let input = s.voiceover.input();
-        input.stop();
         let got = input.read(want.saturating_sub(have));
         let input_error = input.error();
         if input_error.is_some() {
