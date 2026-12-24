@@ -57,6 +57,13 @@ fn background_work(prio: u32, target: Target) -> bool {
     prio >= BACKGROUND_PRIO && matches!(target, Target::Item(_))
 }
 
+/// How many background (thumbnail) jobs may decode at once on a server with `workers`
+/// threads: all but one worker, clamped to 1–2, so monitors always have a worker free
+/// while an active hover scrub is not stuck behind a single resting thumbnail.
+fn background_cap(workers: usize) -> usize {
+    workers.max(1).saturating_sub(1).clamp(1, 2)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FrameKey {
     pub target: Target,
@@ -187,8 +194,8 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
-    /// Running jobs: key, cancel flag, prefetch, view.
-    in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
+    /// Running jobs: key, cancel flag, prefetch, view, hover-scrub thumbnail, background.
+    in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32, bool, bool)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
     profiling: AtomicBool,
     records: Mutex<Vec<JobRecord>>,
@@ -207,10 +214,11 @@ struct Shared {
     /// Jobs a worker has taken from the queue (counted under the queue lock) and not yet finished
     /// recording ([`FrameServer::pending_jobs`]).
     taken: AtomicUsize,
-    /// Set while a native worker decodes a background item. The decoder can
-    /// itself consume multiple cores. Keep the remaining workers free for monitors.
+    /// Background item jobs a native worker is decoding right now, against `background_cap`.
+    /// A background decoder can itself consume multiple cores, so the cap keeps at least one
+    /// worker free for monitors while letting a second thumbnail run beside the first.
     #[cfg(not(target_arch = "wasm32"))]
-    thumbnail_busy: AtomicBool,
+    background_slots: (AtomicUsize, usize),
     thumbnail_resume: Mutex<Option<Instant>>,
 }
 
@@ -868,7 +876,7 @@ impl FrameServer {
             stop: AtomicBool::new(false),
             taken: AtomicUsize::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            thumbnail_busy: AtomicBool::new(false),
+            background_slots: (AtomicUsize::new(0), background_cap(workers)),
             thumbnail_resume: Mutex::new(None),
         });
         let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
@@ -1162,9 +1170,19 @@ impl FrameServer {
         // reverse scrub must supersede the seek we just moved away from.
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        if scrub_thumb {
+            // A hover position the pointer has already left: cancel its running decode so the
+            // serial background slot is not spent finishing a frame nobody will see. The exact
+            // frame being asked for now is never cancelled by this.
+            for (k, c, _, _, running_scrub, _) in running.iter() {
+                if *running_scrub && k.target == key.target && k.size == key.size && k.frame != key.frame {
+                    c.store(true, Ordering::Relaxed);
+                }
+            }
+        }
         let running_hit = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed));
         let in_progress = running_hit.is_some();
-        if let Some((_, _, running_prefetch, v)) = running_hit {
+        if let Some((_, _, running_prefetch, v, ..)) = running_hit {
             // A prefetch asked for by a monitor is now a foreground frame.
             *running_prefetch &= prefetch;
             share(v);
@@ -1188,7 +1206,7 @@ impl FrameServer {
             let waiting = q.len();
             q.retain(|j| !(j.key != key && j.prio == 0 && !j.prefetch && same_view((&key, view), (&j.key, j.view))));
             self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += waiting.saturating_sub(q.len()) as u64;
-            for (k, c, prefetch, v) in running.iter() {
+            for (k, c, prefetch, v, ..) in running.iter() {
                 if !prefetch && same_view((&key, view), (k, *v)) && k.frame != key.frame {
                     c.store(true, Ordering::Relaxed);
                 }
@@ -1402,7 +1420,7 @@ impl FrameServer {
 
     fn retain_requests(&self, keep_queued: impl Fn(&FrameKey, bool) -> bool, keep_running: impl Fn(&FrameKey, bool) -> bool) {
         self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| keep_queued(&j.key, j.prefetch));
-        for (k, c, prefetch, _) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        for (k, c, prefetch, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if !keep_running(k, *prefetch) {
                 c.store(true, Ordering::Relaxed);
             }
@@ -1413,7 +1431,7 @@ impl FrameServer {
     /// they would keep the workers busy, e.g. rendering effects for frames nobody will see).
     pub fn stop_prefetch(&self) {
         self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| !j.prefetch);
-        for (_, c, prefetch, _) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        for (_, c, prefetch, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if *prefetch {
                 c.store(true, Ordering::Relaxed);
             }
@@ -1469,7 +1487,7 @@ impl FrameServer {
         loop {
             let job = {
                 let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some(job) = take_ready_job(&mut q, None, self.thumbnail_wait().is_some()) else { break };
+                let Some(job) = take_ready_job(&mut q, None, &[], self.thumbnail_wait().is_some()) else { break };
                 job
             };
             claim_job(&self.shared, &job);
@@ -1594,15 +1612,23 @@ fn thumbnail_wait(sh: &Shared) -> Option<Duration> {
 }
 
 /// All removals take place under the queue lock. Filter before choosing the
-/// highest priority job so an occupied thumbnail slot never hides playback.
-fn take_ready_job(queue: &mut VecDeque<Job>, busy: Option<&AtomicBool>, defer: bool) -> Option<Job> {
-    let occupied = defer || busy.is_some_and(|slot| slot.load(Ordering::Acquire));
-    let (index, _) = queue.iter().enumerate().filter(|(_, job)| !occupied || !is_background(job)).min_by_key(|(index, job)| (job.prio, *index))?;
+/// highest priority job so background work never hides playback: foreground jobs are
+/// always ready, background jobs only while fewer than the cap (`slots`) are running
+/// and none is already decoding the same target (one decoder per source at a time).
+fn take_ready_job(queue: &mut VecDeque<Job>, slots: Option<&(AtomicUsize, usize)>, running_bg: &[Target], defer: bool) -> Option<Job> {
+    let (running, cap) = slots.map_or((0, usize::MAX), |(n, cap)| (n.load(Ordering::Acquire), *cap));
+    let ready = |job: &Job| {
+        if !is_background(job) {
+            return true;
+        }
+        !defer && running < cap && !running_bg.contains(&job.key.target)
+    };
+    let (index, _) = queue.iter().enumerate().filter(|(_, job)| ready(job)).min_by_key(|(index, job)| (job.prio, *index))?;
     let job = queue.remove(index)?;
-    if let Some(busy) = busy
+    if let Some((n, _)) = slots
         && is_background(&job)
     {
-        busy.store(true, Ordering::Release);
+        n.fetch_add(1, Ordering::AcqRel);
     }
     Some(job)
 }
@@ -1617,7 +1643,9 @@ fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, pr
                     return;
                 }
                 let wait = if q.is_empty() { None } else { thumbnail_wait(&sh) };
-                if let Some(job) = take_ready_job(&mut q, Some(&sh.thumbnail_busy), wait.is_some()) {
+                let running_bg: Vec<Target> =
+                    sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, _, _, _, _, bg)| *bg).map(|(k, ..)| k.target).collect();
+                if let Some(job) = take_ready_job(&mut q, Some(&sh.background_slots), &running_bg, wait.is_some()) {
                     claim_job(&sh, &job);
                     sh.taken.fetch_add(1, Ordering::AcqRel);
                     break job;
@@ -1642,7 +1670,12 @@ fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, pr
         if is_background(&job) {
             // The completing worker rechecks the queue on the next iteration,
             // including on failure or cancellation.
-            sh.thumbnail_busy.store(false, Ordering::Release);
+            let running = &sh.background_slots.0;
+            let mut n = running.load(Ordering::Acquire);
+            while n > 0 && running.compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                n = running.load(Ordering::Acquire);
+            }
+            sh.cv.notify_all();
         }
         sh.taken.fetch_sub(1, Ordering::AcqRel);
         let ctx = repaint.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -1663,7 +1696,7 @@ fn claim_job(sh: &Shared, job: &Job) {
     if sh.stop.load(Ordering::Relaxed) {
         job.cancel.store(true, Ordering::Relaxed);
     }
-    in_flight.push((job.key, job.cancel.clone(), job.prefetch, job.view));
+    in_flight.push((job.key, job.cancel.clone(), job.prefetch, job.view, job.scrub_thumb, is_background(job)));
 }
 
 /// Run one job and cache its result. Returns false when the job's media was still loading (an
@@ -1972,7 +2005,7 @@ mod tests {
         fs.request(key(1), Tick::ZERO, 1.0, &s.project, 50);
         fs.defer_thumbnails();
         assert!(fs.pump_delay().is_some());
-        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, defer).map(|job| job.key);
+        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, &[], defer).map(|job| job.key);
         assert!(next(true).is_none());
         fs.request(key(2), Tick::ZERO, 1.0, &s.project, 0);
         assert_eq!(next(true), Some(key(2)));
@@ -2181,7 +2214,7 @@ mod tests {
         fs.shared.done.lock().unwrap().insert(key(20), ready.clone());
         request(30);
         let cancel = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(28), cancel.clone(), false, 0));
+        fs.shared.in_flight.lock().unwrap().push((key(28), cancel.clone(), false, 0, false, false));
         request(20);
         assert!(cancel.load(Ordering::Relaxed));
         assert_eq!(fs.queue_len(), 0);
@@ -2223,7 +2256,7 @@ mod tests {
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
         let running = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1));
+        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1, false, false));
         fs.request_in_view(key(121), Tick::ZERO, 1.0, &s.project, 2);
         assert!(!running.load(Ordering::Relaxed), "the incoming picture's request cancelled the outgoing one's decode");
         fs.request_in_view(key(119), Tick::ZERO, 1.0, &s.project, 1);
@@ -2263,7 +2296,7 @@ mod tests {
         let running = fs.shared.queue.lock().unwrap().pop_back().unwrap();
         assert!(running.prefetch);
         let cancel = running.cancel.clone();
-        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view));
+        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view, false, false));
         let half = FrameKey { size: 500, ..full };
         schedule(half);
         assert!(cancel.load(Ordering::Relaxed));
@@ -2297,7 +2330,7 @@ mod tests {
             queue.remove(position).unwrap()
         };
         let cancel = running.cancel.clone();
-        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view));
+        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view, false, false));
 
         let newer = FrameKey { revision: current.revision + 1, ..current };
         schedule(newer);
@@ -2325,8 +2358,8 @@ mod tests {
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
         let prefetching = Arc::new(AtomicBool::new(false));
         let other = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(120), prefetching.clone(), true, 0));
-        fs.shared.in_flight.lock().unwrap().push((key(121), other.clone(), true, 0));
+        fs.shared.in_flight.lock().unwrap().push((key(120), prefetching.clone(), true, 0, false, false));
+        fs.shared.in_flight.lock().unwrap().push((key(121), other.clone(), true, 0, false, false));
         fs.request_in_view(key(120), Tick::ZERO, 1.0, &s.project, 1);
         fs.stop_prefetch();
         assert!(!prefetching.load(Ordering::Relaxed), "stopping playback cancelled the frame a picture waits for");
@@ -2346,7 +2379,7 @@ mod tests {
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
         let running = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1));
+        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1, false, false));
         fs.request_in_view(key(120), Tick::ZERO, 1.0, &s.project, 2);
         fs.request_in_view(key(121), Tick::ZERO, 1.0, &s.project, 1);
         assert!(!running.load(Ordering::Relaxed), "the outgoing picture moving on cancelled the frame the incoming one waits for");
@@ -2576,13 +2609,13 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn thumbnail_slot_is_serial_and_never_blocks_a_monitor() {
+    fn background_cap_never_blocks_a_monitor_and_serializes_per_target() {
         use super::{FrameKey, Job, take_ready_job};
         use std::{
             collections::VecDeque,
             sync::{
                 Arc,
-                atomic::{AtomicBool, Ordering},
+                atomic::{AtomicUsize, Ordering},
             },
         };
         let make = |n, prio| Job {
@@ -2598,19 +2631,56 @@ mod tests {
             view: 0,
             scrub_thumb: false,
         };
-        let busy = AtomicBool::new(false);
+        let slots = (AtomicUsize::new(0), 1usize);
         let mut q = VecDeque::from([make(1, 50), make(2, 50)]);
-        assert!(take_ready_job(&mut q, Some(&busy), true).is_none());
+        assert!(take_ready_job(&mut q, Some(&slots), &[], true).is_none(), "deferral holds background work");
         q.push_back(make(4, 0));
-        assert_eq!(take_ready_job(&mut q, Some(&busy), true).unwrap().key.target, Target::Item(ItemId(4)));
-        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(1)));
-        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], true).unwrap().key.target,
+            Target::Item(ItemId(4)),
+            "a monitor runs even while thumbnails are deferred"
+        );
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert_eq!(slots.0.load(Ordering::Acquire), 1, "taking a background job fills the one slot");
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false).is_none(), "the cap holds the second thumbnail back");
         q.push_back(make(3, 0));
-        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(3)));
-        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
-        busy.store(false, Ordering::Release);
-        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(2)));
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(3)), "a monitor runs even at the cap");
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false).is_none());
+        slots.0.store(0, Ordering::Release);
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(2)));
         assert!(q.is_empty());
+        slots.0.store(0, Ordering::Release);
+        // Per-target serialisation: a target already decoding in background is skipped,
+        // another target's thumbnail still runs under a cap of two.
+        let slots = (AtomicUsize::new(0), 2usize);
+        let mut q = VecDeque::from([make(2, 50), make(1, 50)]);
+        let running = [Target::Item(ItemId(2))];
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &running, false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert!(take_ready_job(&mut q, Some(&slots), &running, false).is_none(), "the same target never decodes twice at once");
+    }
+
+    #[test]
+    fn scrub_thumb_cancels_stale_running_scrub_jobs_but_not_the_asked_frame() {
+        use super::{FrameKey, FrameServer};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = |item, frame| FrameKey { target: Target::Item(ItemId(item)), frame, size: 160, revision: 0, draft: false };
+        let stale = Arc::new(AtomicBool::new(false));
+        let other = Arc::new(AtomicBool::new(false));
+        let exact = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 10), stale.clone(), false, 0, true, true));
+        fs.shared.in_flight.lock().unwrap().push((key(2, 10), other.clone(), false, 0, true, true));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 40), exact.clone(), false, 0, true, true));
+        fs.request_scrub_thumb(key(1, 40), filmcraft_time::Tick::ZERO, 0.25, &p);
+        assert!(stale.load(Ordering::Relaxed), "the abandoned hover position's decode is cancelled");
+        assert!(!other.load(Ordering::Relaxed), "another clip's scrub decode is left alone");
+        assert!(!exact.load(Ordering::Relaxed), "the exact frame now asked for is not cancelled");
     }
 
     #[test]

@@ -79,7 +79,8 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
         if scrubbing {
             app.frames.request_scrub_thumb(key, time, scale, &proj, crate::frames::SCRUB_VIEW_MEDIA_BROWSER);
         } else {
-            app.frames.request(key, time, scale, &proj, 40);
+            app.frames.drop_queued_scrub_thumbs(key.target, key.size);
+            app.frames.request(key, time, scale, &proj, 50);
         }
         if let Some((near_key, img)) = app.frames.nearest_cached(key) {
             if app.texture_key(&name) == Some(near_key) {
