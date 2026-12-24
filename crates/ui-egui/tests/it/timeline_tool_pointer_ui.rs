@@ -10,6 +10,7 @@ use egui::{Color32, CursorIcon, Pos2, Shape, pos2};
 use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_project::ClipId;
+use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
@@ -105,6 +106,12 @@ impl Driver {
     }
 }
 
+/// The time in the middle of `clip`.
+fn middle(d: &Driver, clip: u64) -> Tick {
+    let (_, item) = d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+    Tick(item.start.0 + item.duration.0 / 2)
+}
+
 fn clip_center(d: &mut Driver, clip: u64) -> Pos2 {
     let id = format!("timeline.clip.{clip}");
     let els = d.ok("ui.elements", json!({"prefix": id}));
@@ -160,12 +167,12 @@ fn the_razor_line_crosses_the_linked_clips_or_every_track_with_shift() {
         let seq = d.app().session.active_sequence().unwrap();
         seq.audio_tracks.iter().find(|t| t.items.iter().any(|i| i.link == link && link.is_some())).map(|t| t.id)
     };
-    let linked = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), false);
+    let linked = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), middle(&d, city), false);
     assert!(linked.contains(&video), "the clip's own track");
     if let Some(audio) = partner {
         assert!(linked.contains(&audio), "the linked audio's track");
     }
-    let every = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), true);
+    let every = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), middle(&d, city), true);
     let seq = d.app().session.active_sequence().unwrap();
     assert_eq!(every.len(), seq.video_tracks.len() + seq.audio_tracks.len(), "Shift: every track");
     assert!(every.len() > linked.len());
@@ -173,9 +180,9 @@ fn the_razor_line_crosses_the_linked_clips_or_every_track_with_shift() {
     let locked = partner.unwrap_or(video);
     d.ok("engine.execute", json!({"command": "timeline.setTrack", "params": {"track": locked.0, "locked": true}}));
     d.frames(2);
-    let linked = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), false);
+    let linked = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), middle(&d, city), false);
     assert!(!linked.contains(&locked), "a locked partner track gets no line: {linked:?}");
-    let shifted = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), true);
+    let shifted = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), middle(&d, city), true);
     assert!(!shifted.contains(&locked) && shifted.len() + 1 == every.len(), "Shift: every track but the locked one: {shifted:?}");
 }
 
@@ -287,8 +294,8 @@ fn the_razor_preview_line_is_drawn_on_the_linked_tracks_or_every_track_with_shif
     // nothing to cut off the tracks: what else draws white vertical lines is the baseline
     d.hover(pos2(2.0, 2.0));
     let base = d.white_vertical_lines();
-    let linked = shown_rows(&d, &filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), false));
-    let every = shown_rows(&d, &filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), true));
+    let linked = shown_rows(&d, &filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), middle(&d, city), false));
+    let every = shown_rows(&d, &filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), middle(&d, city), true));
     assert!(linked > 1 && every > linked, "the demo clip is linked and there are more tracks: {linked}, {every}");
     d.hover(at);
     assert_eq!(d.white_vertical_lines() - base, linked, "the clip's track and its linked clips' tracks");
@@ -317,7 +324,7 @@ fn the_razor_preview_line_is_drawn_on_the_linked_tracks_or_every_track_with_shif
     d.frames(2);
     let video = {
         let seq = d.app().session.active_sequence().unwrap();
-        let tracks = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), false);
+        let tracks = filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), middle(&d, city), false);
         tracks.iter().filter(|t| seq.video_tracks.iter().any(|v| v.id == **t)).count()
     };
     assert!(video < linked, "the clip has linked audio");
@@ -467,4 +474,62 @@ fn slip_and_slide_over_a_locked_clip_show_the_blocked_pointer() {
         d.hover(at);
         assert_eq!(d.cursor(), CursorIcon::NotAllowed, "{tool}: the edit is refused");
     }
+}
+
+/// Over a gap between clips a press selects the gap, so the tools that need a clip keep the system
+/// pointer there; Track Select, Hand and Zoom act on it.
+#[test]
+fn a_gap_on_a_track_keeps_the_system_pointer_for_the_tools_that_need_a_clip() {
+    let mut d = Driver::demo();
+    let city = d.v1_clip(CITY);
+    let at = clip_center(&mut d, city);
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [city]}}));
+    d.ok("engine.execute", json!({"command": "edit.clear"}));
+    d.frames(2);
+    assert_eq!(d.ok("ui.timeline.hit", json!({"x": at.x, "y": at.y}))["hit"], "empty", "a gap where the clip was");
+    for (tool, own) in [
+        ("Razor", false),
+        ("Ripple", false),
+        ("Slip", false),
+        ("Pen", false),
+        ("TrackSelectForward", true),
+        ("TrackSelectBackward", true),
+        ("Hand", true),
+        ("Zoom", true),
+    ] {
+        d.ok("ui.set", json!({"tool": tool}));
+        d.frames(2);
+        d.hover(at);
+        assert_eq!(d.cursor() == CursorIcon::None, own, "{tool}: {:?}", d.cursor());
+    }
+}
+
+/// A linked clip that ends before the cut is not cut, so its track gets no line.
+#[test]
+fn the_razor_line_leaves_out_a_linked_clip_that_is_not_at_the_cut() {
+    let mut d = Driver::demo();
+    let city = d.v1_clip(CITY);
+    let (audio, sound, frames) = {
+        let seq = d.app().session.active_sequence().unwrap();
+        let (_, item) = seq.find_item(ClipId(city)).unwrap();
+        let (track, partner) = seq
+            .audio_tracks
+            .iter()
+            .find_map(|t| t.items.iter().find(|i| i.link.is_some() && i.link == item.link).map(|i| (t.id, i.id)))
+            .expect("the clip's linked audio");
+        (track, partner, seq.settings.frame_rate.frame_at(item.duration))
+    };
+    let t = middle(&d, city);
+    let tracks = |d: &Driver| filmcraft_ui_egui::panels::timeline::razor_line_tracks(d.app(), ClipId(city), t, false);
+    assert!(tracks(&d).contains(&audio));
+    d.ok(
+        "engine.execute",
+        json!({"command": "timeline.trim", "params": {"clip": sound.0, "edge": "out", "mode": "regular", "deltaFrames": -(frames * 3 / 4), "linked": false}}),
+    );
+    d.frames(2);
+    let shown = tracks(&d);
+    assert!(!shown.is_empty() && !shown.contains(&audio), "the audio ends before the cut: {shown:?}");
+    d.ok("engine.execute", json!({"command": "timeline.razor", "params": {"time": t.0, "clip": city}}));
+    let seq = d.app().session.active_sequence().unwrap();
+    assert_eq!(seq.track(audio).unwrap().items.iter().filter(|i| i.start == t).count(), 0, "and the cut leaves it whole");
 }

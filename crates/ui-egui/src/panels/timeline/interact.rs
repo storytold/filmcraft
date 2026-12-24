@@ -350,10 +350,12 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         ctx.set_cursor_icon(cur);
         // the editing tools show their own icon as the pointer wherever they act in the tracks (the
         // system pointer is hidden); a blocked edit, a volume line, the ruler and the work area bar
-        // keep the system one, and so does empty space for every tool but Hand and Zoom
+        // keep the system one, and so does empty space for every tool but Hand and Zoom, and Track
+        // Select on a track, where it selects from that point on
         let draws = match g {
             Grab::Volume { .. } | Grab::Other(Hit::Ruler | Hit::WorkArea { .. }) => false,
             Grab::Other(Hit::None) => matches!(tool, Tool::Hand | Tool::Zoom),
+            Grab::Other(Hit::Empty { .. }) => matches!(tool, Tool::Hand | Tool::Zoom | Tool::TrackSelectForward | Tool::TrackSelectBackward),
             _ => true,
         };
         if !blocked && tool_draws_pointer(tool) && draws {
@@ -371,7 +373,7 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         {
             let t = snap(app, seq, layout, rate.snap_nearest(layout.tick_at(p.x)), &[]);
             let x = layout.x_of(t);
-            let tracks = razor_line_tracks(app, clip, mods.shift);
+            let tracks = razor_line_tracks(app, clip, t, mods.shift);
             let painter = ui.painter().with_clip_rect(Rect::from_min_max(pos2(layout.content.min.x, layout.content.min.y), layout.content.max));
             for row in layout.rows.iter().filter(|r| tracks.contains(&r.track)) {
                 // the part of the row its pane shows: a row scrolled past the divider draws nothing
