@@ -643,6 +643,11 @@ fn frame_caption(what: &str, muted: bool) -> String {
 /// How many times [`FilmcraftMcp::program_picture`] takes the picture when Mute All Effects changes meanwhile.
 const PICTURE_TRIES: usize = 3;
 
+/// `sequence.inspect` from the end of time on: the state without the clips, whose list can be too long for a reply.
+fn inspect_without_clips() -> Value {
+    json!({"from": i64::MAX - 1})
+}
+
 impl FilmcraftMcp {
     /// The Program monitor of the open window. The picture is taken again when Mute All Effects changes
     /// around it, so the caption always tells what it shows. A refused one is not.
@@ -671,7 +676,7 @@ impl FilmcraftMcp {
     /// Whether the app leaves the effects out: not when it answers that no sequence is open. Any other error
     /// is no answer.
     async fn effects_muted(&self, on: &On) -> Result<bool, AutomationError> {
-        match self.run_on(on, "sequence.inspect", json!({})).await {
+        match self.run_on(on, "sequence.inspect", inspect_without_clips()).await {
             Ok(sequence) => Ok(sequence["effectsMuted"] == json!(true)),
             Err(AutomationError::App(why)) if why.contains(&EngineError::NoSequence.to_string()) => Ok(false),
             Err(e) => Err(e),

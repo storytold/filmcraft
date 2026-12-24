@@ -557,6 +557,21 @@ async fn a_bridge_render_frame_never_guesses_that_effects_are_on() {
     assert!(note.contains("bridge:"), "{note}");
 }
 
+/// Asking the app whether effects are muted leaves the clips out: a long sequence would not fit in a reply.
+#[test]
+fn asking_whether_effects_are_muted_lists_no_clips() {
+    let mut s = demo();
+    s.execute("effects.muteAll", json!({"on": true})).unwrap();
+    let mut listed = |params: Value| {
+        let sequence = s.execute("sequence.inspect", params).unwrap();
+        assert_eq!(sequence["effectsMuted"], json!(true));
+        let tracks = [&sequence["video"], &sequence["audio"]].map(|tracks| tracks.as_array().unwrap().clone()).concat();
+        tracks.iter().map(|track| track["items"].as_array().unwrap().len()).sum::<usize>()
+    };
+    assert_eq!(listed(inspect_without_clips()), 0);
+    assert!(listed(json!({})) > 0);
+}
+
 /// The app refuses a picture when the sequence changed meanwhile. Another try would show the wrong sequence.
 #[tokio::test]
 async fn a_refused_bridge_render_frame_is_not_taken_again() {
