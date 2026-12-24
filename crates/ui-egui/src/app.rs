@@ -126,6 +126,7 @@ impl FilmcraftApp {
             dock_frame_input: false,
             dock_last_frame_input: false,
             dock_forwarded_keys_frame: None,
+            fonts_changed: false,
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,

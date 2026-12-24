@@ -274,8 +274,6 @@ fn info_from(n: FaceNames, data: FaceData, origin: &'static str) -> FaceInfo {
 /// A loaded (or loadable) face.
 pub struct Face {
     pub id: FaceId,
-    /// Unlike `id`, never given to another face: what drawings of its glyphs are cached by.
-    pub(crate) serial: u64,
     pub info: FaceInfo,
     bytes: OnceLock<Option<FaceBytes>>,
     shaper: OnceLock<harfrust::ShaperData>,
@@ -313,8 +311,7 @@ pub struct VMetrics {
 
 impl Face {
     fn new(id: FaceId, info: FaceInfo) -> Self {
-        static SERIAL: AtomicU64 = AtomicU64::new(0);
-        Self { id, serial: SERIAL.fetch_add(1, Ordering::Relaxed), info, bytes: OnceLock::new(), shaper: OnceLock::new() }
+        Self { id, info, bytes: OnceLock::new(), shaper: OnceLock::new() }
     }
 
     fn bytes(&self) -> Option<&[u8]> {
@@ -422,9 +419,17 @@ impl Face {
 
 struct Db {
     faces: Vec<Arc<Face>>,
+    /// Faces a newer one took the place of: only text that is already laid out still draws them.
+    replaced: HashSet<FaceId>,
     /// Served by [`face`] if no face is registered (the bundled faces always are).
     fallback: Arc<Face>,
     scanned: bool,
+}
+
+impl Db {
+    fn current(&self) -> impl Iterator<Item = &Arc<Face>> {
+        self.faces.iter().filter(|face| !self.replaced.contains(&face.id))
+    }
 }
 
 fn db() -> &'static RwLock<Db> {
@@ -440,7 +445,7 @@ fn db() -> &'static RwLock<Db> {
             origin: "bundled",
         };
         let fallback = Arc::new(Face::new(0, info));
-        let mut db = Db { faces: Vec::new(), fallback, scanned: false };
+        let mut db = Db { faces: Vec::new(), replaced: HashSet::new(), fallback, scanned: false };
         for b in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, INTER_ITALIC, JETBRAINS_MONO_REGULAR, NOTO_SERIF_REGULAR] {
             for n in read_faces_bytes(b) {
                 push(&mut db, info_from(n, FaceData::Static(b), "bundled"));
@@ -565,17 +570,16 @@ pub fn add_source(src: &dyn FontSource) -> usize {
 }
 
 /// Add `faces`, each family+style once. One of the `outdated` faces is replaced, any other is kept.
-fn add_faces(faces: Vec<FaceInfo>, mut outdated: HashSet<FaceId>) -> usize {
+fn add_faces(faces: Vec<FaceInfo>, outdated: HashSet<FaceId>) -> usize {
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
     let mut n = 0;
     for f in faces {
-        match d.faces.iter().position(|g| g.info.family.eq_ignore_ascii_case(&f.family) && g.info.style.eq_ignore_ascii_case(&f.style)) {
-            None => {
-                push(&mut d, f);
-            }
-            Some(id) if outdated.remove(&id) => d.faces[id] = Arc::new(Face::new(id, f)),
-            Some(_) => continue,
+        let same = d.current().find(|g| g.info.family.eq_ignore_ascii_case(&f.family) && g.info.style.eq_ignore_ascii_case(&f.style)).map(|g| g.id);
+        if same.is_some_and(|id| !outdated.contains(&id)) {
+            continue;
         }
+        d.replaced.extend(same);
+        push(&mut d, f);
         n += 1;
     }
     if n > 0 {
@@ -622,13 +626,17 @@ pub fn rescan_system() -> usize {
 }
 
 /// The size and the date of a file, to notice that it changed.
-type Stamp = Option<(u64, Option<SystemTime>)>;
+type Stamp = (u64, Option<SystemTime>);
 /// The font files read so far, as they were then.
 type FilesRead = HashMap<PathBuf, Stamp>;
 
 /// Add the faces of the files in `source` that are new or changed since they were `read`.
 fn add_new_files(source: &DirectorySource, read: &mut FilesRead) -> usize {
-    let files: Vec<PathBuf> = source.files().into_iter().filter(|file| is_unread(file, read)).collect();
+    let mut files = source.files();
+    // a file that went away is read again when it comes back
+    let present: HashSet<&PathBuf> = files.iter().collect();
+    read.retain(|file, _| present.contains(file));
+    files.retain(|file| is_unread(file, read));
     if files.is_empty() {
         return 0;
     }
@@ -636,9 +644,10 @@ fn add_new_files(source: &DirectorySource, read: &mut FilesRead) -> usize {
     add_faces(faces_in(files), outdated)
 }
 
-/// Whether `file` is new or changed; it counts as read from now on.
+/// Whether `file` is new or changed; it counts as read from now on, unless it can't be opened yet.
 fn is_unread(file: &Path, read: &mut FilesRead) -> bool {
-    let stamp: Stamp = std::fs::metadata(file).ok().map(|m| (m.len(), m.modified().ok()));
+    let Ok(metadata) = std::fs::File::open(file).and_then(|file| file.metadata()) else { return false };
+    let stamp = (metadata.len(), metadata.modified().ok());
     read.insert(file.to_path_buf(), stamp) != Some(stamp)
 }
 
@@ -669,7 +678,7 @@ pub fn face(id: FaceId) -> Arc<Face> {
 
 /// All faces (bundled first).
 pub fn all_faces() -> Vec<Arc<Face>> {
-    db().read().unwrap_or_else(PoisonError::into_inner).faces.clone()
+    db().read().unwrap_or_else(PoisonError::into_inner).current().cloned().collect()
 }
 
 /// Families with their style names, sorted by family; styles in weight order.
@@ -1008,6 +1017,8 @@ mod tests {
 
         std::fs::rename(root.join("new.ttf"), root.join("moved.ttf")).expect("move");
         assert_eq!(add_new_files(&source, &mut read), 1, "the font is read from its new file");
+        std::fs::rename(root.join("moved.ttf"), root.join("new.ttf")).expect("move");
+        assert_eq!(add_new_files(&source, &mut read), 1, "and back");
         assert!(face(resolve("Newfn", "Regular").face).data().is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1025,18 +1036,19 @@ mod tests {
             add_new_files(&source, &mut read)
         };
         let style = crate::TextStyle { family: "Chgfn".into(), style: "Italic".into(), ..Default::default() };
-        let draw = || {
-            let glyph = crate::layout("a", &style, &Default::default()).glyphs[0];
-            (glyph.id, crate::render::glyph_mask(&glyph, 40.0, 0.0).expect("a drawn glyph").mask.a.clone())
-        };
+        let glyph = || crate::layout("a", &style, &Default::default()).glyphs[0];
+        let draw = |glyph| crate::render::glyph_mask(&glyph, 40.0, 0.0).expect("a drawn glyph").mask.a.clone();
 
         assert_eq!(install(renamed(INTER_ITALIC, "Inter", "Chgfn")), 1);
-        let (id, italic) = draw();
+        let italic = glyph();
+        let shape = draw(italic);
         let upright = renamed(&renamed(INTER_MEDIUM, "Inter", "Chgfn"), "Medium", "Italic");
         assert_eq!(install(upright), 1, "the same family and style, with other shapes");
-        let (new_id, medium) = draw();
-        assert_eq!(id, new_id, "the caches could mix them up");
-        assert_ne!(italic, medium);
+        let medium = glyph();
+        assert_eq!(italic.id, medium.id, "the caches could mix them up");
+        assert_ne!(shape, draw(medium));
+        assert_ne!(italic.face, medium.face, "text laid out before keeps its own face");
+        assert_eq!(families().iter().filter(|(family, _)| family == "Chgfn").count(), 1);
 
         assert_eq!(install(renamed(INTER_REGULAR, "Inter", "Addfn")), 1);
         assert!(!resolve("Addfn", "Regular").missing);

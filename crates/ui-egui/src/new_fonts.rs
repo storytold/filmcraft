@@ -10,7 +10,7 @@ use egui::{Context, Id};
 
 use crate::FilmcraftApp;
 
-/// The font catalog changed since the app last looked.
+/// The font catalog changed since the app last asked.
 static CHANGED: AtomicBool = AtomicBool::new(false);
 /// The app to wake when it does.
 static APP: OnceLock<Context> = OnceLock::new();
@@ -35,7 +35,8 @@ impl FilmcraftApp {
             on_activated();
         }
         // Titles look for fonts when the first one is drawn: before that, none waits for a font.
-        if !CHANGED.load(Ordering::Acquire) || !filmcraft_text::fonts::system_scanned() {
+        self.fonts_changed |= CHANGED.swap(false, Ordering::AcqRel);
+        if !self.fonts_changed || !filmcraft_text::fonts::system_scanned() {
             return;
         }
         if self.session.jobs_running() {
@@ -43,7 +44,7 @@ impl FilmcraftApp {
             ctx.request_repaint_after(AFTER_A_JOB);
             return;
         }
-        CHANGED.store(false, Ordering::Release);
+        self.fonts_changed = false;
         self.session.refresh_fonts();
     }
 }
@@ -79,21 +80,21 @@ mod tests {
         let mut app = FilmcraftApp::new(Session::default(), &ctx);
         let job = Job::new(1, "Export".into(), JobKind::Other);
         app.session.jobs.push(job.clone());
-        CHANGED.store(true, Ordering::Release);
+        app.fonts_changed = true;
 
-        let mut pass = || {
+        let pass = |app: &mut FilmcraftApp| {
             let mut output = ctx.run_ui(Default::default(), |ui| app.tick_fonts(ui.ctx()));
             output.textures_delta.clear();
             output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
         };
         for _ in 0..3 {
-            pass();
+            pass(&mut app);
         }
-        assert!(pass() <= AFTER_A_JOB, "the app looks again by itself");
-        assert!(CHANGED.load(Ordering::Acquire));
+        assert!(pass(&mut app) <= AFTER_A_JOB, "the app looks again by itself");
+        assert!(app.fonts_changed);
 
         job.progress.finished.store(true, Ordering::Relaxed);
-        pass();
-        assert!(!CHANGED.load(Ordering::Acquire));
+        pass(&mut app);
+        assert!(!app.fonts_changed);
     }
 }
