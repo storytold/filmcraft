@@ -474,29 +474,31 @@ impl FilmcraftMcp {
                 .await
                 .unwrap_or_else(|e| Err(join_error(e)));
                 Ok(match r {
-                    Ok((png, false)) => png_result(&png, "rendered frame"),
-                    Ok((png, true)) => png_result(&png, "rendered frame, without the video effects: Mute All Effects is on"),
+                    Ok((png, muted)) => png_result(&png, &frame_caption("rendered frame", muted)),
                     Err(e) => fail(e),
                 })
             }
             On::App(b) => {
                 // held until the playhead is back, also for the no-`seconds` screenshot, which must not catch another call's seek
                 let _turn = self.render_lock.lock().await;
-                let Some(sec) = p.seconds else {
-                    return self.screenshot(&b.clone(), Some("Program".into()), max).await;
-                };
                 let on = On::App(b.clone());
+                let before = self.run_on(&on, "sequence.inspect", json!({})).await;
+                let muted = before.as_ref().is_ok_and(|sequence| sequence["effectsMuted"] == json!(true));
+                let caption = frame_caption(LIVE_WINDOW, muted);
+                let Some(sec) = p.seconds else {
+                    return self.screenshot(&b.clone(), Some("Program".into()), max, &caption).await;
+                };
                 // The Program monitor shows the playhead's frame, so the live playhead has to move
                 // for the screenshot; put it (and the selection, which may follow it) back after,
                 // so the tool stays read-only (#114).
-                let before = match self.run_on(&on, "sequence.inspect", json!({})).await {
+                let before = match before {
                     Ok(v) => v,
                     Err(e) => return Ok(fail(e)),
                 };
                 if let Err(e) = self.run_on(&on, "playhead.set", json!({"seconds": sec})).await {
                     return Ok(fail(e));
                 }
-                let shot = self.screenshot(&b.clone(), Some("Program".into()), max).await;
+                let shot = self.screenshot(&b.clone(), Some("Program".into()), max, &caption).await;
                 if let Some(t) = before.get("playhead").and_then(Value::as_i64) {
                     let _ = self.run_on(&on, "playhead.set", json!({"time": t})).await;
                 }
@@ -582,7 +584,7 @@ impl FilmcraftMcp {
     )]
     async fn ui_screenshot(&self, Parameters(p): Parameters<ShotParams>) -> Result<CallToolResult, McpError> {
         match self.app().await {
-            Ok(b) => self.screenshot(&b, p.panel, p.max_side.unwrap_or(1600)).await,
+            Ok(b) => self.screenshot(&b, p.panel, p.max_side.unwrap_or(1600), LIVE_WINDOW).await,
             Err(e) => Ok(fail(e)),
         }
     }
@@ -634,8 +636,15 @@ fn folders_reply(mut folders: Value) -> Value {
     folders
 }
 
+const LIVE_WINDOW: &str = "screenshot of the live FilmCraft window";
+
+/// The text sent with a picture of the Program: `what`, and whether its effects are left out.
+fn frame_caption(what: &str, muted: bool) -> String {
+    if muted { format!("{what}, without the video effects: Mute All Effects is on") } else { what.into() }
+}
+
 impl FilmcraftMcp {
-    async fn screenshot(&self, b: &BridgeClient, panel: Option<String>, max: u32) -> Result<CallToolResult, McpError> {
+    async fn screenshot(&self, b: &BridgeClient, panel: Option<String>, max: u32, caption: &str) -> Result<CallToolResult, McpError> {
         // The desktop bridge needs a pathname, so use a freshly-created,
         // owner-only directory rather than exposing image bytes at a
         // predictable shared-temp filename.
@@ -659,7 +668,7 @@ impl FilmcraftMcp {
             }
             Err(_) => bytes,
         };
-        Ok(png_result(&bytes, "screenshot of the live FilmCraft window"))
+        Ok(png_result(&bytes, caption))
     }
 }
 

@@ -458,6 +458,35 @@ async fn parallel_bridge_render_frames_each_return_their_own_frame() {
     assert_eq!(playhead.load(std::sync::atomic::Ordering::SeqCst), 200, "the playhead must end where it started");
 }
 
+/// A picture of the open window says when Mute All Effects leaves the effects out of it, like a headless one.
+#[tokio::test]
+async fn a_bridge_render_frame_says_that_effects_are_muted() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    for muted in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let mut lines = tokio::io::BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                if req["method"] == "ui.screenshot" {
+                    image::RgbaImage::new(1, 1).save(req["params"]["path"].as_str().unwrap()).unwrap();
+                }
+                let line = format!("{}\n", json!({"id": req["id"], "ok": true, "result": {"playhead": 0, "effectsMuted": muted}}));
+                w.write_all(line.as_bytes()).await.unwrap();
+            }
+        });
+        let m = FilmcraftMcp::bridge(&addr).unwrap();
+        for seconds in [None, Some(1.0)] {
+            let answer = m.render_frame(Parameters(RenderParams { seconds, max_side: None })).await.unwrap();
+            let note = serde_json::to_value(answer).unwrap()["content"][1]["text"].as_str().unwrap().to_owned();
+            assert_eq!(note.contains("without the video effects"), muted, "at {seconds:?}: {note}");
+        }
+    }
+}
+
 /// A client that floods malformed lines and never reads its output stalls its own input: parse
 /// errors wait for the writer instead of piling up in memory without bound.
 #[tokio::test(flavor = "multi_thread")]
