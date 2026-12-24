@@ -385,6 +385,8 @@ pub struct TimelinePrefs {
     pub multichannel_mono_media_tracks: String,
     pub focus_timeline_on_edit: bool,
     pub ripple_delete_clip_under_playhead: bool,
+    /// Keep the playhead with surviving footage or park it at the new join.
+    pub move_playhead_on_ripple_delete: bool,
     pub snap_playhead: bool,
     pub return_to_beginning: bool,
     pub out_of_sync_unlinked: bool,
@@ -419,6 +421,7 @@ impl Default for TimelinePrefs {
             multichannel_mono_media_tracks: "useFile".into(),
             focus_timeline_on_edit: false,
             ripple_delete_clip_under_playhead: false,
+            move_playhead_on_ripple_delete: false,
             snap_playhead: true,
             return_to_beginning: true,
             out_of_sync_unlinked: false,

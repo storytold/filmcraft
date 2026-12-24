@@ -1363,6 +1363,20 @@ fn selection_follows_playhead_rejects_hostile_values() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn ripple_playhead_is_opt_in_for_existing_profiles_and_remembers_the_choice() {
+    let dir = tmp_dir("ripple-playhead");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 2, "timeline": {"snapPlayhead": false}}).to_string()).unwrap();
+    let mut s = Session { prefs: Preferences::load(&path), prefs_path: Some(path.clone()), ..Session::default() };
+    assert!(!s.prefs.timeline.move_playhead_on_ripple_delete);
+    set(&mut s, "timeline.movePlayheadOnRippleDelete", json!(true));
+    let prefs = Preferences::load(&path);
+    assert!(prefs.timeline.move_playhead_on_ripple_delete);
+    assert!(!prefs.timeline.snap_playhead);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A preferences file written before the key existed keeps today's behaviour: off, and every
 /// other Timeline value untouched.
 #[test]

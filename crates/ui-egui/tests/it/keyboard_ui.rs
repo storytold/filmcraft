@@ -593,6 +593,23 @@ fn shift_delete_ripples_the_targeted_clip_at_the_playhead_only_when_enabled() {
 }
 
 #[test]
+fn ripple_playhead_follows_the_shortcut_with_no_selection_when_both_options_are_on() {
+    let mut d = Driver::new();
+    for track in ["V2", "V3", "A2", "A3"] {
+        d.exec("timeline.setTrack", json!({"track": track, "syncLock": false}));
+    }
+    let item = &d.app().session.active_sequence().unwrap().video_tracks[0].items[1];
+    let (clip, start, inside) = (item.id, item.start, item.start + d.app().session.sequence_rate().tick_of(2));
+    d.exec("prefs.set", json!({"values": {"timeline.rippleDeleteClipUnderPlayhead": true, "timeline.movePlayheadOnRippleDelete": true}}));
+    d.exec("playhead.set", json!({"time": inside.0}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert!(d.app().session.active_sequence().unwrap().find_item(clip).is_none());
+    assert_eq!(d.app().session.playhead(), start);
+}
+
+#[test]
 fn shift_delete_with_the_playhead_option_keeps_caption_selection_and_track_locks() {
     let mut d = Driver::new();
     for t in ["V2", "V3", "A2", "A3"] {

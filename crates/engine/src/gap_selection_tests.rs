@@ -65,6 +65,21 @@ fn ripple_delete_closes_a_selected_gap_too() {
 }
 
 #[test]
+fn ripple_playhead_follows_a_selected_gap() {
+    let mut s = Session::default();
+    s.prefs.timeline.move_playhead_on_ripple_delete = true;
+    two_clips(&mut s, [0, 96]);
+    let rate = s.sequence_rate();
+    for (cmd, from, to) in [("edit.rippleDelete", 24, 24), ("edit.rippleDelete", 72, 48), ("edit.clear", 120, 72), ("sequence.closeGap", 72, 48)] {
+        s.set_playhead(rate.tick_of(from));
+        s.execute("timeline.selectGap", json!({"track": "V1", "frame": 60})).unwrap();
+        s.execute(cmd, json!({})).unwrap();
+        assert_eq!(s.playhead(), rate.tick_of(to), "{cmd} from frame {from}");
+        assert_eq!(s.undo().as_deref(), Some("Ripple Delete"));
+    }
+}
+
+#[test]
 fn the_empty_time_before_the_first_clip_is_a_gap() {
     let mut s = Session::default();
     let [(picture1, _), (picture2, _)] = two_clips(&mut s, [24, 72]);
