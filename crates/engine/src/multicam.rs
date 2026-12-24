@@ -558,6 +558,7 @@ fn merge_clips(s: &mut Session, p: &Value) -> Result<Value> {
     order.extend((0..clips.len()).filter(|&i| i != reference));
     let clips: Vec<SyncClip> = order.iter().map(|&i| clips[i].clone()).collect();
     let settings = settings_for(s, clips[0].item);
+    settings.validate().map_err(|e| bad(cmd, e))?;
     let rate = settings.frame_rate;
     let anchors = sync::anchors(s, &clips, 0, &method, offset_p(p, rate))?;
     let starts = sync::placements(&clips, &anchors, rate, false);
@@ -635,6 +636,7 @@ fn create_multicam(s: &mut Session, p: &Value) -> Result<Value> {
         None => MulticamAudio::Camera1,
     };
     let settings = settings_for(s, clips[reference].item);
+    settings.validate().map_err(|e| bad(cmd, e))?;
     let rate = settings.frame_rate;
     let anchors = sync::anchors(s, &clips, reference, &method, offset_p(p, rate))?;
     let starts = sync::placements(&clips, &anchors, rate, false);
