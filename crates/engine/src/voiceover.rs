@@ -605,8 +605,8 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     if s.voiceover.captured.is_empty() {
         s.voiceover.rec = None;
         s.voiceover.pending_stop = None;
-        // stopped in the pre-roll, or before the first buffer could arrive
-        if want <= skip || want < too_short_to_judge(rec.format.sample_rate) {
+        // stopped in the pre-roll, or too soon after the record point to say what is wrong
+        if want <= skip || want - skip < too_short_to_judge(rec.format.sample_rate) {
             return Ok(json!({"recording": false, "placed": false}));
         }
         return Err(bad(
