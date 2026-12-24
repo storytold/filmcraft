@@ -110,6 +110,11 @@ impl ScrubAudio {
         self.stepped = true;
     }
 
+    /// A command moves a playhead some other way: a step before it in the same frame is not heard.
+    pub(crate) fn forget_step(&mut self) {
+        self.stepped = false;
+    }
+
     /// The output device was stopped under the stream: the next grain reopens it.
     pub(crate) fn device_stopped(&mut self) {
         self.open = false;
@@ -430,6 +435,20 @@ mod tests {
         }
     }
 
+    /// A jump right after a step, in the same frame, stays silent like any other jump.
+    #[test]
+    fn a_jump_after_a_step_is_not_heard() {
+        let ctx = egui::Context::default();
+        let (mut app, fill) = app(true);
+        app.session.set_playhead(app.session.sequence_rate().tick_of(60));
+        app.scrub_tick(0.0, false, false);
+        for command in ["playhead.stepForward", "playhead.nextEdit"] {
+            crate::menus::invoke(&mut app, &ctx, command, serde_json::json!({"monitor": "program"})).unwrap();
+        }
+        app.scrub_tick(1.0, false, false);
+        assert_eq!((loudness(&fill), app.scrub.is_open()), (0.0, false));
+    }
+
     /// A step into silence empties the meters of every strip, also while the output of the scrub sound is open.
     #[test]
     fn a_step_into_silence_empties_the_audio_meters() {
@@ -470,6 +489,19 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(app.take_step(), None);
+    }
+
+    /// Nor those of a project opened in the meantime, with the same sequence and playhead.
+    #[test]
+    fn the_levels_of_a_step_are_dropped_when_another_project_opens() {
+        let ctx = egui::Context::default();
+        let (mut app, _fill) = app(false);
+        crate::menus::invoke(&mut app, &ctx, "playhead.stepForward", serde_json::json!({"monitor": "program"})).unwrap();
+        let (sequence, playhead) = (app.session.state.active_sequence, app.session.playhead());
+        app.session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        app.session.set_playhead(playhead);
+        assert_eq!(app.session.state.active_sequence, sequence);
+        assert!(!app.shows_step(0.0));
     }
 
     /// A fader held in the mixer counts for the levels of a step, as it does for the sound.

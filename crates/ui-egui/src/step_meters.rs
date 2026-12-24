@@ -16,8 +16,19 @@ const SHOWN_S: f32 = 1.0;
 
 /// The peak of each channel, per strip.
 pub(crate) type Peaks = Vec<(u64, Vec<f32>)>;
-/// A sequence and a time in it.
-type Place = (Option<ItemId>, Tick);
+/// A time in a sequence of an open project.
+struct Place {
+    project: Arc<()>,
+    sequence: Option<ItemId>,
+    playhead: Tick,
+}
+
+impl PartialEq for Place {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.project, &other.project) && (self.sequence, self.playhead) == (other.sequence, other.playhead)
+    }
+}
+
 /// Mixes the sound at one frame.
 type Mix = Box<dyn FnOnce() -> Peaks + Send>;
 
@@ -122,7 +133,7 @@ impl FilmcraftApp {
     }
 
     fn place(&self) -> Place {
-        (self.session.state.active_sequence, self.session.playhead())
+        Place { project: self.session.project_instance.clone(), sequence: self.session.state.active_sequence, playhead: self.session.playhead() }
     }
 
     fn mix_at_playhead(&self) -> Option<Mix> {
@@ -147,8 +158,6 @@ impl FilmcraftApp {
 mod tests {
     use super::*;
 
-    const PLACE: Place = (None, Tick::ZERO);
-
     impl StepMeters {
         pub(crate) fn is_mixing(&self) -> bool {
             lock(&self.steps).mixing
@@ -158,11 +167,13 @@ mod tests {
     /// A step taken while an older one is mixed shows its own level, whatever the older one finds.
     #[test]
     fn the_newest_step_shows_its_own_level() {
+        let project = Arc::new(());
+        let place = || Place { project: project.clone(), sequence: None, playhead: Tick::ZERO };
         let mut meters = StepMeters::default();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let (start, started) = std::sync::mpsc::channel::<()>();
         meters.meter(
-            PLACE,
+            place(),
             Box::new(move || {
                 start.send(()).unwrap();
                 held.recv().unwrap();
@@ -170,15 +181,15 @@ mod tests {
             }),
         );
         started.recv().unwrap();
-        meters.meter(PLACE, Box::new(|| vec![(1, vec![0.5])]));
-        meters.meter(PLACE, Box::new(|| vec![(1, vec![0.1])]));
+        meters.meter(place(), Box::new(|| vec![(1, vec![0.5])]));
+        meters.meter(place(), Box::new(|| vec![(1, vec![0.1])]));
         assert_eq!(meters.take(), None);
         release.send(()).unwrap();
-        while meters.showing(0.0, PLACE) && meters.is_mixing() {
+        while meters.showing(0.0, place()) && meters.is_mixing() {
             std::thread::yield_now();
         }
         assert_eq!(meters.take(), Some(vec![(1, vec![0.1])]));
         assert_eq!(meters.take(), None, "once");
-        assert!(meters.showing(0.5, PLACE) && !meters.showing(0.6, PLACE), "the level stays for a second");
+        assert!(meters.showing(0.5, place()) && !meters.showing(0.6, place()), "the level stays for a second");
     }
 }
