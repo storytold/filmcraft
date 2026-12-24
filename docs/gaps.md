@@ -411,12 +411,12 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 ## G21. Publishing: YouTube only, off by default
 
 - **There:** with the `publish` feature, Export uploads to YouTube (video or Short, private by
-  default), resuming after a dropped connection (`craft-publish`, `publish.youtube.*`, #2626).
+  default), resuming after a dropped connection (`craft-publish`, `publish.youtube.*`, #2626). The client and
+  the account are kept only in the operating system's credential store (`craft-suite-account`).
 - **Missing:** the feature is off by default and each user needs their own Google Cloud OAuth
   client; no other platform (TikTok, Vimeo, Instagram…); no upload from the export queue; an
-  upload interrupted by quitting starts again; signing out doesn't revoke the token at Google;
-  the refresh token is a file in the data folder, not in the OS keychain.
-- **Estimate:** 30–60 h (official client and verification, keychain, queue, other platforms).
+  upload interrupted by quitting starts again; signing out doesn't revoke the token at Google.
+- **Estimate:** 30–60 h (official client and verification, queue, other platforms).
 
 ## Revision history
 

@@ -112,8 +112,9 @@ fn status(app: &mut FilmcraftApp) -> Value {
 }
 
 /// Whether this build can publish (feature `publish`); without it there is no YouTube destination.
-pub(super) fn available(app: &mut FilmcraftApp) -> bool {
-    status(app)["available"] == true
+/// Asking doesn't open the credential store: that waits until YouTube is chosen.
+pub(super) fn available() -> bool {
+    filmcraft_engine::publish::available()
 }
 
 fn job_json(app: &FilmcraftApp, id: u64) -> Option<Value> {
@@ -170,10 +171,14 @@ fn details(app: &FilmcraftApp) -> Value {
 /// Why Export can't upload to YouTube now (it would export the file and then fail), if it can't:
 /// the account and the details go through the same checks as the upload.
 pub(super) fn not_ready(app: &mut FilmcraftApp) -> Option<String> {
-    if !app.ui.export.youtube.enabled || !available(app) {
+    if !app.ui.export.youtube.enabled || !available() {
         return None;
     }
-    if status(app)["signedIn"] != true {
+    let account = status(app);
+    if let Some(e) = account["error"].as_str() {
+        return Some(e.to_string());
+    }
+    if account["signedIn"] != true {
         return Some(tl!("Sign in to YouTube first (Destinations: YouTube)").to_string());
     }
     if title(app).is_empty() {
@@ -190,7 +195,7 @@ pub(super) fn not_ready(app: &mut FilmcraftApp) -> Option<String> {
 
 /// After `file.exportMedia` started job `export` writing `path`: upload the file once it is written.
 pub(super) fn upload_after(app: &mut FilmcraftApp, export: u64, path: &str) {
-    if !app.ui.export.youtube.enabled || !available(app) {
+    if !app.ui.export.youtube.enabled || !available() {
         return;
     }
     let mut p = details(app);
@@ -208,6 +213,7 @@ enum Action {
     SignIn,
     CancelSignIn,
     SignOut,
+    AskAgain,
     Open(String),
 }
 
@@ -218,7 +224,10 @@ fn account(ui: &mut egui::Ui, st: &Value, signing_in: bool, uploading: bool, act
             *action = Some(then);
         }
     };
-    if st["client"].is_null() {
+    if let Some(why) = st["error"].as_str() {
+        Text::new(why.to_owned()).role(TypeRole::Caption).tone(Tone::Bad).automation_key("export.youtube.accountError").show(ui);
+        button(ui, "export.youtube.askAgain", tl!("Try Again"), true, Action::AskAgain);
+    } else if st["client"].is_null() {
         Text::new(tl!("Choose the OAuth client file (a Desktop app client) you downloaded from Google Cloud.")).role(TypeRole::Caption).show(ui);
         button(ui, "export.youtube.client", tl!("Choose Client File…"), true, Action::ChooseClient);
     } else if signing_in {
@@ -352,6 +361,7 @@ pub(super) fn youtube_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             None => Ok(()),
         },
         Some(Action::SignOut) => app.session.execute("publish.youtube.signOut", json!({})).map(drop),
+        Some(Action::AskAgain) => Ok(()),
         Some(Action::Open(url)) => {
             crate::links::open(app, ui.ctx(), &url);
             return;

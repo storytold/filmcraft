@@ -69,6 +69,8 @@ craft-fcproj-format = { version = "0.1.0", git = "https://github.com/storytold/c
 craft-font-catalog = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f8b2faee15e08f51d4093127b5f021fcc99ae8c9", default-features = false }
 craft-fonts-build = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f8b2faee15e08f51d4093127b5f021fcc99ae8c9" }
 craft-publish = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f8b2faee15e08f51d4093127b5f021fcc99ae8c9" }
+# The operating system's credential store (`publish`).
+craft-suite-account = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f8b2faee15e08f51d4093127b5f021fcc99ae8c9" }
 craft-y4m = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f8b2faee15e08f51d4093127b5f021fcc99ae8c9" }
 # Shared lossless JPEG decoding for DNG.
 craft-raw = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f8b2faee15e08f51d4093127b5f021fcc99ae8c9", default-features = false }

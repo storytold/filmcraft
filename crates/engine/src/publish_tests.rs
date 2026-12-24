@@ -4,6 +4,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::AtomicBool;
 
 const CLIENT_ID: &str = "123-test.apps.googleusercontent.com";
 
@@ -189,11 +190,12 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-/// A session whose publishing files live in a fresh directory.
+/// A session with a fresh publishing directory and a credential store in memory.
 fn session(name: &str) -> (Session, PathBuf) {
     let dir = tmp(name);
     let mut s = Session::default();
-    s.publish.dir = Some(dir.join("publish"));
+    s.publish.set_dir(dir.join("publish"));
+    s.publish.set_secrets(Arc::new(secrets::MemoryStore::default()));
     (s, dir)
 }
 
@@ -202,7 +204,7 @@ fn signed_in(name: &str, fake: &Fake) -> (Session, PathBuf) {
     let (mut s, dir) = session(name);
     s.publish.client = Some(fake.client());
     s.publish.upload_url = Some(format!("{}/upload/youtube/v3/videos", fake.base));
-    write_private(&dir.join("publish").join(ACCOUNT_FILE), json!({"clientId": CLIENT_ID, "refreshToken": "1//stored"}).to_string().as_bytes()).unwrap();
+    store_account(&s, "1//stored");
     (s, dir)
 }
 
@@ -228,21 +230,6 @@ fn finished(s: &Session, id: u64) -> Value {
         assert!(started.elapsed() < Duration::from_secs(30), "job {id} still running: {j}");
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-/// A write of the account file that fails part-way leaves no temporary file behind, since it may
-/// hold some of the token: here the rename fails because a folder sits where the file goes.
-#[test]
-fn a_failed_account_write_leaves_no_temporary_file() {
-    let dir = tmp("account-write-fails");
-    let path = dir.join(ACCOUNT_FILE);
-    std::fs::create_dir_all(path.join("in-the-way")).unwrap();
-    assert!(write_private(&path, br#"{"refresh_token":"1//secret"}"#).is_err());
-    assert!(!path.with_extension("json.part").exists(), "the temporary file is removed");
-    std::fs::remove_dir_all(&path).unwrap();
-    write_private(&path, b"{}").unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
-    assert!(!path.with_extension("json.part").exists());
 }
 
 /// A FIFO with no writer is refused without being opened (opening it would wait for a writer).
@@ -309,20 +296,193 @@ fn the_client_file_is_checked_and_kept() {
     let st = s.execute("publish.youtube.status", json!({})).unwrap();
     assert_eq!(st["client"]["clientId"], CLIENT_ID, "a copy is kept, so moving the download doesn't matter");
     assert!(!st.to_string().contains("GOCSPX"), "the secret is never shown");
+    assert!(!file_contents(&dir).contains("GOCSPX"), "nor kept in a file");
 }
 
-/// `--data-dir` keeps a run's client and account apart from the user's own.
+/// `--data-dir` keeps a run's client and account apart from the user's own, in the same store.
 #[test]
-fn the_files_follow_the_data_directory_of_the_session() {
+fn each_data_directory_has_its_own_credentials() {
     let dir = tmp("data-dir");
-    let mut s = Session::default();
-    s.start_autosave(crate::autosave::AutosaveConfig::new(dir.join("data"))).unwrap();
-    assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["client"], Value::Null, "not the user's own client");
+    let store = Arc::new(secrets::MemoryStore::default());
     let client = dir.join("client_secret.json");
     std::fs::write(&client, desktop_client_file()).unwrap();
-    s.execute("publish.youtube.setClient", json!({"path": client})).unwrap();
-    assert!(dir.join("data").join("publish").join(CLIENT_FILE).is_file());
-    s.shutdown();
+    let open = |name: &str| {
+        let mut s = Session::default();
+        s.publish.set_secrets(store.clone());
+        s.start_autosave(crate::autosave::AutosaveConfig::new(dir.join(name))).unwrap();
+        s
+    };
+    let mut first = open("a");
+    first.execute("publish.youtube.setClient", json!({"path": client})).unwrap();
+    store_account(&first, "1//stored");
+    first.shutdown();
+
+    let mut other = open("b");
+    assert_eq!(other.execute("publish.youtube.status", json!({})).unwrap()["client"], Value::Null);
+    other.execute("publish.youtube.setClient", json!({"path": client})).unwrap();
+    other.execute("publish.youtube.signOut", json!({})).unwrap();
+    other.shutdown();
+
+    let mut again = open("a");
+    assert_eq!(again.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], true, "kept, and untouched by the other one");
+    again.shutdown();
+}
+
+/// A credential store with parts that fail.
+#[derive(Default)]
+struct Faulty {
+    entries: secrets::MemoryStore,
+    no_get: AtomicBool,
+    no_put: AtomicBool,
+    no_remove: AtomicBool,
+}
+
+impl Faulty {
+    fn check(refuse: &AtomicBool) -> std::result::Result<(), String> {
+        if refuse.load(Ordering::Relaxed) { Err("locked".into()) } else { Ok(()) }
+    }
+}
+
+impl SecretStore for Faulty {
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, String> {
+        Self::check(&self.no_get)?;
+        self.entries.get(key)
+    }
+
+    fn put(&self, key: &str, value: &str) -> std::result::Result<(), String> {
+        Self::check(&self.no_put)?;
+        self.entries.put(key, value)
+    }
+
+    fn remove(&self, key: &str) -> std::result::Result<(), String> {
+        Self::check(&self.no_remove)?;
+        self.entries.remove(key)
+    }
+}
+
+/// Everything in the files under `dir`.
+fn file_contents(dir: &Path) -> String {
+    let Ok(entries) = std::fs::read_dir(dir) else { return String::new() };
+    entries
+        .flatten()
+        .map(|e| if e.path().is_dir() { file_contents(&e.path()) } else { String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into() })
+        .collect()
+}
+
+#[test]
+fn without_a_credential_store_nothing_is_kept() {
+    let (mut s, dir) = session("no-store");
+    s.publish.secrets = None;
+    let client = dir.join("client_secret.json");
+    std::fs::write(&client, desktop_client_file()).unwrap();
+    for (cmd, p) in [("publish.youtube.setClient", json!({"path": client})), ("publish.youtube.signIn", json!({}))] {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains("no credential store"), "{cmd}: {e}");
+    }
+    assert!(s.drain_events().iter().all(|e| !matches!(e, crate::Event::OpenUrl(_))), "the browser stays closed");
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert!(st["error"].as_str().is_some_and(|e| e.contains("no credential store")), "{st}");
+    assert_eq!(file_contents(&dir.join("publish")), "");
+}
+
+#[test]
+fn a_sign_in_the_store_refuses_fails_and_leaves_no_token() {
+    let fake = Fake::start();
+    let (mut s, dir) = session("store-refuses");
+    let store = Arc::new(Faulty::default());
+    s.publish.set_secrets(store.clone());
+    s.publish.client = Some(fake.client());
+    let j = sign_in_while(&mut s, &fake, |_| store.no_put.store(true, Ordering::Relaxed));
+    assert!(j["result"]["error"].as_str().is_some_and(|e| e.contains("credential store failed")), "{j}");
+    assert!(!j.to_string().contains("1//fresh"), "{j}");
+    assert!(stored_account(&s).is_none());
+    assert!(s.publish.access.lock().unwrap().is_none());
+    assert!(!file_contents(&dir).contains("1//fresh"));
+}
+
+#[test]
+fn a_store_that_cannot_be_read_is_not_a_signed_out_account() {
+    let fake = Fake::start();
+    let (mut s, _) = signed_in("store-locked", &fake);
+    let store = Arc::new(Faulty::default());
+    s.publish.set_secrets(store.clone());
+    store_account(&s, "1//stored");
+    store.no_get.store(true, Ordering::Relaxed);
+    assert!(s.execute("publish.youtube.status", json!({})).unwrap()["error"].is_string());
+    let e = s.execute("publish.youtube.check", json!({"title": "Trip"})).unwrap_err().to_string();
+    assert!(e.contains("credential store failed") && !e.contains("sign in to YouTube first"), "{e}");
+    store.no_get.store(false, Ordering::Relaxed);
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert_eq!((&st["signedIn"], &st["error"]), (&json!(true), &Value::Null));
+}
+
+#[test]
+fn a_sign_out_the_store_refuses_is_reported() {
+    let fake = Fake::start();
+    let (mut s, _) = signed_in("sign-out-refused", &fake);
+    let store = Arc::new(Faulty::default());
+    s.publish.set_secrets(store.clone());
+    store_account(&s, "1//stored");
+    store.no_remove.store(true, Ordering::Relaxed);
+    let e = s.execute("publish.youtube.signOut", json!({})).unwrap_err().to_string();
+    assert!(e.contains("still signed in"), "{e}");
+    assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], true);
+}
+
+/// Earlier builds of this feature kept both in plain text.
+#[test]
+fn credential_files_of_earlier_builds_are_removed() {
+    let (mut s, dir) = session("old-files");
+    let publish = dir.join("publish");
+    std::fs::create_dir_all(&publish).unwrap();
+    for name in OLD_FILES {
+        std::fs::write(publish.join(name), "1//old").unwrap();
+    }
+    std::fs::write(publish.join("notes.txt"), "mine").unwrap();
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert_eq!(st["signedIn"], false);
+    assert_eq!(file_contents(&publish), "mine");
+}
+
+/// A store that answers `put` only when told to.
+struct Slow {
+    entries: secrets::MemoryStore,
+    go: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl SecretStore for Slow {
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, String> {
+        self.entries.get(key)
+    }
+
+    fn put(&self, key: &str, value: &str) -> std::result::Result<(), String> {
+        let _ = self.go.lock().unwrap().recv();
+        self.entries.put(key, value)
+    }
+
+    fn remove(&self, key: &str) -> std::result::Result<(), String> {
+        self.entries.remove(key)
+    }
+}
+
+/// A keyring unlocked long after the sign-in gave up on it must not sign the account in then.
+#[test]
+fn a_write_that_was_given_up_on_does_not_stay() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let slow = Arc::new(Slow { entries: secrets::MemoryStore::default(), go: Mutex::new(wait) });
+    let impatient = secrets::queued::Queued::new(slow.clone(), Duration::from_millis(50));
+    assert!(impatient.put("account", "1//late").is_err());
+    assert!(impatient.get("account").is_err(), "still busy with the write");
+    go.send(()).unwrap();
+    // Asked after the write and its removal, so an answer means both are done.
+    let patient = std::time::Instant::now();
+    let found = loop {
+        match impatient.get("account") {
+            Ok(found) => break found,
+            Err(e) => assert!(patient.elapsed() < Duration::from_secs(30), "{e}"),
+        }
+    };
+    assert_eq!(found, None);
 }
 
 #[test]
@@ -540,7 +700,7 @@ fn a_refusal_of_a_fresh_token_keeps_the_account() {
     assert_eq!(j["result"]["error"], "the account needs to sign in again", "{j}");
     fake.g(|g| assert_eq!(g.refreshes, 1));
     assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], true);
-    assert!(dir.join("publish").join(ACCOUNT_FILE).exists());
+    assert!(stored_account(&s).is_some());
 }
 
 #[test]
@@ -553,7 +713,7 @@ fn a_revoked_account_is_forgotten() {
     let j = finished(&s, r["job"].as_u64().unwrap());
     assert_eq!(j["result"]["error"], "the account needs to sign in again", "{j}");
     assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], false);
-    assert!(!dir.join("publish").join(ACCOUNT_FILE).exists());
+    assert!(stored_account(&s).is_none());
 }
 
 /// Google's side of a sign-in: the browser comes back to the app with `code`.
@@ -589,14 +749,9 @@ fn sign_in_opens_the_browser_and_keeps_the_account() {
     let j = finished(&s, id);
     assert_eq!(j["status"], "Signed in to YouTube", "{j}");
     assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], true);
-    let account = std::fs::read_to_string(dir.join("publish").join(ACCOUNT_FILE)).unwrap();
+    let account = stored_account(&s).unwrap();
     assert!(account.contains("1//fresh") && account.contains(CLIENT_ID));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.join("publish").join(ACCOUNT_FILE)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
+    assert!(!file_contents(&dir).contains("1//fresh"), "no file holds the token");
 
     // The sign-in's access token is used at once: no refresh.
     let (path, _) = video(&dir, 1000);
@@ -606,7 +761,7 @@ fn sign_in_opens_the_browser_and_keeps_the_account() {
     fake.g(|g| assert_eq!((g.exchanges, g.refreshes), (1, 0)));
 
     assert_eq!(s.execute("publish.youtube.signOut", json!({})).unwrap()["signedIn"], false);
-    assert!(!dir.join("publish").join(ACCOUNT_FILE).exists());
+    assert!(stored_account(&s).is_none());
     assert!(s.execute("publish.youtube.upload", json!({"path": path, "title": "Trip"})).is_err());
 }
 
@@ -637,12 +792,13 @@ fn a_sign_in_the_token_server_refuses_keeps_no_account() {
 /// Another account signs in while jobs of the first one are still going.
 const OTHER_TOKEN: &str = "1//other";
 
-fn store_account(dir: &Path, refresh_token: &str) {
-    write_private(&dir.join("publish").join(ACCOUNT_FILE), json!({"clientId": CLIENT_ID, "refreshToken": refresh_token}).to_string().as_bytes()).unwrap();
+fn store_account(s: &Session, refresh_token: &str) {
+    vault(s).unwrap().save_account(&Account { client_id: CLIENT_ID.into(), refresh_token: refresh_token.into() }).unwrap();
 }
 
-fn stored_account(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join("publish").join(ACCOUNT_FILE)).ok()
+fn stored_account(s: &Session) -> Option<String> {
+    let vault = vault(s).unwrap();
+    vault.store.get(&vault.account_key()).unwrap()
 }
 
 /// An upload that waits for `export`, started for the account signed in now.
@@ -664,11 +820,11 @@ fn a_revoked_account_does_not_take_the_next_one_with_it() {
     let (mut s, dir) = signed_in("revoked-old", &fake);
     let (export, id, path) = waiting_upload(&mut s, &dir);
     s.execute("publish.youtube.signOut", json!({})).unwrap();
-    store_account(&dir, OTHER_TOKEN);
+    store_account(&s, OTHER_TOKEN);
 
     export_done(&export, &path);
     assert_eq!(finished(&s, id)["result"]["error"], "the account needs to sign in again");
-    assert!(stored_account(&dir).is_some_and(|a| a.contains(OTHER_TOKEN)), "the account signed in since is kept");
+    assert!(stored_account(&s).is_some_and(|a| a.contains(OTHER_TOKEN)), "the account signed in since is kept");
     let r = s.execute("publish.youtube.upload", json!({"path": path, "title": "Mine", "wait": true})).unwrap();
     assert!(finished(&s, r["job"].as_u64().unwrap())["result"]["path"].is_string());
     fake.g(|g| assert_eq!(g.refreshed_with, ["1//stored", OTHER_TOKEN]));
@@ -680,7 +836,7 @@ fn uploads_keep_to_the_account_they_were_started_for() {
     let (mut s, dir) = signed_in("two-accounts", &fake);
     let (export, first, path) = waiting_upload(&mut s, &dir);
     s.execute("publish.youtube.signOut", json!({})).unwrap();
-    store_account(&dir, OTHER_TOKEN);
+    store_account(&s, OTHER_TOKEN);
     let upload = |s: &mut Session| {
         let r = s.execute("publish.youtube.upload", json!({"path": path, "title": "Other", "wait": true})).unwrap();
         assert!(finished(s, r["job"].as_u64().unwrap())["result"]["path"].is_string());
@@ -707,7 +863,7 @@ fn an_upload_of_a_signed_out_account_does_not_sign_it_in_again() {
     export_done(&export, &path);
     assert!(finished(&s, id)["result"]["path"].is_string());
     assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], false);
-    assert!(stored_account(&dir).is_none());
+    assert!(stored_account(&s).is_none());
     assert!(s.publish.access.lock().unwrap().is_none(), "no token of a signed-out account stays in memory");
 }
 
@@ -727,13 +883,13 @@ fn sign_in_while(s: &mut Session, fake: &Fake, meanwhile: impl FnOnce(&mut Sessi
 #[test]
 fn signing_out_ends_a_sign_in_that_is_under_way() {
     let fake = Fake::start();
-    let (mut s, dir) = session("out-during-in");
+    let (mut s, _) = session("out-during-in");
     s.publish.client = Some(fake.client());
     let j = sign_in_while(&mut s, &fake, |s| {
         s.execute("publish.youtube.signOut", json!({})).unwrap();
     });
     assert_eq!(j["result"]["error"], "stopped", "{j}");
-    assert!(stored_account(&dir).is_none());
+    assert!(stored_account(&s).is_none());
     assert!(s.publish.access.lock().unwrap().is_none());
 }
 
@@ -749,24 +905,24 @@ fn another_client_ends_a_sign_in_that_is_under_way() {
         assert_ne!(r["clientId"], CLIENT_ID);
     });
     assert_eq!(j["result"]["error"], "stopped", "{j}");
-    assert!(stored_account(&dir).is_none());
+    assert!(stored_account(&s).is_none());
 }
 
 #[test]
 fn a_newer_sign_in_replaces_the_one_under_way() {
     let fake = Fake::start();
-    let (mut s, dir) = session("in-during-in");
+    let (mut s, _) = session("in-during-in");
     s.publish.client = Some(fake.client());
     let mut second = Value::Null;
     let j = sign_in_while(&mut s, &fake, |s| second = s.execute("publish.youtube.signIn", json!({})).unwrap());
     assert_eq!(j["result"]["error"], "stopped", "{j}");
-    assert!(stored_account(&dir).is_none(), "the replaced sign-in kept no account");
+    assert!(stored_account(&s).is_none(), "the replaced sign-in kept no account");
 
     let url = second["url"].as_str().unwrap();
     fake.g(|g| g.challenge = param(url.split_once('?').unwrap().1, "code_challenge"));
     browser_returns(url, "4%2Fgood").join().unwrap();
     assert_eq!(finished(&s, second["job"].as_u64().unwrap())["status"], "Signed in to YouTube");
-    assert!(stored_account(&dir).is_some());
+    assert!(stored_account(&s).is_some());
 }
 
 #[test]

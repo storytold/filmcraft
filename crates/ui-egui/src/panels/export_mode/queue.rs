@@ -21,7 +21,7 @@ impl ItemSource<u8> for Destinations {}
 
 /// A chosen row shows that destination's settings in the middle; YouTube's box says whether Export uploads too.
 fn destinations(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let youtube = super::youtube::available(app);
+    let youtube = super::youtube::available();
     let before = u8::from(youtube && app.ui.export.destination == YOUTUBE);
     let mut selected = Selection::single(before);
     let enabled = app.ui.export.youtube.enabled;

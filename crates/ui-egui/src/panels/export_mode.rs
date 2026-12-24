@@ -282,7 +282,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
         // The settings and the preview stand off their panes' edges as production's did (14 px): the control pad
         // inside the panel's own.
-        let on_youtube = app.ui.export.destination == YOUTUBE && youtube::available(app);
+        let on_youtube = app.ui.export.destination == YOUTUBE && youtube::available();
         let middle = if on_youtube { tl!("YouTube") } else { tl!("Media File") };
         // An upload waiting for the running export took its details when Export was pressed, so YouTube's don't lock.
         Panel::new(middle).enabled(on_youtube || !locked).show(ui, |ui, _| {

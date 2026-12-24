@@ -10,9 +10,10 @@
 //! | `publish.youtube.check` | whether `publish.youtube.upload` would take these details now (account, title, description, tags), without uploading: the Export page asks before it writes a file |
 //! | `publish.youtube.upload` | a job: upload a file with its title, description, tags and privacy (private by default; public only with `confirmPublic`); with `afterJob`, once that export has written the file |
 //!
-//! Both files live in `<data dir>/publish/`: `youtube-client.json` (the client file as Google
-//! downloads it) and `youtube-account.json` (the refresh token, owner-only on Unix). The access
-//! token stays in memory. No command, job or log line shows a token or the client secret.
+//! The client and the account (its refresh token) are kept in the operating system's credential
+//! store and nowhere else ([`secrets`]): without one, choosing a client and signing in fail and say
+//! so. The access token stays in memory. No command, job or log line shows a token or the client
+//! secret. Each data directory has its own entries, so `--data-dir` keeps a run's account apart.
 //!
 //! An upload belongs to the account that was signed in when it started, to its end: it uses only
 //! that account's tokens, and what Google says about them changes only that account. Signing out,
@@ -36,8 +37,11 @@ use crate::commands::{CommandSpec, always, bad, str_p};
 use crate::narration::{new_job, spawn};
 use crate::{EngineError, Result, Session};
 
-const CLIENT_FILE: &str = "youtube-client.json";
-const ACCOUNT_FILE: &str = "youtube-account.json";
+pub mod secrets;
+use secrets::SecretStore;
+
+/// Files of earlier builds of this feature, which held the credentials in plain text: removed.
+const OLD_FILES: [&str; 4] = ["youtube-client.json", "youtube-client.json.part", "youtube-account.json", "youtube-account.json.part"];
 /// Names the app to Google.
 const USER_AGENT: &str = concat!("FilmCraft/", env!("CARGO_PKG_VERSION"));
 const MAX_CLIENT_FILE: u64 = 64 * 1024;
@@ -61,8 +65,10 @@ pub struct State {
     access: Arc<Mutex<Option<Access>>>,
     /// The latest sign-in job, stopped by whatever makes its account unwanted ([`stop_sign_in`]).
     sign_in: Option<Arc<Progress>>,
-    /// Tests: where the files live, the client (with a local token endpoint) and the upload endpoint.
-    pub(crate) dir: Option<PathBuf>,
+    dir: Option<PathBuf>,
+    /// This session's own credential store instead of the app's ([`secrets::use_system`]).
+    secrets: Option<Arc<dyn SecretStore>>,
+    /// Tests: the client (with a local token endpoint) and the upload endpoint.
     pub(crate) client: Option<ClientConfig>,
     pub(crate) upload_url: Option<String>,
     /// Tests: [`FRESH_TOKEN`] unless set.
@@ -70,21 +76,26 @@ pub struct State {
 }
 
 impl State {
-    /// Keep the client and account files in `dir` instead of `<data dir>/publish`.
+    /// The session's publishing directory instead of `<data dir>/publish`: names its credentials.
     pub fn set_dir(&mut self, dir: impl Into<PathBuf>) {
         self.dir = Some(dir.into());
+    }
+
+    /// Keep this session's credentials in `store`.
+    pub fn set_secrets(&mut self, store: Arc<dyn SecretStore>) {
+        self.secrets = Some(store);
     }
 }
 
 /// An access token, the account it is for, and when to stop using it. Whoever holds its lock may
-/// change the account file: the two change together.
+/// change the stored account: the two change together.
 struct Access {
     token: String,
     account: Account,
     until: web_time::Instant,
 }
 
-/// `youtube-account.json`.
+/// The account as it is stored.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Account {
@@ -96,14 +107,87 @@ fn dir(s: &Session) -> Option<PathBuf> {
     s.publish.dir.clone().or_else(|| crate::autosave::default_data_dir().map(|d| d.join("publish")))
 }
 
-fn load_client(s: &Session) -> std::result::Result<ClientConfig, String> {
-    if let Some(client) = &s.publish.client {
-        return Ok(client.clone());
+/// This session's entries in the credential store.
+#[derive(Clone)]
+struct Vault {
+    store: Arc<dyn SecretStore>,
+    scope: String,
+}
+
+/// The credential store, once no plain-text file of an earlier build is left beside it.
+fn vault(s: &Session) -> std::result::Result<Vault, String> {
+    let store = s.publish.secrets.clone().or_else(secrets::system).ok_or("this system has no credential store to keep a YouTube account in")?;
+    let dir = dir(s).ok_or("no data directory")?;
+    for name in OLD_FILES {
+        if let Err(e) = std::fs::remove_file(dir.join(name))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("can't remove the old publishing file {name}: {e}");
+        }
     }
-    let path = dir(s).ok_or("no data directory")?.join(CLIENT_FILE);
-    let bytes = read_small(&path, MAX_CLIENT_FILE)
-        .map_err(|_| "no YouTube client yet: choose the client file from Google Cloud (publish.youtube.setClient)".to_string())?;
-    ClientConfig::from_google_json(&bytes).map_err(|e| e.to_string())
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(dir.as_os_str().as_encoded_bytes());
+    let scope = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Ok(Vault { store, scope })
+}
+
+fn store_failed(e: String) -> String {
+    format!("the system's credential store failed: {e}")
+}
+
+impl Vault {
+    fn client_key(&self) -> String {
+        format!("filmcraft-youtube-client-{}", self.scope)
+    }
+
+    fn account_key(&self) -> String {
+        format!("filmcraft-youtube-account-{}", self.scope)
+    }
+
+    fn client(&self) -> std::result::Result<Option<ClientConfig>, String> {
+        let Some(json) = self.store.get(&self.client_key()).map_err(store_failed)? else { return Ok(None) };
+        ClientConfig::from_google_json(json.as_bytes()).map(Some).map_err(|e| e.to_string())
+    }
+
+    /// Keep what signing in needs of the client file: a store may take little more than that
+    /// (2,560 bytes on Windows).
+    fn save_client(&self, client: &ClientConfig) -> std::result::Result<(), String> {
+        let json = json!({"installed": {
+            "client_id": client.client_id, "client_secret": client.client_secret,
+            "auth_uri": client.auth_uri, "token_uri": client.token_uri,
+        }});
+        self.store.put(&self.client_key(), &json.to_string()).map_err(store_failed)
+    }
+
+    /// The account signed in with `client`, if any.
+    fn account(&self, client: &ClientConfig) -> std::result::Result<Option<Account>, String> {
+        let json = self.store.get(&self.account_key()).map_err(store_failed)?;
+        Ok(json.and_then(|j| serde_json::from_str::<Account>(&j).ok()).filter(|a| a.client_id == client.client_id && !a.refresh_token.is_empty()))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_account(&self, account: &Account) -> std::result::Result<(), String> {
+        let json = serde_json::to_string(account).map_err(|e| e.to_string())?;
+        self.store.put(&self.account_key(), &json).map_err(store_failed)
+    }
+
+    /// Forget the account and its access token. The token goes even if the store fails.
+    fn forget_account(&self, access: &mut Option<Access>) -> std::result::Result<(), String> {
+        *access = None;
+        self.store.remove(&self.account_key()).map_err(store_failed)
+    }
+}
+
+/// The chosen client, if any.
+fn stored_client(s: &Session) -> std::result::Result<Option<ClientConfig>, String> {
+    match &s.publish.client {
+        Some(client) => Ok(Some(client.clone())),
+        None => vault(s)?.client(),
+    }
+}
+
+fn load_client(s: &Session) -> std::result::Result<ClientConfig, String> {
+    stored_client(s)?.ok_or_else(|| "no YouTube client yet: choose the client file from Google Cloud (publish.youtube.setClient)".to_string())
 }
 
 /// A regular file of at most `max` bytes. The bound is on what is read, not on what the file system
@@ -146,42 +230,8 @@ fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// The account signed in with `client`, if any.
-fn load_account(dir: &Path, client: &ClientConfig) -> Option<Account> {
-    let bytes = read_small(&dir.join(ACCOUNT_FILE), MAX_CLIENT_FILE).ok()?;
-    serde_json::from_slice::<Account>(&bytes).ok().filter(|a| a.client_id == client.client_id && !a.refresh_token.is_empty())
-}
-
-/// Write `bytes` to `path` through a temporary file, readable only by the user on Unix (the
-/// per-user data directory already is on Windows). A write that fails part-way removes the
-/// temporary file, which may hold some of the token.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.part");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let done = written.and_then(|()| std::fs::rename(&tmp, path));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done
-}
-
 fn lock(access: &Mutex<Option<Access>>) -> MutexGuard<'_, Option<Access>> {
     access.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn forget_account(dir: &Path, access: &mut Option<Access>) {
-    let _ = std::fs::remove_file(dir.join(ACCOUNT_FILE));
-    *access = None;
 }
 
 /// Stop a sign-in still under way. Called with the account locked, which a sign-in also holds to
@@ -192,20 +242,37 @@ fn stop_sign_in(sign_in: &mut Option<Arc<Progress>>) {
     }
 }
 
+/// Whether this build can publish, without asking the credential store.
+pub fn available() -> bool {
+    AVAILABLE
+}
+
 fn unavailable(cmd: &str) -> EngineError {
     bad(cmd, "publishing is not available in this build (built without the `publish` feature)")
 }
 
 fn status(s: &mut Session, _: &Value) -> Result<Value> {
-    let client = load_client(s).ok();
-    let signed_in = match (&client, dir(s)) {
-        (Some(client), Some(dir)) => load_account(&dir, client).is_some(),
-        _ => false,
+    let found = if AVAILABLE {
+        stored_client(s).and_then(|client| {
+            let signed_in = match &client {
+                Some(client) => vault(s)?.account(client)?.is_some(),
+                None => false,
+            };
+            Ok((client, signed_in))
+        })
+    } else {
+        Ok((None, false))
+    };
+    // A store that can't be read is not the same as nobody signed in.
+    let (client, signed_in, error) = match found {
+        Ok((client, signed_in)) => (client, signed_in, None),
+        Err(e) => (None, false, Some(e)),
     };
     Ok(json!({
         "available": AVAILABLE,
         "client": client.map(|c| json!({"clientId": c.client_id})),
         "signedIn": signed_in,
+        "error": error,
     }))
 }
 
@@ -217,26 +284,28 @@ fn set_client(s: &mut Session, p: &Value) -> Result<Value> {
         _ => bad(cmd, format!("can't read {path}: {e}")),
     })?;
     let client = ClientConfig::from_google_json(&bytes).map_err(|e| bad(cmd, e.to_string()))?;
-    let dir = dir(s).ok_or_else(|| bad(cmd, "no data directory"))?;
+    let vault = vault(s).map_err(|e| bad(cmd, e))?;
     let same_client = load_client(s).is_ok_and(|old| old.client_id == client.client_id);
     let mut access = lock(&s.publish.access);
-    write_private(&dir.join(CLIENT_FILE), &bytes).map_err(|e| bad(cmd, format!("can't keep the client file: {e}")))?;
+    let keeps_account = vault.account(&client).map_err(|e| bad(cmd, e))?.is_some();
+    vault.save_client(&client).map_err(|e| bad(cmd, e))?;
     // An account signed in through another client can't refresh through this one.
     if !same_client {
         stop_sign_in(&mut s.publish.sign_in);
     }
-    if load_account(&dir, &client).is_none() {
-        forget_account(&dir, &mut access);
+    if !keeps_account {
+        vault.forget_account(&mut access).map_err(|e| bad(cmd, e))?;
     }
     Ok(json!({"clientId": client.client_id}))
 }
 
 fn sign_out(s: &mut Session, _: &Value) -> Result<Value> {
-    let dir = dir(s);
+    let vault = vault(s);
     let mut access = lock(&s.publish.access);
     stop_sign_in(&mut s.publish.sign_in);
-    if let Some(dir) = dir {
-        forget_account(&dir, &mut access);
+    // Without a store there is no account to forget.
+    if let Ok(vault) = vault {
+        vault.forget_account(&mut access).map_err(|e| bad("publish.youtube.signOut", format!("still signed in: {e}")))?;
     }
     Ok(json!({"signedIn": false}))
 }
@@ -247,23 +316,23 @@ fn sign_in(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(unavailable(cmd));
     }
     let client = load_client(s).map_err(|e| bad(cmd, e))?;
-    let dir = dir(s).ok_or_else(|| bad(cmd, "no data directory"))?;
+    let vault = vault(s).map_err(|e| bad(cmd, e))?;
     let timeout = p
         .get("timeoutSeconds")
         .and_then(Value::as_f64)
         .filter(|t| t.is_finite() && *t > 0.0)
         .map_or(SIGN_IN_TIMEOUT, |t| Duration::from_secs_f64(t.min(3600.0)));
     let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
-    start_sign_in(s, cmd, client, dir, timeout, wait)
+    start_sign_in(s, cmd, client, vault, timeout, wait)
 }
 
 #[cfg(target_family = "wasm")]
-fn start_sign_in(_: &mut Session, cmd: &str, _: ClientConfig, _: PathBuf, _: Duration, _: bool) -> Result<Value> {
+fn start_sign_in(_: &mut Session, cmd: &str, _: ClientConfig, _: Vault, _: Duration, _: bool) -> Result<Value> {
     Err(bad(cmd, "signing in to YouTube needs the desktop app"))
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn start_sign_in(s: &mut Session, cmd: &str, client: ClientConfig, dir: PathBuf, timeout: Duration, wait: bool) -> Result<Value> {
+fn start_sign_in(s: &mut Session, cmd: &str, client: ClientConfig, vault: Vault, timeout: Duration, wait: bool) -> Result<Value> {
     let (sign_in, loopback) = oauth::SignIn::start(&client, UPLOAD_SCOPE, "FilmCraft").map_err(|e| bad(cmd, e.to_string()))?;
     let url = sign_in.url.clone();
     s.events.push(crate::Event::OpenUrl(url.clone()));
@@ -288,12 +357,11 @@ fn start_sign_in(s: &mut Session, cmd: &str, client: ClientConfig, dir: PathBuf,
             }
             let refresh_token = tokens.refresh_token.clone().ok_or_else(|| PublishError::SignIn("Google sent no refresh token".into()))?;
             let account = Account { client_id: client.client_id.clone(), refresh_token };
-            let bytes = serde_json::to_vec(&account).map_err(|e| PublishError::Protocol(e.to_string()))?;
             let mut access = lock(&access);
             if prog.cancel.load(Ordering::Relaxed) {
                 return Err(PublishError::Cancelled);
             }
-            write_private(&dir.join(ACCOUNT_FILE), &bytes)?;
+            vault.save_account(&account).map_err(PublishError::Config)?;
             *access = Some(Access::new(account, &tokens));
             Ok(())
         })();
@@ -320,7 +388,7 @@ fn upload(s: &mut Session, p: &Value) -> Result<Value> {
             None
         }
     };
-    let (client, dir, account) = signed_in(s, cmd)?;
+    let (client, vault, account) = signed_in(s, cmd)?;
     let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
     let job = new_job(s, format!("Uploading “{}” to YouTube", meta.title.trim()));
     set_status(&job.progress, if after.is_some() { WAITING_FOR_EXPORT } else { "Starting the upload" });
@@ -330,7 +398,7 @@ fn upload(s: &mut Session, p: &Value) -> Result<Value> {
         after,
         client,
         account,
-        dir,
+        vault,
         upload_url: s.publish.upload_url.clone(),
         access: s.publish.access.clone(),
         fresh_token: s.publish.fresh_token.unwrap_or(FRESH_TOKEN),
@@ -344,8 +412,10 @@ fn upload(s: &mut Session, p: &Value) -> Result<Value> {
             // Google refused the refresh token (revoked or expired): the user signs in again. A
             // 401 from the upload API alone keeps the account, and so does another account's job.
             let mut access = lock(&upload.access);
-            if upload.is_current() {
-                forget_account(&upload.dir, &mut access);
+            if upload.is_current()
+                && let Err(e) = upload.vault.forget_account(&mut access)
+            {
+                log::warn!("the refused YouTube account is still stored: {e}");
             }
         }
         let bytes = prog.total.load(Ordering::Relaxed);
@@ -367,11 +437,11 @@ fn metadata(p: &Value, cmd: &str) -> Result<VideoMetadata> {
 }
 
 /// The client and the signed-in account.
-fn signed_in(s: &Session, cmd: &str) -> Result<(ClientConfig, PathBuf, Account)> {
+fn signed_in(s: &Session, cmd: &str) -> Result<(ClientConfig, Vault, Account)> {
     let client = load_client(s).map_err(|e| bad(cmd, e))?;
-    let dir = dir(s).ok_or_else(|| bad(cmd, "no data directory"))?;
-    let account = load_account(&dir, &client).ok_or_else(|| bad(cmd, "sign in to YouTube first (publish.youtube.signIn)"))?;
-    Ok((client, dir, account))
+    let vault = vault(s).map_err(|e| bad(cmd, e))?;
+    let account = vault.account(&client).map_err(|e| bad(cmd, e))?.ok_or_else(|| bad(cmd, "sign in to YouTube first (publish.youtube.signIn)"))?;
+    Ok((client, vault, account))
 }
 
 fn check(s: &mut Session, p: &Value) -> Result<Value> {
@@ -401,7 +471,7 @@ struct Upload {
     after: Option<crate::Job>,
     client: ClientConfig,
     account: Account,
-    dir: PathBuf,
+    vault: Vault,
     upload_url: Option<String>,
     access: Arc<Mutex<Option<Access>>>,
     fresh_token: Duration,
@@ -443,9 +513,10 @@ impl Upload {
         Ok(video)
     }
 
-    /// Whether this upload's account is still the one signed in. Ask with the account locked.
+    /// Whether this upload's account is still the one signed in. Ask with the account locked. If
+    /// the store can't say, it isn't: the upload then changes nothing of what is stored.
     fn is_current(&self) -> bool {
-        load_account(&self.dir, &self.client).is_some_and(|a| a == self.account)
+        self.vault.account(&self.client).is_ok_and(|a| a.as_ref() == Some(&self.account))
     }
 
     fn may_refresh(&self, token: &Token) -> bool {

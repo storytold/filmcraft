@@ -18,7 +18,7 @@ speech-download = ["craft-asr/download"]
 # Natural voices for Text to Speech: Kokoro-82M on candle (CPU) and their download.
 neural-voices = ["filmcraft-tts/kokoro", "filmcraft-tts/download", "speech-download"]
 # Publishing to YouTube over HTTPS (Google sign-in and uploads, #2626).
-publish = ["craft-publish/net"]
+publish = ["craft-publish/net", "dep:craft-suite-account"]
 
 [dependencies]
 # `control`: the agent settings saved in the preferences (`integrations`); no UI and no network, every target.
@@ -43,6 +43,8 @@ filmcraft-captions = { workspace = true }
 craft-asr = { workspace = true }
 filmcraft-tts = { workspace = true }
 craft-publish = { workspace = true }
+# Names a data directory's entries in the credential store (publish).
+sha2 = "0.10"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -63,6 +65,7 @@ libc = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dirs = "7"
+craft-suite-account = { workspace = true, optional = true }
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
@@ -72,7 +75,6 @@ rayon = { workspace = true }
 # The publishing tests talk HTTP to a local fake Google, which checks PKCE.
 craft-publish = { workspace = true, features = ["net"] }
 base64 = "0.23"
-sha2 = "0.10"
 filmcraft-dng = { workspace = true, features = ["writer"] }
 filmcraft-isobmff = { workspace = true }
 # Matroska files with a Dolby Vision configuration for the Dolby Vision tests

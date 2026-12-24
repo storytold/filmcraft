@@ -6,12 +6,14 @@
 //! `export-*.png` there; without it no GPU is needed.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc::channel};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc::channel};
 
 use crate::support::{Drive, builder, demo_session, driver, save_snapshot, start, with_snapshots};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use egui_kittest::kittest::{NodeT, Queryable};
+use filmcraft_engine::publish::secrets::{MemoryStore, SecretStore};
 use filmcraft_ui_egui::{
     FilmcraftApp,
     framework::{self, HostServices},
@@ -22,8 +24,39 @@ driver! {
     Driver {
         dir: PathBuf,
         files: Arc<ScriptedFiles>,
+        secrets: Arc<Secrets>,
     };
     const CLICK_SETTLE: usize = 3;
+}
+
+/// A credential store in memory, where a test can put a signed-in YouTube account.
+#[derive(Default)]
+struct Secrets {
+    entries: MemoryStore,
+    account: Mutex<Option<String>>,
+    locked: AtomicBool,
+    reads: AtomicUsize,
+}
+
+impl SecretStore for Secrets {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        if self.locked.load(Ordering::Relaxed) {
+            return Err("locked".into());
+        }
+        match &*self.account.lock().unwrap() {
+            Some(account) if key.contains("youtube-account") => Ok(Some(account.clone())),
+            _ => self.entries.get(key),
+        }
+    }
+
+    fn put(&self, key: &str, value: &str) -> Result<(), String> {
+        self.entries.put(key, value)
+    }
+
+    fn remove(&self, key: &str) -> Result<(), String> {
+        self.entries.remove(key)
+    }
 }
 
 impl Driver {
@@ -34,6 +67,8 @@ impl Driver {
         let mut s = demo_session();
         s.export_presets.set_dir(&dir.join("data"));
         s.publish.set_dir(dir.join("data").join("publish"));
+        let secrets = Arc::new(Secrets::default());
+        s.publish.set_secrets(secrets.clone());
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         let files = Arc::new(ScriptedFiles::held());
@@ -42,7 +77,7 @@ impl Driver {
             framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
             app
         });
-        start(Driver { harness, tx, dir, files })
+        start(Driver { harness, tx, dir, files, secrets })
     }
 
     fn path(&self, name: &str) -> String {
@@ -893,6 +928,26 @@ fn the_youtube_destination_asks_for_an_account_before_exporting() {
     assert!(d.app().ui.export.youtube.enabled, "the box stays ticked");
 }
 
+/// The credential store may ask the user for a password, so only choosing YouTube opens it. One that
+/// can't be read is said so, not shown as nobody signed in.
+#[test]
+fn the_credential_store_is_opened_only_for_youtube_and_its_failure_is_shown() {
+    let mut d = Driver::new("youtube-store");
+    d.secrets.locked.store(true, Ordering::Relaxed);
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    assert_eq!(d.secrets.reads.load(Ordering::Relaxed), 0);
+
+    d.click("export.destination.youtube");
+    assert!(d.has("export.youtube.accountError"));
+    assert!(!d.has("export.youtube.client") && !d.has("export.youtube.signIn"));
+
+    d.secrets.locked.store(false, Ordering::Relaxed);
+    d.click("export.youtube.askAgain");
+    assert!(!d.has("export.youtube.accountError"));
+    assert!(d.has("export.youtube.client"), "no client yet");
+}
+
 /// Export with YouTube ticked starts the upload as a job that waits for the file; the status bar
 /// shows the export meanwhile, and a cancelled export uploads nothing (no network in this test).
 #[test]
@@ -901,7 +956,7 @@ fn a_cancelled_export_uploads_nothing() {
     let client = client_file(&d);
     d.exec("publish.youtube.setClient", json!({"path": client}));
     let account = json!({"clientId": CLIENT_ID, "refreshToken": "1//test"});
-    std::fs::write(d.dir.join("data").join("publish").join("youtube-account.json"), account.to_string()).unwrap();
+    *d.secrets.account.lock().unwrap() = Some(account.to_string());
     d.ok("ui.set", json!({"mode": "export"}));
     let loc = d.dir.to_string_lossy().to_string();
     d.ok(
@@ -948,7 +1003,7 @@ fn a_youtube_short_gets_a_vertical_preset_and_at_most_three_minutes() {
     let client = client_file(&d);
     d.exec("publish.youtube.setClient", json!({"path": client}));
     let account = json!({"clientId": CLIENT_ID, "refreshToken": "1//test"});
-    std::fs::write(d.dir.join("data").join("publish").join("youtube-account.json"), account.to_string()).unwrap();
+    *d.secrets.account.lock().unwrap() = Some(account.to_string());
     d.ok("ui.set", json!({"mode": "export"}));
     d.ok("ui.set", json!({"export": {"destination": "youtube", "youtube": {"enabled": true}}}));
     d.frames(2);
