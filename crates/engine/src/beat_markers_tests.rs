@@ -1,0 +1,249 @@
+//! Tests of [`crate::beat_markers`]: Markers ▸ Detect Audio Beats on generated music (120 BPM, 32 s, a beat every half second).
+
+use std::sync::Arc;
+
+use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource};
+use filmcraft_project::{ClipId, Marker, TrackItem};
+use filmcraft_time::Tick;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::remix_tests::{SR, item, music, session};
+
+const DETECT: &str = "markers.detectBeats";
+
+fn secs(s: f64) -> Tick {
+    Tick::from_seconds_f64(s)
+}
+
+fn markers(s: &Session) -> Vec<Marker> {
+    s.active_sequence().unwrap().markers.clone()
+}
+
+fn change_clip(s: &mut Session, c: ClipId, change: impl Fn(&mut TrackItem)) {
+    s.edit_sequence("Change Clip", |q, _, _| {
+        change(q.find_item_mut(c).unwrap().1);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Every marker is on a frame inside the clip, within a frame of a beat. Beats are `beat` apart, the first at the clip's start.
+fn assert_on_beats(s: &Session, c: ClipId, beat: Tick) {
+    let (clip, rate) = (item(s, c), s.sequence_rate());
+    for m in markers(s) {
+        assert_eq!(rate.snap(m.start), m.start, "{} is between frames", m.name);
+        assert!(m.start >= clip.start && m.start < clip.end(), "{} is outside the clip", m.name);
+        let into_beat = (m.start - clip.start).0.rem_euclid(beat.0);
+        let off = Tick(into_beat.min(beat.0 - into_beat));
+        assert!(off <= rate.frame_duration(), "{} is {:.3} s from a beat", m.name, off.seconds());
+    }
+}
+
+/// The error of a detection that must leave the project and its history alone.
+fn refusal(s: &mut Session, params: Value) -> String {
+    let (project, steps) = (s.project.to_json(), s.history.undo.len());
+    let error = s.execute(DETECT, params).unwrap_err().to_string();
+    assert_eq!((s.project.to_json(), s.history.undo.len()), (project, steps));
+    error
+}
+
+#[test]
+fn every_beat_gets_a_marker_in_one_undo_step() {
+    let (mut s, c) = session(&music().0, None);
+    let (before, steps) = (s.project.to_json(), s.history.undo.len());
+    let clip = item(&s, c);
+    let r = s.execute(DETECT, json!({})).unwrap();
+    let added = markers(&s);
+    assert_eq!(added.len(), 64, "32 s at 120 BPM");
+    assert_eq!((added[0].start, added[0].name.as_str(), added[63].name.as_str()), (Tick::ZERO, "Beat 1", "Beat 64"));
+    assert_on_beats(&s, c, secs(0.5));
+    assert_eq!(r["count"], 64);
+    assert_eq!(r["markers"], json!(added.iter().map(|m| m.id.0).collect::<Vec<_>>()));
+    assert!((r["bpm"].as_f64().unwrap() - 120.0).abs() < 0.5, "{r}");
+    assert_eq!(item(&s, c), clip);
+    assert_eq!(s.history.undo.len(), steps + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(markers(&s), added);
+}
+
+/// A deep kick on every beat and a short, sharp sound halfway between: the markers are on the kicks.
+#[test]
+fn soft_kicks_count_more_than_the_hats_between_them() {
+    let beat = SR as usize * 6 / 10;
+    let hit = |k: usize| {
+        let (t, hat) = (k as f32 / SR as f32, (k + beat / 2) % beat);
+        let kick = 0.8 * (-t / 0.12).exp() * (std::f32::consts::TAU * 60.0 * t).sin();
+        kick + 0.15 * (-(hat as f32) / SR as f32 * 120.0).exp() * if hat % 2 == 0 { 1.0 } else { -1.0 }
+    };
+    let song: Vec<f32> = (0..40 * beat).map(|i| hit(i % beat)).collect();
+    let (mut s, c) = session(&[song.clone(), song], None);
+    let r = s.execute(DETECT, json!({})).unwrap();
+    assert!(r["count"].as_u64().unwrap() >= 39, "{r}");
+    assert_on_beats(&s, c, secs(0.6));
+}
+
+#[test]
+fn a_trimmed_and_moved_clip_gets_markers_only_where_it_plays() {
+    let (mut s, c) = session(&music().0, None);
+    change_clip(&mut s, c, |it| {
+        it.start = secs(5.0);
+        it.source_in = secs(1.0);
+        it.duration = secs(10.0);
+    });
+    s.execute(DETECT, json!({"clip": c.0})).unwrap();
+    assert_eq!(markers(&s).len(), 20);
+    assert_on_beats(&s, c, secs(0.5));
+}
+
+#[test]
+fn beats_follow_speed_and_reverse() {
+    for (speed, reverse) in [(0.8, false), (1.0, true), (0.9, true)] {
+        let (mut s, c) = session(&music().0, None);
+        change_clip(&mut s, c, |it| {
+            it.speed = speed;
+            it.reverse = reverse;
+            it.duration = secs(20.0);
+        });
+        let r = s.execute(DETECT, json!({})).unwrap();
+        assert!((r["bpm"].as_f64().unwrap() - 120.0 * speed).abs() < 0.5, "{speed} {reverse}: {r}");
+        assert!(markers(&s).len() as f64 >= 40.0 * speed - 2.0, "{speed} {reverse}: {r}");
+        assert_on_beats(&s, c, secs(0.5 / speed));
+    }
+}
+
+#[test]
+fn a_remixed_clip_gets_the_beats_it_plays() {
+    let (mut s, c) = session(&music().0, None);
+    s.execute("clip.remix", json!({"seconds": 18.0})).unwrap();
+    s.execute(DETECT, json!({})).unwrap();
+    let forwards: Vec<Tick> = markers(&s).iter().map(|m| m.start).collect();
+    assert!(forwards.len() >= 34, "{}", forwards.len());
+    assert_on_beats(&s, c, secs(0.5));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    change_clip(&mut s, c, |it| it.reverse = true);
+    s.execute(DETECT, json!({})).unwrap();
+    assert_eq!(markers(&s).iter().map(|m| m.start).collect::<Vec<_>>(), forwards, "a remixed clip never plays backwards");
+}
+
+#[test]
+fn a_clip_that_starts_between_two_frames_keeps_its_first_beat() {
+    let (mut s, c) = session(&music().0, None);
+    let frame = s.sequence_rate().frame_duration();
+    for part in [3, 2] {
+        change_clip(&mut s, c, |it| it.start = frame * 10 + frame / part);
+        s.execute(DETECT, json!({})).unwrap();
+        assert_eq!(markers(&s).len(), 64);
+        assert_eq!(markers(&s)[0].start, s.sequence_rate().snap_nearest(frame * 11));
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
+#[test]
+fn a_subclip_gets_the_beats_it_plays() {
+    let (mut s, c) = session(&music().0, None);
+    let media = item(&s, c).item;
+    let sub = s.execute("clip.makeSubclip", json!({"item": media.0, "startFrame": 0, "endFrame": 240})).unwrap()["item"].clone();
+    let placed = s.execute("timeline.place", json!({"item": sub, "audioTrack": "A2", "seconds": 0.0})).unwrap();
+    let c = ClipId(placed["clips"][0].as_u64().unwrap());
+    s.execute(DETECT, json!({"clip": c.0})).unwrap();
+    assert!(markers(&s).len() >= 16, "{}", markers(&s).len());
+    assert_on_beats(&s, c, secs(0.5));
+}
+
+#[test]
+fn detecting_again_adds_only_the_missing_markers() {
+    let (mut s, c) = session(&music().0, Some(40.0));
+    s.execute("markers.add", json!({"time": secs(1.0).0, "name": "Chorus"})).unwrap();
+    s.execute(DETECT, json!({})).unwrap();
+    let first = markers(&s);
+    assert_eq!(first.len(), 64, "63 beats and the marker that was there");
+    assert!(first.iter().any(|m| m.name == "Chorus"));
+    let steps = s.history.undo.len();
+    assert_eq!(s.execute(DETECT, json!({"clip": c.0})).unwrap()["count"], 0);
+    assert_eq!((markers(&s), s.history.undo.len()), (first, steps));
+
+    let second = s.active_sequence().unwrap().audio_tracks[0].items[1].id;
+    s.execute(DETECT, json!({"clip": second.0})).unwrap();
+    let names: std::collections::HashSet<String> = markers(&s).into_iter().map(|m| m.name).collect();
+    assert_eq!(names.len(), 128, "no name twice");
+    assert!(names.contains("Beat 64") && names.contains("Beat 127"));
+}
+
+#[test]
+fn sound_without_a_beat_is_refused() {
+    let tone: Vec<f32> = (0..SR as usize * 20).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+    for sound in [vec![0.0; SR as usize * 20], tone] {
+        let (mut s, _) = session(&[sound.clone(), sound], None);
+        let error = refusal(&mut s, json!({}));
+        assert!(error.contains("no steady beat"), "{error}");
+    }
+}
+
+#[test]
+fn clips_that_cannot_be_analysed_are_refused() {
+    let (mut s, c) = session(&music().0, None);
+    assert!(refusal(&mut s, json!({"clip": 999_999})).contains("no such clip"));
+    change_clip(&mut s, c, |it| it.duration = secs(3.0));
+    assert!(refusal(&mut s, json!({})).contains("too short"));
+    change_clip(&mut s, c, |it| it.duration = secs(601.0));
+    assert!(refusal(&mut s, json!({})).contains("up to 10 minutes"));
+    change_clip(&mut s, c, |it| it.audio_stream = 7);
+    change_clip(&mut s, c, |it| it.duration = secs(20.0));
+    assert!(refusal(&mut s, json!({})).contains("cannot read"));
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    assert!(refusal(&mut s, json!({})).contains("select an audio clip"));
+}
+
+#[test]
+fn a_clip_of_ten_minutes_is_analysed() {
+    let (mut s, c) = session(&music().0, None);
+    change_clip(&mut s, c, |it| it.duration = secs(600.0));
+    assert!(s.execute(DETECT, json!({})).is_ok());
+}
+
+/// Media whose sound can be read up to `readable` samples.
+struct Damaged {
+    whole: Arc<dyn MediaSource>,
+    readable: i64,
+    slate: bool,
+}
+
+impl MediaSource for Damaged {
+    fn info(&self) -> &MediaInfo {
+        self.whole.info()
+    }
+    fn is_offline_slate(&self) -> bool {
+        self.slate
+    }
+    fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Err(MediaError::NoStream("video"))
+    }
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if start + frames as i64 > self.readable { Err(MediaError::NoStream("audio")) } else { self.whole.audio(start, frames, rate) }
+    }
+}
+
+#[test]
+fn unreadable_media_is_not_taken_for_music_without_a_beat() {
+    let twenty_seconds = 20 * i64::from(SR);
+    for (readable, slate, reason) in [(twenty_seconds, false, "cannot read"), (i64::MAX, true, "offline")] {
+        let (mut s, c) = session(&music().0, None);
+        let media = item(&s, c).item;
+        let whole = s.media.full_res_source(&s.project, media, &*s.services).unwrap();
+        s.media.insert(media, Arc::new(Damaged { whole, readable, slate }));
+        let error = refusal(&mut s, json!({}));
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn a_video_clip_is_refused() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let video = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    assert!(refusal(&mut s, json!({"clip": video.0})).contains("audio clip"));
+}
