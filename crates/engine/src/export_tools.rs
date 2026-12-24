@@ -679,7 +679,7 @@ pub fn spawn_export(
 fn settle_sidecar(services: &dyn crate::Services, sidecar: &StagedSidecar, done: bool) -> std::result::Result<(), String> {
     let path = &sidecar.path;
     if sidecar.mark.is_none() || services.file_mark(path) != sidecar.mark {
-        return Err(format!("the caption file {path} was changed or removed during the export and is not the export's"));
+        return Err(format!("the caption file {path} may not be the export's: it was changed or removed during the export, or FilmCraft can't tell"));
     }
     if done {
         services.publish_export_sidecar(path);

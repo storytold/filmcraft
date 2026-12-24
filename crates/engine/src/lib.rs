@@ -193,7 +193,8 @@ pub struct StagedSidecar {
 #[derive(Clone, Debug)]
 pub enum FileMark {
     /// A file on disk: which file it is, where the system says so ([`filmcraft_media::reader::file_id`]: not
-    /// on Windows), and its size and time, which move when it is edited in place.
+    /// on Windows), and its size and time, which move when it is edited in place. A drive that gives an
+    /// untouched file a new number (FAT on Linux can) makes it look like another one, so it is left alone.
     Disk { id: Option<(u64, u64)>, stamp: filmcraft_project::FileStamp },
     /// The bytes a host without a file system holds for the file: the same ones, not equal ones.
     Held(Arc<[u8]>),
