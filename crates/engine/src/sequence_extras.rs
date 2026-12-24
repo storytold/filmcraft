@@ -58,7 +58,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Transcribe Sequence…",
             &["Sequence"],
             None,
-            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?}"#,
+            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?,"wait":bool=true}"#,
             can_transcribe_sequence,
             transcribe,
         ),
@@ -193,23 +193,37 @@ fn clip_edges(q: &Sequence, clips: &[ClipId]) -> Vec<(TrackKind, ClipId, &'stati
 
 /// Apply a transition at each (track kind, clip, edge) with `settings`, as one undo step `label`.
 fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>, settings: &Value, label: &str) -> Result<Value> {
-    let n0 = s.history.undo.len();
-    let mut ids = Vec::new();
+    // Plan every edge against the current sequence, then commit them in one `edit_sequence` so a
+    // large selection keeps only one pre-action project snapshot instead of one per edge (#4825).
+    // A failed edge is skipped and does not roll back the others; an error is returned only when
+    // no transition could be applied.
+    let mut planned = Vec::new();
     let mut errors = Vec::new();
     for (kind, clip, edge) in edges {
-        let cmd = if kind == TrackKind::Video { "sequence.applyVideoTransition" } else { "sequence.applyAudioTransition" };
         let mut args = settings.as_object().cloned().unwrap_or_default();
         args.insert("clip".into(), json!(clip.0));
         args.insert("edge".into(), json!(edge));
-        match s.execute(cmd, Value::Object(args)) {
-            Ok(r) => ids.push(r["transition"].clone()),
+        match crate::commands::preview_transition(s, &Value::Object(args), kind) {
+            Ok(plan) => planned.push(plan),
             Err(e) => errors.push(e.to_string()),
         }
     }
-    crate::clip_ops::collapse_history(s, n0, label);
-    if ids.is_empty() {
+    if planned.is_empty() {
         return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
     }
+    let ids = s.edit_sequence(label, |q, ctx, _| {
+        let mut ids = Vec::new();
+        for (track, tr) in planned {
+            match edit::add_transition(q, track, tr, ctx) {
+                Ok(id) => ids.push(json!(id.0)),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        if ids.is_empty() {
+            return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
+        }
+        Ok(ids)
+    })?;
     Ok(json!({"transitions": ids}))
 }
 
@@ -297,7 +311,7 @@ pub(crate) fn transcribe_params(s: &Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("there are no audio clips to transcribe".into()));
     }
     let mut params = json!({"items": items});
-    for k in ["language", "diarize", "maxSpeakers", "model", "mode", "partSeconds"] {
+    for k in ["language", "diarize", "maxSpeakers", "model", "mode", "partSeconds", "wait"] {
         if let Some(v) = p.get(k) {
             params[k] = v.clone();
         }
@@ -494,7 +508,7 @@ fn simplify(s: &mut Session, p: &Value) -> Result<Value> {
         let ItemKind::Sequence(q) = &src.kind else { return Err(EngineError::NoSequence) };
         let mut q = (**q).clone();
         let report = simplify_sequence(pr, &mut q, &o);
-        // the copy's tracks, clips and markers get ids of their own (see `edit.duplicate`)
+        // the copy's tracks, clips and markers get ids of their own (see `Project::duplicate_item`)
         q.reassign_ids(&mut || pr.alloc_id());
         q.check().map_err(EngineError::Other)?;
         let bin = pr.root.parent_of(seq_id).filter(|b| b.0 != 0);

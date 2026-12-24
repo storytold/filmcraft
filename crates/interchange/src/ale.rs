@@ -39,8 +39,8 @@ pub fn export_items(p: &Project, items: &[ItemId]) -> AleDoc {
         let mut row = vec![
             clean(&it.name),
             tracks,
-            format_timecode_frames(a, rate, false),
-            format_timecode_frames(b.max(a + 1), rate, false),
+            format_timecode_frames(a, rate, m.info.drop_frame_timecode),
+            format_timecode_frames(b.max(a + 1), rate, m.info.drop_frame_timecode),
             meta("Tape Name"),
             clean(&path),
         ];
@@ -83,6 +83,8 @@ mod tests {
                 bitrate: None,
                 hdr: None,
                 color_assumed: None,
+                dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: (audio > 0)
                 .then(|| AudioStreamInfo { sample_rate: 48_000, channels: audio, codec: "aac".into(), bits_per_sample: None })
@@ -90,6 +92,7 @@ mod tests {
                 .collect(),
             container: "mp4".into(),
             start_timecode: tc,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let clip = MediaClip {
@@ -101,7 +104,9 @@ mod tests {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         };
         p.add_item(name, Label::Iris, ItemKind::Media(Box::new(clip)), None)
     }

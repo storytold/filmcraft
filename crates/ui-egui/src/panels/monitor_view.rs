@@ -15,27 +15,49 @@
 //! `<monitor>.settings.<command suffix>` (wrench menu, e.g. `program.settings.display.alpha`),
 //! `<monitor>.ruler.top`, `<monitor>.ruler.left`, `<monitor>.guide.<n>`,
 //! `program.compare.<prev|next|set>`, `source.waveform`, and in the dialogs `guides.add.*`,
-//! `guides.save.*`, `guides.manage.*`.
+//! `guides.save.*`, `guides.manage.*`, `monitorFullScreen.*`.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::Label;
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::frames::Rgba;
+use crate::panels::command_forms::{self, Accepted, FormOwner};
 use crate::panels::monitor::Which;
-use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorView, PlaybackRes};
+use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorChoice, MonitorView, PlaybackRes};
 
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
     [("10", 0.1), ("25", 0.25), ("50", 0.5), ("75", 0.75), ("100", 1.0), ("150", 1.5), ("200", 2.0), ("400", 4.0), ("800", 8.0), ("1600", 16.0)];
-pub(crate) const RES_NAMES: [(&str, PlaybackRes); 5] = [
+pub(crate) const RES_NAMES: [(&str, PlaybackRes); 6] = [
+    ("auto", PlaybackRes::Auto),
     ("full", PlaybackRes::Full),
     ("half", PlaybackRes::Half),
     ("quarter", PlaybackRes::Quarter),
     ("eighth", PlaybackRes::Eighth),
     ("sixteenth", PlaybackRes::Sixteenth),
 ];
+
+/// CPU Preview modes by their stable automation keys (`view.cpuPreview.<key>`).
+pub(crate) const CPU_PREVIEW_NAMES: [(&str, craft_preview_policy::Mode); 3] = [
+    ("adaptive", craft_preview_policy::Mode::Adaptive),
+    ("performance", craft_preview_policy::Mode::Performance),
+    ("accuracy", craft_preview_policy::Mode::Accuracy),
+];
+
+/// The CPU Preview mode a name picks: its automation key, its label or its variant name, in any case.
+pub(crate) fn cpu_preview_named(name: &str) -> Option<craft_preview_policy::Mode> {
+    CPU_PREVIEW_NAMES
+        .iter()
+        .find(|(key, mode)| key.eq_ignore_ascii_case(name) || mode.label().eq_ignore_ascii_case(name) || format!("{mode:?}").eq_ignore_ascii_case(name))
+        .map(|(_, mode)| *mode)
+}
 
 const DISPLAY_NAMES: [(&str, DisplayMode); 8] = [
     ("composite", DisplayMode::Composite),
@@ -69,6 +91,25 @@ pub fn view(app: &FilmcraftApp, w: Which) -> &MonitorView {
 
 pub fn view_mut(app: &mut FilmcraftApp, w: Which) -> &mut MonitorView {
     if w == Which::Program { &mut app.ui.program } else { &mut app.ui.source }
+}
+
+/// Whether this view sends its picture to the GPU compositor, even if the plan later renders on the CPU.
+pub(crate) fn uses_gpu_compositor(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
+    which == Which::Program
+        && app.gpu.is_some()
+        && !view.display_mode().is_some_and(DisplayMode::is_channel)
+        && !view.transparency_grid
+        && !crate::panels::menu_commands::software_renderer(app)
+}
+
+/// Auto adapts on the CPU monitor path. A GPU-bound picture requests Full.
+pub(crate) fn compositor_resolution(requested: PlaybackRes, use_gpu: bool) -> PlaybackRes {
+    if use_gpu && requested == PlaybackRes::Auto { PlaybackRes::Full } else { requested }
+}
+
+/// Name the requested option and disclose its fixed resolution on the GPU.
+pub(crate) fn resolution_choice_label(requested: PlaybackRes, use_gpu: bool) -> &'static str {
+    if compositor_resolution(requested, use_gpu) != requested { tl!("Auto (Full on GPU)") } else { crate::i18n::t(requested.label()) }
 }
 
 /// Convert the monitor's guides to canvas guides in their existing order.
@@ -127,6 +168,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     let rest = id.strip_prefix("view.")?;
     let w = which_of(app, params);
     let pfx = prefix(w);
+    if let Some(name) = rest.strip_prefix("cpuPreview.") {
+        let (_, mode) = CPU_PREVIEW_NAMES.iter().find(|(key, _)| *key == name)?;
+        view_mut(app, w).cpu_preview = *mode;
+        ctx.request_repaint();
+        return Some(Ok(json!({"monitor": pfx, "cpuPreview": name})));
+    }
     if let Some(r) = rest.strip_prefix("playbackRes.") {
         let (_, res) = RES_NAMES.iter().find(|(n, _)| *n == r)?;
         view_mut(app, w).res = *res;
@@ -424,6 +471,9 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     let rest = id.strip_prefix("view.")?;
     let w = which_of(app, &Value::Null);
     let v = view(app, w);
+    if let Some(r) = rest.strip_prefix("cpuPreview.") {
+        return CPU_PREVIEW_NAMES.iter().find(|(n, _)| *n == r).map(|(_, x)| *x == v.cpu_preview);
+    }
     if let Some(r) = rest.strip_prefix("playbackRes.") {
         return RES_NAMES.iter().find(|(n, _)| *n == r).map(|(_, x)| *x == v.res);
     }
@@ -458,6 +508,7 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
         "showTransportControls" => Some(v.show_transport),
         "lockGuides" => Some(v.lock_guides),
         "snapInProgramMonitor" => Some(app.ui.program.snap),
+        "fullScreenProgram" => Some(app.ui.fullscreen_program),
         _ => None,
     }
 }
@@ -530,58 +581,95 @@ pub fn center_grid(p: &egui::Painter, pic: egui::Rect, pattern: CenterGridPatter
     }
 }
 
-/// Full Screen on Monitor's display chooser: the displays connected when the command was
-/// pressed, asked every time (choosing one floats the monitor and full screens it there).
-pub fn monitor_fullscreen_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    use craft::ui::contract::{Props as _, Show as _};
-    let Some(d) = app.ui.monitor_fullscreen.clone() else { return };
-    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    let mut chosen: Option<crate::state::MonitorChoice> = None;
-    egui::Window::new(tl!("Full Screen on Monitor"))
-        .id(egui::Id::unique("Full Screen on Monitor"))
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            ui.label(tl!("Choose the display for the full screen preview."));
-            if let Some(message) = &d.message {
-                let r = ui.label(egui::RichText::new(message).color(egui::Color32::from_rgb(0xe0, 0x80, 0x80)));
-                crate::automation::access_region(ui, "monitorFullScreen.message", r.rect, message);
+/// The displays Full Screen on Monitor's form offers.
+struct Displays {
+    /// The option id of the first one. Displays listed again get new ids, so a choice from an older list fits none of them.
+    first: usize,
+    list: Vec<MonitorChoice>,
+}
+
+impl Displays {
+    fn options(&self) -> Vec<(String, Label)> {
+        let label = |display: &MonitorChoice| {
+            let name = if display.name.is_empty() { tlf!("Monitor {n}", n = display.index + 1) } else { display.name.clone() };
+            if display.primary {
+                tlf!("{name} — {width} × {height} (Primary)", name, width = display.width, height = display.height)
+            } else {
+                tlf!("{name} — {width} × {height}", name, width = display.width, height = display.height)
             }
-            for display in &d.displays {
-                let name = if display.name.is_empty() { tlf!("Monitor {n}", n = display.index + 1) } else { display.name.clone() };
-                let label = if display.primary {
-                    tlf!("{name} — {width} × {height} (Primary)", name, width = display.width, height = display.height)
-                } else {
-                    tlf!("{name} — {width} × {height}", name, width = display.width, height = display.height)
-                };
-                let r = craft::ui::buttons::Button::new(label.clone()).automation_key(format!("monitorFullScreen.display.{}", display.index)).show(ui);
-                if r.clicked() {
-                    chosen = Some(display.clone());
-                }
+        };
+        self.list.iter().enumerate().map(|(at, display)| ((self.first + at).to_string(), label(display).into())).collect()
+    }
+
+    fn chosen(&self, option: &str) -> Option<&MonitorChoice> {
+        self.list.get(option.parse::<usize>().ok()?.checked_sub(self.first)?)
+    }
+
+    fn relist(&mut self, list: Vec<MonitorChoice>) {
+        self.first += self.list.len();
+        self.list = list;
+    }
+}
+
+/// Opens the form that asks which of `displays` Full Screen on Monitor uses for the Source (else the Program) Monitor.
+pub(crate) fn choose_display(app: &mut FilmcraftApp, ctx: &egui::Context, source: bool, displays: Vec<MonitorChoice>) -> Result<Value, String> {
+    let primary = displays.iter().position(|display| display.primary).unwrap_or(0);
+    let mut fields = DialogFields::new();
+    fields.set("display", primary.to_string());
+    let displays = Arc::new(Mutex::new(Displays { first: 0, list: displays }));
+    let owner = ChooseDisplay { source, displays: displays.clone() };
+    let form = HostedParamDialog::new(ctx, "monitorFullScreen", fields, move |fields| {
+        let options = displays.lock().unwrap_or_else(PoisonError::into_inner).options();
+        let rows = vec![
+            Param::read_only_text("note", "", tl!("Choose the display for the full screen preview.")).full_width(),
+            Param::new("display", tl!("Display"), ParamKind::radio(options, None)).stacked_options(),
+        ];
+        ParamDialog::new("monitorFullScreen", tl!("Full Screen on Monitor"), rows)
+            .ok_label(tl!("Full Screen").into())
+            .values(Bind::bound(fields))
+            .shaped(command_forms::width(command_forms::CLIP_DIALOG))
+    });
+    command_forms::open(app, ctx, form, Box::new(owner))
+}
+
+struct ChooseDisplay {
+    source: bool,
+    displays: Arc<Mutex<Displays>>,
+}
+
+impl FormOwner for ChooseDisplay {
+    fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
+        use crate::panels::keyboard::{ChooseError, choose_monitor_fullscreen};
+        let mut displays = self.displays.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(display) = result.fields.text("display").and_then(|option| displays.chosen(option)).cloned() else {
+            return Accepted::Refused(tl!("Choose a display").into());
+        };
+        match choose_monitor_fullscreen(app, ctx, self.source, &display) {
+            Ok(_) => Accepted::Close,
+            Err(ChooseError::Changed(list)) => {
+                displays.relist(list);
+                Accepted::Refused(tl!("The connected displays changed. Choose again.").into())
             }
-            ui.horizontal(|ui| {
-                let r = craft::ui::buttons::Button::new(tl!("Cancel")).automation_key("monitorFullScreen.cancel").show(ui);
-                close |= r.clicked();
-            });
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                close = true;
-            }
-        });
-    if let Some(display) = chosen {
-        match crate::panels::keyboard::choose_monitor_fullscreen(app, ctx, d.source, &display) {
-            Ok(_) => app.ui.monitor_fullscreen = None,
-            Err(crate::panels::keyboard::ChooseError::Changed(displays)) => {
-                let message = tl!("The connected displays changed. Choose again.").to_string();
-                app.ui.monitor_fullscreen = Some(crate::state::MonitorFullScreenDialog { source: d.source, displays, message: Some(message) });
-            }
-            Err(crate::panels::keyboard::ChooseError::Failed(e)) => {
-                app.ui.status = e;
-                app.ui.monitor_fullscreen = None;
-            }
+            Err(ChooseError::Failed(error)) => Accepted::Refused(error),
         }
-    } else if close {
-        app.ui.monitor_fullscreen = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_discloses_full_only_on_the_gpu_compositor_path() {
+        crate::i18n::in_english(|| {
+            assert_eq!(resolution_choice_label(PlaybackRes::Auto, true), "Auto (Full on GPU)");
+            assert_eq!(resolution_choice_label(PlaybackRes::Auto, false), "Auto");
+        });
+        assert_eq!(compositor_resolution(PlaybackRes::Auto, true), PlaybackRes::Full);
+        assert_eq!(compositor_resolution(PlaybackRes::Auto, false), PlaybackRes::Auto);
+        for manual in PlaybackRes::ALL.into_iter().filter(|res| *res != PlaybackRes::Auto) {
+            assert_eq!(compositor_resolution(manual, true), manual);
+            assert_eq!(compositor_resolution(manual, false), manual);
+        }
     }
 }

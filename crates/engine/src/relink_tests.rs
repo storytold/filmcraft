@@ -333,6 +333,105 @@ fn forced_relink_takes_the_new_files_properties() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A relink between two files of different sizes: a clip cut on a half-size proxy is linked to its
+/// full-size original. The Motion anchor (source pixels) keeps its spot in the picture, keyframes
+/// too, so the picture stays centred instead of moving right and down by half the proxy's size.
+/// Position and Scale are untouched.
+#[test]
+fn relinking_to_another_frame_size_keeps_the_anchor_on_the_same_spot_of_the_picture() {
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{Keyframe, ParamValue};
+    let root = tmp_dir("relink-anchor-size");
+    std::fs::create_dir_all(root.join("proxy")).unwrap();
+    std::fs::create_dir_all(root.join("original")).unwrap();
+    let (proxy, original) = (root.join("proxy/a.mov"), root.join("original/a.mov"));
+    make_movie(&proxy, DemoScene::Aurora, W, H, 12);
+    make_movie(&original, DemoScene::Aurora, W * 2, H * 2, 12);
+    let (mut s, items, seq) = session_with(&[&proxy]);
+    let motion = |s: &Session| s.project.sequence(seq).unwrap().video_tracks[0].items[0].effect("motion").unwrap().clone();
+    let anchor = |s: &Session| {
+        let m = motion(s);
+        let p = m.param("anchor").unwrap();
+        (p.value.as_vec2().unwrap(), p.keyframes.iter().map(|k| k.value.as_vec2().unwrap()).collect::<Vec<_>>())
+    };
+    // an animated anchor: the centre, then a point of the user's own
+    let mut p = (*s.project).clone();
+    let clip = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+    let a = clip.effect_mut("motion").unwrap().param_mut("anchor").unwrap();
+    a.keyframes = vec![
+        Keyframe::new(filmcraft_time::Tick::ZERO, ParamValue::Vec2(Vec2::new(80.0, 45.0))),
+        Keyframe::new(filmcraft_time::FrameRate::FPS_24.tick_of(6), ParamValue::Vec2(Vec2::new(40.0, 30.0))),
+    ];
+    s.project = std::sync::Arc::new(p);
+    let before = motion(&s);
+    assert_eq!(anchor(&s), (Vec2::new(80.0, 45.0), vec![Vec2::new(80.0, 45.0), Vec2::new(40.0, 30.0)]));
+    s.execute("media.relink", json!({"item": items[0].0, "path": original.to_string_lossy(), "force": true, "alignTimecode": true})).unwrap();
+    assert_eq!(s.project.source_size(items[0]), Some((W * 2, H * 2)));
+    assert_eq!(anchor(&s), (Vec2::new(160.0, 90.0), vec![Vec2::new(160.0, 90.0), Vec2::new(80.0, 60.0)]), "the same spots of the bigger picture");
+    let after = motion(&s);
+    for k in ["position", "scale", "rotation"] {
+        assert_eq!(after.param(k).map(|p| &p.value), before.param(k).map(|p| &p.value), "{k} does not depend on the source size");
+    }
+    // one undo step takes the link and the anchor back together
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.source_size(items[0]), Some((W, H)));
+    assert_eq!(anchor(&s), (Vec2::new(80.0, 45.0), vec![Vec2::new(80.0, 45.0), Vec2::new(40.0, 30.0)]));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A replacement that changes the aspect ratio scales the anchor by each axis on its own, in a clip
+/// of the item and in a clip of its subclip in another sequence, keyframes too; undo brings every
+/// animated value back.
+#[test]
+fn relinking_to_another_aspect_ratio_scales_the_anchor_per_axis_through_subclips_and_undoes() {
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{Keyframe, ParamValue, TrackKind};
+    let root = tmp_dir("relink-anchor-aspect");
+    std::fs::create_dir_all(root.join("proxy")).unwrap();
+    std::fs::create_dir_all(root.join("original")).unwrap();
+    let (proxy, original) = (root.join("proxy/a.mov"), root.join("original/a.mov"));
+    // 160×96 to 320×144: twice as wide, one and a half times as tall
+    make_movie(&proxy, DemoScene::Aurora, 160, 96, 12);
+    make_movie(&original, DemoScene::Aurora, 320, 144, 12);
+    let (mut s, items, seq) = session_with(&[&proxy]);
+    let r = s.execute("clip.makeSubclip", json!({"item": items[0].0, "startFrame": 2, "endFrame": 8})).unwrap();
+    let subclip = ItemId(r["item"].as_u64().unwrap());
+    let rate = FrameRate::FPS_24;
+    let mut p = (*s.project).clone();
+    let other = p.new_sequence("Other", filmcraft_project::SequenceSettings { width: 160, height: 96, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let range = filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, p.item(subclip).unwrap().duration());
+    let clip = p.make_track_item(subclip, TrackKind::Video, filmcraft_time::Tick::ZERO, range, rate).unwrap();
+    p.sequence_mut(other).unwrap().video_tracks[0].items.push(clip);
+    // both clips get an animated anchor: the centre, then a point of the user's own
+    let animated = vec![Vec2::new(80.0, 48.0), Vec2::new(40.0, 32.0)];
+    for q in [seq, other] {
+        let a = p.sequence_mut(q).unwrap().video_tracks[0].items[0].effect_mut("motion").unwrap().param_mut("anchor").unwrap();
+        a.value = ParamValue::Vec2(animated[0]);
+        a.keyframes = animated.iter().zip([0, 6]).map(|(v, f)| Keyframe::new(rate.tick_of(f), ParamValue::Vec2(*v))).collect();
+    }
+    s.project = std::sync::Arc::new(p);
+    let anchors = |s: &Session| -> Vec<(Vec2, Vec<Vec2>)> {
+        [seq, other]
+            .iter()
+            .map(|q| {
+                let clip = &s.project.sequence(*q).unwrap().video_tracks[0].items[0];
+                let a = clip.effect("motion").unwrap().param("anchor").unwrap();
+                (a.value.as_vec2().unwrap(), a.keyframes.iter().map(|k| k.value.as_vec2().unwrap()).collect())
+            })
+            .collect()
+    };
+    let before = anchors(&s);
+    assert_eq!(before, vec![(animated[0], animated.clone()); 2]);
+    s.execute("media.relink", json!({"item": items[0].0, "path": original.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(s.project.source_size(items[0]), Some((320, 144)));
+    let scaled = vec![Vec2::new(160.0, 72.0), Vec2::new(80.0, 48.0)];
+    assert_eq!(anchors(&s), vec![(scaled[0], scaled.clone()); 2], "x scaled by 2 and y by 1.5, in the item's clip and the subclip's");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.source_size(items[0]), Some((160, 96)));
+    assert_eq!(anchors(&s), before, "undo brings back every animated value");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn make_offline_shows_the_slate_until_relinked() {
     let root = tmp_dir("relink-offline");
@@ -349,6 +448,27 @@ fn make_offline_shows_the_slate_until_relinked() {
     let a = root.join("Media/a.mov").to_string_lossy().into_owned();
     s.execute("media.relink", json!({"item": items[0].0, "path": a})).unwrap();
     assert_eq!(frame_rgba(&mut s, 3, 1.0), online);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An `item` / `items` that is given but is not an item id is refused: it never takes the Project
+/// panel's selection offline, nor deletes the selection's files.
+#[test]
+fn make_offline_refuses_an_unreadable_item_instead_of_using_the_selection() {
+    let root = tmp_dir("relink-offline-unreadable");
+    let (path, items) = saved_project(&root);
+    let mut s = open(&path);
+    s.execute("project.select", json!({"items": [items[0].0]})).unwrap();
+    let selected = items[0].0;
+    for bad in [json!({"item": [selected]}), json!({"item": selected.to_string()}), json!({"items": selected}), json!({"items": []})] {
+        let mut p = bad.clone();
+        p["deleteFiles"] = json!(true);
+        let e = s.execute("media.makeOffline", p).unwrap_err().to_string();
+        assert!(e.contains("`item"), "{bad}: the error names the key: {e}");
+        let st = s.execute("media.status", json!({"item": selected})).unwrap();
+        assert_ne!(st[0]["status"], json!("offline"), "{bad} took the selection offline");
+        assert!(root.join("Media/a.mov").exists(), "{bad} deleted the selection's media");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -716,21 +836,30 @@ fn edl_media_relinked_with_align_timecode_lands_where_import_puts_it() {
     }
 }
 
+/// `A001.mxf` in `media`, `scale` times the tests' size, 2 s at `fps` from 01:00:00:00.
+fn edl_media(media: &std::path::Path, scale: u32, fps: i64, rate: FrameRate) -> std::path::PathBuf {
+    std::fs::create_dir_all(media).unwrap();
+    let file = media.join("A001.mxf");
+    make_movie_at(&file, DemoScene::Aurora, scale * W, scale * H, rate, 2 * fps, 3600 * fps);
+    file
+}
+
+/// An EDL cutting in at 01:00:01:00, one second into `A001.mxf`, written to `dir` and imported into
+/// a new session reading files through `services`; with what the import answered.
+fn import_edl(dir: &std::path::Path, services: std::sync::Arc<dyn crate::Services>) -> (Session, serde_json::Value) {
+    let edl = "TITLE: CUT\nFCM: NON-DROP FRAME\n\n001  A001     V     C        01:00:01:00 01:00:01:12 01:00:00:00 01:00:00:12\n* FROM CLIP NAME: A001.mxf\n";
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("cut.edl"), edl).unwrap();
+    let mut s = Session { services, ..Session::default() };
+    let r = s.execute("file.import", json!({"paths": [dir.join("cut.edl").to_string_lossy()]})).unwrap();
+    (s, r)
+}
+
 fn edl_media_relinked_at(fps: i64, rate: FrameRate) {
     let root = tmp_dir(&format!("relink-edl-timecode-{fps}"));
     let media = root.join("Media");
-    std::fs::create_dir_all(&media).unwrap();
-    // 2 s from 01:00:00:00; the EDL cuts in at 01:00:01:00, one second in
-    let file = media.join("A001.mxf");
-    make_movie_at(&file, DemoScene::Aurora, W, H, rate, 2 * fps, 3600 * fps);
-    let edl = "TITLE: CUT\nFCM: NON-DROP FRAME\n\n001  A001     V     C        01:00:01:00 01:00:01:12 01:00:00:00 01:00:00:12\n* FROM CLIP NAME: A001.mxf\n";
-    let import = |dir: &std::path::Path| {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("cut.edl"), edl).unwrap();
-        let mut s = Session::default();
-        s.execute("file.import", json!({"paths": [dir.join("cut.edl").to_string_lossy()]})).unwrap();
-        s
-    };
+    let file = edl_media(&media, 1, fps, rate);
+    let import = |dir: &std::path::Path| import_edl(dir, std::sync::Arc::new(crate::FsServices)).0;
 
     let mut next_to_media = import(&media);
     assert_eq!(first_clip(&next_to_media).1, FrameRate::FPS_24.tick_of(24), "one second into the {fps} fps file");
@@ -750,4 +879,85 @@ fn edl_media_relinked_at(fps: i64, rate: FrameRate) {
     assert_eq!(first_clip(&s).1, first_clip(&next_to_media).1, "{fps} fps");
     assert_eq!(frame_rgba(&mut s, 6, 1.0).2, frame_rgba(&mut next_to_media, 6, 1.0).2, "same picture at {fps} fps");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The file system, with reads of a file's first MiB, where its identity starts, still loading (the
+/// browser fetching them); every other read is served.
+struct IdentityLoading;
+
+impl crate::Services for IdentityLoading {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let opened = crate::FsServices.reader(path)?;
+        Some(opened.map(|r| std::sync::Arc::new(HeadLoading(r)) as filmcraft_media::SharedReader))
+    }
+}
+
+struct HeadLoading(filmcraft_media::SharedReader);
+
+impl filmcraft_media::ByteReader for HeadLoading {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == 0 && buf.len() == crate::relink::FINGERPRINT_SPAN {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.0.modified()
+    }
+}
+
+/// An EDL's media file whose identity is still loading when the EDL is imported (the browser) is
+/// linked as one whose identity reads: online, with its own info, and the EDL's timecode on the
+/// file's own time. Its identity is unknown until the file is next read.
+#[test]
+fn edl_media_whose_identity_is_still_loading_is_linked() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+    let size = std::fs::metadata(&file).unwrap().len();
+    assert!(size > 2 * crate::relink::FINGERPRINT_SPAN as u64, "the identity reads a whole first MiB: {size} bytes");
+    let _ = filmcraft_media::pending::take();
+    let (s, r) = import_edl(&media, std::sync::Arc::new(IdentityLoading));
+    assert!(filmcraft_media::pending::take(), "the identity's read was still loading");
+    let document = &r["documents"][0];
+    assert_eq!((&document["linkedMedia"], &document["offlineMedia"]), (&json!(1), &json!([])), "{r}");
+    let (item, source_in) = first_clip(&s);
+    assert_eq!(source_in, FrameRate::FPS_24.tick_of(24), "one second into the file, on its own time");
+    let m = s.project.item(item).unwrap().as_media().unwrap();
+    assert!(!m.offline, "online");
+    assert_eq!(m.info.video.as_ref().map(|v| v.width), Some(4 * W), "the file's own info");
+    assert_eq!(m.identity, None, "its identity unknown");
+    assert_eq!(m.last_read.as_ref().map(|read| read.identity), Some(None), "in its record too");
+}
+
+/// An interchange import's read of a media file is the latest at its path too: the list imported
+/// again once its file was written over, a history change makes the proxy of the clip imported
+/// before stale.
+#[test]
+fn an_edl_imported_again_over_its_file_written_over_is_the_latest_read_of_it() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    let file = edl_media(&media, 1, 24, FrameRate::FPS_24);
+    let (mut s, _) = import_edl(&media, std::sync::Arc::new(crate::FsServices));
+    let (item, _) = first_clip(&s);
+    let proxy = media.join("proxy.mov");
+    make_movie_at(&proxy, DemoScene::Plasma, W / 4, H / 4, FrameRate::FPS_24, 48, 3600 * 24);
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    let stale = |s: &mut Session| s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap();
+    assert!(!stale(&mut s));
+    let other = root.path().join("other.mxf");
+    make_movie_at(&other, DemoScene::CityNight, W, H, FrameRate::FPS_24, 48, 3600 * 24);
+    std::fs::rename(&other, &file).unwrap();
+    s.execute("file.import", json!({"paths": [media.join("cut.edl").to_string_lossy()]})).unwrap();
+    s.undo().unwrap();
+    assert!(stale(&mut s), "the list imported again read another file at the clip's path");
 }

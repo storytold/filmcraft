@@ -144,8 +144,10 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
     let height = u64_p(p, "height").map(|v| v as u32).unwrap_or(st.height);
     let secs = f64_p(p, "seconds").unwrap_or(10.0).max(rate.frame_duration().seconds());
     let duration = rate.snap_nearest(Tick::from_seconds_f64(secs)).max(rate.frame_duration());
+    // a `;` label counts drop-frame, at the rates that have it, and the file keeps that count
+    let drop_frame = str_p(p, "timecode").is_some_and(|tc| tc.contains(';')) && rate.supports_drop_frame();
     let start_tc = match str_p(p, "timecode") {
-        Some(tc) => Some(parse_timecode(tc, rate, false, 0).map_err(|e| bad("file.newOfflineFile", format!("timecode: {e:?}")))?),
+        Some(tc) => Some(parse_timecode(tc, rate, drop_frame, 0).map_err(|e| bad("file.newOfflineFile", format!("timecode: {e:?}")))?),
         None => None,
     };
     // A name, never a path: the item's media path is what Make Offline ▸ delete would remove.
@@ -171,6 +173,8 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
             bitrate: None,
             hdr: None,
             color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         }),
         audio_streams: has_a
             .then(|| filmcraft_media::AudioStreamInfo {
@@ -183,6 +187,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
             .collect(),
         container: String::new(),
         start_timecode: start_tc,
+        drop_frame_timecode: drop_frame,
         file_size: None,
     };
     let mut meta = BTreeMap::new();
@@ -205,7 +210,9 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
                 markers: vec![],
                 offline: true,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -223,8 +230,7 @@ pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::UnsavedChanges("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
     s.project = std::sync::Arc::new(Project::new("Untitled"));
-    s.project_instance = std::sync::Arc::new(());
-    s.document_epoch = s.document_epoch.wrapping_add(1);
+    s.begin_document();
     s.history = Default::default();
     s.history.limit = 200;
     s.state = Session::default().state;

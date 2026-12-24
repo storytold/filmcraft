@@ -67,27 +67,49 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // Frames render at the resolution's fraction of the frame size, and the monitor scales them to
     // fit. Capping at the on-screen size made Full, 1/2 and often 1/4 render the same frame on a
     // small monitor, so the setting did nothing (#1420).
-    let scale = quantize_scale(res.scale());
     let frame = rate.frame_at(time);
     let rev = match target {
         Target::Item(i) => app.item_revision(i),
-        _ => app.session.revision,
+        _ => app.session.render_revision(),
     };
-    let size_key = (scale * 1000.0) as u32;
     let channel = display.is_channel();
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
     let grid = mv.transparency_grid && !channel;
-    let use_gpu = which == Which::Program && app.gpu.is_some() && !channel && !grid && !crate::panels::menu_commands::software_renderer(app);
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, mv);
+    let res = monitor_view::compositor_resolution(res, use_gpu);
+    // A timeline scrub stops the clock. Track only drags that change the
+    // requested picture, leaving unrelated pointer gestures at paused quality.
+    let dragging = !playing && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
+    let rt = runtime_mut(app, which);
+    let previous = rt.last_picture.replace((frame, rev));
+    rt.editing_picture = dragging && (rt.editing_picture || previous.is_some_and(|last| last != (frame, rev)));
+    let editing = rt.editing_picture;
+    let auto = res == crate::state::PlaybackRes::Auto && !mv.high_quality;
+    let meter = if which == Which::Program { &mut app.playback.meter } else { &mut app.source_playback.clock.meter };
+    let pressure = editing || (auto && playing && mv.cpu_preview == craft_preview_policy::Mode::Adaptive && meter.adaptive_pressure());
+    let limit = mv.cpu_preview.scale_limit(auto, playing || editing, pressure);
+    let scale = quantize_scale(res.scale().min(limit as f32));
+    let size_key = (scale * 1000.0) as u32;
     // render previews are opaque, so the grid and Display Mode ▸ Alpha take live renders
     let live = grid || display == DisplayMode::Alpha;
     let cpu_target = target;
     let target = match (app.gpu.as_ref().filter(|_| use_gpu), target) {
-        (Some(g), Target::Sequence(s)) => Target::SequencePlan(s, g.compositor.caps()),
+        (Some(g), Target::Sequence(s)) => {
+            let caps = filmcraft_render::plan::DeviceCaps {
+                resident_nv12: g.resident_nv12.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+                ..g.compositor.caps()
+            };
+            Target::SequencePlan(s, caps)
+        }
         (None, Target::Sequence(s)) if live => Target::SequenceLive(s),
         (_, t) => t,
     };
     // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
-    let draft = crate::frames::draft_playback(playing, scale, app.session.prefs.playback.draft_decode);
+    let draft = crate::frames::draft_playback(
+        playing,
+        scale,
+        app.session.prefs.playback.draft_decode && (use_gpu || mv.cpu_preview != craft_preview_policy::Mode::Accuracy),
+    );
     let key = FrameKey { target, frame, size: size_key, revision: rev, draft };
     let project = app.session.project.clone();
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
@@ -98,6 +120,9 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         app.frames.schedule_playback(key, rate, scale, &project, speed, preroll);
         if preroll {
             app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, rate.frame_at(duration) - 1);
+            if app.playback.preroll_ready {
+                ctx.request_repaint();
+            }
         }
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
@@ -187,7 +212,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         geometry::{SnapOptions, SnapTargets},
         kurbo::{Point, Rect as DocRect},
     };
-    use craft::theme::variant::{Emphasis, Tone};
     use craft::ui::canvas::{
         AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space, tool_pass,
     };
@@ -279,11 +303,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         runtime_mut(app, which).drag_tool.payload = payload;
     }
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
-    let dot = (which == Which::Program && !reference && !cinema && app.program_playing()).then_some(if app.playback.meter.counts().1 > 0 {
-        Tone::Warn
-    } else {
-        Tone::Good
-    });
     let mut hosted = None;
     let mut background = false;
     let mut source_double_click = false;
@@ -363,19 +382,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             raster.show_at(ui, body.rect);
             for (rect, id) in path_keys {
                 crate::automation::access_region(ui, &id, rect, "motion path keyframe");
-            }
-            if let Some(tone) = dot {
-                use craft::ui::contract::Gap;
-                use craft::ui::display::Badge;
-                use craft::ui::style::Variant;
-                let label = if tone == Tone::Warn { tl!("Dropping frames") } else { tl!("Playing in time") };
-                // In the picture area's top start corner, where production's drop dot stood; the badge keeps its words,
-                // so its colour is not the only signal.
-                Stack::new().fill().pad(Pad::Control).show_at(ui, body.rect, |ui, _| {
-                    Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                        Badge::new(label).variant(Variant::look(Emphasis::Soft, tone)).show(ui);
-                    });
-                });
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
@@ -637,7 +643,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 }
             })
             .show_at(ui, rect, |ui, body| {
-                picture_content(&mut app.borrow_mut(), ui, body.rect, &data);
+                // The picture stands clear of the timecode row under it.
+                let mut area = body.rect;
+                area.max.y -= craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row.min(area.height());
+                picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
 }

@@ -1,6 +1,6 @@
 use craft::platform::open::{Intake, same_file};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
-use filmcraft_engine::project::{BinId, ItemId};
+use filmcraft_engine::project::ItemId;
 
 use super::{FilmcraftApp, json, panels, state::Mode};
 
@@ -14,7 +14,11 @@ impl FilmcraftApp {
         }
         let Some(requests) = self.os_requests.as_ref().map(|intake| intake.take()) else { return };
         let windows = WindowHost::of(ctx);
-        let mut quitting = ctx.input(|i| i.viewport().close_requested());
+        // A frame can run this more than once, and only the first run sees what came: the frame tells the others.
+        let frame = ctx.cumulative_frame_nr();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.quit_frame = self.quit_frame.max(Some(frame));
+        }
         for request in requests {
             match request {
                 // a window that takes control input only takes no files from outside either
@@ -29,14 +33,18 @@ impl FilmcraftApp {
                 }
                 Intake::Quit => {
                     windows.act(egui::ViewportId::ROOT, WindowAction::Close);
-                    quitting = true;
+                    self.quit_frame = Some(frame + 1); // the window's close request comes with the next frame
                 }
                 // nothing feeds these to the desktop app: its drops go to `handle_drops`
                 Intake::Dropped { .. } | Intake::OpenFor { .. } | Intake::Bytes { .. } => {}
             }
         }
         // A new save prompt replaces the one that is open, and what that one was for: files wait for its answer, and
-        // for the one Quit asks for.
+        // for the one Quit asks for. An app that is quitting opens none.
+        let quitting = self.quit_confirmed || self.quit_frame.is_some_and(|last| frame <= last);
+        if quitting && !self.os_files.is_empty() {
+            ctx.request_repaint(); // they open once it's over, if the app stays
+        }
         while !quitting
             && self.save_prompt.is_none()
             && let Some(paths) = self.os_files.pop_front()
@@ -61,9 +69,7 @@ impl FilmcraftApp {
                 return;
             }
         }
-        // the Project panel may still show a bin of the project that was open
-        let bin = if other.is_some() { self.session.project.root.id } else { self.import_bin() };
-        let imported = !media.is_empty() && !self.import_paths_into(ctx, media, bin).is_empty();
+        let imported = !media.is_empty() && !self.import_paths(ctx, media).is_empty();
         if other.is_some() || self.ui.mode == Mode::Home && (!projects.is_empty() || imported) {
             self.ui.mode = Mode::Edit;
         }
@@ -101,12 +107,9 @@ impl FilmcraftApp {
     /// opens instead, as File ▸ Open would (asking first about unsaved changes, #3843), and makes
     /// no items.
     pub(crate) fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) -> Vec<ItemId> {
+        // a project opened since the last pass shows its top
+        self.ui.project_panel.sync_project(&self.session.project_instance);
         let bin = self.import_bin();
-        self.import_paths_into(ctx, paths, bin)
-    }
-
-    /// [`Self::import_paths`], into `bin`.
-    pub(crate) fn import_paths_into(&mut self, ctx: &egui::Context, paths: Vec<String>, bin: BinId) -> Vec<ItemId> {
         let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either

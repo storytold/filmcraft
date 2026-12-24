@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
 use egui_kittest::kittest::{By, Queryable};
 use filmcraft_engine::Session;
 use serde_json::{Value, json};
@@ -104,7 +104,8 @@ fn every_panel_opens_from_the_window_menu() {
 #[test]
 fn panel_menu_maximize_restores_and_an_empty_dock_reopens() {
     use filmcraft_ui_egui::dock::PanelKind;
-    let mut d = Driver::demo();
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::open(crate::support::in_browser_dir(crate::support::demo_session(), dir.path()), crate::support::builder());
     let layout = d.app().ui.dock.clone();
     d.click("panel.menu.Program");
     assert_eq!(d.label("panel.menu.Program.maximize"), "Maximize Frame");
@@ -515,6 +516,41 @@ fn info_follows_the_timeline_item_and_keeps_sequence_information() {
     d.snapshot("panels-info-timeline-selection", None);
 }
 
+#[test]
+fn info_tracks_follow_cuts_and_renames_while_the_live_readouts_change() {
+    let mut d = Driver::demo();
+    let (first, second, cut, audio) = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        let clips = &seq.video_tracks[0].items;
+        (clips[0].name.clone(), clips[1].name.clone(), seq.settings.frame_rate.frame_at(clips[1].start), seq.audio_tracks[0].items[0].id)
+    };
+    assert_ne!(first, second);
+    d.ok("ui.panel.show", json!({"panel": "Info"}));
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.ok("ui.set", json!({"holdPerf": {"fps": 60, "queued": 2}}));
+    d.frames(4);
+    let time = d.info_row("Playhead").unwrap();
+    let stats = d.info_row("UI").unwrap();
+    assert_eq!(d.info_row("Video 1").as_deref(), Some(first.as_str()));
+
+    d.exec("playhead.set", json!({"frame": 1}));
+    d.ok("ui.set", json!({"holdPerf": {"fps": 30, "queued": 1}}));
+    d.frames(3);
+    assert_eq!(d.info_row("Video 1").as_deref(), Some(first.as_str()));
+    assert_ne!(d.info_row("Playhead").unwrap(), time);
+    assert_ne!(d.info_row("UI").unwrap(), stats);
+
+    d.exec("clip.rename", json!({"clip": audio.0, "name": "Ocean ambience"}));
+    d.frames(3);
+    assert_eq!(d.info_row("Audio 1").as_deref(), Some("Ocean ambience"));
+    d.exec("playhead.set", json!({"frame": cut}));
+    d.frames(3);
+    assert_eq!(d.info_row("Video 1"), Some(second));
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.frames(3);
+    assert_eq!(d.info_row("Audio 1").as_deref(), Some("Ocean ambience"));
+}
+
 /// A subclip has no media of its own: Info shows it the media rows of the movie it subclips.
 #[test]
 fn info_shows_a_subclip_the_media_rows_of_its_movie() {
@@ -562,6 +598,53 @@ fn info_shows_a_subclip_duration_at_its_media_rate() {
         filmcraft_time::format_time(it.duration(), rate, false, filmcraft_time::TimeDisplay::Timecode, 48000)
     };
     assert_eq!(d.info_row("Duration"), Some(want), "Info reads the subclip's duration at the media's rate");
+}
+
+/// Info counts a drop-frame item's Duration drop-frame, as the Metadata panel's Media Duration does (#6419): 70 seconds
+/// at 29.97 is 2098 frames, `00;01;10;00` drop-frame and `00:01:09:28` non-drop.
+#[test]
+fn info_shows_a_drop_frame_items_duration_drop_frame() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    let item =
+        d.exec("file.newOfflineFile", json!({"fps": 29.97, "timecode": "00:00:00;00", "seconds": 70, "video": true, "audio": false}))["item"].as_u64().unwrap();
+    d.exec("project.select", json!({"items":[item]}));
+    d.frames(3);
+    assert_eq!(d.info_row("Duration").as_deref(), Some("00;01;10;00"));
+}
+
+/// The demo project with its first movie's video given a Dolby Vision configuration (an iPhone's
+/// 8.4) and that movie selected in the Project panel: the driver, and the label the configuration
+/// has in English.
+fn dolby_vision_clip() -> (Driver, String) {
+    let mut session = demo_session();
+    let dv = filmcraft_engine::dolby_vision::DolbyVisionSummary::from_record(&[1, 0, 0x10, 0x25, 0x40]).expect("an 8.4 configuration");
+    let project = Arc::make_mut(&mut session.project);
+    let movie = project.items.values().filter(|i| i.as_media().is_some_and(|m| m.info.has_video())).map(|i| i.id).min().expect("a movie");
+    let video = project.item_mut(movie).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()).expect("its video");
+    video.dolby_vision = Some(dv);
+    let mut d = Driver::with(session);
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    d.exec("project.select", json!({"items":[movie.0]}));
+    d.frames(3);
+    (d, dv.label(String::from))
+}
+
+/// The Info panel names the selected clip's Dolby Vision configuration.
+#[test]
+fn info_names_a_clip_s_dolby_vision_configuration() {
+    let (mut d, label) = dolby_vision_clip();
+    assert_eq!(d.info_row(filmcraft_engine::dolby_vision::CAPTION), Some(label));
+}
+
+/// The Properties dialog (File ▸ Get Media File Properties for ▸ Selection…) names it too.
+#[test]
+fn properties_name_a_clip_s_dolby_vision_configuration() {
+    let (mut d, label) = dolby_vision_clip();
+    d.ok("ui.menu.invoke", json!({"id": "file.mediaProperties"}));
+    d.frames(2);
+    let line = d.value("properties.file.0.dolbyVision");
+    assert!(line.starts_with(filmcraft_engine::dolby_vision::CAPTION) && line.contains(&label), "the Properties dialog's line: {line:?}");
 }
 
 #[test]
@@ -693,7 +776,7 @@ fn metadata_custom_name_edits_without_renaming_clip() {
     assert_eq!(d.app().session.project.item(item).unwrap().metadata["Name"], "original");
     d.snapshot("panels-metadata-custom", Some("metadata."));
     // Engine-visible identities remain separate from their display labels.
-    let fields = filmcraft_engine::panels::metadata_fields(&d.app().session.project, item);
+    let fields = filmcraft_engine::panels::metadata_fields(&d.app().session.project, item, String::from);
     assert!(fields.iter().any(|f| f.id == "Name" && f.value == name));
     assert!(fields.iter().any(|f| f.id == "metadata:Name" && f.value == "original"));
 }
@@ -911,6 +994,30 @@ fn list_displays(displays: Option<Result<Vec<filmcraft_ui_egui::state::MonitorCh
     filmcraft_ui_egui::panels::keyboard::set_displays_for_test(displays);
 }
 
+fn chooser_is_open(d: &mut Driver) -> bool {
+    d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|open| open.iter().any(|dialog| dialog["key"] == "monitorFullScreen"))
+}
+
+fn open_chooser(d: &mut Driver) {
+    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    d.frames(3);
+    assert!(chooser_is_open(d));
+}
+
+/// The chooser's choice, if it is one of the displays it shows.
+fn picked_display(d: &mut Driver) -> Option<String> {
+    let open = d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().clone();
+    let dialog = open.iter().find(|dialog| dialog["key"] == "monitorFullScreen").expect("the chooser is open");
+    let id = format!("monitorFullScreen.display.{}", dialog["fields"]["display"].as_str().expect("a choice"));
+    d.has(&id).then_some(id)
+}
+
+fn says(d: &mut Driver, text: &str) -> bool {
+    let tree = d.ok("ui.accessTree", json!({}));
+    let holds = |node: &serde_json::Value| ["name", "value", "description"].iter().any(|key| node[key].as_str().is_some_and(|shown| shown.contains(text)));
+    tree["nodes"].as_array().unwrap().iter().any(holds)
+}
+
 #[test]
 fn view_full_screen_on_monitor_opens_the_display_chooser() {
     // The View menu item asks which connected display to use; it must never be a silent no-op.
@@ -919,13 +1026,40 @@ fn view_full_screen_on_monitor_opens_the_display_chooser() {
     let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
     assert_eq!(r["dialog"], "monitorFullScreen");
     assert_eq!(r["displays"].as_array().map(Vec::len), Some(2), "the chooser offers the displays that were connected");
-    assert!(d.app().ui.monitor_fullscreen.is_some());
-    d.frames(2);
+    d.frames(3);
+    assert!(chooser_is_open(&mut d));
     assert_eq!(d.ids("monitorFullScreen.display.").len(), 2, "every display has a choice");
-    assert!(d.has("monitorFullScreen.cancel"));
+    assert_eq!(picked_display(&mut d).as_deref(), Some("monitorFullScreen.display.0"), "the primary display is picked");
+    save_snapshot(&mut d, 2, "panels-full-screen-display.png");
     d.click("monitorFullScreen.cancel");
-    assert!(d.app().ui.monitor_fullscreen.is_none(), "Cancel closes the chooser");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "Cancel closes the chooser");
     assert!(d.app().ui.dock.floating.is_empty(), "Cancel leaves the monitor docked");
+    list_displays(None);
+}
+
+#[test]
+fn the_display_chooser_answers_to_the_keyboard_alone() {
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    open_chooser(&mut d);
+    // It is modal: the editor behind it takes no shortcuts.
+    d.ok("ui.key", json!({"key": "L"}));
+    d.frames(3);
+    assert!(!d.app().playback.playing, "the sequence behind doesn't play");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "Esc closes the chooser");
+    assert!(d.app().ui.dock.floating.is_empty(), "Esc leaves the monitor docked");
+    d.ok("ui.key", json!({"key": "L"}));
+    d.frames(3);
+    assert!(d.app().playback.playing, "L plays once the chooser is closed");
+    d.ok("ui.key", json!({"key": "K"}));
+    open_chooser(&mut d);
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "Enter goes full screen");
+    assert!(!d.app().ui.dock.floating.is_empty());
     list_displays(None);
 }
 
@@ -936,7 +1070,8 @@ fn full_screen_on_monitor_without_a_display_list_uses_the_windows_own_monitor() 
     let mut d = Driver::demo();
     let r = d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
     assert_eq!(r["fullScreen"], true);
-    assert!(d.app().ui.monitor_fullscreen.is_none(), "no chooser without displays to choose from");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "no chooser without displays to choose from");
     assert!(!d.app().ui.dock.floating.is_empty(), "the monitor floats for full screen");
     assert!(d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"})).is_object());
     assert!(d.app().ui.dock.floating.is_empty(), "Restore Program Monitor docks it again");
@@ -952,7 +1087,8 @@ fn full_screen_on_monitor_reports_a_display_list_that_cannot_be_read() {
         let text = v.to_string();
         assert!(text.contains("could not list the connected displays") && text.contains("permission denied"), "{text}");
         assert!(d.app().ui.dock.floating.is_empty(), "nothing floats");
-        assert!(d.app().ui.monitor_fullscreen.is_none());
+        d.frames(3);
+        assert!(!chooser_is_open(&mut d));
     }
     list_displays(None);
 }
@@ -975,30 +1111,59 @@ fn full_screen_on_monitor_refuses_a_display_that_is_not_connected() {
 fn the_chooser_follows_a_display_that_moved_and_asks_again_when_it_is_gone() {
     list_displays(Some(Ok(two_displays())));
     let mut d = Driver::demo();
-    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
+    open_chooser(&mut d);
+    d.click("monitorFullScreen.display.1");
     d.frames(2);
-    // the displays are listed in another order by the time "Right" is picked: its index follows it
+    assert_eq!(picked_display(&mut d).as_deref(), Some("monitorFullScreen.display.1"));
+    assert!(d.app().ui.dock.floating.is_empty(), "picking a display waits for Full Screen");
+    // the displays are listed in another order by the time "Right" is chosen: its index follows it
     let mut swapped = two_displays();
     swapped.reverse();
     swapped[0].index = 0;
     swapped[1].index = 1;
     list_displays(Some(Ok(swapped)));
-    d.click("monitorFullScreen.display.1");
-    assert!(d.app().ui.monitor_fullscreen.is_none(), "the pick went through");
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d), "the pick went through");
     assert!(!d.app().ui.dock.floating.is_empty());
     d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
     // now "Right" is unplugged while the chooser is open: nothing floats, the chooser stays with what is connected
     list_displays(Some(Ok(two_displays())));
-    d.ok("ui.menu.invoke", json!({"id": "view.monitorFullScreen"}));
-    d.frames(2);
-    list_displays(Some(Ok(vec![two_displays().remove(0)])));
+    open_chooser(&mut d);
     d.click("monitorFullScreen.display.1");
-    let dialog = d.app().ui.monitor_fullscreen.clone().expect("the chooser stays open");
-    assert_eq!(dialog.displays.len(), 1, "with the displays as they are now");
-    assert!(dialog.message.is_some_and(|m| m.contains("changed")));
+    list_displays(Some(Ok(vec![two_displays().remove(0)])));
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(chooser_is_open(&mut d), "the chooser stays open");
+    assert!(says(&mut d, "The connected displays changed. Choose again."), "and says why");
+    assert_eq!(d.ids("monitorFullScreen.display.").len(), 1, "with the displays as they are now");
+    assert_eq!(picked_display(&mut d), None, "and none is picked");
+    save_snapshot(&mut d, 2, "panels-full-screen-display-changed.png");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(chooser_is_open(&mut d) && d.app().ui.dock.floating.is_empty(), "nothing floated for a display that is gone");
+    let left = d.ids("monitorFullScreen.display.").remove(0);
+    d.click(&left);
     d.frames(2);
-    assert!(d.has("monitorFullScreen.message"), "and says why");
-    assert!(d.app().ui.dock.floating.is_empty(), "nothing floated for a display that is gone");
+    assert!(!says(&mut d, "The connected displays changed"), "a new pick clears the message");
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(!chooser_is_open(&mut d));
+    assert!(!d.app().ui.dock.floating.is_empty(), "the display that is left goes full screen");
+    list_displays(None);
+}
+
+#[test]
+fn the_chooser_says_why_full_screen_failed() {
+    list_displays(Some(Ok(two_displays())));
+    let mut d = Driver::demo();
+    open_chooser(&mut d);
+    list_displays(Some(Err("permission denied".into())));
+    d.click("monitorFullScreen.ok");
+    d.frames(3);
+    assert!(chooser_is_open(&mut d));
+    assert!(says(&mut d, "permission denied"));
+    assert!(d.app().ui.dock.floating.is_empty(), "nothing floats");
     list_displays(None);
 }
 
@@ -1085,5 +1250,46 @@ fn restore_program_monitor_rebuilds_each_workspace_startup_slot() {
         assert_eq!(d.app().ui.dock, startup, "{name}: the restored layout stays after the next frames");
         let focused = d.app().ui.focused;
         assert!(filmcraft_ui_egui::dock::LayoutExt::visible_panels(&d.app().ui.dock).contains(&focused), "{name}: the focused {focused:?} is on show");
+    }
+}
+
+#[test]
+fn info_track_values_follow_the_shared_column_when_selection_shrinks() {
+    // Replayed rows live inside a translated paint chunk, outside painted_texts' flat list.
+    fn find(shape: &egui::Shape, transform: egui::emath::TSTransform, panel: egui::Rect, value: &str) -> Option<f32> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, transform, panel, value)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().find_map(|s| find(&s.shape, transform * s.transform_after_tessellation, panel, value)),
+            egui::Shape::Text(t) if t.galley.text() == value && panel.contains(transform * t.pos) => Some((transform * t.pos).x),
+            _ => None,
+        }
+    }
+
+    let (mut d, _) = dolby_vision_clip();
+    d.exec("playhead.set", json!({"frame": 0}));
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("clip.rename", json!({"clip": clip.0, "name":"V1 probe"}));
+    d.frames(5);
+    let positions = |d: &mut Driver| {
+        let playhead = d.info_row("Playhead").unwrap();
+        assert_eq!(d.info_row("Video 1").as_deref(), Some("V1 probe"));
+        let panel = d.harness.get(By::new().predicate(|n| n.author_id() == Some("panel.Info"))).rect();
+        let x = |value| d.harness.output().shapes.iter().find_map(|s| find(&s.shape, s.transform_after_tessellation, panel, value)).unwrap();
+        (x(&playhead), x("V1 probe"))
+    };
+    let movie = d.harness.state().session.state.project_selection[0];
+    let wide = positions(&mut d);
+    d.exec("project.select", json!({"items":[]}));
+    d.frames(10);
+    let narrow = positions(&mut d);
+    d.exec("project.select", json!({"items":[movie.0]}));
+    d.frames(10);
+    let restored = positions(&mut d);
+    d.exec("project.select", json!({"items":[]}));
+    d.frames(10);
+    let cleared = positions(&mut d);
+    assert!(narrow.0 < wide.0, "the Dolby Vision label widened the column");
+    for (live, track) in [wide, narrow, restored, cleared] {
+        assert!((live - track).abs() < 1.0, "playhead {live}, track {track}");
     }
 }
