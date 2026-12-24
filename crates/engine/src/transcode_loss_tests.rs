@@ -112,6 +112,16 @@ fn consolidate_copies_a_clip_whole_when_its_trimmed_copy_would_lose_a_picture() 
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
 
+    // cancelled during the whole copy: neither it nor a project is left
+    let dest = root.join("Cancelled");
+    crate::project_manager::CANCEL_IN.set(Some(crate::project_manager::Copying::WholeInsteadOfTrimmed));
+    s.execute("file.projectManager", json!({"destination": dest, "mode": "consolidate", "preset": "h264", "handles": 4, "wait": true})).unwrap();
+    crate::project_manager::CANCEL_IN.set(None);
+    assert_eq!(s.jobs[0].result.lock().unwrap().clone().unwrap().unwrap_err(), "cancelled");
+    let left: Vec<_> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().path()).filter(|p| !p.extension().is_some_and(|e| e == "mp4")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    s.jobs.clear();
+
     let dest = root.join("Archive");
     let r = s.execute("file.projectManager", json!({"destination": dest, "mode": "consolidate", "preset": "h264", "handles": 4, "wait": true})).unwrap();
     let result = job_result(&mut s);
@@ -352,5 +362,45 @@ fn an_output_never_takes_a_name_planned_in_another_case() {
     assert_eq!(output.path(), root.join("take 2.MOV"));
     drop(output);
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A copy that can't be removed is named: another program holding it open keeps it on Windows.
+#[cfg(windows)]
+#[test]
+fn a_rejected_copy_that_stays_behind_is_named() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_WRITE: u32 = 1 | 2;
+    let root = tmp_dir("reserve-left");
+    let reserve = || crate::proxies::reserve_unique_path(&root, "take", "", "mov", &[]).unwrap();
+    let output = reserve();
+    let path = output.path().to_path_buf();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_WRITE).open(&path).unwrap();
+    let left = output.discard().expect("the file stays while another handle holds it");
+    assert!(left.contains(&*path.to_string_lossy()), "{left}");
+    assert!(path.exists());
+    drop(held);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(reserve().discard(), None);
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Another program put its own file at the name while the original was copied there: the project
+/// must not use that one. Only Unix can tell the two apart.
+#[cfg(unix)]
+#[test]
+fn a_whole_copy_replaced_while_it_is_written_is_an_error() {
+    let root = tmp_dir("whole-replaced");
+    let from = root.join("original.mov");
+    std::fs::write(&from, b"original").unwrap();
+    let output = crate::proxies::reserve_unique_path(&root, "take", "", "mov", &[]).unwrap();
+    let path = output.path().to_path_buf();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, b"theirs").unwrap();
+    let copied = crate::project_manager::copy_into(&from.to_string_lossy(), &output, &Default::default());
+    assert!(copied.unwrap_err().to_string().contains("was replaced"));
+    drop(output);
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs", "theirs stays");
     let _ = std::fs::remove_dir_all(&root);
 }

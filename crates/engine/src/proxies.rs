@@ -279,18 +279,38 @@ impl ReservedOutput {
     pub(crate) fn preserve(&mut self) {
         self.keep = true;
     }
+
+    /// Whether the path still names the file reserved here ([`filmcraft_export::path_is_file`]).
+    pub(crate) fn in_place(&self) -> bool {
+        self.file.as_deref().is_none_or(|f| filmcraft_export::path_is_file(&self.path.to_string_lossy(), f))
+    }
+
+    /// Remove the file. When that fails, says which file is left behind.
+    pub(crate) fn discard(mut self) -> Option<String> {
+        let left = self.remove().err().map(|e| format!("the unused copy {} could not be removed: {e}", self.path.display()));
+        self.keep = true;
+        left
+    }
+
+    /// Only our own file goes: a replacement someone put at the path is theirs.
+    fn remove(&mut self) -> std::io::Result<()> {
+        let ours = self.in_place();
+        // Release our handle before removal, which is required on Windows.
+        self.file.take();
+        if !ours {
+            return Ok(());
+        }
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Drop for ReservedOutput {
     fn drop(&mut self) {
         if !self.keep {
-            // Only our own file goes: a replacement someone put at the path is theirs.
-            let ours = self.file.as_deref().is_none_or(|f| filmcraft_export::path_is_file(&self.path.to_string_lossy(), f));
-            // Release our handle before removal, which is required on Windows.
-            self.file.take();
-            if ours {
-                let _ = std::fs::remove_file(&self.path);
-            }
+            let _ = self.remove();
         }
     }
 }
@@ -619,11 +639,12 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
                 Ok(r) => {
                     // A proxy only stands in for viewing, and shows what the original shows. A copy
-                    // that would become the clip's own file must hold all of it: this one goes (the
-                    // reservation dropped here takes the file with it) and the clip stays as it is.
+                    // that would become the clip's own file must hold all of it: this one goes and
+                    // the clip stays as it is.
                     if let Some(why) = loss.first() {
                         if on_done == OnDone::ReplaceMedia {
                             warnings.push(format!("{name}: not transcoded, the clip stays on its original: {why}"));
+                            warnings.extend(output.discard().map(|left| format!("{name}: {left}")));
                             continue;
                         }
                         warnings.push(format!("{name}: the copy lacks pictures or sound of the original: {why}"));

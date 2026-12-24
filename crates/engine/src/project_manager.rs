@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_media::MediaKind;
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
@@ -333,6 +333,24 @@ thread_local! {
     /// A change of a file Collect Files copies, run in the job just before the copy, after the
     /// read that listed its proxy ([`execute`]).
     pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
+    /// Where the job is cancelled, as from another thread.
+    pub(crate) static CANCEL_IN: std::cell::Cell<Option<Copying>> = const { std::cell::Cell::new(None) };
+}
+
+/// What the job copies when it is cancelled.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Copying {
+    LastItem,
+    WholeInsteadOfTrimmed,
+    Previews,
+}
+
+#[cfg(test)]
+fn cancel_in(copying: Copying, prog: &filmcraft_export::Progress) {
+    if CANCEL_IN.get() == Some(copying) {
+        prog.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The file `item` names, as the project stores it.
@@ -354,10 +372,26 @@ fn reserve(out: &str, original: Option<&str>, work: &[Work]) -> std::result::Res
     reserve_unique_path(path.parent().unwrap_or(Path::new(".")), &name(path.file_stem()), "", &ext, &taken).map_err(|e| e.to_string())
 }
 
-/// Copy the file at `from` into the new file `to`.
-fn copy_into(from: &str, to: &ReservedOutput) -> std::io::Result<u64> {
+/// Copy the file at `from` into the new file `to`, until `cancel` is set.
+pub(crate) fn copy_into(from: &str, to: &ReservedOutput, cancel: &AtomicBool) -> std::io::Result<u64> {
     let file = to.file().ok_or(std::io::ErrorKind::NotFound)?;
-    std::io::copy(&mut std::fs::File::open(from)?, &mut &*file)
+    let mut from = std::fs::File::open(from)?;
+    let mut bytes = 0;
+    // a part at a time: a whole original can be many gigabytes
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        match std::io::copy(&mut std::io::Read::take(&mut from, 16 << 20), &mut &*file)? {
+            0 => break,
+            n => bytes += n,
+        }
+    }
+    // the name can have been given to another file meanwhile, and the project would use that one
+    if !to.in_place() {
+        return Err(std::io::Error::other(format!("{} was replaced while it was written", to.path().display())));
+    }
+    Ok(bytes)
 }
 
 fn execute(
@@ -390,6 +424,10 @@ fn execute(
         let mut out = w.out.clone();
         match w.range {
             None => {
+                #[cfg(test)]
+                if std::ptr::eq(w, &work[work.len() - 1]) {
+                    cancel_in(Copying::LastItem, prog);
+                }
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
@@ -406,10 +444,17 @@ fn execute(
                     // The copied project may outlive the originals, so a trimmed copy that lost
                     // some of its original doesn't go in it: the file itself does, as it is, and
                     // the clip's media time stays the original's.
-                    drop(output);
+                    notes.extend(output.discard().map(|left| format!("{}: {left}", source.name)));
                     let mut whole = reserve(&w.out, media_file(&source), &work)?;
                     out = whole.path().to_string_lossy().into_owned();
-                    bytes += copy_into(&w.src_path, &whole).map_err(|e| format!("copying {}: {e} (its trimmed copy was incomplete: {why})", w.src_path))?;
+                    #[cfg(test)]
+                    cancel_in(Copying::WholeInsteadOfTrimmed, prog);
+                    bytes += copy_into(&w.src_path, &whole, &prog.cancel).map_err(|e| {
+                        if prog.cancel.load(Ordering::Relaxed) {
+                            return "cancelled".into();
+                        }
+                        format!("copying {}: {e} (its trimmed copy was incomplete: {why})", w.src_path)
+                    })?;
                     whole.preserve();
                     notes.push(format!("{}: copied whole, not trimmed: {why}", source.name));
                 } else {
@@ -466,7 +511,13 @@ fn execute(
         }
     }
     if let Some((from, to)) = previews {
+        #[cfg(test)]
+        cancel_in(Copying::Previews, prog);
         bytes += copy_dir(&from, &to).map_err(|e| format!("copying previews: {e}"))?;
+    }
+    // cancelled during the last item or the previews: no project, as when cancelled between items
+    if prog.cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
     }
     let stored = crate::doc_path::project_for_document(&proj, Some(project_path), |p| media.follow(p));
     let data = filmcraft_format::encode(&stored, false);

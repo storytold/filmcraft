@@ -72,6 +72,28 @@ fn collect_files_copies_used_media_and_opens() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Cancelled while the last thing is copied, the job writes no project and doesn't report success.
+#[test]
+fn a_cancel_during_the_last_copy_writes_no_project() {
+    use crate::project_manager::{CANCEL_IN, Copying};
+    let root = tmp_dir("pm-cancel");
+    let (mut s, _, path) = project(&root);
+    let previews = crate::previews::dir_for_project(&path);
+    std::fs::create_dir_all(&previews).unwrap();
+    std::fs::write(previews.join("one.mov"), b"preview").unwrap();
+    for copying in [Copying::LastItem, Copying::Previews] {
+        CANCEL_IN.set(Some(copying));
+        let dest = root.join(format!("{copying:?}"));
+        let r = s.execute("file.projectManager", json!({"destination": dest, "includePreviews": true, "wait": true})).unwrap();
+        CANCEL_IN.set(None);
+        assert!(!std::path::Path::new(r["project"].as_str().unwrap()).exists(), "{copying:?}");
+        let job = s.jobs.iter().find(|j| json!(j.id) == r["job"]).unwrap();
+        assert_eq!(job.result.lock().unwrap().clone().unwrap().unwrap_err(), "cancelled", "{copying:?}");
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn project_manager_keeps_media_used_only_by_script_takes() {
     let root = tmp_dir("pm-script-only-media");
