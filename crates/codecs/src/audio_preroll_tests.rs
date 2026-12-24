@@ -29,7 +29,7 @@ pub(crate) const MP3_REQUEST: (i64, usize) = (MP3_START, 900);
 const FRAMES: usize = 4096;
 
 /// A second of a stereo tone encoded with our AAC encoder: the AudioSpecificConfig and the units.
-fn aac() -> (Vec<u8>, Vec<Vec<u8>>) {
+pub(crate) fn aac() -> (Vec<u8>, Vec<Vec<u8>>) {
     let tone = |hz: f32| (0..RATE as usize).map(|i| 0.5 * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin()).collect::<Vec<f32>>();
     let (l, r) = (tone(440.0), tone(660.0));
     let mut enc = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(RATE, 2, 160_000)).unwrap();
@@ -38,7 +38,7 @@ fn aac() -> (Vec<u8>, Vec<Vec<u8>>) {
     (enc.audio_specific_config(), units)
 }
 
-fn mp4(asc: &[u8], units: &[Vec<u8>]) -> Arc<[u8]> {
+pub(crate) fn mp4(asc: &[u8], units: &[Vec<u8>]) -> Arc<[u8]> {
     let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
     let t = w.add_track(TrackConfig::new(SampleEntry::aac(asc.to_vec(), 2, RATE), RATE)).unwrap();
     for u in units {
@@ -154,7 +154,7 @@ pub(crate) fn mp3_frames() -> Vec<Vec<u8>> {
     frames
 }
 
-fn avi_mp3(frames: &[Vec<u8>]) -> Arc<[u8]> {
+pub(crate) fn avi_mp3(frames: &[Vec<u8>]) -> Arc<[u8]> {
     use craft_media::avi::{AudioSpec, AudioTiming, AviWriter, MuxOptions, StreamSpec, WaveFormat};
     let mut spec = AudioSpec::pcm(RATE, 2, 0);
     spec.format =

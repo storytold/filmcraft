@@ -24,6 +24,8 @@ const MAX_AAC_PROBE_UNIT: usize = 8 * 6144 / 8;
 struct DecodedAudioPacket {
     samples: Vec<Vec<f32>>,
     failed: bool,
+    /// `failed`, and heard as a hole ([`crate::audio::leaves_a_hole`]).
+    hole: bool,
 }
 
 impl crate::audio::PacketBytes for DecodedAudioPacket {
@@ -550,7 +552,8 @@ impl Mp4Source {
                 }
             }
         };
-        let p = Arc::new(DecodedAudioPacket { samples, failed });
+        let hole = failed && crate::audio::leaves_a_hole(i, a.held, &data);
+        let p = Arc::new(DecodedAudioPacket { samples, failed, hole });
         if primed {
             crate::audio::cache_packet(&mut st.packets, &mut st.order, &mut st.bytes, i, &p);
         }
@@ -661,6 +664,7 @@ impl MediaSource for Mp4Source {
         // starting there finds too
         let samples = track.samples.get(..a.held).unwrap_or_default();
         let held_starts = a.starts.get(..a.held.min(a.starts.len())).unwrap_or_default();
+        let mut silenced = false;
         let mut i = held_starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
         while let Some(sample) = samples.get(i) {
             let Some(&pk_start) = a.starts.get(i) else { break };
@@ -670,6 +674,8 @@ impl MediaSource for Mp4Source {
             let pk = self.audio_packet(a, ainfo, &mut st, i)?;
             if pk.failed {
                 let range = failed_audio_span(pk_start, s0, sample.duration, src.first().map_or(0, Vec::len));
+                // the window is a little longer than what was asked for
+                silenced |= pk.hole && !range.is_empty() && range.start < source_frames;
                 for dst in &mut src {
                     if let Some(span) = dst.get_mut(range.clone()) {
                         span.fill(0.0);
@@ -690,6 +696,9 @@ impl MediaSource for Mp4Source {
             i += 1;
         }
         drop(st);
+        if silenced {
+            crate::audio::note_silenced();
+        }
         if src_rate == sample_rate {
             let mut out = AudioBuffer::silence(sample_rate, ch, frames);
             for c in 0..ch {
