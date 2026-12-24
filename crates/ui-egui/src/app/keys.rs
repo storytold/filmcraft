@@ -129,7 +129,7 @@ impl FilmcraftApp {
                 *params = p;
             }
         }
-        // Clear and Ripple Delete in Effect Controls never reach the clip (#1354). They remove the selected effect,
+        // Clear and Ripple Delete in Effect Controls never reach the clip (#1354). They remove the selected effect(s),
         // or the selected mask when no effect is selected; Motion and the other fixed effects cannot be removed. A
         // selection made on a clip the panel no longer shows is stale and removes nothing (#1400 review). With nothing
         // removable selected the key is consumed and does nothing, so a repeated Backspace cannot fall through to
@@ -148,19 +148,24 @@ impl FilmcraftApp {
             }
             // the clips the panel shows: the selected video clip and its linked audio clip
             let shown = crate::panels::effect_controls::selected_clips(self);
-            let remove = match (&self.session.state.selected_effect, &self.session.state.selected_mask) {
-                (Some(e), _) if shown.iter().any(|(c, _, _)| *c == e.clip) => self.session.active_sequence().and_then(|s| {
-                    let (_, it) = s.find_item(e.clip)?;
-                    let idx = e.index(&it.effects)?;
-                    if it.effects.get(idx)?.def().is_some_and(|d| d.intrinsic) {
-                        None
-                    } else {
-                        Some(("effects.remove", json!({"clip": e.clip.0, "index": idx})))
-                    }
-                }),
-                (None, Some(m)) if shown.iter().any(|(c, _, _)| *c == m.clip) => {
-                    Some(("masks.remove", json!({"clip": m.clip.0, "effect": m.effect, "mask": m.mask})))
+            let selected_fx = crate::panels::effect_controls::selected_effect_items(self, &shown);
+            if !selected_fx.is_empty() {
+                let removable: Vec<serde_json::Value> = selected_fx
+                    .into_iter()
+                    .filter(|&(c, idx)| {
+                        shown.iter().find(|(cid, ..)| *cid == c).and_then(|(_, it, _)| it.effects.get(idx)).and_then(|e| e.def()).is_some_and(|d| !d.intrinsic)
+                    })
+                    .map(|(c, idx)| json!({"clip": c.0, "index": idx}))
+                    .collect();
+                if !removable.is_empty()
+                    && let Err(e) = menus::invoke(self, ctx, "effects.remove", json!({"items": removable}))
+                {
+                    self.ui.status = e;
                 }
+                return true;
+            }
+            let remove = match &self.session.state.selected_mask {
+                Some(m) if shown.iter().any(|(c, _, _)| *c == m.clip) => Some(("masks.remove", json!({"clip": m.clip.0, "effect": m.effect, "mask": m.mask}))),
                 _ => None,
             };
             let remove = remove.or_else(|| {

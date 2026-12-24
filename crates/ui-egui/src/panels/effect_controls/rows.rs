@@ -5,7 +5,7 @@ use craft::timeline::ui::{NavigatorState, PropertyRowInfo, PropertyRowsOutput, R
 use craft::ui::contract::CollectionEvent;
 use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 
 use super::ParamAt;
@@ -68,7 +68,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             std::mem::take(&mut after_fixed)
         };
         let open = !app.ui.collapsed_fx.contains(&format!("{}:{idx}", clip.0));
-        let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
+        let selected = app.session.state.is_effect_selected(clip, &it.effects, idx);
         let content = RowContent::Group { effect: idx };
         b.infos.push(
             PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), crate::i18n::t(def.name).to_owned())
@@ -192,8 +192,17 @@ pub(crate) fn custom_setup_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: 
 }
 
 /// Shows the menu requested for an effect group in the collection.
-pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
+pub(crate) fn effect_menu(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    clips: &[(ClipId, TrackItem, TrackKind)],
+    clip: ClipId,
+    it: &TrackItem,
+    out: &PropertyRowsOutput,
+    build: &RowsBuild,
+) {
     use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+    use craft::ui::display::Divider;
     use craft::ui::menu::{Menu, MenuItem};
 
     let Some(request) = &out.items.menu else { return };
@@ -212,6 +221,20 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let RowContent::Group { effect: idx } = content else { return };
     let Some(effect) = it.effects.get(*idx) else { return };
     let Some(def) = effect.def() else { return };
+    let selected_rows = super::selected_effect_items(app, clips);
+    let selected = app.session.state.is_effect_selected(clip, &it.effects, *idx);
+    let menu_targets: Vec<(ClipId, usize)> = if selected && selected_rows.len() > 1 { selected_rows } else { vec![(clip, *idx)] };
+    let menu_items: Vec<Value> = menu_targets.iter().map(|&(c, i)| json!({"clip": c.0, "effect": i})).collect();
+    let same_clip_indices: Vec<usize> = menu_targets.iter().filter(|&&(c, _)| c == clip).map(|&(_, i)| i).collect();
+    let removable_targets: Vec<(ClipId, usize)> = menu_targets
+        .iter()
+        .copied()
+        .filter(|&(c, i)| {
+            clips.iter().find(|(cid, ..)| *cid == c).and_then(|(_, cit, _)| cit.effects.get(i)).and_then(|fx| fx.def()).is_some_and(|d| !d.intrinsic)
+        })
+        .collect();
+    let mut copy = false;
+    let mut cut = false;
     let mut save = false;
     let mut clear = false;
     let mut reset = false;
@@ -219,6 +242,9 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
     Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
+        copy = MenuItem::new(tl!("Copy")).show(ui).ran;
+        cut = MenuItem::new(tl!("Cut")).show(ui).ran;
+        Divider::horizontal().show(ui);
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
         // Presets that configure this effect: choosing one replaces this instance's settings in
         // place instead of adding a duplicate effect below it.
@@ -234,13 +260,19 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
             }
         });
         reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
-        if !def.intrinsic {
-            ui.separator();
-            clear = MenuItem::new(tl!("Clear")).show(ui).ran;
+        if !removable_targets.is_empty() {
+            Divider::horizontal().show(ui);
+            clear = MenuItem::new(tl!("Clear")).automation_key(format!("effectControls.effect.{}.clear", effect.effect)).show(ui).ran;
         }
     });
+    if copy && let Err(err) = crate::menus::invoke(app, ui.ctx(), "effects.copy", json!({"items": menu_items})) {
+        app.ui.status = err;
+    }
+    if cut && let Err(err) = crate::menus::invoke(app, ui.ctx(), "effects.cut", json!({"items": menu_items})) {
+        app.ui.status = err;
+    }
     if save {
-        crate::panels::presets::open_save(app, ui.ctx(), clip.0, vec![*idx], def.name);
+        crate::panels::presets::open_save(app, ui.ctx(), clip.0, same_clip_indices, def.name);
     }
     if let Some(name) = apply_preset
         && let Err(err) = app.session.execute("presets.applyEffect", json!({"clip": clip.0, "index": idx, "preset": name}))
@@ -250,14 +282,27 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     if reset && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx})) {
         app.ui.status = err.to_string();
     }
-    if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
-        app.ui.status = err.to_string();
+    if clear && !removable_targets.is_empty() {
+        let items: Vec<Value> = removable_targets.into_iter().map(|(c, i)| json!({"clip": c.0, "index": i})).collect();
+        if let Err(err) = crate::menus::invoke(app, ui.ctx(), "effects.remove", json!({"items": items})) {
+            app.ui.status = err;
+        }
     }
 }
 
 /// Runs the row events of `out` (twirl, gate, stopwatch, navigator, reset) on `clip`.
-pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
-    effect_menu(app, ui, clip, it, out, build);
+pub(crate) fn handle_events(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    clips: &[(ClipId, TrackItem, TrackKind)],
+    clip: ClipId,
+    it: &TrackItem,
+    out: &PropertyRowsOutput,
+    build: &RowsBuild,
+) {
+    effect_menu(app, ui, clips, clip, it, out, build);
+    let visual_rows = super::visual_effect_order(clips);
+    let selected_rows = super::selected_effect_items(app, clips);
     let mt = super::effect_time_now(it, app.session.playhead());
     for event in &out.items.events {
         let CollectionEvent::Item(key, event) = event else { continue };
@@ -280,7 +325,10 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 }
                 RowEvent::Gate(_) => Some(("effects.toggleEnabled", json!({"clip": clip.0, "index": idx}))),
                 RowEvent::Reset => Some(("effects.reset", json!({"clip": clip.0, "index": idx}))),
-                RowEvent::Pressed => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
+                RowEvent::Pressed => {
+                    let mods = ui.input(|i| i.modifiers);
+                    Some(("effects.select", super::select_effect_click(app, clips, &visual_rows, &selected_rows, clip, *idx, mods)))
+                }
                 _ => None,
             },
             RowContent::ParamGroup { effect, group } => {
