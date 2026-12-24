@@ -1,6 +1,6 @@
 //! The live gesture preview the model reads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft::behavior::EditEvent;
@@ -32,6 +32,8 @@ struct ClipGesture {
     items: HashMap<ClipId, TrackItem>,
     spans: HashMap<ClipId, (Tick, Tick, Option<TrackId>)>,
     transitions: HashMap<TransitionId, (Tick, Tick, TrackId)>,
+    /// The transitions the edit removes: the Timeline hides them while it runs.
+    removed: HashSet<TransitionId>,
     /// The move copies: the carried transitions stay at home and their copies show as ghosts where they land.
     copy: bool,
     deltas: Vec<(ClipId, Tick)>,
@@ -143,6 +145,11 @@ impl Preview {
     /// Where the running move carries a transition: start, end and track.
     pub(crate) fn transition(&self, id: TransitionId) -> Option<(Tick, Tick, TrackId)> {
         self.clip.transitions.get(&id).copied()
+    }
+
+    /// Whether the running edit removes the transition `id`.
+    pub(crate) fn removes(&self, id: TransitionId) -> bool {
+        self.clip.removed.contains(&id)
     }
 
     /// Whether the running move copies, so a carried transition stays at home and its copy lands where
@@ -357,6 +364,8 @@ impl ClipGesture {
                 }
             }
         }
+        let kept: HashSet<TransitionId> = after.all_tracks().flat_map(|t| &t.transitions).map(|t| t.id).collect();
+        self.removed.extend(seq.all_tracks().flat_map(|t| &t.transitions).map(|t| t.id).filter(|id| !kept.contains(id)));
     }
 
     /// The transitions a clip move carries, by the rule `edit::move_items` applies: a transition
@@ -481,6 +490,26 @@ mod tests {
             let shown = on.span(it.id).map(|(start, duration, _)| (start, duration)).or(before);
             assert_eq!(shown, Some((it.start, it.duration)), "{}: the drag shows where the release puts it", it.name);
         }
+        for trn in seq.all_tracks().flat_map(|t| &t.transitions) {
+            let kept = done.all_tracks().flat_map(|t| &t.transitions).any(|t| t.id == trn.id);
+            assert_eq!(on.removes(trn.id), !kept, "a transition the release removes is hidden during the drag, and only that");
+        }
+    }
+
+    /// A ripple that removes a transition hides it while the drag runs.
+    #[test]
+    fn a_ripple_that_removes_a_transition_hides_it_during_the_drag() {
+        let (_, seq) = demo();
+        let mut after = seq.clone();
+        let gone = after.all_tracks().flat_map(|t| &t.transitions).next().expect("the demo has a transition").id;
+        for t in after.video_tracks.iter_mut().chain(after.audio_tracks.iter_mut()) {
+            t.transitions.retain(|trn| trn.id != gone);
+        }
+        let mut g = ClipGesture::default();
+        g.rippled(&seq, &after);
+        let p = Preview { clip: g, ..Preview::default() };
+        assert!(p.removes(gone));
+        assert!(seq.all_tracks().flat_map(|t| &t.transitions).filter(|t| t.id != gone).all(|t| !p.removes(t.id)));
     }
 
     #[test]
