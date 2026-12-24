@@ -472,8 +472,22 @@ fn controls_row(
     let tc = format_time(time, rate, drop_frame, time_display, 48000);
     let tc_rect = Rect::from_min_size(row1.min, vec2(110.0, row1.height()));
     let min = if which == Which::Program { Tick::ZERO } else { origin };
-    match crate::widgets::timecode_field(ui, egui::Id::unique((prefix, "timecode")), tc_rect, &tc, time, min, rate, drop_frame, time_display, t.timecode) {
+    match crate::widgets::timecode_field(
+        ui,
+        egui::Id::unique((prefix, "timecode")),
+        tc_rect,
+        &tc,
+        time,
+        min..=Tick::MAX,
+        rate,
+        drop_frame,
+        time_display,
+        t.timecode,
+    ) {
         Some(Ok(to)) => {
+            if which == Which::Program {
+                app.stop_for_scrub();
+            }
             let cmd = if which == Which::Program { "playhead.set" } else { "source.setPlayhead" };
             if let Err(e) = app.session.execute(cmd, json!({"time": to.0})) {
                 app.ui.status = e.to_string();

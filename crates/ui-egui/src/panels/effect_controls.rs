@@ -204,6 +204,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ph = app.session.playhead();
     app.ui.keyframe_selection.retain(|k| clips.iter().any(|(c, it, _)| c.0 == k.clip && keyframe_exists(it, k) && !keyframe_disabled(it, k, ph)));
     let Some((clip, it, _)) = clips.first().cloned() else {
+        // with Selection Follows Playhead a scrub over a gap leaves no clip selected: the field stays
+        // until the button comes up, so the drag goes on across the gap
+        let tc_id = footer_timecode_id();
+        if ui.ctx().is_being_dragged(tc_id) || ui.ctx().drag_stopped_id() == Some(tc_id) {
+            footer_timecode(app, ui, rect);
+        }
         // a transition clicked in the Timeline (#430)
         if let Some(id) = crate::panels::transition_controls::selected(app) {
             crate::panels::transition_controls::effect_controls(app, ui, rect, id);
@@ -434,23 +440,35 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.painter().line_segment([pos2(px, tip), pos2(px, lane.max.y)], Stroke::new(1.0, t.playhead));
         app.auto.add("effectControls.playhead", Rect::from_min_max(pos2(px - 5.0, top), pos2(px + 5.0, tip)), "playhead");
     }
-    // footer timecode: drag to scrub, click to type a time, as on the Timeline and the monitors
-    let rate = seq.settings.frame_rate;
-    let tc = filmcraft_time::format_time(ph, rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
+    footer_timecode(app, ui, rect);
+    keys.finish(app, ui);
+    run(app, ui.ctx(), actions);
+}
+
+fn footer_timecode_id() -> egui::Id {
+    egui::Id::unique("effectControls-timecode")
+}
+
+/// The footer timecode: drag to scrub, click to type a time, as on the Timeline and the monitors.
+fn footer_timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    let Some(settings) = app.session.active_sequence().map(|q| q.settings.clone()) else { return };
+    let ph = app.session.playhead();
+    let tc = filmcraft_time::format_time(ph, settings.frame_rate, settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
     let tc_rect = Rect::from_min_size(pos2(rect.min.x + 10.0, rect.max.y - 26.0), vec2(110.0, 26.0));
     match crate::widgets::timecode_field(
         ui,
-        egui::Id::unique("effectControls-timecode"),
+        footer_timecode_id(),
         tc_rect,
         &tc,
         ph,
-        Tick::ZERO,
-        rate,
-        seq.settings.drop_frame,
+        Tick::ZERO..=Tick::MAX,
+        settings.frame_rate,
+        settings.drop_frame,
         filmcraft_time::TimeDisplay::Timecode,
-        t.timecode,
+        app.tokens.timecode,
     ) {
         Some(Ok(time)) => {
+            app.stop_for_scrub();
             if let Err(e) = app.session.execute("playhead.set", json!({"time": time.0})) {
                 app.ui.status = e.to_string();
             }
@@ -459,8 +477,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         None => {}
     }
     app.auto.add("effectControls.timecode", tc_rect, &tc);
-    keys.finish(app, ui);
-    run(app, ui.ctx(), actions);
 }
 
 /// The thin line under a row, across the names, the values and the keyframe lane, so a row can be

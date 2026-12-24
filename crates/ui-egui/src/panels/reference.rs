@@ -23,8 +23,11 @@ pub fn frame(app: &FilmcraftApp) -> Option<i64> {
     let rate = q.settings.frame_rate;
     let r = &app.ui.panels.reference;
     let t = if r.ganged { app.session.playhead() } else { Tick(r.time) };
-    let last = rate.frame_at(q.duration()).max(1) - 1;
-    Some(rate.frame_at(t).clamp(0, last))
+    Some(rate.frame_at(t).clamp(0, last_frame(q)))
+}
+
+fn last_frame(q: &filmcraft_project::Sequence) -> i64 {
+    q.settings.frame_rate.frame_at(q.duration()).max(1) - 1
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -101,7 +104,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         tc_rect,
         &tc,
         rate.tick_of(frame),
-        Tick::ZERO,
+        Tick::ZERO..=rate.tick_of(last_frame(&q)),
         rate,
         q.settings.drop_frame,
         TimeDisplay::Timecode,

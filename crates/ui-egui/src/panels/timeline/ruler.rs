@@ -39,13 +39,14 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
         tc_rect,
         &tc,
         app.session.playhead(),
-        Tick::ZERO,
+        Tick::ZERO..=Tick::MAX,
         rate,
         seq.settings.drop_frame,
         seq.settings.display,
         t.timecode,
     ) {
         Some(Ok(time)) => {
+            app.stop_for_scrub();
             if let Err(e) = app.session.execute("playhead.set", json!({"time": time.0})) {
                 app.ui.status = e.to_string();
             }

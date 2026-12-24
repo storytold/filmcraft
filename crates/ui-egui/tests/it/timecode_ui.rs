@@ -278,3 +278,110 @@ fn gang_to_program_turns_off_when_clicked_with_a_typed_time_pending() {
     let rate = d.harness.state().session.sequence_rate();
     assert_eq!(rate.frame_at(filmcraft_time::Tick(r.time)), 40, "the typed time is kept");
 }
+
+/// A drag on, or a time typed into, any timecode that moves the sequence's playhead stops playback,
+/// as a press on the Timeline ruler does; playing on would put the playhead back.
+#[test]
+fn the_playhead_timecodes_stop_playback() {
+    for (id, panel) in [
+        ("timeline.timecode", None),
+        ("program.timecode", None),
+        ("effectControls.timecode", Some("EffectControls")),
+        ("audioTrackMixer.timecode", Some("AudioTrackMixer")),
+    ] {
+        for typed in [false, true] {
+            let mut d = Driver::demo();
+            let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+            d.harness.state_mut().session.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+            if let Some(panel) = panel {
+                d.ok("ui.panel.show", json!({"panel": panel}));
+            }
+            d.frames(3);
+            d.set_frame(30);
+            d.harness.state_mut().play(1.0);
+            assert!(d.harness.state().playback.playing);
+            if typed {
+                d.type_into(id, "200", "Enter");
+            } else {
+                d.drag_by(id, 20.0);
+            }
+            assert!(!d.harness.state().playback.playing, "{id}, typed {typed}: playback stops");
+            let at = d.frame();
+            d.frames(6);
+            assert_eq!(d.frame(), at, "{id}, typed {typed}: and the playhead stays where it was put");
+        }
+    }
+}
+
+/// With Selection Follows Playhead on, a scrub from the Effect Controls timecode over a gap clears
+/// the selection the panel shows; the drag still goes on across the gap.
+#[test]
+fn an_effect_controls_scrub_goes_on_across_a_gap() {
+    let mut d = Driver::demo();
+    let first = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.video_tracks[0].items[0].id.0
+    };
+    // only the first clip stays, so past its end no clip is under the playhead
+    let rest: Vec<u64> = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.all_tracks().flat_map(|t| t.items.iter()).map(|i| i.id.0).filter(|c| *c != first).collect()
+    };
+    let s = &mut d.harness.state_mut().session;
+    s.execute("timeline.select", json!({"clips": rest, "linked": false})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    s.execute("sequence.selectionFollowsPlayhead", json!({"on": true})).unwrap();
+    let end = {
+        let seq = s.active_sequence().unwrap();
+        seq.settings.frame_rate.frame_at(seq.video_tracks[0].items[0].end())
+    };
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.set_frame(end - 5);
+    d.frames(3);
+    let (x, y) = d.centre("effectControls.timecode");
+    let at = |dx: f64| egui::pos2((x + dx) as f32, y as f32);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at(0.0)));
+    d.frames(1);
+    d.harness.input_mut().events.push(button(at(0.0), true));
+    d.frames(1);
+    for step in 1..=10 {
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(at(f64::from(step) * 4.0)));
+        d.frames(1);
+    }
+    assert!(d.harness.state().session.state.selection.is_empty(), "nothing is selected in the gap");
+    assert_eq!(d.frame(), end + 35, "the drag went on past the clip's end");
+    d.harness.input_mut().events.push(button(at(40.0), false));
+    d.frames(2);
+}
+
+/// Dragged past the last frame, the Reference Monitor's timecode holds there, so dragging back moves
+/// it at once.
+#[test]
+fn the_reference_monitor_timecode_holds_at_the_last_frame() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.ReferenceMonitor"}));
+    d.frames(3);
+    let (rate, last) = {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        let rate = seq.settings.frame_rate;
+        (rate, rate.frame_at(seq.duration()) - 1)
+    };
+    d.harness.state_mut().ui.panels.reference.time = rate.tick_of(last - 5).0;
+    d.frames(2);
+    let (x, y) = d.centre("reference.timecode");
+    let at = |dx: f64| egui::pos2((x + dx) as f32, y as f32);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at(0.0)));
+    d.frames(1);
+    d.harness.input_mut().events.push(button(at(0.0), true));
+    d.frames(1);
+    let frame = |d: &Driver| rate.frame_at(filmcraft_time::Tick(d.harness.state().ui.panels.reference.time));
+    for (dx, expected) in [(10.0, last), (30.0, last), (28.0, last - 2)] {
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(at(dx)));
+        d.frames(1);
+        assert_eq!(frame(&d), expected, "dragged to {dx}");
+    }
+    d.harness.input_mut().events.push(button(at(28.0), false));
+    d.frames(2);
+}

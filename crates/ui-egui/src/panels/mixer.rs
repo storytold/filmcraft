@@ -942,13 +942,16 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect, cx: &mut Ctx)
         tc_rect,
         &tc,
         cx.now,
-        filmcraft_time::Tick::ZERO,
+        filmcraft_time::Tick::ZERO..=filmcraft_time::Tick::MAX,
         seq.settings.frame_rate,
         seq.settings.drop_frame,
         TimeDisplay::Timecode,
         t.timecode,
     ) {
-        Some(Ok(time)) => cx.cmd("playhead.set", json!({"time": time.0})),
+        Some(Ok(time)) => {
+            app.stop_for_scrub();
+            cx.cmd("playhead.set", json!({"time": time.0}));
+        }
         Some(Err(e)) => app.ui.status = e,
         None => {}
     }

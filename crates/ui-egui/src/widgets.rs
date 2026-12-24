@@ -279,7 +279,7 @@ fn hot_number_drag_multiplier(ui: &Ui) -> f64 {
 
 /// A large blue timecode readout (monitors/timeline) that moves its playhead: drag horizontally to
 /// scrub (1 frame per point, Shift ×10), click to type a time (Enter or clicking away commits,
-/// Escape cancels). Returns the time to go to (never before `min`), or why a typed time is invalid.
+/// Escape cancels). Returns the time to go to (always in `range`), or why a typed time is invalid.
 #[allow(clippy::too_many_arguments)]
 pub fn timecode_field(
     ui: &mut Ui,
@@ -287,12 +287,13 @@ pub fn timecode_field(
     rect: Rect,
     text: &str,
     time: Tick,
-    min: Tick,
+    range: std::ops::RangeInclusive<Tick>,
     rate: FrameRate,
     drop_frame: bool,
     display: TimeDisplay,
     color: Color32,
 ) -> Option<Result<Tick, String>> {
+    let (min, max) = range.into_inner();
     let editing_id = id.with("editing");
     let edit_id = id.with("edit");
     let select_all_id = id.with("select-all");
@@ -306,7 +307,7 @@ pub fn timecode_field(
                 return None;
             }
             let typed = parse_time_display(&buf, rate, drop_frame, display, rate.frame_at(time));
-            return Some(typed.map(|f| rate.tick_of(f).max(min)).map_err(|e| e.to_string()));
+            return Some(typed.map(|f| rate.tick_of(f).min(max).max(min)).map_err(|e| e.to_string()));
         }
         // select the whole value once the field has focus: egui collapses a selection to a caret
         // in a field that does not have it yet
@@ -347,10 +348,10 @@ pub fn timecode_field(
         // hidden while scrubbing, put back where it was pressed on release (below)
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         if let Some((start, acc, origin)) = ui.data(|d| d.get_temp::<(i64, f64, egui::Pos2)>(drag_id)) {
-            // held at `min` so dragging back moves again at once
-            let acc = (acc + f64::from(resp.drag_delta().x) * mult).max((rate.frame_at(min) - start) as f64);
+            // held at the ends of the range so dragging back moves again at once
+            let acc = (acc + f64::from(resp.drag_delta().x) * mult).min((rate.frame_at(max) - start) as f64).max((rate.frame_at(min) - start) as f64);
             ui.data_mut(|d| d.insert_temp(drag_id, (start, acc, origin)));
-            let target = rate.tick_of(start.saturating_add(acc.trunc() as i64)).max(min);
+            let target = rate.tick_of(start.saturating_add(acc.trunc() as i64)).min(max).max(min);
             if target != time {
                 out = Some(Ok(target));
             }
