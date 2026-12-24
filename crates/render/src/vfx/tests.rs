@@ -871,6 +871,92 @@ fn lights_add_light_around_highlights() {
     assert!(close(o.get(6, 0)[0], 1.0, 1e-4) && close(o.get(2, 0)[2], 1.0, 1e-4) && close(o.get(4, 0)[1], 1.0, 1e-4));
 }
 
+/// Noise with see-through parts and highlights over 1.
+fn glow_source() -> Image {
+    let mut img = Image::new(37, 23);
+    img.px.iter_mut().enumerate().for_each(|(i, v)| *v = (hash01(i as i64, 3, 0, 11) * 2.0 - 0.6).max(0.0));
+    img
+}
+
+fn bits(i: &Image) -> Vec<u32> {
+    i.px.iter().map(|v| v.to_bits()).collect()
+}
+
+/// Glint's streaks share two buffers; the pixels are those of a fresh copy per pass.
+#[test]
+fn streaks_in_shared_buffers_match_a_copy_per_pass() {
+    let plain = |src: &Image, dir: (f32, f32), len: f32, reach: f32| {
+        let a = (-1.0 / len.max(1.0)).exp();
+        let (mut s, mut n, mut passes) = (src.clone(), 1.0f32, 0);
+        while n < reach * 3.0 {
+            let prev = s.clone();
+            for y in 0..s.h {
+                for x in 0..s.w {
+                    let q = prev.sample_bilinear(x as f32 + 0.5 - dir.0 * n, y as f32 + 0.5 - dir.1 * n);
+                    for c in 0..4 {
+                        s.px[(y * src.w + x) * 4 + c] += q[c] * a.powf(n);
+                    }
+                }
+            }
+            (n, passes) = (n * 2.0, passes + 1);
+        }
+        s.px.iter_mut().for_each(|v| *v *= 1.0 - a);
+        (s, passes)
+    };
+    let src = glow_source();
+    let (mut acc, mut want) = (Image::new(37, 23), Image::new(37, 23));
+    // left over from another streak, or from anything else
+    let mut spare = [Image::filled(37, 23, [f32::NAN; 4]), Image::filled(37, 23, [9.0; 4])];
+    for (reach, passes) in [(0.0f32, 0), (5.0, 4), (7.0, 5), (20.0, 6)] {
+        for dir in [(0.8f32, 0.6f32), (-0.6, 0.8)] {
+            lights::add_streak(&mut acc, &src, dir, 20.0, reach, &mut spare);
+            let (streak, n) = plain(&src, dir, 20.0, reach);
+            assert_eq!(n, passes, "reach {reach}");
+            want.px.iter_mut().zip(&streak.px).for_each(|(a, b)| *a += b);
+            assert_eq!(bits(&acc), bits(&want), "reach {reach}, direction {dir:?}");
+        }
+    }
+}
+
+/// Blurring along columns is blurring the image turned on its side along rows.
+#[test]
+fn a_column_blur_is_a_row_blur_of_the_turned_image() {
+    let turn = |i: &Image| {
+        let mut out = Image::new(i.h, i.w);
+        for y in 0..i.h {
+            for x in 0..i.w {
+                out.px[(x * i.h + y) * 4..][..4].copy_from_slice(&i.get(x, y));
+            }
+        }
+        out
+    };
+    let src = glow_source();
+    for repeat_edge in [false, true] {
+        let mut columns = src.clone();
+        crate::effects::box_blur(&mut columns, &[], &[2, 3, 3], repeat_edge);
+        let mut rows = turn(&src);
+        crate::effects::box_blur(&mut rows, &[2, 3, 3], &[], repeat_edge);
+        assert_ne!(bits(&columns), bits(&src), "nothing was blurred");
+        assert_eq!((columns.w, columns.h), (37, 23));
+        assert_eq!(bits(&columns), bits(&turn(&rows)), "repeat edge {repeat_edge}");
+    }
+}
+
+/// Echo Glow and Wonder Glow blur their layers in shared buffers; the pixels are those of a
+/// fresh copy per layer. A sigma too small to blur adds the source itself.
+#[test]
+fn glows_in_shared_buffers_match_a_copy_per_layer() {
+    let src = glow_source();
+    let glows = [(2.5f32, 1.0f32), (0.1, 0.7), (9.0, 0.45), (60.0, 0.2)];
+    let mut want = Image::new(37, 23);
+    for (sigma, weight) in glows {
+        let mut layer = src.clone();
+        crate::effects::gaussian(&mut layer, sigma, sigma, false);
+        want.px.iter_mut().zip(&layer.px).for_each(|(a, b)| *a += b * weight);
+    }
+    assert_eq!(bits(&lights::sum_blurred(&src, glows)), bits(&want));
+}
+
 #[test]
 fn long_shadow_and_stroke_geometry() {
     // a 4×4 opaque square at (4,4) on a transparent 24×24 layer

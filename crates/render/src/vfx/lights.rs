@@ -7,12 +7,26 @@ use super::{
     Affine, FxCtx, Image, add_light, alpha_of, blend_simple, blur_plane, bv, chv, cv, fbm, fv, generate, hash01, highlights, lerp3, lin, luma, over, pv,
     smoothstep,
 };
-use crate::effects::gaussian;
+use crate::effects::{box_blur_with, gaussian_boxes};
 
-fn blurred(src: &Image, sigma: f32) -> Image {
-    let mut g = src.clone();
-    gaussian(&mut g, sigma, sigma, false);
-    g
+/// `acc += layer * weight`.
+fn add_weighted(acc: &mut Image, layer: &Image, weight: f32) {
+    acc.px.par_iter_mut().zip(layer.px.par_iter()).for_each(|(a, b)| *a += b * weight);
+}
+
+/// The weighted sum of `src` blurred by each (sigma, weight). One layer at a time, in the same two
+/// buffers: a layer of a 4K clip is 133 MB, and an export draws a frame per core at once.
+pub(super) fn sum_blurred(src: &Image, glows: impl IntoIterator<Item = (f32, f32)>) -> Image {
+    let mut acc = Image::new(src.w, src.h);
+    let mut layer = Image::new(src.w, src.h);
+    let mut turned = Image::new(src.h, src.w);
+    for (sigma, weight) in glows {
+        layer.px.par_chunks_mut(1 << 16).zip(src.px.par_chunks(1 << 16)).for_each(|(l, s)| l.copy_from_slice(s));
+        let (rx, ry) = gaussian_boxes(src.w, src.h, sigma, sigma);
+        box_blur_with(&mut layer, &rx, &ry, false, &mut turned);
+        add_weighted(&mut acc, &layer, weight);
+    }
+    acc
 }
 
 /// Add `light` (premultiplied linear) to `img`: Add or Screen.
@@ -65,12 +79,8 @@ pub fn echo_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let inten = fv(e, "intensity", cx) / 100.0;
     let decay = 1.0 - fv(e, "decay", cx) / 100.0;
     let col = lin(cv(e, "color", cx));
-    let layers: Vec<(Image, f32)> = (0..n).into_par_iter().map(|i| (blurred(&hi, r * spread.powi(i as i32)), decay.powi(i as i32))).collect();
-    let mut acc = Image::new(img.w, img.h);
-    for (l, wgt) in &layers {
-        acc.px.par_iter_mut().zip(l.px.par_iter()).for_each(|(a, b)| *a += b * wgt);
-    }
-    let norm = inten / layers.iter().map(|l| l.1).sum::<f32>().max(1e-6) * 2.0;
+    let mut acc = sum_blurred(&hi, (0..n).map(|i| (r * spread.powi(i as i32), decay.powi(i as i32))));
+    let norm = inten / (0..n).map(|i| decay.powi(i as i32)).sum::<f32>().max(1e-6) * 2.0;
     tint(&mut acc, col, 1.0);
     add_image(img, &acc, [norm; 3], false);
 }
@@ -117,30 +127,34 @@ pub fn edge_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     add_image(img, &light, [1.0; 3], false);
 }
 
-/// Sum of `a^k · src(p − k·d)` for k = 0…len (an exponentially decaying streak), by doubling.
-/// `len` sets the decay and normalisation; `reach` (at most `len`) bounds how far the passes go.
-fn streak(src: &Image, dir: (f32, f32), len: f32, reach: f32) -> Image {
+/// Add to `acc` the sum of `a^k · src(p − k·d)` for k = 0…len (an exponentially decaying streak),
+/// by doubling. `len` sets the decay and normalisation; `reach` (at most `len`) bounds how far the
+/// passes go. `spare` is two images of `src`'s size to work in, whatever they hold.
+pub(super) fn add_streak(acc: &mut Image, src: &Image, dir: (f32, f32), len: f32, reach: f32, spare: &mut [Image; 2]) {
     let a = (-1.0 / len.max(1.0)).exp();
-    let mut s = src.clone();
+    let [done, next] = spare;
+    let w = src.w;
+    let mut passes = 0u32;
     let mut n = 1.0f32;
     while n < reach * 3.0 {
-        let prev = s.clone();
+        let prev = if passes == 0 { src } else { &*done };
         let k = a.powf(n);
         let (dx, dy) = (dir.0 * n, dir.1 * n);
-        let w = s.w;
-        s.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        // `next.w`: a buffer there was no memory for (0×0) fails here, not as a missing streak
+        let row_len = next.w * 4;
+        next.px.par_chunks_mut(row_len).zip(prev.px.par_chunks(w * 4)).enumerate().for_each(|(y, (row, before))| {
             for x in 0..w {
                 let q = prev.sample_bilinear(x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
                 for c in 0..4 {
-                    row[x * 4 + c] += q[c] * k;
+                    row[x * 4 + c] = before[x * 4 + c] + q[c] * k;
                 }
             }
         });
+        std::mem::swap(done, next);
+        passes += 1;
         n *= 2.0;
     }
-    let norm = 1.0 - a;
-    s.px.par_iter_mut().for_each(|v| *v *= norm);
-    s
+    add_weighted(acc, if passes == 0 { src } else { done }, 1.0 - a);
 }
 
 /// Glint: star streaks from the brightest points.
@@ -154,16 +168,12 @@ pub fn glint(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let inten = fv(e, "intensity", cx) / 100.0 * 3.0;
     let col = lin(cv(e, "color", cx));
     let colorize = fv(e, "colorize", cx) / 100.0;
-    let parts: Vec<Image> = (0..rays)
-        .into_par_iter()
-        .map(|i| {
-            let a = rot + std::f32::consts::TAU * i as f32 / rays as f32;
-            streak(&hi, (a.cos(), a.sin()), len * 0.35, reach * 0.35)
-        })
-        .collect();
+    // one streak at a time, all in the same two buffers (see `sum_blurred`)
     let mut acc = Image::new(img.w, img.h);
-    for p in &parts {
-        acc.px.par_iter_mut().zip(p.px.par_iter()).for_each(|(a, b)| *a += b);
+    let mut spare = [Image::new(img.w, img.h), Image::new(img.w, img.h)];
+    for i in 0..rays {
+        let a = rot + std::f32::consts::TAU * i as f32 / rays as f32;
+        add_streak(&mut acc, &hi, (a.cos(), a.sin()), len * 0.35, reach * 0.35, &mut spare);
     }
     tint(&mut acc, col, colorize);
     add_image(img, &acc, [inten * col[0].max(0.2), inten * col[1].max(0.2), inten * col[2].max(0.2)], false);
@@ -341,11 +351,7 @@ pub fn wonder_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
     let r = fv(e, "radius", cx) * cx.px_scale * 0.5;
     let inten = fv(e, "intensity", cx) / 100.0;
-    let parts: Vec<(Image, f32)> = [(0.25f32, 0.45f32), (1.0, 0.35), (3.0, 0.2)].par_iter().map(|&(k, wgt)| (blurred(&hi, r * k), wgt)).collect();
-    let mut acc = Image::new(img.w, img.h);
-    for (p, wgt) in &parts {
-        acc.px.par_iter_mut().zip(p.px.par_iter()).for_each(|(a, b)| *a += b * wgt);
-    }
+    let acc = sum_blurred(&hi, [(0.25f32, 0.45f32), (1.0, 0.35), (3.0, 0.2)].map(|(k, wgt)| (r * k, wgt)));
     add_image(img, &acc, [inten * 1.5; 3], chv(e, "mode") == 1);
 }
 
