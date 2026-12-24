@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
-use filmcraft_engine::Session;
+use filmcraft_engine::{EngineError, Session};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock as Content};
@@ -668,12 +668,12 @@ impl FilmcraftMcp {
         Ok(fail("Mute All Effects kept changing while the picture was taken"))
     }
 
-    /// Whether the app leaves the effects out: not when it answers that no sequence is open. An app that
-    /// can't be asked is an error, not a "no".
+    /// Whether the app leaves the effects out: not when it answers that no sequence is open. Any other error
+    /// is no answer.
     async fn effects_muted(&self, on: &On) -> Result<bool, AutomationError> {
         match self.run_on(on, "sequence.inspect", json!({})).await {
             Ok(sequence) => Ok(sequence["effectsMuted"] == json!(true)),
-            Err(AutomationError::App(_)) => Ok(false),
+            Err(AutomationError::App(why)) if why.contains(&EngineError::NoSequence.to_string()) => Ok(false),
             Err(e) => Err(e),
         }
     }

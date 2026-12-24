@@ -539,13 +539,19 @@ async fn app_that_answers(answer: fn(&str, usize) -> Option<Value>) -> Filmcraft
     FilmcraftMcp::bridge(&addr).unwrap()
 }
 
-/// Without an open sequence no effects are muted; when the app can't be asked, no picture claims to have them.
+/// Without an open sequence no effects are muted; when the app gives no answer, no picture claims to have them.
 #[tokio::test]
 async fn a_bridge_render_frame_never_guesses_that_effects_are_on() {
     let no_sequence = app_that_answers(|command, _| {
-        Some(if command == "sequence.inspect" { json!({"ok": false, "error": "no active sequence"}) } else { json!({"ok": true}) })
+        let why = || Session::default().execute("sequence.inspect", json!({})).unwrap_err().to_string();
+        Some(if command == "sequence.inspect" { json!({"ok": false, "error": why()}) } else { json!({"ok": true}) })
     });
     assert_eq!(render_frame_note(&no_sequence.await, None).await, "screenshot of the live FilmCraft window");
+    let refuses = app_that_answers(|command, _| {
+        Some(if command == "sequence.inspect" { json!({"ok": false, "error": "the app is closing"}) } else { json!({"ok": true}) })
+    });
+    let note = render_frame_note(&refuses.await, None).await;
+    assert!(note.contains("the app is closing"), "{note}");
     let hangs_up = app_that_answers(|command, _| (command != "sequence.inspect").then(|| json!({"ok": true})));
     let note = render_frame_note(&hangs_up.await, None).await;
     assert!(note.contains("bridge:"), "{note}");
