@@ -260,7 +260,8 @@ engine-rendered thumbnails, a search field and a category filter; click selects,
 Apply places the template at the playhead, dragging a card onto a video track places it there,
 Apply Style gives the selected titles the font, size, colors, stroke, background and shadow of the
 template's largest text and keeps their words, place and timing (keyframes of these properties and
-styles of single characters go, and a text box becomes as tall as its text),
+styles of single characters go, and a text box becomes as tall as its text). Titles that share
+their source graphic change together, also on locked tracks.
 Install… picks a `.fcgt`, Remove deletes a user template. *Edit* is the graphic editor; for a graphic
 made from a template it starts with **Template Properties** (one editor per control). With no layer
 selected it shows **Responsive Design – Time** (intro / outro, Roll with its options); with a layer

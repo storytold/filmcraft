@@ -1043,6 +1043,32 @@ fn a_template_style_skips_selected_titles_on_locked_tracks() {
     assert!(s.execute("graphics.template.applyStyle", json!({"template": "builtin:title-basic"})).is_err());
 }
 
+/// A title and two clips of another graphic, one of which was changed on its own: styling the title leaves both alone.
+#[test]
+fn a_template_style_leaves_the_clips_of_another_source_graphic_alone() {
+    let mut s = demo("gt-style-other-source");
+    let shared = title(&mut s, 600, "Shared");
+    s.execute("graphics.upgradeToSourceGraphic", json!({"clip": shared.0})).unwrap();
+    let (source, start) = (item(&s, shared).item, item(&s, shared).start.0);
+    let later = start + 20 * filmcraft_time::TICKS_PER_SECOND;
+    s.execute("timeline.place", json!({"item": source.0, "track": "V1", "time": later})).unwrap();
+    let layer = filmcraft_project::graphic::layer_indices(&item(&s, shared).effects)[0];
+    s.execute("effects.setParam", json!({"clip": shared.0, "effect": layer, "param": "size", "value": 20})).unwrap();
+    let styled = title(&mut s, 660, "Styled");
+    s.state.selection = vec![styled];
+
+    let clips = |s: &Session| {
+        let tracks = &s.active_sequence().unwrap().video_tracks;
+        tracks.iter().flat_map(|t| &t.items).filter(|i| i.item == source).cloned().collect::<Vec<_>>()
+    };
+    let (instances, graphics) = (clips(&s), s.project.source_graphics.clone());
+    assert_eq!(instances.len(), 2);
+    apply_style(&mut s, json!({"template": "builtin:title-boxed"}));
+    assert_eq!(shown(&s, styled, 0, "size"), of_template("builtin:title-boxed", 0, "size"));
+    assert_eq!(clips(&s), instances);
+    assert_eq!(s.project.source_graphics, graphics);
+}
+
 /// Clips that share one source graphic follow the styled one, also when another of them was changed on its own before.
 #[test]
 fn a_template_style_reaches_every_clip_of_a_source_graphic() {

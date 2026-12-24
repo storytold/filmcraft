@@ -422,7 +422,7 @@ pub fn has_title(s: &Session) -> std::result::Result<(), String> {
     titles_p(s, &Value::Null).map(|_| ()).map_err(|_| "select a graphic clip with text".into())
 }
 
-const APPLY_STYLE: &str = "graphics.template.applyStyle";
+pub(crate) const APPLY_STYLE: &str = "graphics.template.applyStyle";
 
 /// Give titles the look of a template's title, as one undo step.
 fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
