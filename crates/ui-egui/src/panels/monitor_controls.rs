@@ -203,10 +203,12 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     });
 }
 
-/// The Program bar's marker flag (#4324), right of the zoom: a muted marker glyph while the frame shown is the first
-/// frame of a sequence marker, parked, stepping or playing, so a cut on a marked beat shows without looking away from
-/// the picture. A range marker counts at its start only; clip markers do not count. It has no timer of its own: it
-/// goes with the frame. Its slot keeps its width either way, so the controls beside it do not move.
+/// The Program bar's marker flag (#4324), right of the zoom: a muted marker glyph while the playhead's frame (the one
+/// the bar's timecode reads) is the first frame of a sequence marker, parked, stepping or playing, so a cut on a marked
+/// beat shows without looking away from the picture. A range marker counts at its start only; clip markers do not
+/// count. It has no timer of its own: it goes with the playhead, as the timecode does, so the two never disagree
+/// while a late frame is still being decoded. Its slot keeps its width either way, so the controls beside it do not
+/// move.
 fn marker_flag(app: &FilmcraftApp, ui: &mut egui::Ui, strip: &StripCtx) {
     let frame = strip.rate.frame_at(strip.time);
     let on = app.session.active_sequence().is_some_and(|q| q.markers.iter().any(|m| strip.rate.frame_at(m.start) == frame));
