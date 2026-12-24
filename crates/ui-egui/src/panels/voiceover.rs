@@ -31,14 +31,11 @@ use crate::FilmcraftApp;
 /// Start recording on `track` (None = the engine's choice), or stop the recording in progress.
 pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, String> {
     if app.session.voiceover.recording() {
-        let capturing = app.session.voiceover.capturing();
+        let ended = stop(app); // before playback, whose own stop tells no caller how the take ended
         if app.playback.playing {
-            app.stop(); // ends a take being captured (see `on_stop`), not one that waits to be saved
-            if capturing {
-                return Ok(json!({"recording": false}));
-            }
+            app.stop();
         }
-        return stop(app);
+        return ended;
     }
     if app.playback.playing {
         app.stop();
