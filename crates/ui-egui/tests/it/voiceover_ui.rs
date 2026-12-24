@@ -68,6 +68,33 @@ impl AudioInput for CountedStops {
     }
 }
 
+/// A working input of so many channels that its buffer holds 21 seconds; it counts how often it is stopped.
+struct WideInput(Arc<AtomicUsize>);
+
+impl AudioInput for WideInput {
+    fn devices(&self) -> Vec<String> {
+        vec!["Wide Input".into()]
+    }
+
+    fn channels(&self, _device: &str) -> u16 {
+        256
+    }
+
+    fn start(&mut self, _device: &str, _sample_rate: u32) -> std::result::Result<InputFormat, String> {
+        Ok(InputFormat { sample_rate: 48_000, channels: 256 })
+    }
+
+    fn read(&mut self, frames: usize) -> Vec<Vec<f32>> {
+        vec![vec![0.5; frames]]
+    }
+
+    fn discard(&mut self) {}
+
+    fn stop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 driver!(Driver);
 
 impl Driver {
@@ -230,6 +257,35 @@ fn the_record_toggle_answers_how_the_take_ended() {
             Err(e) => assert!(!writable && e.contains("takes"), "{e}"),
         }
     }
+}
+
+/// A stop the engine refuses is one try, turns the microphone off and keeps the take for another.
+#[test]
+fn a_refused_stop_turns_the_microphone_off_and_keeps_the_take() {
+    let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    let dir = tempfile::tempdir().unwrap();
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": dir.path().to_string_lossy()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0}));
+    let stops = Arc::new(AtomicUsize::new(0));
+    d.harness.state_mut().session.voiceover.input = Some(Box::new(WideInput(stops.clone())));
+    d.exec("playhead.set", json!({"seconds": 0}));
+    d.click("timeline.track.A1.voiceover");
+    d.exec("playhead.set", json!({"seconds": 60}));
+    let app = d.harness.state_mut();
+    assert!(app.playback.playing && app.session.voiceover.capturing());
+    stops.store(0, Ordering::Relaxed);
+    let refused = filmcraft_ui_egui::panels::voiceover::toggle(app, None).unwrap_err();
+    assert!(refused.contains("buffer limit"), "{refused}");
+    assert_eq!(stops.load(Ordering::Relaxed), 1, "one press is one try, and the microphone is off");
+    assert!(!app.playback.playing && app.session.voiceover.recording(), "the take is kept");
+    app.play(1.0);
+    app.stop();
+    assert!(app.session.voiceover.recording(), "playback leaves it alone");
+    d.exec("playhead.set", json!({"seconds": 1}));
+    let end = d.harness.state().session.playhead().to_units_floor(48_000);
+    let saved = filmcraft_ui_egui::panels::voiceover::toggle(d.harness.state_mut(), None).unwrap();
+    assert_eq!((&saved["placed"], &saved["samples"]), (&json!(true), &json!(end)), "a stop within reach saves it up to there");
 }
 
 #[test]
