@@ -1360,8 +1360,11 @@ impl Worker {
             Ok(bytes)
         });
         let write_ms = start.elapsed().as_secs_f64() * 1000.0 - serialize_ms;
-        if let Some(broken) = unopenable {
+        if let Some(mut broken) = unopenable {
             let (revision, place) = (s.revision, self.auto_save_place(s));
+            // it goes with the auto-saves, so its media paths are to be relative to their folder
+            let stored = crate::doc_path::project_for_document(&s.project, place.0.join("copy.fcproj").to_str(), |p| s.media.follow(p));
+            broken.bytes = filmcraft_format::encode(&stored, false);
             let message = self.keep_unopenable(revision, place, &broken);
             if self.unopenable == Some(revision) {
                 self.space_retry = Default::default();
@@ -1447,9 +1450,11 @@ impl Worker {
                     && let Some(p) = &s.path
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
-                    // opens again as the version just written does: only its media paths differ
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    let saved = filmcraft_format::encode_checked(&stored, None, false)
+                        .map_err(|broken| io::Error::new(io::ErrorKind::InvalidData, broken))
+                        .and_then(|bytes| filmcraft_format::atomic_write(Path::new(p), &bytes));
+                    match saved {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

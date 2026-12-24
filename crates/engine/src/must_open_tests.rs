@@ -142,6 +142,35 @@ fn automatic_copies_keep_the_good_ones_and_the_broken_project_beside_them() {
     assert!(opens(&snapshot), "it is offered at the next start");
 }
 
+/// The project beside the auto-saves finds its media from there, whether the recovery snapshot or an auto-save was due.
+/// Auto Save leaves the project's own file alone too when it saves that as well.
+#[test]
+fn the_broken_project_is_kept_with_paths_from_its_own_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, sound) = (dir.path().join("Film.fcproj"), dir.path().join("take.wav"));
+    std::fs::write(&sound, filmcraft_media::wav::write_wav16(&[0.0; 4800], 1, 48_000)).unwrap();
+    let mut s = demo();
+    start(&mut s, &dir.path().join("data"));
+    s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    s.execute("file.import", json!({"paths": [text(&sound)]})).unwrap();
+    s.execute("file.saveAs", json!({"path": text(&path)})).unwrap();
+    let good = std::fs::read(&path).unwrap();
+    damage(&mut s);
+    s.sync_persistence();
+    s.persistence.as_ref().unwrap().flush().unwrap_err();
+    let [beside] = files(&filmcraft_format::autosave::auto_save_dir(&path)).try_into().unwrap();
+    let kept = std::fs::read(&beside).unwrap();
+    assert!(kept.windows(11).any(|w| w == b"../take.wav"), "the premise: the sound is beside the project");
+    assert!(kept == filmcraft_format::encode(&stored(&s, &beside), false));
+
+    s.execute("file.autoSaveNow", json!({})).unwrap_err();
+    assert!(std::fs::read(&path).unwrap() == good);
+    repair(&mut s);
+    s.sync_persistence();
+    s.execute("file.autoSaveNow", json!({})).unwrap();
+    assert!(std::fs::read(&path).unwrap() != good && opens(&path), "the premise: it is saved too");
+}
+
 fn stored(s: &Session, to: &Path) -> filmcraft_project::Project {
     crate::doc_path::project_for_document(&s.project, to.to_str(), |p| s.media.follow(p)).into_owned()
 }
