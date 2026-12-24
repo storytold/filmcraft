@@ -566,22 +566,37 @@ pub fn bytes_cover_text(bytes: &[u8], text: &str) -> bool {
 /// Add faces from a source (skipping family+style pairs already present). Returns how many were
 /// added.
 pub fn add_source(src: &dyn FontSource) -> usize {
-    add_faces(src.faces(), HashSet::new())
+    add_faces(src.faces(), &Outdated::default())
 }
 
-/// Add `faces`, each family+style once. One of the `outdated` faces is replaced, any other is kept.
-fn add_faces(faces: Vec<FaceInfo>, outdated: HashSet<FaceId>) -> usize {
+/// The faces whose file changed or is gone since it was read.
+#[derive(Default)]
+struct Outdated {
+    changed: HashSet<FaceId>,
+    gone: HashSet<FaceId>,
+}
+
+/// Add `faces`, each family+style once: one of the `outdated` faces is replaced, any other is kept. A face its changed
+/// file no longer has goes. Returns how many faces came or went.
+fn add_faces(faces: Vec<FaceInfo>, outdated: &Outdated) -> usize {
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
     let mut n = 0;
     for f in faces {
-        let same = d.current().find(|g| g.info.family.eq_ignore_ascii_case(&f.family) && g.info.style.eq_ignore_ascii_case(&f.style)).map(|g| g.id);
-        if same.is_some_and(|id| !outdated.contains(&id)) {
+        let same = d.current().find(|g| g.info.family.eq_ignore_ascii_case(&f.family) && g.info.style.eq_ignore_ascii_case(&f.style)).cloned();
+        if same.as_ref().is_some_and(|face| !outdated.changed.contains(&face.id) && !outdated.gone.contains(&face.id)) {
             continue;
         }
-        d.replaced.extend(same);
         push(&mut d, f);
+        if let (Some(same), Some(new)) = (same, d.faces.last().cloned()) {
+            d.replaced.insert(same.id);
+            // only a loaded face stands in for the characters other fonts lack
+            if same.bytes.get().is_some() {
+                new.bytes();
+            }
+        }
         n += 1;
     }
+    n += outdated.changed.iter().filter(|id| d.replaced.insert(**id)).count();
     if n > 0 {
         GENERATION.fetch_add(1, Ordering::Release);
     }
@@ -613,7 +628,7 @@ pub fn scan_system() -> usize {
 }
 
 /// Look for fonts installed or updated since the system font folders were scanned (that first scan,
-/// when there was none yet, counts as nothing new). Returns the number of faces added.
+/// when there was none yet, counts as nothing new). Returns how many faces came or went.
 pub fn rescan_system() -> usize {
     if !system_scanned() {
         scan_system();
@@ -630,7 +645,7 @@ type Stamp = (u64, Option<SystemTime>);
 /// The font files read so far, as they were then.
 type FilesRead = HashMap<PathBuf, Stamp>;
 
-/// Add the faces of the files in `source` that are new or changed since they were `read`.
+/// Read the files in `source` that are new or changed since they were `read`. Returns how many faces came or went.
 fn add_new_files(source: &DirectorySource, read: &mut FilesRead) -> usize {
     let mut files = source.files();
     // a file that went away is read again when it comes back
@@ -641,7 +656,7 @@ fn add_new_files(source: &DirectorySource, read: &mut FilesRead) -> usize {
         return 0;
     }
     let outdated = outdated_faces(&files);
-    add_faces(faces_in(files), outdated)
+    add_faces(faces_in(files), &outdated)
 }
 
 /// Whether `file` is new or changed; it counts as read from now on, unless it can't be opened yet.
@@ -651,10 +666,16 @@ fn is_unread(file: &Path, read: &mut FilesRead) -> bool {
     read.insert(file.to_path_buf(), stamp) != Some(stamp)
 }
 
-/// The faces whose file changed or is gone.
-fn outdated_faces(changed: &[PathBuf]) -> HashSet<FaceId> {
-    let outdated = |face: &Arc<Face>| face.info.file().is_some_and(|file| changed.contains(file) || !file.exists());
-    all_faces().iter().filter(|face| outdated(face)).map(|face| face.id).collect()
+fn outdated_faces(changed: &[PathBuf]) -> Outdated {
+    let mut outdated = Outdated::default();
+    for face in all_faces() {
+        match face.info.file() {
+            Some(file) if changed.contains(file) => outdated.changed.insert(face.id),
+            Some(file) if !file.exists() => outdated.gone.insert(face.id),
+            _ => false,
+        };
+    }
+    outdated
 }
 
 /// Held for a whole scan: a concurrent caller waits for the complete list instead of returning
@@ -1050,8 +1071,13 @@ mod tests {
         assert_ne!(italic.face, medium.face, "text laid out before keeps its own face");
         assert_eq!(families().iter().filter(|(family, _)| family == "Chgfn").count(), 1);
 
-        assert_eq!(install(renamed(INTER_REGULAR, "Inter", "Addfn")), 1);
+        assert!(face(medium.face).bytes.get().is_some());
+        assert_eq!(install(renamed(INTER_ITALIC, "Inter", "Chgfn")), 1);
+        assert!(face(resolve("Chgfn", "Italic").face).bytes.get().is_some(), "it still stands in for other fonts");
+
+        assert_eq!(install(renamed(INTER_REGULAR, "Inter", "Addfn")), 2, "one face came, one went");
         assert!(!resolve("Addfn", "Regular").missing);
+        assert!(resolve("Chgfn", "Italic").missing);
         let _ = std::fs::remove_dir_all(&root);
     }
 
