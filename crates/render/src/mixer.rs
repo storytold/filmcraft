@@ -100,6 +100,11 @@ impl LiveMix {
     pub fn new() -> Self {
         Self::default()
     }
+    /// The same held controls, with meters of its own.
+    pub fn with_own_meters(&self) -> Self {
+        let overrides = self.overrides();
+        Self { active: AtomicBool::new(!overrides.is_empty()), overrides: Mutex::new(overrides), ..Self::default() }
+    }
     /// Hold a control at `value` (a fader or knob being touched/moved).
     pub fn hold(&self, strip: TrackId, lane: &str, value: f64) {
         lock(&self.overrides).insert((strip, lane.to_string()), Override { value, release: None });

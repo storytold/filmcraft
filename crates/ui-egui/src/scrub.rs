@@ -412,14 +412,14 @@ mod tests {
                 crate::menus::invoke(app, &ctx, command, serde_json::json!({"monitor": "program"})).unwrap();
                 app.scrub_tick(now, false, false);
                 let mut level = -90.0f32;
-                while app.step_meters.showing(0.0) && level == -90.0 {
+                while app.shows_step(0.0) && level == -90.0 {
                     crate::panels::meters::step(app, &ctx, 0.01);
                     level = app.meters.values().flatten().fold(level, |max, meter| max.max(meter.level));
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 let heard = loudness(&fill) > 0.0;
                 app.scrub_tick(now + 0.5, false, false);
-                while app.step_meters.showing(0.5) {}
+                while app.shows_step(0.5) {}
                 (heard, level > -60.0)
             };
             for step in ["playhead.stepForward", "playhead.stepBack", "playhead.stepForward5", "playhead.stepBack5"] {
@@ -455,6 +455,43 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
+    }
+
+    /// A step's levels don't replace those of the frame the playhead was moved to in the meantime.
+    #[test]
+    fn the_levels_of_a_step_are_dropped_when_the_playhead_moves_on() {
+        let ctx = egui::Context::default();
+        let (mut app, _fill) = app(false);
+        crate::menus::invoke(&mut app, &ctx, "playhead.stepForward", serde_json::json!({"monitor": "program"})).unwrap();
+        assert!(app.shows_step(0.0));
+        app.session.set_playhead(app.session.playhead() + app.session.sequence_rate().tick_of(40));
+        assert!(!app.shows_step(0.0));
+        while app.step_meters.is_mixing() {
+            std::thread::yield_now();
+        }
+        assert_eq!(app.take_step(), None);
+    }
+
+    /// A fader held in the mixer counts for the levels of a step, as it does for the sound.
+    #[test]
+    fn the_levels_of_a_step_follow_a_held_fader() {
+        let ctx = egui::Context::default();
+        let (mut app, _fill) = app(false);
+        let mut level_after_a_step = |held: Option<f64>| {
+            app.session.execute("playhead.set", serde_json::json!({"seconds": 5})).unwrap();
+            if let Some(volume) = held {
+                app.session.previews.live.hold(filmcraft_render::mixer::MASTER, filmcraft_project::mixer::LANE_VOLUME, volume);
+            }
+            crate::menus::invoke(&mut app, &ctx, "playhead.stepForward", serde_json::json!({"monitor": "program"})).unwrap();
+            while app.step_meters.is_mixing() {
+                std::thread::yield_now();
+            }
+            let peaks = app.take_step().unwrap();
+            let (_, master) = peaks.into_iter().find(|(strip, _)| *strip == filmcraft_render::mixer::MASTER.0).unwrap();
+            master.into_iter().fold(0.0, f32::max)
+        };
+        let (full, held) = (level_after_a_step(None), level_after_a_step(Some(-20.0)));
+        assert!(full > 0.0 && (held / full - 0.1).abs() < 0.01, "{full} {held}");
     }
 
     /// Export's seek command feeds the same per-frame pointer scrub path as the monitors.
