@@ -1146,9 +1146,12 @@ fn full_volume_retries_slow_down_without_hiding_a_different_error() {
 /// Fails when the auto-save folder `dir` is in the folder of the project file `project`, and that folder is gone: moved,
 /// renamed or on a drive that is not connected. Writing the auto-save would make the folder again, empty but for it.
 pub(crate) fn check_project_folder(dir: &Path, project: Option<&str>) -> io::Result<()> {
-    let home = project.and_then(|p| Path::new(p).parent()).filter(|home| !home.as_os_str().is_empty());
+    // The project's path can be relative while a chosen auto-save folder is absolute.
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let project = project.map(|p| absolute(Path::new(p)));
+    let home = project.as_deref().and_then(Path::parent).filter(|home| !home.as_os_str().is_empty());
     match home {
-        Some(home) if dir.starts_with(home) && !home.is_dir() => {
+        Some(home) if absolute(dir).starts_with(home) && !home.is_dir() => {
             Err(io::Error::new(io::ErrorKind::NotFound, format!("the project's folder {} is not there", home.display())))
         }
         _ => Ok(()),
@@ -1589,6 +1592,12 @@ mod worker_failure_tests {
         assert_eq!(failure_toasts(&mut s), 1);
         s.shutdown();
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_folder_in_the_missing_folder_of_a_relative_project_path_is_refused() {
+        let versions = std::path::absolute("no-such-film/versions").unwrap();
+        assert!(check_project_folder(&versions, Some("no-such-film/cut.fcproj")).is_err());
     }
 
     #[test]
