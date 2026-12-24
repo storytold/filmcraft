@@ -686,6 +686,9 @@ fn save_as_template(s: &mut Session, p: &Value) -> Result<Value> {
         Some(x) => x.to_string(),
         None => {
             replace = bool_p(p, "overwrite").unwrap_or(false);
+            if name.chars().all(names_no_file) {
+                return Err(bad("file.saveAsTemplate", "the template needs a name, not only spaces, dots or signs such as / : ? *"));
+            }
             let dir = templates_dir(s).ok_or_else(|| bad("file.saveAsTemplate", "need `path` (no data directory for templates)"))?;
             let _ = std::fs::create_dir_all(&dir);
             dir.join(format!("{}.fcproj", sanitize(&name))).to_string_lossy().to_string()
@@ -704,6 +707,11 @@ fn save_as_template(s: &mut Session, p: &Value) -> Result<Value> {
         _ => EngineError::Other(format!("{path}: {e}")),
     })?;
     Ok(json!({"path": path, "name": name}))
+}
+
+/// Whether a file name made of `c` alone is none, or says nothing: `.fcproj` is a hidden file that no list of templates shows.
+fn names_no_file(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || r#"./\:*?"<>|"#.contains(c)
 }
 
 fn sanitize(n: &str) -> String {
