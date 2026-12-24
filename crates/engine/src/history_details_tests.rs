@@ -195,6 +195,46 @@ fn listed_values_can_be_set_again() {
     assert_eq!(keyframes.last().unwrap()["value"], json!([5.0, 0.0]), "{fields}");
 }
 
+/// A project file leaves out what is at its default, but a change from it still gives the old value.
+#[test]
+fn a_change_from_a_default_gives_the_default() {
+    let mut s = session();
+    let clip = last_clip(&s);
+    s.execute("clip.speedDuration", json!({"clips": [clip.id.0], "maintainPitch": true, "interpolation": "opticalFlow"})).unwrap();
+    let fields = change_of(&newest(&mut s), &clip)["fields"].clone();
+    assert_eq!(fields, json!({"maintainPitch": [false, true], "timeInterpolation": ["frameSampling", "opticalFlow"]}));
+
+    let id = active(&s).0;
+    s.edit("Audio Source", |p, _| {
+        let clip = p.sequence_mut(id).unwrap().video_tracks[0].items.last_mut().unwrap();
+        (clip.source_channels, clip.audio_stream) = (vec![1], 2);
+        clip.multicam = Some(Default::default());
+        Ok(())
+    })
+    .unwrap();
+    let fields = change_of(&newest(&mut s), &clip)["fields"].clone();
+    assert_eq!((&fields["audioStream"], &fields["sourceChannels"]), (&json!([0, 2]), &json!([[], [1]])));
+    assert_eq!(fields["multicam"][0], Value::Null, "nothing was set");
+}
+
+/// Two text layers have the same effect id, so their own ids show the new order.
+#[test]
+fn a_new_order_of_graphic_layers_is_listed() {
+    let mut s = session();
+    let clip = s.execute("graphics.newText", json!({"text": "One"})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("graphics.newText", json!({"text": "Two", "clip": clip})).unwrap();
+    s.execute("graphics.arrangeLayer", json!({"clip": clip, "layer": 1, "to": "back"})).unwrap();
+    let step = newest(&mut s);
+    let change = step["changes"].as_array().unwrap().iter().find(|c| c["clip"] == clip).unwrap_or_else(|| panic!("{step}"));
+    assert_eq!(change["fields"].as_object().unwrap().keys().collect::<Vec<_>>(), ["effects"], "{step}");
+    let layers = |side: usize| {
+        let names = change["fields"]["effects"][side].as_array().unwrap();
+        names.iter().filter(|name| name.as_str().unwrap().contains('@')).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(layers(0).len(), 2, "{step}");
+    assert_eq!(layers(1), [layers(0)[1].clone(), layers(0)[0].clone()]);
+}
+
 /// Which of several alike effects went is not guessed, so the ones that stayed don't read as edited.
 #[test]
 fn removing_one_of_two_alike_effects_is_not_an_edit_of_the_other() {

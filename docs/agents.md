@@ -200,7 +200,8 @@ To see what each edit changed, yours and the person's, `command_run` `history.li
 no command did) and its `changes`: clips, items and sequences that were `added`, `removed` or `edited`,
 with the edited `fields` as `[old, new]`. Times are in ticks and effect parameters are named
 `effects.<effect>.<parameter>`, with `#2` after the second effect of a kind and `@<id>` after a text or
-shape layer. Other edits only name the `parts` of the sequence or `project` they touched, such as
+shape layer. An added, removed or reordered effect lists the clip's `effects` before and after under the
+same names. Other edits only name the `parts` of the sequence or `project` they touched, such as
 `markers`. The newest 20 steps of each list are detailed; `limit` changes that, and `undoSteps` /
 `redoSteps` count them all. A step lists at most 50 changes and counts the rest in `moreChanges`.
 

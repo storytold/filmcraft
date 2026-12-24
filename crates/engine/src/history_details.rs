@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Keyframe, Param, Project, ProjectItem, Sequence, Track, TrackItem};
+use filmcraft_project::{
+    ClipId, EffectInstance, ItemId, ItemKind, Keyframe, Param, Project, ProjectItem, Sequence, SplitMarks, TimeInterpolation, Track, TrackItem,
+};
 use serde_json::{Map, Value, json};
 
 use crate::commands::{bad, param_value_to_json};
@@ -162,9 +164,9 @@ fn clip_fields((old_track, was): &(&Track, &TrackItem), (new_track, is): &(&Trac
 }
 
 fn effect_fields(before: &[EffectInstance], after: &[EffectInstance], fields: &mut Map<String, Value>) {
-    let ids = |effects: &[EffectInstance]| effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>();
-    if ids(before) != ids(after) {
-        fields.insert("effects".into(), json!([ids(before), ids(after)]));
+    let (old_names, new_names) = (names(before), names(after));
+    if old_names != new_names {
+        fields.insert("effects".into(), json!([old_names, new_names]));
     }
     // With one of several alike added or removed, which of them stayed is not known.
     let alike = |effects: &[EffectInstance], id: &str| effects.iter().filter(|e| layer_uid(e).is_none() && e.effect == id).count();
@@ -190,20 +192,25 @@ fn layer_uid(effect: &EffectInstance) -> Option<u64> {
     effect.layer.as_ref().map(|layer| layer.uid).filter(|uid| *uid != 0)
 }
 
-/// Effects by id, a graphic's layers as `id@<layer uid>`. The second other one with the same id is `id#2`, and so on.
-fn named(effects: &[EffectInstance]) -> BTreeMap<String, &EffectInstance> {
+/// The effects' ids in order, a graphic's layers as `id@<layer uid>`. The second other one with the same id is `id#2`,
+/// and so on.
+fn names(effects: &[EffectInstance]) -> Vec<String> {
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     effects
         .iter()
         .map(|effect| {
             if let Some(uid) = layer_uid(effect) {
-                return (format!("{}@{uid}", effect.effect), effect);
+                return format!("{}@{uid}", effect.effect);
             }
             let n = seen.entry(&effect.effect).or_default();
             *n += 1;
-            (if *n == 1 { effect.effect.clone() } else { format!("{}#{n}", effect.effect) }, effect)
+            if *n == 1 { effect.effect.clone() } else { format!("{}#{n}", effect.effect) }
         })
         .collect()
+}
+
+fn named(effects: &[EffectInstance]) -> BTreeMap<String, &EffectInstance> {
+    names(effects).into_iter().zip(effects).collect()
 }
 
 /// A still parameter's value as `effects.setParam` takes it, or an animated one's keyframes.
@@ -252,12 +259,27 @@ fn camel_case(name: &str) -> String {
 /// The fields that differ, each as `[old, new]`.
 fn changed_fields(before: &Map<String, Value>, after: &Map<String, Value>) -> Map<String, Value> {
     let names = before.keys().chain(after.keys().filter(|name| !before.contains_key(*name)));
-    let value = |fields: &Map<String, Value>, name: &str| fields.get(name).cloned().unwrap_or_default();
+    let value = |fields: &Map<String, Value>, other: &Map<String, Value>, name: &str| {
+        fields.get(name).cloned().unwrap_or_else(|| left_out(name, other.get(name).unwrap_or(&Value::Null)))
+    };
     names
-        .map(|name| (name, value(before, name), value(after, name)))
+        .map(|name| (name, value(before, after, name), value(after, before, name)))
         .filter(|(_, was, is)| was != is)
         .map(|(name, was, is)| (name.clone(), pair(was, is)))
         .collect()
+}
+
+/// What a field that a snapshot leaves out stands for: its default, or null when nothing is set. `other` is its value
+/// in the other snapshot.
+fn left_out(name: &str, other: &Value) -> Value {
+    match (name, other) {
+        ("timeInterpolation", _) => json!(TimeInterpolation::default()),
+        ("audioStream", _) => json!(0),
+        ("split", _) => json!(SplitMarks::default()),
+        (_, Value::Bool(_)) => json!(false),
+        (_, Value::Array(_)) => json!([]),
+        _ => Value::Null,
+    }
 }
 
 fn pair(was: Value, is: Value) -> Value {
