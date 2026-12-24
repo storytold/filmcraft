@@ -1255,7 +1255,9 @@ fn a_bin_job_writes_its_caption_file_after_its_media_and_only_to_a_free_name() {
         // whoever reads that the job is over reads that its captions are missing
         let told = job["result"]["warnings"].to_string();
         let log = s.execute("events.list", json!({"level": "warning"})).unwrap()["entries"].to_string();
-        assert_eq!((told.contains(&mcc), log.contains(&mcc)), (intruded, intruded), "{told} {log}");
+        // the name alone: JSON escapes the separators of a Windows path
+        let name = Path::new(&mcc).file_name().unwrap().to_str().unwrap();
+        assert_eq!((told.contains(name), log.contains(name)), (intruded, intruded), "{told} {log}");
         s.execute("events.clear", json!({})).unwrap();
         s.execute("export.queue.clear", json!({"all": true})).unwrap();
     }
