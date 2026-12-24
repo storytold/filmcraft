@@ -118,7 +118,7 @@ fn consolidate_copies_a_clip_whole_when_its_trimmed_copy_would_lose_a_picture() 
     s.execute("file.projectManager", json!({"destination": dest, "mode": "consolidate", "preset": "h264", "handles": 4, "wait": true})).unwrap();
     crate::project_manager::CANCEL_IN.set(None);
     assert_eq!(s.jobs[0].result.lock().unwrap().clone().unwrap().unwrap_err(), "cancelled");
-    let left: Vec<_> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().path()).filter(|p| !p.extension().is_some_and(|e| e == "mp4")).collect();
+    let left: Vec<_> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().path()).collect();
     assert!(left.is_empty(), "{left:?}");
     s.jobs.clear();
 
@@ -383,6 +383,38 @@ fn a_rejected_copy_that_stays_behind_is_named() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(reserve().discard(), None);
     assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Copies that stay behind are named when the job is cancelled too, where no report says so.
+#[cfg(windows)]
+#[test]
+fn a_cancelled_consolidate_names_the_copies_that_stay_behind() {
+    use crate::project_manager::{CANCEL_IN, Copying, HELD};
+    let root = tmp_dir("consolidate-left");
+    let movie = root.join("take.mov");
+    make_movie(&movie, DemoScene::Aurora, 160, 90, 12);
+    damage_picture(&movie, 6);
+    // while the trimmed copy is made: that one stays; while the whole one is: both do
+    for (copying, stays) in [(Copying::Trimmed, 1), (Copying::WholeInsteadOfTrimmed, 2)] {
+        let (mut s, _, _) = session_with(&[&movie]);
+        let dest = root.join(format!("{copying:?}"));
+        HELD.set(Some(Vec::new()));
+        CANCEL_IN.set(Some(copying));
+        s.execute("file.projectManager", json!({"destination": dest, "mode": "consolidate", "preset": "h264", "wait": true})).unwrap();
+        CANCEL_IN.set(None);
+        let held = HELD.take();
+        assert_eq!(s.jobs[0].result.lock().unwrap().clone().unwrap().unwrap_err(), "cancelled");
+        let warnings = s.jobs[0].progress.warnings.lock().unwrap().clone();
+        let mut left: Vec<_> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().path().to_string_lossy().into_owned()).collect();
+        left.sort_by_key(|p| p.ends_with(".mov")); // the trimmed copy, then the whole one
+        assert_eq!((left.len(), warnings.len()), (stays, stays), "{left:?} {warnings:?}");
+        assert!(left.iter().zip(&warnings).all(|(path, said)| said.contains(path)), "{left:?} {warnings:?}");
+        s.poll_persistence();
+        let logged = s.log.entries.iter().filter(|e| left.iter().any(|path| e.message.contains(path))).count();
+        assert_eq!(logged, stays, "the Events panel says so");
+        drop((held, s));
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
