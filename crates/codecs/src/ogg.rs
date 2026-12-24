@@ -125,19 +125,26 @@ impl OggSource {
         if st.decoder.is_none() {
             st.decoder = Some(PacketDecoder::opus(head.clone())?);
         }
+        // false when an ordinary I/O pre-roll read failed: the packet is concealed for this request
+        // without caching, while a deferred web read stops the request immediately (#5014)
+        let mut primed = true;
         // Non-sequential access: reset and decode the pre-roll (RFC 7845 §4.6; see OPUS_PRE_ROLL).
         if st.last_decoded.is_none_or(|l| l + 1 != i) {
+            st.last_decoded = None;
             let d = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?;
             d.reset();
             let from = timing.starts.partition_point(|&x| x <= timing.starts[i].saturating_sub(OPUS_PRE_ROLL as i64)).saturating_sub(1);
             for j in from..i {
-                match read(j) {
-                    Ok(prev) => {
+                match crate::audio::read_preroll(|| read(j))? {
+                    Some(prev) => {
                         if let Err(e) = d.decode(&prev, 0) {
                             log::debug!("stream {}: audio priming packet {j} failed: {e:?}", self.stream);
                         }
                     }
-                    Err(e) => log::debug!("stream {}: audio priming packet {j} unreadable: {e:?}", self.stream),
+                    None => {
+                        log::debug!("stream {}: audio priming packet {j} unreadable", self.stream);
+                        primed = false;
+                    }
                 }
             }
         }
@@ -145,8 +152,11 @@ impl OggSource {
         let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, 0);
         match r {
             Ok(samples) => {
-                st.last_decoded = Some(i);
+                st.last_decoded = primed.then_some(i);
                 let p = Arc::new(samples);
+                if !primed {
+                    return Ok(p);
+                }
                 st.packets.insert(i, p.clone());
                 st.order.push(i);
                 if st.order.len() > 2048 {

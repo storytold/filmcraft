@@ -404,7 +404,7 @@ fn export_panels_follow_the_preference_until_each_folder_is_chosen() {
     d.answer_pick(Picked::Paths(vec![PathBuf::from(&first)]));
     assert_eq!(d.app().ui.export.location, fallback, "Preferences still holds a draft");
     d.click("settings.ok");
-    assert_eq!(d.app().ui.export.location, first);
+    assert_eq!(PathBuf::from(&d.app().ui.export.location), PathBuf::from(&first));
     d.click("export.sendToQueue");
     let queued = d.queue();
     assert_eq!(Path::new(queued[0]["path"].as_str().unwrap()).parent(), Some(Path::new(&first)));
@@ -417,7 +417,7 @@ fn export_panels_follow_the_preference_until_each_folder_is_chosen() {
     let key = "general.defaultOutputFolder";
     d.exec("prefs.set", json!({"key": key, "value": second}));
     d.frames(3);
-    assert_eq!(d.app().ui.export.location, second);
+    assert_eq!(PathBuf::from(&d.app().ui.export.location), PathBuf::from(&second));
     assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), Path::new(&second).join("teaser.wav"));
 
     let explicit = d.path("chosen");
@@ -425,7 +425,7 @@ fn export_panels_follow_the_preference_until_each_folder_is_chosen() {
     d.ok("ui.set", json!({"export": {"location": explicit, "quickPath": quick}}));
     d.exec("prefs.set", json!({"key": key, "value": ""}));
     d.frames(3);
-    assert_eq!(d.app().ui.export.location, explicit);
+    assert_eq!(PathBuf::from(&d.app().ui.export.location), PathBuf::from(&explicit));
     assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), quick);
 }
 
