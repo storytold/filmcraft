@@ -1158,8 +1158,10 @@ struct Worker {
     /// The last revision that could not be opened again and was written beside the copies that can.
     unopenable: Option<u64>,
     /// Which file the person was last told it is in (none when it could not be written), if they
-    /// were since the last copy that opens.
+    /// were since the last recovery copy that opens.
     told_unopenable: Option<Option<PathBuf>>,
+    /// The same for a refused auto-save, since the last one that was made.
+    told_auto_save: Option<Option<PathBuf>>,
     autosaved: u64,
     first_pending: Option<Instant>,
     last_change: Instant,
@@ -1183,6 +1185,7 @@ impl Worker {
             space_retry: Default::default(),
             unopenable: None,
             told_unopenable: None,
+            told_auto_save: None,
             autosaved: 0,
             first_pending: None,
             last_change: Instant::now(),
@@ -1291,25 +1294,17 @@ impl Worker {
         }
     }
 
-    /// `revision` could not be opened again, so it takes the place of no copy that can. What there
-    /// is of it is kept beside those, or stays due when that fails. The person hears of the first of
-    /// such revisions in a row, and when the file they are in is another one, or none.
-    fn keep_unopenable(&mut self, revision: u64, (dir, name): (PathBuf, String), broken: &filmcraft_format::Unopenable) -> String {
-        let written = names::write_unopenable(&dir, &name, &session_id(&self.session_dir), &broken.bytes);
-        if written.is_ok() {
-            self.unopenable = Some(revision);
+    /// A revision could not be opened again, so it takes the place of no copy that can. What there
+    /// is of it is kept beside those, or stays due when that fails. Returns the file it is in, and
+    /// what to say of it.
+    fn keep_unopenable(&self, (dir, name): (PathBuf, String), broken: &filmcraft_format::Unopenable) -> (Option<PathBuf>, String) {
+        match names::write_unopenable(&dir, &name, &session_id(&self.session_dir), &broken.bytes) {
+            Ok(path) => {
+                let kept = format!("The project as it is now is in {}", path.display());
+                (Some(path), kept)
+            }
+            Err(e) => (None, format!("The project as it is now could not be written to {} either: {e}", dir.display())),
         }
-        let kept = match &written {
-            Ok(path) => format!("The project as it is now is in {}", path.display()),
-            Err(e) => format!("The project as it is now could not be written to {} either: {e}", dir.display()),
-        };
-        let message = format!("no copy of the unsaved changes that opens can be made, as {broken}. Earlier copies stay. {kept}. Undo that change or delete it");
-        let file = written.ok();
-        if self.told_unopenable.as_ref() != Some(&file) {
-            self.told_unopenable = Some(file);
-            self.error(message.clone());
-        }
-        message
     }
 
     fn write_journal(&mut self) -> Result<u64, String> {
@@ -1365,8 +1360,15 @@ impl Worker {
             // it goes with the auto-saves, so its media paths are to be relative to their folder
             let stored = crate::doc_path::project_for_document(&s.project, place.0.join("copy.fcproj").to_str(), |p| s.media.follow(p));
             broken.bytes = filmcraft_format::encode(&stored, false);
-            let message = self.keep_unopenable(revision, place, &broken);
-            if self.unopenable == Some(revision) {
+            let (file, kept) = self.keep_unopenable(place, &broken);
+            let message = format!("no crash-recovery copy that opens can be made, as {broken}. Earlier copies stay. {kept}. Undo that change or delete it");
+            let is_written = file.is_some();
+            if self.told_unopenable.as_ref() != Some(&file) {
+                self.told_unopenable = Some(file);
+                self.error(message.clone());
+            }
+            if is_written {
+                self.unopenable = Some(revision);
                 self.space_retry = Default::default();
                 self.first_pending = None;
             } else {
@@ -1411,7 +1413,7 @@ impl Worker {
             log_io("clear checkpoint records", store.clear());
         }
         self.space_retry = Default::default();
-        (self.unopenable, self.told_unopenable) = (None, None);
+        (self.unopenable, self.told_unopenable, self.told_auto_save) = (None, None, None);
         self.journaled = 0;
     }
 
@@ -1428,9 +1430,26 @@ impl Worker {
             Ok(bytes) => bytes,
             Err(broken) => {
                 let revision = s.revision;
-                let message = self.keep_unopenable(revision, (dir, name), &broken);
-                if self.unopenable == Some(revision) {
+                let (file, kept) = self.keep_unopenable((dir, name), &broken);
+                // The recovery copy is still due: its media paths are stored otherwise, so it can fit where this one is too large.
+                if file.is_some() {
                     self.autosaved = revision;
+                }
+                let recovered = self.journaled == revision;
+                let rest = if recovered {
+                    "The crash-recovery copy has these changes"
+                } else {
+                    "The crash-recovery copy does not have these changes yet. Undo that change or delete it"
+                };
+                let message = format!("this auto-save could not be made, as {broken}. Earlier copies stay. {kept}. {rest}");
+                let told = Some(file);
+                if self.told_auto_save != told && (recovered || self.told_unopenable != told) {
+                    if !recovered {
+                        // what a refused recovery copy of it would say
+                        self.told_unopenable = told.clone();
+                    }
+                    self.told_auto_save = told;
+                    self.error(message.clone());
                 }
                 return Err(message);
             }
@@ -1442,7 +1461,7 @@ impl Worker {
         match r {
             Ok(path) => {
                 self.autosaved = s.revision;
-                (self.unopenable, self.told_unopenable) = (None, None);
+                self.told_auto_save = None;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
                 // An ordinary version is a complete .fcproj. Only a checked folder
                 // revision can replace the manifest.
@@ -1681,5 +1700,75 @@ mod worker_failure_tests {
         assert!(w.auto_save().is_err() && w.autosaved == 7);
         assert_eq!(fs::read_dir(&blocked).unwrap().count(), 1);
         assert_eq!(events.try_iter().count(), 0);
+    }
+
+    /// A worker, its events and its session folder. `snapshot(revision, opens)` below is what it is to save.
+    fn worker(data: &Path) -> (Worker, Receiver<WorkerEvent>, PathBuf) {
+        let session_dir = data.join("1-2");
+        fs::create_dir(&session_dir).unwrap();
+        let (tx, events) = channel();
+        (Worker::new(&AutosaveConfig::new(data), AutoSavePrefs::default(), session_dir.clone(), tx, Default::default()), events, session_dir)
+    }
+
+    fn snapshot(revision: u64, opens: bool) -> Option<Snapshot> {
+        let project = Project { next_id: if opens { 1 } else { u64::MAX }, ..Project::new("Film") };
+        Some(Snapshot { project: Arc::new(project), media: crate::Session::default().media.clone(), revision, path: None })
+    }
+
+    fn errors(events: &Receiver<WorkerEvent>) -> Vec<String> {
+        events.try_iter().filter_map(|e| if let WorkerEvent::Error(e) = e { Some(e) } else { None }).collect()
+    }
+
+    /// The auto-save and the recovery copy store the media paths each their own way, so one can be refused without the
+    /// other: after a refused auto-save the recovery copy is still tried, once.
+    #[test]
+    fn a_refused_auto_save_leaves_the_recovery_copy_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut w, events, session_dir) = worker(dir.path());
+        w.latest = snapshot(6, true);
+        assert_eq!(w.write_journal(), Ok(6));
+        let good = fs::read(session_dir.join(SNAPSHOT)).unwrap();
+
+        w.latest = snapshot(7, false);
+        assert!(w.auto_save().is_err() && w.autosaved == 7, "refused, and written beside the auto-saves");
+        assert!(w.journal_due().is_some(), "the recovery copy is still to be made");
+        assert!(w.write_journal().is_err());
+        assert_eq!(w.journal_due(), None, "refused too, and not tried again");
+        assert_eq!(fs::read(session_dir.join(SNAPSHOT)).unwrap(), good, "the earlier recovery copy stays");
+        let said = errors(&events);
+        assert_eq!(said.len(), 1, "said once: {said:?}");
+        assert!(said[0].starts_with("this auto-save could not be made"), "{said:?}");
+        assert!(said[0].ends_with("The crash-recovery copy does not have these changes yet. Undo that change or delete it"), "{said:?}");
+        // an auto-save that is made says nothing of the recovery copy
+        w.latest = snapshot(7, true);
+        assert!(w.auto_save().is_ok());
+        assert_eq!(w.journal_due(), None);
+    }
+
+    /// Where only the auto-saves are refused, that is said once, with where the changes are, however many recovery
+    /// copies are made meanwhile. (Another project of the same revision stands in for the paths that differ.)
+    #[test]
+    fn refused_auto_saves_beside_good_recovery_copies_are_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut w, events, _) = worker(dir.path());
+        let mut round = |revision, auto_save_opens| {
+            w.latest = snapshot(revision, true);
+            assert_eq!(w.write_journal(), Ok(revision));
+            w.latest = snapshot(revision, auto_save_opens);
+            assert_eq!(w.auto_save().is_ok(), auto_save_opens);
+            errors(&events)
+        };
+        let said = round(1, false);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("this auto-save could not be made") && said[0].ends_with("The crash-recovery copy has these changes"), "{said:?}");
+        assert!(round(2, false).is_empty());
+        assert!(round(3, true).is_empty());
+        assert_eq!(round(4, false).len(), 1, "an auto-save was made in between");
+        // now the recovery copy is refused as well, which the person has not heard
+        w.latest = snapshot(5, false);
+        assert!(w.write_journal().is_err());
+        let said = errors(&events);
+        assert!(said.len() == 1 && said[0].starts_with("no crash-recovery copy that opens can be made"), "{said:?}");
+        assert!(w.auto_save().is_err() && errors(&events).is_empty());
     }
 }
