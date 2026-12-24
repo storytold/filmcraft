@@ -72,6 +72,16 @@ pub fn validate_frame_size(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Bound the size a media item gives for its file. Only the area counts, which bounds what is
+/// allocated for it: a file may be longer than a sequence frame (a screenshot of a web page, a
+/// panorama).
+pub fn validate_media_size(width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_FRAME_PIXELS {
+        return Err(format!("frame size must be positive and at most {MAX_FRAME_PIXELS} pixels total"));
+    }
+    Ok(())
+}
+
 /// The most a pixel aspect ratio may stretch a picture either way (8:1 or 1:8). Real footage stays
 /// well inside (2:1 for 2x anamorphic lenses, 4:3 for HDV, 0.9 for NTSC DV); a ratio beyond it is
 /// garbage from a damaged file and is treated as square.
