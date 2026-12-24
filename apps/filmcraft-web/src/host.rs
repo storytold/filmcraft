@@ -117,6 +117,12 @@ const MAX_PENDING_BYTES: usize = 512 << 20;
 /// Caption sidecar extensions written next to an export.
 const CAPTION_EXTS: [&str; 7] = ["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp"];
 
+/// Whether a failed save counts as an export whose caption sidecar waits for it: project files
+/// are not media, so a rejected project save must not hold a standalone caption output back.
+fn is_media_dependency(path: &str) -> bool {
+    !is_project(path) && !file_ext(path).is_some_and(|e| CAPTION_EXTS.contains(&e.as_str()))
+}
+
 fn file_ext(path: &str) -> Option<String> {
     std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)
 }
@@ -292,12 +298,14 @@ impl Saves {
                     if pending_bytes.saturating_add(bytes.len()) <= MAX_PENDING_BYTES {
                         pending_bytes += bytes.len();
                         retained.push_back(save);
-                        if !file_ext(&path).is_some_and(|e| CAPTION_EXTS.contains(&e.as_str())) {
+                        if is_media_dependency(&path) {
                             failed_media.push(path.clone());
                         }
                     } else {
                         log::error!("host save {name}: not retried, pending save buffer is full");
-                        dropped_media.push(path.clone());
+                        if is_media_dependency(&path) {
+                            dropped_media.push(path.clone());
+                        }
                     }
                     false
                 }
@@ -369,7 +377,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Arc;
 
-    use super::{PendingSave, is_caption_sidecar_of, retire_older_saves};
+    use super::{PendingSave, is_caption_sidecar_of, is_media_dependency, retire_older_saves};
 
     #[test]
     fn a_delivered_save_retires_older_retries_for_its_path() {
@@ -382,6 +390,14 @@ mod tests {
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].path, "/exports/reel.mov");
         assert_eq!(pending_bytes, 1);
+    }
+
+    #[test]
+    fn a_project_save_is_not_a_media_dependency() {
+        assert!(!is_media_dependency("/projects/reel.fcproj"));
+        assert!(!is_media_dependency("/projects/reel.FCPROJ"));
+        assert!(is_media_dependency("/exports/reel.mov"));
+        assert!(!is_media_dependency("/exports/reel.srt"), "a caption sidecar is not a dependency itself");
     }
 
     #[test]
