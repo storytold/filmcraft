@@ -35,7 +35,7 @@ use crate::fft::Fft;
 /// Beats of context on each side of a joint that the similarity looks at.
 pub const CONTEXT: usize = 4;
 /// Longest distance, in beats, looked at to tell whether the music counts in three.
-const LONGEST_REPEAT_LAG: usize = 10;
+const LONGEST_REPEAT_LAG: i64 = 10;
 /// Least `repeat_strength` of music in three.
 const MIN_THREE_STRENGTH: f32 = 0.01;
 /// Shortest piece, in beats (no stutter edits).
@@ -188,19 +188,21 @@ impl Analysis {
         if n > 0.0 { s / n } else { 0.0 }
     }
 
-    /// Mean similarity of beats `lag` apart.
-    fn lag_similarity(&self, lag: usize) -> f32 {
-        let pairs = self.beats.len().saturating_sub(lag);
-        (0..pairs).map(|i| self.sim(i, i + lag)).sum::<f32>() / pairs.max(1) as f32
+    /// Mean similarity of beats whose `numbers` are `lag` apart, if there are any.
+    fn lag_similarity(&self, numbers: &[i64], lag: i64) -> Option<f32> {
+        let partner = |number: &i64| numbers.binary_search(&number.saturating_add(lag)).ok();
+        let pairs = numbers.iter().enumerate().filter_map(|(i, number)| partner(number).map(|j| self.sim(i, j)));
+        let (sum, count) = pairs.fold((0.0, 0usize), |(sum, count), sim| (sum + sim, count + 1));
+        (count > 0).then(|| sum / count as f32)
     }
 
     /// How much more alike beats are a multiple of `count` apart than one beat more or less.
     fn repeat_strength(&self, count: usize) -> f32 {
-        // the last lag needs a pair of beats one further apart
-        let longest = LONGEST_REPEAT_LAG.min(self.beats.len().saturating_sub(2));
-        let lags: Vec<usize> = (count..=longest).step_by(count).collect();
-        let peak = |&lag: &usize| self.lag_similarity(lag) - (self.lag_similarity(lag - 1) + self.lag_similarity(lag + 1)) / 2.0;
-        lags.iter().map(peak).sum::<f32>() / lags.len().max(1) as f32
+        let numbers = self.beat_numbers();
+        let similarity = |lag| self.lag_similarity(&numbers, lag);
+        let peak = |lag: i64| Some(similarity(lag)? - (similarity(lag - 1)? + similarity(lag + 1)?) / 2.0);
+        let peaks: Vec<f32> = (count as i64..=LONGEST_REPEAT_LAG).step_by(count).filter_map(peak).collect();
+        peaks.iter().sum::<f32>() / peaks.len().max(1) as f32
     }
 
     /// Whether the music counts its beats in three (3/4), where a jump of three beats fits.
@@ -632,6 +634,8 @@ fn plan_joints(a: &Analysis, target: i64, params: Params, even_jumps: bool) -> R
     let window = 1 + (7.0 * params.variations.clamp(0.0, 100.0) / 100.0).round() as usize;
     // samples of the shortest jump
     let jump = if even_jumps { 2.0 * a.period } else { a.period };
+    // how far from the target the last joint may land
+    let tolerance = half.max(1) * 2;
     let mut k = joints_for(params.segments).min(((target - len).abs() as f64 / jump).round().max(1.0) as usize);
     // pieces may not get shorter than the minimum
     while k > 1 && target / (k as i64 + 1) < min_piece {
@@ -677,7 +681,7 @@ fn plan_joints(a: &Analysis, target: i64, params: Params, even_jumps: bool) -> R
                 // what the remaining joints still have to absorb
                 let err = (target - new_out) - rest_src;
                 if last {
-                    if err.abs() > half.max(1) * 2 {
+                    if err.abs() > tolerance {
                         continue;
                     }
                 } else {
@@ -688,7 +692,9 @@ fn plan_joints(a: &Analysis, target: i64, params: Params, even_jumps: bool) -> R
                     }
                     // the joints after this one must still each skip (or replay) a whole jump
                     let rem = rest_src - rem_out;
-                    if rem.signum() != (len - target).signum() || (rem.abs() as f64) < (left - 1) as f64 * jump * 0.75 {
+                    let jumps = (left - 1) as f64 * jump;
+                    let least = if even_jumps { jumps - tolerance as f64 } else { jumps * 0.75 };
+                    if rem.signum() != (len - target).signum() || (rem.abs() as f64) < least {
                         continue;
                     }
                 }
@@ -994,6 +1000,22 @@ mod tests {
         let one_joint = Params { segments: 0.0, variations: 50.0 };
         let p = plan(&waltz, waltz.len - 900, one_joint).unwrap();
         assert_eq!(p.cuts().iter().map(|(out_end, in_start)| in_start - out_end).collect::<Vec<_>>(), [900]);
+    }
+
+    #[test]
+    fn music_in_three_is_known_when_the_tracker_missed_beats() {
+        let beats = (0..60).filter(|i| ![7, 16, 26, 35, 44, 53].contains(i)).map(|i| i * 100).collect();
+        assert!(analysis_of(beats, |distance| distance % 3 == 0).counts_in_three());
+    }
+
+    #[test]
+    fn even_jumps_may_end_as_far_from_the_target_as_the_last_joint_allows() {
+        let song = analysis_of((0..60).map(|i| i * 100).collect(), |distance| distance % 2 == 0);
+        for (target, length) in [(6320, 6400), (5680, 5600)] {
+            let p = plan(&song, target, Params::default()).unwrap();
+            assert_eq!(p.len(), length, "{:?}", p.cuts());
+            assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
+        }
     }
 
     #[test]
