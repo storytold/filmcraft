@@ -26,6 +26,21 @@ impl Driver {
         let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
         Some([r[0], r[1], r[2], r[3]])
     }
+    /// The Program monitor's picture once the frame at the playhead is on screen.
+    fn program_pixels(&mut self) -> Vec<u8> {
+        for _ in 0..600 {
+            let app = self.harness.state();
+            if let Some(key) = app.program_picture().filter(|key| key.revision == app.session.monitor_revision())
+                && key.frame == app.session.sequence_rate().frame_at(app.session.playhead())
+                && let Some(picture) = app.frames.get(&key)
+            {
+                return picture.px.clone();
+            }
+            self.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the Program monitor never showed the frame at the playhead");
+    }
     fn shot(&mut self, name: &str) {
         let Some(dir) = shots_dir() else { return };
         // Give frame workers time to deliver full-resolution frames.
@@ -104,6 +119,24 @@ fn alpha_display_mode_shows_a_live_render() {
     shown_live(&mut d, true);
     d.ok("ui.menu.invoke", json!({"id": "view.transparencyGrid", "params": {"monitor": "program"}}));
     shown_live(&mut d, false);
+}
+
+#[test]
+fn the_mute_all_effects_button_takes_the_effects_off_the_program_picture() {
+    let mut d = Driver::demo();
+    let sequence = d.harness.state().session.active_sequence().unwrap();
+    let graded_shot = sequence.video_tracks[0].items.iter().find(|clip| clip.effect("lumetri").is_some()).unwrap();
+    let time = graded_shot.start.0 + graded_shot.duration.0 / 2;
+    d.exec("playhead.set", json!({"time": time}));
+    let graded = d.program_pixels();
+    d.click("program.transport.effects.muteAll");
+    assert!(d.harness.state().session.effects_muted());
+    let muted = d.program_pixels();
+    assert_ne!(muted, graded);
+    d.click("program.transport.effects.muteAll");
+    assert_eq!(d.program_pixels(), graded);
+    d.menu("effects.muteAll");
+    assert_eq!(d.program_pixels(), muted, "the menu command does the same");
 }
 
 fn num(v: &Value) -> f64 {

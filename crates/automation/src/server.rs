@@ -461,7 +461,7 @@ impl FilmcraftMcp {
         };
         match on {
             On::Session(s) => {
-                let r = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AutomationError> {
+                let r = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, bool), AutomationError> {
                     let g = s.lock().unwrap_or_else(PoisonError::into_inner);
                     // read-only: render at `seconds` without moving the playhead (#114)
                     let t = p.seconds.map_or_else(|| g.playhead(), filmcraft_time::Tick::from_seconds_f64);
@@ -469,12 +469,13 @@ impl FilmcraftMcp {
                         g.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or_else(|| AutomationError::Other("no sequence".into()))?;
                     let scale = render_scale(max, w, h);
                     let img = g.try_render_program_at(scale, t).map_err(|e| AutomationError::Other(e.to_string()))?;
-                    png_rgba(img.w as u32, img.h as u32, img.over_black_rgba8(), max)
+                    Ok((png_rgba(img.w as u32, img.h as u32, img.over_black_rgba8(), max)?, g.effects_muted()))
                 })
                 .await
                 .unwrap_or_else(|e| Err(join_error(e)));
                 Ok(match r {
-                    Ok(png) => png_result(&png, "rendered frame"),
+                    Ok((png, false)) => png_result(&png, "rendered frame"),
+                    Ok((png, true)) => png_result(&png, "rendered frame, without the video effects: Mute All Effects is on"),
                     Err(e) => fail(e),
                 })
             }

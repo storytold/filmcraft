@@ -87,7 +87,7 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
     let space = st.color_space.resolve(hdr_seq);
     let pq = hdr_seq && space == ColorSpace::Rec2100;
     let rate = q.settings.frame_rate;
-    let rev = app.session.render_revision();
+    let rev = app.session.monitor_revision();
     let id = egui::Id::unique(("scope-signal", slot));
     let mut cached: Option<(u64, Arc<Signal>, bool)> = ctx.data(|d| d.get_temp(id));
     let key = hash_of((seq_id.0, frame, rev, pq));
@@ -111,7 +111,7 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
         let last: Option<web_time::Instant> = ctx.data(|d| d.get_temp(at));
         if !app.playback.playing || last.is_none_or(|t| now.duration_since(t) >= HDR_INTERVAL) {
             ctx.data_mut(|d| d.insert_temp(at, now));
-            let (project, pool, services, t) = (app.session.project.clone(), app.session.media.clone(), app.session.services.clone(), rate.tick_of(frame));
+            let (project, pool, services, t) = (app.session.monitor_project(), app.session.media.clone(), app.session.services.clone(), rate.tick_of(frame));
             app.scope_worker.submit(ctx, &wslot, key, move || {
                 let provider = pool.provider(project.clone(), services);
                 let signal = Arc::new(filmcraft_engine::scopes::scope_signal_of(&project, seq_id, &provider, t, 0.125, true));
@@ -120,7 +120,7 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
         }
     } else {
         let fkey = FrameKey { target: Target::Sequence(seq_id), frame, size: 250, revision: rev, draft: false };
-        let project = app.session.project.clone();
+        let project = app.session.monitor_project();
         app.frames.request(fkey, rate.tick_of(frame), 0.25, &project, prio);
         if let Some(img) = app.frames.get(&fkey) {
             app.scope_worker
