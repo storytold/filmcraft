@@ -962,8 +962,8 @@ fn quick_export_shares_the_folder_but_not_the_range() {
     d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": other.join("q.wav").to_string_lossy()}}));
     d.frames(2);
     d.click("quickExport.go");
-    assert_eq!(d.app().session.prefs.export.location, other.to_string_lossy());
+    assert_eq!(Path::new(&d.app().session.prefs.export.location), other.as_path());
     assert_eq!(d.app().session.prefs.export.range, "", "Quick Export has no Range to remember");
-    assert_eq!(d.app().ui.export.location, other.to_string_lossy());
+    assert_eq!(Path::new(&d.app().ui.export.location), other.as_path());
     d.wait_until("quick export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
 }
