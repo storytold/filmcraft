@@ -803,6 +803,59 @@ fn the_queue_goes_on_in_an_idle_window_when_a_result_comes_late() {
     assert_ne!(items[1], QueueStatus::Ready, "the next item started: {items:?}");
 }
 
+/// An export that can't start leaves no job behind whose end would bring another pass. The queue goes on to the next one
+/// all the same in a window nobody touches, and says when it is over.
+#[test]
+fn the_queue_goes_on_in_an_idle_window_when_an_export_cannot_start() {
+    use filmcraft_engine::export_tools::QueueStatus;
+    use filmcraft_engine::{Job, JobKind};
+    for last_starts in [true, false] {
+        let mut d = Driver::new(&format!("queue-no-start-{last_starts}"));
+        for name in ["first.wav", "second.wav", "third.wav"] {
+            d.exec(
+                "export.queue.add",
+                json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": d.path(name), "range": "custom", "startSeconds": 0.0, "endSeconds": 0.25}),
+            );
+        }
+        let job = Job::new(903, "Queue: first".into(), JobKind::Queue);
+        let result = job.result.clone();
+        job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        d.app().session.jobs.push(job);
+        {
+            let q = &mut d.app().session.export_queue;
+            q.running = true;
+            q.items[0].status = QueueStatus::Encoding;
+            q.items[0].job = Some(903);
+            // refused as the export starts: no captions file is asked for that this could pad
+            q.items[1].settings.caption_sidecar_every_frame = true;
+            q.items[2].settings.caption_sidecar_every_frame = !last_starts;
+        }
+        // the other work of a new window
+        d.frames(100);
+        *result.lock().unwrap() = Some(Ok(Default::default()));
+        // the passes the window asks for, and no more; the status bar drops its message after a while
+        let mut told = String::new();
+        for _ in 0..200 {
+            d.frames(1);
+            if d.app().ui.status.starts_with("Export queue") {
+                told = d.app().ui.status.clone();
+            }
+            if d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1) {
+                break;
+            }
+        }
+        let q = &d.app().session.export_queue;
+        assert_eq!((q.items[0].status, q.items[1].status), (QueueStatus::Done, QueueStatus::Failed));
+        assert!(q.items[1].error.as_ref().is_some_and(|e| e.contains("captionSidecarEveryFrame")), "{:?}", q.items[1].error);
+        if last_starts {
+            assert!(!matches!(q.items[2].status, QueueStatus::Ready | QueueStatus::Failed), "the last item started: {:?}", q.items[2].status);
+        } else {
+            assert_eq!((q.items[2].status, q.running), (QueueStatus::Failed, false), "the queue is over");
+            assert_eq!(told, "Export queue finished (2 failed)");
+        }
+    }
+}
+
 /// A queue item encoding at 25 %, its job doing 50 units a second with 750 left: the status bar
 /// shows the percentage and the time left, and the item's row shows the same time left.
 #[test]
