@@ -52,11 +52,12 @@ impl TextLook {
         self.0.iter().find(|(def, _)| def.id == "size").and_then(|(_, value)| value.as_f64()).unwrap_or(0.0)
     }
 
-    /// Gives `layer` this look, as large in the frame as the template's own title is at the clip time `at`. Its words,
-    /// place, scale and keyframes of other properties stay; its characters lose the styles of their own.
-    pub fn put_on(&self, layer: &mut EffectInstance, at: Tick) {
+    /// Gives `layer` this look, as large in the frame as the template's own title is at the clip time `at`, in a clip
+    /// shown at `clip_scale`. Its words, place, scale and keyframes of other properties stay; its characters lose the
+    /// styles of their own.
+    pub fn put_on(&self, layer: &mut EffectInstance, at: Tick, clip_scale: f64) {
         let mut look = Self(self.0.clone());
-        look.scale_lengths(1.0 / scale_at(layer, at));
+        look.scale_lengths(1.0 / (scale_at(layer, at) * shown_scale(clip_scale)));
         for (def, value) in look.0 {
             layer.params.insert(def.id.to_string(), Param::new(in_range(def, value)));
         }
@@ -141,10 +142,14 @@ fn value_at(layer: &EffectInstance, def: &ParamDef, at: Tick) -> ParamValue {
     layer.param(def.id).map_or_else(|| def.default.clone(), |param| param.value_at(at))
 }
 
-/// The layer's scale as a factor; 1 while it is not shown at all.
+/// The layer's scale as a factor.
 fn scale_at(layer: &EffectInstance, at: Tick) -> f64 {
-    let percent = layer.param("scale").and_then(|scale| scale.value_at(at).as_f64()).unwrap_or(100.0);
-    if percent.is_finite() && percent > 0.0 { percent / 100.0 } else { 1.0 }
+    shown_scale(layer.param("scale").and_then(|scale| scale.value_at(at).as_f64()).unwrap_or(100.0) / 100.0)
+}
+
+/// `scale`, or 1 while nothing is shown at it.
+fn shown_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
 }
 
 /// A text box as tall as its text, so larger letters don't push the last lines out. Vertical text breaks at the height.

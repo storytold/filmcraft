@@ -26,7 +26,7 @@ use filmcraft_project::gtemplate::{
     layer_uid,
 };
 use filmcraft_project::text_look::TextLook;
-use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, ParamValue, Project, TrackItem};
+use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, ParamValue, Project, Sequence, TrackItem};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
@@ -363,7 +363,7 @@ fn place_template(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The titles a template's look goes on: the named graphic clips, else the selected ones on unlocked tracks, else the
-/// topmost at the playhead; in each `layer`, else the selected text layers, else the frontmost visible one.
+/// topmost at the playhead; in each `layer`, else the selected text layers, else the frontmost one. Never a hidden one.
 fn titles_p(s: &Session, p: &Value) -> Result<Vec<(ClipId, usize)>> {
     let named = crate::commands::target_clips_p(s, p, APPLY_STYLE)?;
     let clips = match named {
@@ -382,6 +382,9 @@ fn named_graphics(s: &Session, mut clips: Vec<ClipId>) -> Result<Vec<ClipId>> {
     if let Some(other) = clips.iter().find(|clip| !crate::graphics::is_graphic(s, seq, **clip)) {
         return Err(bad(APPLY_STYLE, format!("clip {} is not a graphic clip", other.0)));
     }
+    if let Some(locked) = clips.iter().find(|clip| on_locked_track(seq, **clip)) {
+        return Err(bad(APPLY_STYLE, format!("clip {} is on a locked track", locked.0)));
+    }
     let mut seen = HashSet::new();
     clips.retain(|clip| seen.insert(*clip));
     Ok(clips)
@@ -391,24 +394,26 @@ fn selected_graphics(s: &Session) -> Result<Vec<ClipId>> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let selected: Vec<ClipId> = s.state.selection.iter().copied().filter(|clip| crate::graphics::is_graphic(s, seq, *clip)).collect();
     let targets = if selected.is_empty() { target_clip(s, &Value::Null).into_iter().collect() } else { selected };
-    let locked = |clip: &ClipId| seq.find_item(*clip).and_then(|(track, _)| seq.track(track)).is_some_and(|track| track.locked);
-    Ok(targets.into_iter().filter(|clip| !locked(clip)).collect())
+    Ok(targets.into_iter().filter(|clip| !on_locked_track(seq, *clip)).collect())
 }
 
-/// Effect indices of the text layers of `clip` that `p` or the selection names, else of the frontmost visible one.
+fn on_locked_track(seq: &Sequence, clip: ClipId) -> bool {
+    seq.find_item(clip).and_then(|(track, _)| seq.track(track)).is_some_and(|track| track.locked)
+}
+
+/// Effect indices of the visible text layers of `clip` that `p` or the selection names, else of the frontmost one.
 fn text_layers_p(s: &Session, clip: ClipId, p: &Value) -> Result<Vec<usize>> {
     let effects = clip_item(s, clip)?.effects;
-    let is_text = |effect: &usize| effects.get(*effect).is_some_and(filmcraft_project::text_look::is_text);
+    let shows_text = |effect: &usize| effects.get(*effect).is_some_and(|layer| layer.enabled && filmcraft_project::text_look::is_text(layer));
     if p.get("layer").is_some() {
         let (_, effect) = layer_effect_index(s, clip, p)?;
-        return if is_text(&effect) { Ok(vec![effect]) } else { Err(bad(APPLY_STYLE, "the layer is not a text layer")) };
+        return if shows_text(&effect) { Ok(vec![effect]) } else { Err(bad(APPLY_STYLE, "the layer is not a visible text layer")) };
     }
     let layers = layer_indices(&effects);
     // the selected layers are those of a selected clip
     let picked = if s.state.selection.contains(&clip) { &s.state.graphic_layers[..] } else { &[] };
-    let selected: Vec<usize> = picked.iter().filter_map(|layer| layers.get(*layer).copied()).filter(is_text).collect();
-    let is_shown = |effect: &usize| is_text(effect) && effects.get(*effect).is_some_and(|layer| layer.enabled);
-    Ok(if selected.is_empty() { layers.into_iter().rev().find(is_shown).into_iter().collect() } else { selected })
+    let selected: Vec<usize> = picked.iter().filter_map(|layer| layers.get(*layer).copied()).filter(shows_text).collect();
+    Ok(if selected.is_empty() { layers.into_iter().rev().find(shows_text).into_iter().collect() } else { selected })
 }
 
 /// Whether a template's look has a title to go on.
@@ -426,12 +431,12 @@ fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
     let canvas = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or(EngineError::NoSequence)?;
     let look = TextLook::of_template(&template, canvas).ok_or_else(|| bad(APPLY_STYLE, format!("`{}` has no text to take a style from", template.name)))?;
     let titles = titles_p(s, p)?;
+    let shown = titles.iter().map(|&(clip, _)| shown_halfway(s, clip)).collect::<Result<Vec<_>>>()?;
     register_fonts(&template);
     s.edit_sequence("Apply Template Style", |q, _, _| {
-        for &(clip, effect) in &titles {
+        for (&(clip, effect), &(time, scale)) in titles.iter().zip(&shown) {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-            let middle = it.source_time_at(it.start + Tick(it.duration.0 / 2));
-            look.put_on(it.effects.get_mut(effect).ok_or_else(|| bad(APPLY_STYLE, "no such layer"))?, middle);
+            look.put_on(it.effects.get_mut(effect).ok_or_else(|| bad(APPLY_STYLE, "no such layer"))?, time, scale);
         }
         Ok(())
     })?;
@@ -442,6 +447,17 @@ fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
         sync_source_graphics(s, Some(*clip));
     }
     Ok(json!({"template": template.id, "clips": clips, "titles": titles.len()}))
+}
+
+/// Halfway through a graphic clip: the time its layers are read at, and how much the clip's Motion scales them.
+fn shown_halfway(s: &Session, clip: ClipId) -> Result<(Tick, f64)> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let it = clip_item(s, clip)?;
+    let time = it.effect_time_at(it.start + Tick(it.duration.0 / 2));
+    let size = s.project.source_size(it.item).unwrap_or((seq.settings.width, seq.settings.height));
+    let motion = filmcraft_render::layer_matrix(&s.project, seq, &it, size, s.project.source_par(it.item), time);
+    let (layer_time, ..) = filmcraft_render::graphic_clip::graphic_time(&it, time);
+    Ok((layer_time, motion.determinant().abs().sqrt()))
 }
 
 fn template_controls(s: &mut Session, p: &Value) -> Result<Value> {

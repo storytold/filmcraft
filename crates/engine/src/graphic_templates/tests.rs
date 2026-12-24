@@ -930,6 +930,29 @@ fn a_template_style_is_as_large_as_the_template_in_this_sequence() {
     assert_eq!(shown(&s, target, 0, "fill_color"), ParamValue::Color([0.0, 1.0, 0.0, 1.0]));
 }
 
+/// The clip's Motion scale counts, and so does the time a stretched graphic with a protected intro and outro reads its
+/// layers at.
+#[test]
+fn a_template_style_is_as_large_in_a_scaled_clip_and_a_stretched_one() {
+    let mut s = demo("gt-style-motion");
+    let clip = title(&mut s, 600, "Verse");
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": "motion", "param": "scale", "value": 50})).unwrap();
+    let start = item(&s, clip).start.0;
+    for (seconds, scale) in [(0, 100), (4, 300)] {
+        let time = start + seconds * filmcraft_time::TICKS_PER_SECOND;
+        s.execute("graphics.set", json!({"clip": clip.0, "props": {"scale": scale}, "keyframe": true, "time": time})).unwrap();
+    }
+    s.execute("graphics.setResponsiveTime", json!({"clip": clip.0, "introSeconds": 1, "outroSeconds": 1})).unwrap();
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "deltaFrames": 100})).unwrap();
+
+    apply_style(&mut s, json!({"template": "builtin:title-boxed", "clip": clip.0}));
+    let it = item(&s, clip);
+    let (_, layer) = item_layer_specs(&it, it.source_in + Tick(it.duration.0 / 2), canvas(&s)).remove(0);
+    let size = |value: ParamValue| value.as_f64().unwrap();
+    let in_frame = size(shown(&s, clip, 0, "size")) * layer.transform.scale.x * 0.5;
+    assert!((in_frame - size(of_template("builtin:title-boxed", 0, "size"))).abs() < 1e-3, "{in_frame}");
+}
+
 #[test]
 fn a_template_style_goes_on_one_text_layer_and_refuses_what_has_no_text() {
     let mut s = demo("gt-style-layers");
@@ -943,13 +966,17 @@ fn a_template_style_goes_on_one_text_layer_and_refuses_what_has_no_text() {
     s.execute("graphics.template.applyStyle", json!({"template": "builtin:title-basic", "clip": third.0, "layer": "Name"})).unwrap();
     assert_eq!((size(&s, 2), size(&s, 3)), (basic.clone(), boxed));
 
-    // a hidden layer is passed over
+    // a hidden layer is passed over, also when it is selected
     s.execute("graphics.set", json!({"clip": third.0, "layer": "Role", "props": {"enabled": false}})).unwrap();
+    let hidden = shown(&s, third, 3, "size");
+    s.state.selection = vec![third];
+    s.state.graphic_layers = vec![3];
     s.execute("graphics.template.applyStyle", json!({"template": "builtin:callout-pointer", "clip": third.0})).unwrap();
-    assert_eq!(size(&s, 2), of_template("builtin:callout-pointer", 1, "size"));
+    assert_eq!((size(&s, 2), size(&s, 3)), (of_template("builtin:callout-pointer", 1, "size"), hidden));
 
     let refused = |s: &mut Session, params: Value| s.execute("graphics.template.applyStyle", params).unwrap_err().to_string();
-    assert!(refused(&mut s, json!({"template": "builtin:title-basic", "clip": third.0, "layer": "Slab"})).contains("not a text layer"));
+    assert!(refused(&mut s, json!({"template": "builtin:title-basic", "clip": third.0, "layer": "Role"})).contains("not a visible text layer"));
+    assert!(refused(&mut s, json!({"template": "builtin:title-basic", "clip": third.0, "layer": "Slab"})).contains("not a visible text layer"));
     let video = s.active_sequence().unwrap().video_tracks[0].items[0].id;
     assert!(refused(&mut s, json!({"template": "builtin:title-basic", "clip": video.0})).contains("graphic clip"));
     s.execute("playhead.set", json!({"seconds": 900})).unwrap();
@@ -993,6 +1020,10 @@ fn a_template_style_skips_selected_titles_on_locked_tracks() {
     s.state.selection = vec![free, locked];
     let before = shown(&s, locked, 0, "size");
     assert_eq!(apply_style(&mut s, json!({"template": "builtin:title-basic"}))["clips"], json!([free.0]));
+    assert_eq!(shown(&s, locked, 0, "size"), before);
+    // a named one is refused, whatever is selected
+    let named = s.execute("graphics.template.applyStyle", json!({"template": "builtin:title-basic", "clip": locked.0}));
+    assert!(named.unwrap_err().to_string().contains("locked track"));
     assert_eq!(shown(&s, locked, 0, "size"), before);
     s.state.selection = vec![locked];
     assert!(s.execute("graphics.template.applyStyle", json!({"template": "builtin:title-basic"})).is_err());
