@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use filmcraft_project::{ClipId, marked_end};
 
 use crate::FilmcraftApp;
-use crate::dock::PanelKind;
+use crate::dock::{LayoutExt as _, PanelKind};
 use crate::state::{Mode, Tool};
 
 pub struct UiCommand {
@@ -481,7 +481,10 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
     // takes Cmd+=. A Cmd+Plus binding of its own outranked that panel's Cmd+= from the monitor last focused (#2253).
     let zoom_in = craft::keymap::CommandRef::from(craft::ui::canvas::ViewCommands::ZoomIn).id;
     let cmd_equals = craft::keymap::Binding::new(craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::Equals));
-    Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait).replace_defaults(zoom_in, vec![cmd_equals]))
+    // `\` is Zoom to Sequence under any focus: the time view's own `\` would fit the monitor's time bar that has it.
+    let fit = craft::keymap::CommandRef::from(craft::timeline::ui::view::TimeCommand::Fit).id;
+    let catalog = AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait);
+    Ok(catalog.replace_defaults(zoom_in, vec![cmd_equals]).replace_defaults(fit, Vec::new()))
 }
 
 /// Whether a focused text field or the graphic text editor takes the Edit command `id` itself, so
@@ -1149,6 +1152,11 @@ fn route_command(
         "playback.loop" => {
             app.playback.looping = !app.playback.looping;
             return Ok(json!({"loop": app.playback.looping}));
+        }
+        // The Timeline's when it shows: a `TimeCommand` goes to a monitor's time bar when that was the last one used.
+        "view.zoomToSequence" if app.session.active_sequence().is_some() && app.ui.dock.is_visible(PanelKind::Timeline) => {
+            app.ui.timeline.fit_requested = true;
+            return Ok(Value::Null);
         }
         "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => {
             use craft::timeline::ui::view::TimeCommand;
