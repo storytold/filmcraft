@@ -634,8 +634,6 @@ fn plan_joints(a: &Analysis, target: i64, params: Params, even_jumps: bool) -> R
     let window = 1 + (7.0 * params.variations.clamp(0.0, 100.0) / 100.0).round() as usize;
     // samples of the shortest jump
     let jump = if even_jumps { 2.0 * a.period } else { a.period };
-    // how far from the target the last joint may land
-    let tolerance = half.max(1) * 2;
     let mut k = joints_for(params.segments).min(((target - len).abs() as f64 / jump).round().max(1.0) as usize);
     // pieces may not get shorter than the minimum
     while k > 1 && target / (k as i64 + 1) < min_piece {
@@ -648,81 +646,125 @@ fn plan_joints(a: &Analysis, target: i64, params: Params, even_jumps: bool) -> R
             k += 1;
         }
     }
-    let nearest = |x: i64| -> usize { b.partition_point(|&v| v < x).min(m - 1) };
-    let closest = |x: i64| -> usize {
-        let i = nearest(x);
-        if i > 0 && (x - b[i - 1]).abs() <= (b[i] - x).abs() { i - 1 } else { i }
-    };
-    let number = a.beat_numbers();
+    let cutter = Cutter { a, target, numbers: a.beat_numbers(), min_piece, window, jump, even_jumps, half: half.max(1) };
     let mut pieces = Vec::new();
-    let mut src = 0i64; // start of the current piece in the source
-    let mut out = 0i64; // output length so far
-    for jn in 0..k {
-        let left = (k - jn) as i64; // joints still to place (this one included)
-        let out_left = target - out; // output still to make
-        let piece = out_left / (left + 1); // even split of what is left
-        let src_left = len - src;
-        let span = (src_left - out_left) / left; // source skipped (+) or replayed (−) per joint
-        let ni = closest(src + piece);
-        let last = jn + 1 == k;
-        let mut best: Option<(f32, (bool, i64), usize, usize)> = None;
-        let lo_i = ni.saturating_sub(window);
-        for i in lo_i..=(ni + window).min(m - 1) {
-            if b[i] - src < min_piece {
-                continue;
-            }
-            let nj = closest(b[i] + span);
-            for j in nj.saturating_sub(window)..=(nj + window).min(m - 1) {
-                if j == i || len - b[j] < min_piece || (b[j] > b[i]) != (target < len) {
-                    continue;
-                }
-                let new_out = out + (b[i] - src);
-                let rest_src = len - b[j];
-                // what the remaining joints still have to absorb
-                let err = (target - new_out) - rest_src;
-                if last {
-                    if err.abs() > tolerance {
-                        continue;
-                    }
-                } else {
-                    // remaining joints must still be able to fit pieces of the minimum length
-                    let rem_out = target - new_out;
-                    if rem_out < (left) * min_piece {
-                        continue;
-                    }
-                    // the joints after this one must still each skip (or replay) a whole jump
-                    let rem = rest_src - rem_out;
-                    let jumps = (left - 1) as f64 * jump;
-                    let least = if even_jumps { jumps - tolerance as f64 } else { jumps * 0.75 };
-                    if rem.signum() != (len - target).signum() || (rem.abs() as f64) < least {
-                        continue;
-                    }
-                }
-                let score = a.jump_score(i, j);
-                // jump evenly, land the final joint close to the target, then by similarity
-                let landing = if last { err.abs() / half.max(1) } else { 0 };
-                let misses = (even_jumps && (number[j] - number[i]) % 2 != 0, landing);
-                let better = match best {
-                    None => true,
-                    Some((s, e, bi, bj)) => {
-                        let bad = misses.cmp(&e);
-                        bad.is_lt() || (bad.is_eq() && (score > s || (score == s && (i, j) < (bi, bj))))
-                    }
-                };
-                if better {
-                    best = Some((score, misses, i, j));
-                }
+    let mut at = Position { src: 0, out: 0 };
+    for left in (1..=k as i64).rev() {
+        let (i, j) = cutter.best_cut(at, left).ok_or(RemixError::TargetTooShort)?;
+        pieces.push(Piece { src: at.src, len: b[i] - at.src });
+        at = cutter.after(at, i, j);
+    }
+    pieces.push(Piece { src: at.src, len: len - at.src });
+    Ok(Plan { pieces, xfade })
+}
+
+/// Where a piece starts: in the source, and in the output.
+#[derive(Clone, Copy)]
+struct Position {
+    src: i64,
+    out: i64,
+}
+
+/// Places the joints of one plan, first to last. A cut `(i, j)` leaves the source at beat `i` and goes on at beat `j`.
+struct Cutter<'a> {
+    a: &'a Analysis,
+    target: i64,
+    numbers: Vec<i64>,
+    min_piece: i64,
+    /// Beats looked at on each side of the ideal place.
+    window: usize,
+    /// Samples of the shortest jump.
+    jump: f64,
+    even_jumps: bool,
+    /// Half a beat in samples.
+    half: i64,
+}
+
+impl Cutter<'_> {
+    /// The best cut from `at` with `left` joints to place, this one included: jumping evenly comes first, then landing
+    /// the final joint close to the target, then similarity.
+    fn best_cut(&self, at: Position, left: i64) -> Option<(usize, usize)> {
+        let mut best: Option<(f32, (usize, i64), usize, usize)> = None;
+        for (i, j) in self.cuts(at, left) {
+            let odd_jumps = if self.even_jumps { self.odd_jumps(at, left, (i, j)) } else { 0 };
+            let landing = if left == 1 { self.error(self.after(at, i, j)).abs() / self.half } else { 0 };
+            let misses = (odd_jumps, landing);
+            let score = self.a.jump_score(i, j);
+            let better = best.is_none_or(|(s, m, bi, bj)| match misses.cmp(&m) {
+                std::cmp::Ordering::Equal => score > s || (score == s && (i, j) < (bi, bj)),
+                order => order.is_lt(),
+            });
+            if better {
+                best = Some((score, misses, i, j));
             }
         }
-        let Some((_, _, i, j)) = best else {
-            return Err(RemixError::TargetTooShort);
-        };
-        pieces.push(Piece { src, len: b[i] - src });
-        out += b[i] - src;
-        src = b[j];
+        best.map(|(_, _, i, j)| (i, j))
     }
-    pieces.push(Piece { src, len: len - src });
-    Ok(Plan { pieces, xfade })
+
+    /// How many odd jumps a cut brings: its own, and the last one's when an even one can't follow (2 when none can).
+    fn odd_jumps(&self, at: Position, left: i64, (i, j): (usize, usize)) -> usize {
+        let own = usize::from(self.is_odd(i, j));
+        if left != 2 {
+            return own;
+        }
+        let last = self.cuts(self.after(at, i, j), 1).map(|(i, j)| usize::from(self.is_odd(i, j))).min();
+        own + last.unwrap_or(2)
+    }
+
+    fn is_odd(&self, i: usize, j: usize) -> bool {
+        (self.numbers[j] - self.numbers[i]) % 2 != 0
+    }
+
+    fn after(&self, at: Position, i: usize, j: usize) -> Position {
+        Position { src: self.a.beats[j], out: at.out + self.a.beats[i] - at.src }
+    }
+
+    /// What the output misses at the target when the source plays on to its end from `at`.
+    fn error(&self, at: Position) -> i64 {
+        (self.target - at.out) - (self.a.len - at.src)
+    }
+
+    /// The cuts possible from `at` with `left` joints to place, near where they split the rest evenly.
+    fn cuts(&self, at: Position, left: i64) -> impl Iterator<Item = (usize, usize)> {
+        let b = &self.a.beats;
+        let last_beat = b.len() - 1;
+        let around = move |beat: usize| beat.saturating_sub(self.window)..=(beat + self.window).min(last_beat);
+        let piece = (self.target - at.out) / (left + 1);
+        // source skipped (+) or replayed (−) per joint
+        let span = -self.error(at) / left;
+        around(self.closest(at.src + piece))
+            .filter(move |&i| b[i] - at.src >= self.min_piece)
+            .flat_map(move |i| around(self.closest(b[i] + span)).map(move |j| (i, j)))
+            .filter(move |&(i, j)| self.jumps_toward_target(i, j) && self.can_finish(self.after(at, i, j), left - 1))
+    }
+
+    fn closest(&self, x: i64) -> usize {
+        let b = &self.a.beats;
+        let next = b.partition_point(|&v| v < x).min(b.len() - 1);
+        if next > 0 && (x - b[next - 1]).abs() <= (b[next] - x).abs() { next - 1 } else { next }
+    }
+
+    fn jumps_toward_target(&self, i: usize, j: usize) -> bool {
+        j != i && (self.a.beats[j] > self.a.beats[i]) == (self.target < self.a.len)
+    }
+
+    /// Whether `joints` more joints can still reach the target from `at`.
+    fn can_finish(&self, at: Position, joints: i64) -> bool {
+        // how far from the target the last joint may land
+        let tolerance = self.half * 2;
+        let rest = self.a.len - at.src;
+        if rest < self.min_piece {
+            return false;
+        }
+        let missing = -self.error(at);
+        if joints == 0 {
+            return missing.abs() <= tolerance;
+        }
+        // each joint must still skip (or replay) a whole jump, between pieces of the minimum length
+        let jumps = joints as f64 * self.jump;
+        let least = if self.even_jumps { jumps - tolerance as f64 } else { jumps * 0.75 };
+        self.target - at.out >= (joints + 1) * self.min_piece && missing.signum() == (self.a.len - self.target).signum() && missing.abs() as f64 >= least
+    }
 }
 
 // ------------------------------------------------------------------------------------- render
@@ -1016,6 +1058,14 @@ mod tests {
             assert_eq!(p.len(), length, "{:?}", p.cuts());
             assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
         }
+    }
+
+    #[test]
+    fn an_even_jump_leaves_room_for_an_even_last_one() {
+        let beats = (0..18).filter(|i| ![2, 10].contains(i)).map(|i| i * 100).collect();
+        let song = analysis_of(beats, |_| true);
+        let p = plan(&song, 1200, Params { segments: 50.0, variations: 0.0 }).unwrap();
+        assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
     }
 
     #[test]
