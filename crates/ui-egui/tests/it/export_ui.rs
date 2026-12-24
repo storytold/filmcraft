@@ -204,21 +204,44 @@ fn export_mode_settings_and_summary() {
     d.snapshot("export-mode");
 }
 
-#[test]
-fn a_stored_pcm_preset_for_mp4_applies_as_the_aac_the_window_shows() {
+/// A preset as saved before PCM in MP4 was refused.
+fn add_stored_pcm_preset(d: &mut Driver) {
     use filmcraft_engine::export::presets::ExportPreset;
     use filmcraft_engine::export::{AudioCodec, ExportSettings, Format, Multiplexer};
-    let mut d = Driver::new("stored-pcm");
     let mut settings = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mp4, ..Default::default() };
     settings.audio.codec = AudioCodec::Pcm;
     let preset = ExportPreset { name: "Stored PCM".into(), category: "User".into(), description: String::new(), settings, builtin: false };
     d.app().session.export_presets.user.push(preset);
+}
+
+#[test]
+fn a_stored_pcm_preset_for_mp4_applies_as_the_aac_the_window_shows() {
+    use filmcraft_engine::export::AudioCodec;
+    let mut d = Driver::new("stored-pcm");
+    add_stored_pcm_preset(&mut d);
     d.ok("ui.set", json!({"mode": "export"}));
     d.ok("ui.set", json!({"export": {"preset": "Stored PCM"}}));
     d.frames(3);
     assert_eq!(d.app().ui.export.settings.audio.codec, AudioCodec::Auto);
     assert!(d.app().ui.export.settings.validate().is_ok());
     assert_eq!(d.app().ui.export.preset, "Stored PCM");
+}
+
+#[test]
+fn quick_export_takes_a_stored_pcm_preset_for_mp4() {
+    let mut d = Driver::new("quick-stored-pcm");
+    add_stored_pcm_preset(&mut d);
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.click("header.quickExport");
+    let out = d.path("stored.mp4");
+    d.ok("ui.set", json!({"export": {"quickPreset": "Stored PCM", "quickPath": out}}));
+    d.frames(2);
+    d.click("quickExport.go");
+    d.wait_until("quick export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
+    assert!(Path::new(&out).exists(), "{}", d.app().ui.status);
+    // an explicit PCM request is still refused
+    assert!(d.app().session.execute("export.resolve", json!({"preset": "Stored PCM"})).is_err());
 }
 
 thread_local! {
