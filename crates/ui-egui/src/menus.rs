@@ -505,6 +505,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "sequence.showThroughEdits" => Some(st.show_through_edits),
         "markers.rippleSequenceMarkers" => Some(st.ripple_sequence_markers),
         "markers.copyPasteIncludesSequenceMarkers" => Some(st.copy_paste_sequence_markers),
+        "clip.multicamEnable" => Some(multicam_enabled(&app.session)),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         "timeline.videoThumbnails" => Some(timeline.show_thumbnails),
         "timeline.audioWaveforms" => Some(timeline.show_waveforms),
@@ -538,6 +539,15 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         _ => true,
     };
     (enabled, checked)
+}
+
+/// Checkmark of Clip ▸ Multi-Camera ▸ Enable (#4642): the selected nested sequence clips (with
+/// their linked clips) are all enabled multi-camera clips, as in the Timeline's clip menu.
+fn multicam_enabled(session: &filmcraft_engine::Session) -> bool {
+    let Some(q) = session.active_sequence() else { return false };
+    let clips = filmcraft_engine::commands::with_links(session, &session.state.selection);
+    let mut nests = clips.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(|it| session.project.sequence(it.item).is_some()).peekable();
+    nests.peek().is_some() && nests.all(|it| it.multicam.is_some_and(|m| m.enabled))
 }
 
 /// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
