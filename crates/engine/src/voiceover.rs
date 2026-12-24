@@ -440,38 +440,32 @@ fn free_wav_paths(s: &Session, dir: &str, base: &str) -> impl Iterator<Item = St
     })
 }
 
-fn no_free_wav_path(dir: &str, base: &str) -> EngineError {
-    EngineError::Other(format!("{dir}: no free file name for \"{base} <n>.wav\""))
+/// Write a take to the next free WAV of the recording folder: its path and the file's bytes.
+fn write_take(s: &Session, p: &Value, samples: &[f32], rate: u32) -> Result<(String, Vec<u8>)> {
+    write_new_wav(s, &record_dir(s, p)?, &s.prefs.voice_over.name, samples, rate)
 }
 
-/// The first of [`free_wav_paths`]; an error when there is none.
-pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<String> {
-    free_wav_paths(s, dir, base).next().ok_or_else(|| no_free_wav_path(dir, base))
-}
-
-/// Write a take to the next free WAV of the recording folder: its path and the file's bytes. A name
+/// Write `samples` to the first of [`free_wav_paths`]: its path and the file's bytes. A name
 /// that another editor sharing the folder took since it was looked up is passed over: that file
 /// may hold the only copy of a take. (Hosts without exclusive writes, the browser's private
 /// storage, can only replace.)
-fn write_take(s: &Session, p: &Value, samples: &[f32], rate: u32) -> Result<(String, Vec<u8>)> {
-    let dir = record_dir(s, p)?;
-    let base = &s.prefs.voice_over.name;
+pub(crate) fn write_new_wav(s: &Session, dir: &str, base: &str, samples: &[f32], rate: u32) -> Result<(String, Vec<u8>)> {
     if !cfg!(target_arch = "wasm32") {
-        std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
+        std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
     }
     let bytes = write_wav_f32(samples, rate);
     if bytes.is_empty() {
         return Err(EngineError::Other(format!("{dir}: the recording could not be encoded")));
     }
-    let exclusive = s.services.exclusive_writes(&dir);
-    for path in free_wav_paths(s, &dir, base) {
+    let exclusive = s.services.exclusive_writes(dir);
+    for path in free_wav_paths(s, dir, base) {
         match if exclusive { s.services.write_file_new(&path, &bytes) } else { s.services.write_file(&path, &bytes) } {
             Ok(()) => return Ok((path, bytes)),
             Err(e) if exclusive && e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(EngineError::Other(format!("{path}: {e}"))),
         }
     }
-    Err(no_free_wav_path(&dir, base))
+    Err(EngineError::Other(format!("{dir}: no free file name for \"{base} <n>.wav\"")))
 }
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {

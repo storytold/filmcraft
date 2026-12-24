@@ -266,6 +266,21 @@ fn a_take_never_replaces_one_that_took_its_name_meanwhile() {
 }
 
 #[test]
+fn a_narration_never_replaces_a_file_that_took_its_name_meanwhile() {
+    let (mut s, _, _) = demo();
+    let folder = std::sync::Arc::new(SharedFolder::default());
+    s.services = folder.clone();
+    let dir = tempfile::tempdir().unwrap();
+
+    let made = s.execute("tts.create", json!({"text": "Hello.", "voice": "basic-male", "dir": dir.path().to_string_lossy()})).unwrap();
+
+    let other = folder.raced.lock().unwrap().clone().unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), SharedFolder::OTHER);
+    std::fs::remove_file(&other).unwrap();
+    assert_eq!(only_wav(&dir.path().to_string_lossy()).0, made["path"]);
+}
+
+#[test]
 fn hostile_record_points_and_preroll_are_bounded() {
     let (mut s, track, _) = demo();
     assert!(s.execute("audio.voiceover.start", json!({"track":track,"time":-1,"preroll":1e300})).is_err());

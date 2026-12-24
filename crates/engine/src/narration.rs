@@ -202,12 +202,7 @@ fn write_and_import(s: &mut Session, p: &Value, samples: &[f32], rate: u32, near
         Some(d) => d,
         None => crate::voiceover::media_dir(s, p, "Narrations")?,
     };
-    let path = crate::voiceover::unique_wav_path(s, &dir, BASE_NAME)?;
-    if !cfg!(target_arch = "wasm32") {
-        std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
-    }
-    let bytes = crate::voiceover::write_wav_f32(samples, rate);
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let (path, bytes) = crate::voiceover::write_new_wav(s, &dir, BASE_NAME, samples, rate)?;
     let item = crate::commands::import_bytes(s, &path, bytes.into(), None)?;
     Ok((item, path))
 }
