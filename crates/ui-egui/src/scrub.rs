@@ -407,6 +407,8 @@ mod tests {
             let mut now = 0.0;
             let mut after = |app: &mut FilmcraftApp, command: &str| {
                 now += 1.0;
+                app.meters.clear();
+                app.session.previews.live.take_meters();
                 crate::menus::invoke(app, &ctx, command, serde_json::json!({"monitor": "program"})).unwrap();
                 app.scrub_tick(now, false, false);
                 let mut level = -90.0f32;
@@ -425,6 +427,33 @@ mod tests {
             }
             assert_eq!(after(&mut app, "playhead.nextEdit"), (false, false), "a jump");
             assert!(!app.scrub.is_open(), "the output closes");
+        }
+    }
+
+    /// A step into silence empties the meters of every strip, also while the output of the scrub sound is open.
+    #[test]
+    fn a_step_into_silence_empties_the_audio_meters() {
+        let ctx = egui::Context::default();
+        for enabled in [false, true] {
+            let (mut app, _fill) = app(enabled);
+            let rate = app.session.sequence_rate();
+            let end = app.session.active_sequence().unwrap().duration();
+            app.session.set_playhead(rate.tick_of(rate.frame_at(end) + 10));
+            app.scrub_tick(0.0, false, false);
+            let loud = craft::audio::ui::meter::ChannelLevel { level: 0.0, peak: 0.0 };
+            let track = app.session.active_sequence().unwrap().audio_tracks[0].id.0;
+            for strip in [filmcraft_render::mixer::MASTER.0, track] {
+                app.meters.insert(strip, vec![loud; 2]);
+            }
+            crate::menus::invoke(&mut app, &ctx, "playhead.stepForward", serde_json::json!({"monitor": "program"})).unwrap();
+            app.scrub_tick(1.0, false, false);
+            assert_eq!(app.scrub.is_open(), enabled);
+            let started = std::time::Instant::now();
+            while app.meters.values().flatten().any(|meter| meter.level > -80.0) {
+                assert!(started.elapsed().as_secs() < 20, "setting {enabled}: {:?}", app.meters);
+                crate::panels::meters::step(&mut app, &ctx, 0.0);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
 

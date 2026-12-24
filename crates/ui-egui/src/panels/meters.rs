@@ -19,9 +19,9 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
     if !input.is_empty() {
         fresh.push((INPUT_METER, input));
     }
-    let playing = app.playback.playing || app.session.voiceover.recording() || app.scrub.is_open();
+    let playing = app.playback.playing || app.session.voiceover.recording();
     let stepped = app.step_meters.showing(dt) && !playing;
-    let live = playing || stepped;
+    let live = playing || app.scrub.is_open() || stepped;
     let (level_fall, peak_fall) = if live { (20.0, 6.0) } else { (360.0, 360.0) };
     let dt = dt.clamp(0.0, 0.1);
     for meter in app.meters.values_mut().flatten() {
@@ -35,15 +35,16 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
                 *meters = vec![ChannelLevel { level: -90.0, peak: -90.0 }; samples.len()];
             }
             for (meter, sample) in meters.iter_mut().zip(samples) {
-                let db = 20.0 * sample.max(1e-6).log10();
-                if stepped {
-                    // another frame: the level of the last one does not count
-                    *meter = ChannelLevel { level: -90.0, peak: -90.0 };
-                }
+                let db = decibels(sample);
                 meter.level = meter.level.max(db);
                 meter.peak = meter.peak.max(db);
             }
         }
+    }
+    if let Some(peaks) = app.step_meters.take()
+        && stepped
+    {
+        show_step(app, peaks);
     }
     if let Some(hold) = &app.holds.meters {
         for (strip, channels) in &hold.levels {
@@ -55,6 +56,19 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
     let held = app.holds.meters.as_ref();
     if live || app.meters.iter().any(|(strip, channels)| !held.is_some_and(|h| h.levels.contains_key(strip)) && channels.iter().any(moving)) {
         ctx.request_repaint();
+    }
+}
+
+fn decibels(peak: f32) -> f32 {
+    20.0 * peak.max(1e-6).log10()
+}
+
+/// Shows the levels at the frame stepped to in place of the last ones: a strip it has no sound on goes silent.
+fn show_step(app: &mut FilmcraftApp, peaks: crate::step_meters::Peaks) {
+    app.meters.retain(|strip, _| *strip == INPUT_METER);
+    for (strip, channels) in peaks {
+        let levels = channels.into_iter().map(|peak| decibels(peak).max(-90.0)).map(|db| ChannelLevel { level: db, peak: db });
+        app.meters.insert(strip, levels.collect());
     }
 }
 

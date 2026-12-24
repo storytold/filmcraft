@@ -1,79 +1,90 @@
 //! The Audio Meters after a step of the playhead (#5258): the sound at the new frame, mixed on a thread of its own, so
 //! it needs no output device and plays nothing.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use filmcraft_project::ItemId;
+use filmcraft_render::mixer::{LiveMix, mix_graph};
 
 use crate::FilmcraftApp;
 use crate::dock::{LayoutExt as _, PanelKind};
 use crate::scrub::GRAIN_S;
 
-/// How long the mixing thread waits for another step before it ends.
-const IDLE: Duration = Duration::from_secs(2);
 /// How long the level at a frame stays readable, in seconds.
 const SHOWN_S: f32 = 1.0;
 
-type Mix = Box<dyn FnMut(i64, &mut [f32], usize) + Send>;
+/// The peak of each channel, per strip.
+pub(crate) type Peaks = Vec<(u64, Vec<f32>)>;
+/// Mixes the sound at one frame.
+type Mix = Box<dyn FnOnce() -> Peaks + Send>;
 
 #[derive(Default)]
 pub struct StepMeters {
-    /// The sequence the mixing thread mixes, and the samples to mix from.
-    steps: Option<(ItemId, Sender<i64>)>,
-    mixing: Arc<AtomicBool>,
+    steps: Arc<Mutex<Steps>>,
     shown_for: f32,
+}
+
+#[derive(Default)]
+struct Steps {
+    /// The newest step, until the mixing thread takes it.
+    next: Option<Mix>,
+    /// Whether a thread mixes; it ends under the lock, so no step is left behind.
+    mixing: bool,
+    /// The levels at the newest step, until the meters take them.
+    peaks: Option<Peaks>,
 }
 
 impl StepMeters {
     /// Whether the meters show a frame stepped to; `dt` is the time since the last call.
     pub(crate) fn showing(&mut self, dt: f32) -> bool {
-        self.shown_for = if self.mixing.load(Ordering::Acquire) { SHOWN_S } else { (self.shown_for - dt).max(0.0) };
+        self.shown_for = if lock(&self.steps).mixing { SHOWN_S } else { (self.shown_for - dt).max(0.0) };
         self.shown_for > 0.0
     }
 
-    /// Hands `cursor` to the thread that mixes `sequence`, or starts one with `mix`.
-    fn meter(&mut self, sequence: ItemId, cursor: i64, frames: usize, mix: impl FnOnce() -> Mix) {
-        self.mixing.store(true, Ordering::Release);
+    /// The levels at the frame stepped to, once.
+    pub(crate) fn take(&self) -> Option<Peaks> {
+        lock(&self.steps).peaks.take()
+    }
+
+    /// Has `mix` run next, in place of an older step that still waits.
+    fn meter(&mut self, mix: Mix) {
         self.shown_for = SHOWN_S;
-        if self.steps.as_ref().is_some_and(|(id, steps)| *id == sequence && steps.send(cursor).is_ok()) {
+        let mut steps = lock(&self.steps);
+        steps.next = Some(mix);
+        steps.peaks = None;
+        if std::mem::replace(&mut steps.mixing, true) {
             return;
         }
-        let (steps, cursors) = channel();
-        let _ = steps.send(cursor);
-        let mixer = Mixer { mix: mix(), cursors, mixing: self.mixing.clone(), block: vec![0.0; frames * 2] };
-        self.steps = Some((sequence, steps));
-        mixer.start();
-    }
-}
-
-struct Mixer {
-    mix: Mix,
-    cursors: Receiver<i64>,
-    mixing: Arc<AtomicBool>,
-    block: Vec<f32>,
-}
-
-impl Mixer {
-    fn start(mut self) {
-        // the web has no threads: it mixes the one step here
+        drop(steps);
+        let steps = self.steps.clone();
+        // the web has no threads: it mixes here
         if cfg!(target_arch = "wasm32") {
-            self.mix_next();
+            mix_steps(&steps);
         } else {
-            std::thread::spawn(move || while self.mix_next() {});
+            std::thread::spawn(move || mix_steps(&steps));
         }
     }
+}
 
-    /// Mixes at the newest step, which fills the meters. Returns false when none came.
-    fn mix_next(&mut self) -> bool {
-        let Ok(first) = self.cursors.recv_timeout(IDLE) else { return false };
-        let cursor = self.cursors.try_iter().last().unwrap_or(first);
-        (self.mix)(cursor, &mut self.block, 2);
-        self.mixing.store(false, Ordering::Release);
-        true
+fn lock(steps: &Mutex<Steps>) -> MutexGuard<'_, Steps> {
+    steps.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Mixes until no step waits, and keeps the levels of the newest one.
+fn mix_steps(steps: &Mutex<Steps>) {
+    while let Some(mix) = next_step(steps) {
+        let peaks = mix();
+        let mut steps = lock(steps);
+        if steps.next.is_none() {
+            steps.peaks = Some(peaks);
+        }
     }
+}
+
+fn next_step(steps: &Mutex<Steps>) -> Option<Mix> {
+    let mut steps = lock(steps);
+    let next = steps.next.take();
+    steps.mixing = next.is_some();
+    next
 }
 
 impl FilmcraftApp {
@@ -83,10 +94,54 @@ impl FilmcraftApp {
         if !shown || self.ui.mode != crate::state::Mode::Edit {
             return;
         }
-        let (Some(id), Some(sequence)) = (self.session.state.active_sequence, self.session.active_sequence()) else { return };
-        let rate = sequence.settings.sample_rate;
-        let cursor = self.session.playhead().to_units_floor(i64::from(rate));
-        let session = &self.session;
-        self.step_meters.meter(id, cursor, (GRAIN_S * f64::from(rate)) as usize, || Box::new(crate::audio::scrub_mix(session, id, rate)));
+        if let Some(mix) = self.mix_at_playhead() {
+            self.step_meters.meter(mix);
+        }
+    }
+
+    fn mix_at_playhead(&self) -> Option<Mix> {
+        let id = self.session.state.active_sequence?;
+        let rate = self.session.active_sequence()?.settings.sample_rate;
+        let start = self.session.playhead().to_units_floor(i64::from(rate));
+        let frames = (GRAIN_S * f64::from(rate)) as usize;
+        let project = self.session.project.clone();
+        let sources = self.session.media.provider(project.clone(), self.session.services.clone());
+        Some(Box::new(move || {
+            // Its own meters: those of playback add up over several blocks. A rendered audio preview has none.
+            let meters = LiveMix::new();
+            if let Some(sequence) = project.sequence(id) {
+                mix_graph(&project, sequence, start, frames, &sources, Some(&meters));
+            }
+            meters.take_meters().into_iter().map(|(strip, peaks)| (strip.0, peaks)).collect()
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step taken while an older one is mixed shows its own level, whatever the older one finds.
+    #[test]
+    fn the_newest_step_shows_its_own_level() {
+        let mut meters = StepMeters::default();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        meters.meter(Box::new(move || {
+            start.send(()).unwrap();
+            held.recv().unwrap();
+            vec![(1, vec![1.0])]
+        }));
+        started.recv().unwrap();
+        meters.meter(Box::new(|| vec![(1, vec![0.5])]));
+        meters.meter(Box::new(|| vec![(1, vec![0.1])]));
+        assert_eq!(meters.take(), None);
+        release.send(()).unwrap();
+        while meters.showing(0.0) && lock(&meters.steps).mixing {
+            std::thread::yield_now();
+        }
+        assert_eq!(meters.take(), Some(vec![(1, vec![0.1])]));
+        assert_eq!(meters.take(), None, "once");
+        assert!(meters.showing(0.5) && !meters.showing(0.6), "the level stays for a second");
     }
 }
