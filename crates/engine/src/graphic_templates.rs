@@ -6,7 +6,8 @@
 //!   templates live in `<data dir>/Graphics Templates/*.fcgt`. Export As Motion Graphics Template
 //!   makes one from a graphic clip with chosen editable properties; Install copies a `.fcgt` into
 //!   the user folder (Adobe `.mogrt` files are refused without being opened); Apply places a new
-//!   graphic clip; `graphics.template.set` edits a placed template's properties.
+//!   graphic clip; `graphics.template.set` edits a placed template's properties; Apply Style puts the
+//!   look of a template's title on titles that are there already.
 //! - **Responsive design:** `graphics.setRoll` (roll / crawl options), `graphics.setResponsiveTime`
 //!   (protected intro / outro), `graphics.pin` (pin a layer's edges to another layer or the frame).
 //! - **Per-character styles:** `graphics.setCharStyle` styles a range of characters.
@@ -24,6 +25,7 @@ use filmcraft_project::gtemplate::{
     self, ControlKind, FontResource, GraphicsTemplate, TEMPLATE_EXTENSION, TemplateControl, base64_decode, base64_encode, builtin_templates, ensure_uids,
     layer_uid,
 };
+use filmcraft_project::text_look::TextLook;
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, ParamValue, Project, TrackItem};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
 use filmcraft_time::Tick;
@@ -358,6 +360,88 @@ fn place_template(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.state.graphic_layers.clear();
     Ok(json!({"clip": clip.0, "template": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>()}))
+}
+
+/// The titles a template's look goes on: the named graphic clips, else the selected ones on unlocked tracks, else the
+/// topmost at the playhead; in each `layer`, else the selected text layers, else the frontmost visible one.
+fn titles_p(s: &Session, p: &Value) -> Result<Vec<(ClipId, usize)>> {
+    let named = crate::commands::target_clips_p(s, p, APPLY_STYLE)?;
+    let clips = match named {
+        Some(named) => named_graphics(s, named)?,
+        None => selected_graphics(s)?,
+    };
+    let mut titles = Vec::new();
+    for clip in clips {
+        titles.extend(text_layers_p(s, clip, p)?.into_iter().map(|effect| (clip, effect)));
+    }
+    if titles.is_empty() { Err(bad(APPLY_STYLE, "select a graphic clip with text")) } else { Ok(titles) }
+}
+
+fn named_graphics(s: &Session, mut clips: Vec<ClipId>) -> Result<Vec<ClipId>> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    if let Some(other) = clips.iter().find(|clip| !crate::graphics::is_graphic(s, seq, **clip)) {
+        return Err(bad(APPLY_STYLE, format!("clip {} is not a graphic clip", other.0)));
+    }
+    let mut seen = HashSet::new();
+    clips.retain(|clip| seen.insert(*clip));
+    Ok(clips)
+}
+
+fn selected_graphics(s: &Session) -> Result<Vec<ClipId>> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let selected: Vec<ClipId> = s.state.selection.iter().copied().filter(|clip| crate::graphics::is_graphic(s, seq, *clip)).collect();
+    let targets = if selected.is_empty() { target_clip(s, &Value::Null).into_iter().collect() } else { selected };
+    let locked = |clip: &ClipId| seq.find_item(*clip).and_then(|(track, _)| seq.track(track)).is_some_and(|track| track.locked);
+    Ok(targets.into_iter().filter(|clip| !locked(clip)).collect())
+}
+
+/// Effect indices of the text layers of `clip` that `p` or the selection names, else of the frontmost visible one.
+fn text_layers_p(s: &Session, clip: ClipId, p: &Value) -> Result<Vec<usize>> {
+    let effects = clip_item(s, clip)?.effects;
+    let is_text = |effect: &usize| effects.get(*effect).is_some_and(filmcraft_project::text_look::is_text);
+    if p.get("layer").is_some() {
+        let (_, effect) = layer_effect_index(s, clip, p)?;
+        return if is_text(&effect) { Ok(vec![effect]) } else { Err(bad(APPLY_STYLE, "the layer is not a text layer")) };
+    }
+    let layers = layer_indices(&effects);
+    // the selected layers are those of a selected clip
+    let picked = if s.state.selection.contains(&clip) { &s.state.graphic_layers[..] } else { &[] };
+    let selected: Vec<usize> = picked.iter().filter_map(|layer| layers.get(*layer).copied()).filter(is_text).collect();
+    let is_shown = |effect: &usize| is_text(effect) && effects.get(*effect).is_some_and(|layer| layer.enabled);
+    Ok(if selected.is_empty() { layers.into_iter().rev().find(is_shown).into_iter().collect() } else { selected })
+}
+
+/// Whether a template's look has a title to go on.
+pub fn has_title(s: &Session) -> std::result::Result<(), String> {
+    has_seq(s)?;
+    titles_p(s, &Value::Null).map(|_| ()).map_err(|_| "select a graphic clip with text".into())
+}
+
+const APPLY_STYLE: &str = "graphics.template.applyStyle";
+
+/// Give titles the look of a template's title, as one undo step.
+fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
+    let key = str_p(p, "template").ok_or_else(|| bad(APPLY_STYLE, "need `template`"))?;
+    let template = find_template(s, key)?.template;
+    let canvas = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or(EngineError::NoSequence)?;
+    let look = TextLook::of_template(&template, canvas).ok_or_else(|| bad(APPLY_STYLE, format!("`{}` has no text to take a style from", template.name)))?;
+    let titles = titles_p(s, p)?;
+    register_fonts(&template);
+    s.edit_sequence("Apply Template Style", |q, _, _| {
+        for &(clip, effect) in &titles {
+            let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+            let middle = it.source_time_at(it.start + Tick(it.duration.0 / 2));
+            look.put_on(it.effects.get_mut(effect).ok_or_else(|| bad(APPLY_STYLE, "no such layer"))?, middle);
+        }
+        Ok(())
+    })?;
+    let mut clips: Vec<ClipId> = titles.iter().map(|(clip, _)| *clip).collect();
+    clips.dedup();
+    // the other clips of a shared graphic follow these, not the other way round
+    for clip in &clips {
+        sync_source_graphics(s, Some(*clip));
+    }
+    Ok(json!({"template": template.id, "clips": clips, "titles": titles.len()}))
 }
 
 fn template_controls(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1260,6 +1344,14 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"template":id|name|path,"values":{control id or name: value}?,"time":ticks?,"track":index?}"#,
             has_seq,
             apply_template,
+        ),
+        spec(
+            "graphics.template.applyStyle",
+            "Apply Template Style",
+            &[],
+            r#"{"template":id|name|path,"clip":id? | "clips":[id]? (graphic clips; default: the selected ones on unlocked tracks, else the topmost at the playhead),"layer":n|name? (default: the selected text layers, else the frontmost visible one)} (gives existing titles the font, size, colors, stroke, background and shadow of the template's largest text; their words, place and timing stay, keyframes of these properties and styles of single characters go)"#,
+            has_title,
+            apply_style,
         ),
         spec(
             "graphics.template.export",

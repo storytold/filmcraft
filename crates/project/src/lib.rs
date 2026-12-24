@@ -26,6 +26,7 @@ pub mod mixer;
 pub mod multicam;
 pub mod narration;
 pub mod script;
+pub mod text_look;
 pub mod transcript;
 pub mod vtransition;
 

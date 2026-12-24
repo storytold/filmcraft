@@ -245,6 +245,7 @@ engine at runtime.
 |---|---|---|
 | `graphics.template.list` | (query) | `query`, `category`, `source` (builtin / user) |
 | `graphics.template.apply` | Browse tab: drag or double-click | `template` (id, name or `.fcgt` path), `values` {control: value}, `time`, `track` |
+| `graphics.template.applyStyle` | Browse tab ▸ Apply Style | `template`, `clip` or `clips` (default: the selected graphics on unlocked tracks, else the topmost at the playhead), `layer` (default: the selected text layers, else the frontmost visible one) |
 | `graphics.template.export` | Graphics ▸ Export As Motion Graphics Template… | `clip`, `name`, `category`, `description`, `controls` [{`layer`, `param`, `name`, `kind`, `min`, `max`}], `path` (default: the user folder), `embedFonts` |
 | `file.exportGraphicsTemplate` | File ▸ Export ▸ Motion Graphics Template… | as above |
 | `graphics.template.install` | Graphics ▸ Install Motion Graphics Template… | `path` (a `.fcgt`) |
@@ -257,6 +258,9 @@ User templates live in `<data dir>/Graphics Templates/`.
 **Essential Graphics panel.** *Browse* lists the built-in and user templates as cards with
 engine-rendered thumbnails, a search field and a category filter; click selects, double-click or
 Apply places the template at the playhead, dragging a card onto a video track places it there,
+Apply Style gives the selected titles the font, size, colors, stroke, background and shadow of the
+template's largest text and keeps their words, place and timing (keyframes of these properties and
+styles of single characters go, and a text box becomes as tall as its text),
 Install… picks a `.fcgt`, Remove deletes a user template. *Edit* is the graphic editor; for a graphic
 made from a template it starts with **Template Properties** (one editor per control). With no layer
 selected it shows **Responsive Design – Time** (intro / outro, Roll with its options); with a layer

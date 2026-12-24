@@ -851,3 +851,170 @@ fn gesture_edits_of_template_time_and_roll_are_one_undo_step() {
     s.execute("graphics.setRoll", json!({"clip": c.0, "easeInFrames": 4})).unwrap();
     assert_eq!(s.history.undo.len(), undo + 2);
 }
+
+/// The value a text layer's property shows at the clip's start.
+fn shown(s: &Session, clip: ClipId, layer: usize, id: &str) -> ParamValue {
+    let it = item(s, clip);
+    let effect = filmcraft_project::graphic::layer_indices(&it.effects)[layer];
+    it.effects[effect].param(id).unwrap().value_at(it.source_in)
+}
+
+/// The value a property has in a built-in template's layer.
+fn of_template(id: &str, layer: usize, param: &str) -> ParamValue {
+    let template = filmcraft_project::gtemplate::builtin_templates().into_iter().find(|t| t.id == id).unwrap();
+    template.layers[layer].param(param).unwrap().value.clone()
+}
+
+fn apply_style(s: &mut Session, params: Value) -> Value {
+    s.execute("graphics.template.applyStyle", params).unwrap()
+}
+
+fn title(s: &mut Session, seconds: u32, text: &str) -> ClipId {
+    s.execute("playhead.set", json!({"seconds": seconds})).unwrap();
+    let clip = clip_of(&s.execute("graphics.newText", json!({"text": text})).unwrap());
+    s.execute("graphics.set", json!({"clip": clip.0, "props": {"position": [300, 200], "align": "right", "opacity": 80}})).unwrap();
+    clip
+}
+
+#[test]
+fn a_template_style_goes_on_the_selected_titles_and_keeps_their_words_and_place() {
+    let mut s = demo("gt-style");
+    let (first, second) = (title(&mut s, 600, "Verse one"), title(&mut s, 620, "Verse two"));
+    // a word in its own colour, an animated size: the style replaces both
+    s.execute("graphics.setCharStyle", json!({"clip": first.0, "start": 0, "end": 5, "style": {"fill": "#ff0000"}})).unwrap();
+    s.execute("graphics.set", json!({"clip": second.0, "props": {"size": 40}, "keyframe": true})).unwrap();
+    s.execute("timeline.select", json!({"clips": [first.0, second.0]})).unwrap();
+    let clips_before = s.active_sequence().unwrap().all_tracks().map(|t| t.items.len()).sum::<usize>();
+    let undo_before = s.history.undo.len();
+
+    let done = s.execute("graphics.template.applyStyle", json!({"template": "Title – Boxed"})).unwrap();
+    assert_eq!(done["clips"], json!([first.0, second.0]));
+    for (clip, words) in [(first, "Verse one"), (second, "Verse two")] {
+        assert_eq!(texts(&s, clip), [words]);
+        for param in ["size", "font_style", "background", "background_color", "shadow_blur"] {
+            assert_eq!(shown(&s, clip, 0, param), of_template("builtin:title-boxed", 0, param), "{param}");
+        }
+        assert_eq!(shown(&s, clip, 0, "position"), ParamValue::Vec2(filmcraft_geom::Vec2::new(300.0, 200.0)));
+        assert_eq!(shown(&s, clip, 0, "align"), ParamValue::Choice(2));
+        assert_eq!(shown(&s, clip, 0, "opacity"), ParamValue::Float(80.0));
+        let layer = item(&s, clip).effects.into_iter().find(filmcraft_project::graphic::is_layer).unwrap();
+        assert!(layer.layer.is_none_or(|extra| extra.runs.is_empty()));
+        assert!(!layer.params["size"].is_animated());
+    }
+    assert_eq!(s.active_sequence().unwrap().all_tracks().map(|t| t.items.len()).sum::<usize>(), clips_before);
+    assert_eq!(s.history.undo.len(), undo_before + 1, "one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shown(&s, first, 0, "background"), ParamValue::Bool(false));
+}
+
+/// A template made for another frame size, or a title that is scaled, still gives letters as large in the frame as the
+/// template placed there would show.
+#[test]
+fn a_template_style_is_as_large_as_the_template_in_this_sequence() {
+    let mut s = demo("gt-style-size");
+    let source = title(&mut s, 600, "All bold");
+    s.execute("graphics.set", json!({"clip": source.0, "props": {"size": 50, "scale": 200}})).unwrap();
+    // the whole text styled as characters is the title's style too
+    s.execute("graphics.setCharStyle", json!({"clip": source.0, "style": {"font_style": "Bold", "size": 60, "fill": "#00ff00"}})).unwrap();
+    let path = tmp_dir("gt-style-size-file").join("mine.fcgt");
+    s.execute("graphics.template.export", json!({"clip": source.0, "name": "Mine", "path": path})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Tall", "fps": 25, "width": 3840, "height": 2160, "video": 2, "audio": 0})).unwrap();
+    let target = clip_of(&s.execute("graphics.newText", json!({"text": "Small"})).unwrap());
+    s.execute("graphics.set", json!({"clip": target.0, "props": {"scale": 50}})).unwrap();
+
+    s.execute("graphics.template.applyStyle", json!({"template": path, "clip": target.0})).unwrap();
+    // 60 px at 200 % on a 1920 frame is 240 px on a 3840 one: 480 px at the title's 50 %
+    assert_eq!(shown(&s, target, 0, "size"), ParamValue::Float(480.0));
+    assert_eq!(shown(&s, target, 0, "scale"), ParamValue::Float(50.0));
+    assert_eq!(shown(&s, target, 0, "font_style"), ParamValue::Text("Bold".into()));
+    assert_eq!(shown(&s, target, 0, "fill_color"), ParamValue::Color([0.0, 1.0, 0.0, 1.0]));
+}
+
+#[test]
+fn a_template_style_goes_on_one_text_layer_and_refuses_what_has_no_text() {
+    let mut s = demo("gt-style-layers");
+    let third = clip_of(&s.execute("graphics.template.apply", json!({"template": "builtin:lower-third-slab"})).unwrap());
+    let size = |s: &Session, layer| shown(s, third, layer, "size");
+    let (boxed, basic) = (of_template("builtin:title-boxed", 0, "size"), of_template("builtin:title-basic", 0, "size"));
+    let name = size(&s, 2);
+    // slab, accent, name, role: the frontmost text is the role
+    s.execute("graphics.template.applyStyle", json!({"template": "builtin:title-boxed", "clip": third.0})).unwrap();
+    assert_eq!((size(&s, 2), size(&s, 3)), (name, boxed.clone()));
+    s.execute("graphics.template.applyStyle", json!({"template": "builtin:title-basic", "clip": third.0, "layer": "Name"})).unwrap();
+    assert_eq!((size(&s, 2), size(&s, 3)), (basic.clone(), boxed));
+
+    // a hidden layer is passed over
+    s.execute("graphics.set", json!({"clip": third.0, "layer": "Role", "props": {"enabled": false}})).unwrap();
+    s.execute("graphics.template.applyStyle", json!({"template": "builtin:callout-pointer", "clip": third.0})).unwrap();
+    assert_eq!(size(&s, 2), of_template("builtin:callout-pointer", 1, "size"));
+
+    let refused = |s: &mut Session, params: Value| s.execute("graphics.template.applyStyle", params).unwrap_err().to_string();
+    assert!(refused(&mut s, json!({"template": "builtin:title-basic", "clip": third.0, "layer": "Slab"})).contains("not a text layer"));
+    let video = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    assert!(refused(&mut s, json!({"template": "builtin:title-basic", "clip": video.0})).contains("graphic clip"));
+    s.execute("playhead.set", json!({"seconds": 900})).unwrap();
+    let shape = clip_of(&s.execute("graphics.newShape", json!({"shape": "ellipse"})).unwrap());
+    let path = tmp_dir("gt-style-shape").join("shape.fcgt");
+    s.execute("graphics.template.export", json!({"clip": shape.0, "name": "Dot", "path": path, "controls": [{"layer": 0, "param": "fill_color"}]})).unwrap();
+    assert!(refused(&mut s, json!({"template": path, "clip": third.0})).contains("no text"));
+    assert!(refused(&mut s, json!({"template": "builtin:title-basic", "clip": shape.0})).contains("with text"));
+}
+
+/// The size a title pops in from or bounces to is not its size, and one word in its own colour leaves the rest to share.
+#[test]
+fn a_template_style_reads_a_bouncing_title_at_rest_and_what_its_characters_share() {
+    let mut s = demo("gt-style-bounce");
+    let source = title(&mut s, 600, "All bold");
+    let start = item(&s, source).start.0;
+    for (frame, scale) in [(0, 0), (5, 115), (10, 100)] {
+        let time = start + frame * filmcraft_time::TICKS_PER_SECOND / 25;
+        s.execute("graphics.set", json!({"clip": source.0, "props": {"scale": scale}, "keyframe": true, "time": time})).unwrap();
+    }
+    s.execute("graphics.setCharStyle", json!({"clip": source.0, "style": {"font_style": "Bold", "size": 60}})).unwrap();
+    s.execute("graphics.setCharStyle", json!({"clip": source.0, "start": 4, "end": 8, "style": {"fill": "#ffff00"}})).unwrap();
+    let plain = shown(&s, source, 0, "fill_color");
+    let path = tmp_dir("gt-style-bounce-file").join("bounce.fcgt");
+    s.execute("graphics.template.export", json!({"clip": source.0, "name": "Bounce", "path": path})).unwrap();
+
+    let target = title(&mut s, 620, "Next");
+    apply_style(&mut s, json!({"template": path, "clip": target.0}));
+    assert_eq!(shown(&s, target, 0, "size"), ParamValue::Float(60.0));
+    assert_eq!(shown(&s, target, 0, "font_style"), ParamValue::Text("Bold".into()));
+    assert_eq!(shown(&s, target, 0, "fill_color"), plain);
+}
+
+#[test]
+fn a_template_style_skips_selected_titles_on_locked_tracks() {
+    let mut s = demo("gt-style-locked");
+    let (free, locked) = (title(&mut s, 600, "Free"), title(&mut s, 600, "Locked"));
+    let track = s.active_sequence().unwrap().find_item(locked).unwrap().0;
+    s.execute("timeline.select", json!({"clips": [free.0, locked.0]})).unwrap();
+    s.execute("timeline.setTrack", json!({"track": track.0, "locked": true})).unwrap();
+    s.state.selection = vec![free, locked];
+    let before = shown(&s, locked, 0, "size");
+    assert_eq!(apply_style(&mut s, json!({"template": "builtin:title-basic"}))["clips"], json!([free.0]));
+    assert_eq!(shown(&s, locked, 0, "size"), before);
+    s.state.selection = vec![locked];
+    assert!(s.execute("graphics.template.applyStyle", json!({"template": "builtin:title-basic"})).is_err());
+}
+
+/// Clips that share one source graphic follow the styled one, also when another of them was changed on its own before.
+#[test]
+fn a_template_style_reaches_every_clip_of_a_source_graphic() {
+    let mut s = demo("gt-style-source");
+    let first = title(&mut s, 600, "Shared");
+    s.execute("graphics.upgradeToSourceGraphic", json!({"clip": first.0})).unwrap();
+    let source = item(&s, first).item;
+    let later = item(&s, first).start.0 + 20 * filmcraft_time::TICKS_PER_SECOND;
+    s.execute("timeline.place", json!({"item": source.0, "track": "V1", "time": later})).unwrap();
+    let second = s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.items).find(|i| i.item == source && i.id != first).unwrap().id;
+    let layer = filmcraft_project::graphic::layer_indices(&item(&s, second).effects)[0];
+    s.execute("effects.setParam", json!({"clip": second.0, "effect": layer, "param": "size", "value": 20})).unwrap();
+
+    s.state.selection = vec![first];
+    apply_style(&mut s, json!({"template": "builtin:title-boxed"}));
+    for clip in [first, second] {
+        assert_eq!(shown(&s, clip, 0, "size"), of_template("builtin:title-boxed", 0, "size"));
+        assert_eq!(texts(&s, clip), ["Shared"]);
+    }
+}
