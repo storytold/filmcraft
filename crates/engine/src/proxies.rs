@@ -133,12 +133,12 @@ pub fn transcode(
 }
 
 /// Output path, plus the already-open file to write into when the caller holds one.
-struct Dest<'a> {
-    path: &'a str,
-    file: Option<Arc<std::fs::File>>,
+pub(crate) struct Dest<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) file: Option<Arc<std::fs::File>>,
 }
 
-fn transcode_with_file(
+pub(crate) fn transcode_with_file(
     source: &ProjectItem,
     src: SharedSource,
     range: Option<TimeRange>,
@@ -261,22 +261,22 @@ fn transcode_with_file(
 
 /// An output created exclusively while choosing its name. Unless kept after a successful
 /// transcode, dropping it removes only that file (including on a cancelled or rejected job).
-struct ReservedOutput {
+pub(crate) struct ReservedOutput {
     path: PathBuf,
     file: Option<Arc<std::fs::File>>,
     keep: bool,
 }
 
 impl ReservedOutput {
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    fn file(&self) -> Option<Arc<std::fs::File>> {
+    pub(crate) fn file(&self) -> Option<Arc<std::fs::File>> {
         self.file.clone()
     }
 
-    fn preserve(&mut self) {
+    pub(crate) fn preserve(&mut self) {
         self.keep = true;
     }
 }
@@ -295,14 +295,16 @@ impl Drop for ReservedOutput {
     }
 }
 
-/// Reserve a numbered output name without following a later replacement of its pathname.
-fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
+/// Reserve a numbered output name without following a later replacement of its pathname. Names in
+/// `taken` that differ only in case are taken too: they are one file on Windows and macOS.
+pub(crate) fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    let taken: Vec<String> = taken.iter().map(|p| folded(p)).collect();
     let mut n = 1;
     loop {
         let name = if n == 1 { format!("{stem}{suffix}.{ext}") } else { format!("{stem}{suffix} {n}.{ext}") };
         let path = dir.join(name);
-        if taken.contains(&path.to_string_lossy().into_owned()) {
+        if taken.contains(&folded(&path.to_string_lossy())) {
             n += 1;
             continue;
         }
@@ -325,12 +327,13 @@ pub fn frame_count(clip: &MediaClip, range: Option<TimeRange>) -> u64 {
 
 /// `<dir>/<stem><suffix>.<ext>`, numbered when the name is taken.
 pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> PathBuf {
+    let taken: Vec<String> = taken.iter().map(|p| folded(p)).collect();
     let mut n = 1;
     loop {
         let name = if n == 1 { format!("{stem}{suffix}.{ext}") } else { format!("{stem}{suffix} {n}.{ext}") };
         let p = dir.join(name);
         // a dangling symbolic link is taken too: writing through it would create the file where it points
-        if std::fs::symlink_metadata(&p).is_err() && !taken.contains(&p.to_string_lossy().into_owned()) {
+        if std::fs::symlink_metadata(&p).is_err() && !taken.contains(&folded(&p.to_string_lossy())) {
             return p;
         }
         n += 1;
@@ -339,7 +342,12 @@ pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[Str
 
 /// The file name without its extension, case folded, as proxy names are compared.
 fn folded_stem(path: &str) -> Option<String> {
-    Path::new(path).file_stem().map(|s| s.to_string_lossy().to_lowercase().chars().map(one_lowercase).collect())
+    Path::new(path).file_stem().map(|s| folded(&s.to_string_lossy()))
+}
+
+/// `name` case folded.
+fn folded(name: &str) -> String {
+    name.to_lowercase().chars().map(one_lowercase).collect()
 }
 
 /// The one lowercase form of `c`, a lowercase letter that may have two: `ς` at a word's end and `σ`
@@ -607,8 +615,19 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             }
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
+            let (src, loss) = crate::transcode_loss::watch(src);
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
                 Ok(r) => {
+                    // A proxy only stands in for viewing, and shows what the original shows. A copy
+                    // that would become the clip's own file must hold all of it: this one goes (the
+                    // reservation dropped here takes the file with it) and the clip stays as it is.
+                    if let Some(why) = loss.first() {
+                        if on_done == OnDone::ReplaceMedia {
+                            warnings.push(format!("{name}: not transcoded, the clip stays on its original: {why}"));
+                            continue;
+                        }
+                        warnings.push(format!("{name}: the copy lacks pictures or sound of the original: {why}"));
+                    }
                     bytes += r.bytes;
                     warnings.extend(r.warnings);
                     output.preserve();

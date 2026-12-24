@@ -76,6 +76,7 @@ pub mod speech_models;
 pub mod stabilizer;
 pub mod still_migration;
 pub mod sync;
+mod transcode_loss;
 pub mod transcript;
 pub mod transcript_cache;
 pub mod transcript_export;
@@ -2023,6 +2024,8 @@ mod tests;
 mod timeline_move_tests;
 #[cfg(test)]
 mod track_params_tests;
+#[cfg(test)]
+mod transcode_loss_tests;
 #[cfg(test)]
 mod transcript_cache_tests;
 #[cfg(test)]

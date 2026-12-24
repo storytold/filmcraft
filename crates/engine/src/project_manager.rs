@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, str_p, u64_p};
 use crate::media_pool::Identify;
-use crate::proxies::{Preset, preset, unique_path};
+use crate::proxies::{Dest, Preset, ReservedOutput, preset, reserve_unique_path, unique_path};
 use crate::{EngineError, Result, Session};
 
 /// Media time used per item (min, max) across the sequences, following nested sequences.
@@ -335,6 +335,31 @@ thread_local! {
     pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
 }
 
+/// The file `item` names, as the project stores it.
+fn media_file(item: &filmcraft_project::ProjectItem) -> Option<&str> {
+    match &item.as_media()?.media {
+        MediaRef::File { path } => Some(path),
+        MediaRef::Generator(_) => None,
+    }
+}
+
+/// A new file at the planned name `out`, numbered when that is taken on disk or planned for another
+/// of the job's files. `original`: under this file's extension instead.
+fn reserve(out: &str, original: Option<&str>, work: &[Work]) -> std::result::Result<ReservedOutput, String> {
+    let taken: Vec<String> =
+        work.iter().flat_map(|w| std::iter::once(&w.out).chain(w.proxy.as_ref().map(|(_, to)| to))).filter(|p| *p != out).cloned().collect();
+    let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let path = Path::new(out);
+    let ext = name(original.map_or(path, Path::new).extension());
+    reserve_unique_path(path.parent().unwrap_or(Path::new(".")), &name(path.file_stem()), "", &ext, &taken).map_err(|e| e.to_string())
+}
+
+/// Copy the file at `from` into the new file `to`.
+fn copy_into(from: &str, to: &ReservedOutput) -> std::io::Result<u64> {
+    let file = to.file().ok_or(std::io::ErrorKind::NotFound)?;
+    std::io::copy(&mut std::fs::File::open(from)?, &mut &*file)
+}
+
 fn execute(
     mut proj: Project,
     work: Vec<Work>,
@@ -362,6 +387,7 @@ fn execute(
         if let Some(why) = w.unlisted {
             *behind.entry(why).or_default() += 1;
         }
+        let mut out = w.out.clone();
         match w.range {
             None => {
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
@@ -370,21 +396,39 @@ fn execute(
             Some(r) => {
                 let source = proj.item(w.item).filter(|i| i.as_media().is_some()).cloned().ok_or("item vanished")?;
                 let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{}: no source", source.name))?;
-                let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
-                bytes += rep.bytes;
-                notes.extend(rep.warnings);
-                // the clip now starts at the range start: shift its uses, take the new file's info
-                proj.shift_media_time(w.item, r.start);
-                let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
-                let fname = Path::new(&w.out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
-                if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
-                    mm.info = info;
-                    mm.detach_proxy();
+                let (src, loss) = crate::transcode_loss::watch(src);
+                // Created by this job, and removed again unless kept: whatever else is or comes to
+                // be at a planned name is left alone.
+                let mut output = reserve(&w.out, None, &work)?;
+                out = output.path().to_string_lossy().into_owned();
+                let rep = crate::proxies::transcode_with_file(&source, src, Some(r), Dest { path: &out, file: output.file() }, pr, prog)?;
+                if let Some(why) = loss.first() {
+                    // The copied project may outlive the originals, so a trimmed copy that lost
+                    // some of its original doesn't go in it: the file itself does, as it is, and
+                    // the clip's media time stays the original's.
+                    drop(output);
+                    let mut whole = reserve(&w.out, media_file(&source), &work)?;
+                    out = whole.path().to_string_lossy().into_owned();
+                    bytes += copy_into(&w.src_path, &whole).map_err(|e| format!("copying {}: {e} (its trimmed copy was incomplete: {why})", w.src_path))?;
+                    whole.preserve();
+                    notes.push(format!("{}: copied whole, not trimmed: {why}", source.name));
+                } else {
+                    output.preserve();
+                    bytes += rep.bytes;
+                    notes.extend(rep.warnings);
+                    // the clip now starts at the range start: shift its uses, take the new file's info
+                    proj.shift_media_time(w.item, r.start);
+                    let b = std::fs::read(&out).map_err(|e| format!("{out}: {e}"))?;
+                    let fname = Path::new(&out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{out}: {e}"))?.info().clone();
+                    if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
+                        mm.info = info;
+                        mm.detach_proxy();
+                    }
                 }
             }
         }
-        let record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
+        let record = crate::media_pool::read_record(&out, services, Identify::IfReadable).ok();
         // A proxy listed by a read of its original goes along only while the source stayed that
         // file across the copy and the copy is that file; its copy then records the original's
         // copy as what it was made from.
@@ -409,7 +453,7 @@ fn execute(
                 .map_err(|e| format!("copying {from}: {e}"))?;
         }
         if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
-            mm.media = MediaRef::File { path: w.out.clone() };
+            mm.media = MediaRef::File { path: out };
             mm.offline = false;
             mm.identity = record.as_ref().and_then(|r| r.identity);
             mm.last_read = record;

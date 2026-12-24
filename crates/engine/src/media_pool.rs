@@ -1373,8 +1373,10 @@ impl MediaSource for UnsupportedAsSlate {
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         match self.decode(|| self.inner.video_frame(req)) {
             Err(MediaError::Unsupported(why)) => {
-                self.record_unreadable(why);
-                self.slate.video_frame(req)
+                self.record_unreadable(why.clone());
+                let slate = self.slate.video_frame(req);
+                filmcraft_media::stand_in::note(|| why);
+                slate
             }
             r => r,
         }
