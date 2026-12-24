@@ -157,6 +157,8 @@ pub struct PresetLibrary {
     pub unread: Option<UnreadFile>,
     /// The library's index, likewise.
     pub unread_index: Option<UnreadFile>,
+    /// A scan changed the presets or the index, and the two files do not both have it yet.
+    scan_unsaved: bool,
 }
 
 impl PresetLibrary {
@@ -175,19 +177,7 @@ impl PresetLibrary {
                 Err(e) => Read::Failed(e.to_string()),
             });
         let report = self.scan_library();
-        // Only rewrite the (possibly multi-megabyte) user file when the library actually
-        // contributed or removed presets; a plain start-up must not touch it.
-        if (report.imported > 0 || report.removed > 0)
-            && let Err(e) = self.persist()
-        {
-            log::warn!("{e}");
-        }
-        if report.changed
-            && let Err(e) = self.persist_index()
-        {
-            log::warn!("{e}");
-        }
-        for e in report.errors {
+        for e in report.errors.iter().chain(&self.persist_scan().err()) {
             log::warn!("{e}");
         }
     }
@@ -197,22 +187,27 @@ impl PresetLibrary {
     pub fn rescan(&mut self) -> ScanReport {
         let report = self.scan_library();
         let mut errors = report.errors.clone();
-        if (report.imported > 0 || report.removed > 0)
-            && let Err(e) = self.persist()
-        {
-            errors.push(e);
-        }
-        if report.changed
-            && let Err(e) = self.persist_index()
-        {
-            errors.push(e);
-        }
+        errors.extend(self.persist_scan().err());
         ScanReport { errors, ..report }
     }
 
-    /// Asked before a change to the user's presets: an error when it could not be saved ([`user_files`]).
-    fn check_saves(&self) -> Result<()> {
-        self.unread.as_ref().map_or(Ok(()), UnreadFile::guard).map_err(EngineError::Other)
+    /// Save what the scans changed: the user file, then the index. The index names presets of the user file, so without
+    /// that one it is not written: the next start would take the user's own preset of such a name for the folder's.
+    /// What could not be saved is tried again at the next scan or change.
+    fn persist_scan(&mut self) -> std::result::Result<(), String> {
+        // a plain start-up must not touch the (possibly multi-megabyte) user file
+        if self.scan_unsaved {
+            self.persist()?;
+            self.persist_index()?;
+            self.scan_unsaved = false;
+        }
+        Ok(())
+    }
+
+    /// Asked before a change to the user's presets: an error when it could not be saved ([`user_files`]), or when the
+    /// index still gives the folder a name that the change may give to a preset of the user's.
+    fn check_saves(&mut self) -> Result<()> {
+        self.unread.as_ref().map_or(Ok(()), UnreadFile::guard).and_then(|()| self.persist_scan()).map_err(EngineError::Other)
     }
 
     fn persist(&self) -> std::result::Result<(), String> {
@@ -373,6 +368,7 @@ impl PresetLibrary {
             report.changed = true;
         }
         self.library = seen;
+        self.scan_unsaved |= report.changed || report.imported > 0 || report.removed > 0;
         report
     }
 

@@ -296,6 +296,78 @@ fn a_preset_folder_whose_index_is_left_alone_is_not_imported_again() {
     s.shutdown();
 }
 
+/// A preset file leaves the folder, and one of the two files that say so cannot be written at that scan. The name is free
+/// for a preset of the user's, which the next start must not take for the folder's.
+#[test]
+fn a_scan_that_could_not_be_saved_is_saved_before_the_next_change() {
+    for blocked in ["effect-presets.json", "effect-preset-library.json"] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let preset = |name: &str| {
+            let mut preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+            preset["name"] = json!(name);
+            json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]})
+        };
+        std::fs::create_dir(dir.join("Effect Presets")).unwrap();
+        write(&dir.join("Effect Presets"), "shared.json", &preset("X"));
+        write(dir, "own.presets", &preset("X"));
+        let own = json!({"path": dir.join("own.presets").to_string_lossy()});
+        let mut s = start(dir);
+        assert!(s.presets.is_library_preset("X"), "premise");
+
+        // a folder in its place: the file cannot be replaced
+        let (file, away) = (dir.join(blocked), dir.join("away.json"));
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::remove_file(dir.join("Effect Presets").join("shared.json")).unwrap();
+        assert!(!s.presets.rescan().errors.is_empty(), "premise: {blocked} is not written");
+        assert!(s.execute("presets.import", own.clone()).is_err(), "{blocked}: a change is refused meanwhile");
+        assert!(s.presets.user.is_empty(), "{blocked}: and not made");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+
+        s.execute("presets.import", own).unwrap();
+        s.shutdown();
+        let s = start(dir);
+        assert_eq!(s.presets.user.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["X"], "{blocked}");
+        assert!(!s.presets.is_library_preset("X"), "{blocked}");
+    }
+}
+
+/// While the user's effect presets are left as they are, the names a scan gives the folder's are no names in that file:
+/// kept in the index, they would make the user's own preset the folder's, which goes with its file.
+#[test]
+fn a_scan_beside_unreadable_effect_presets_does_not_claim_the_users_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let preset = |description: &str| {
+        let mut preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+        (preset["name"], preset["description"]) = (json!("X"), json!(description));
+        json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]})
+    };
+    std::fs::create_dir(dir.join("Effect Presets")).unwrap();
+    write(&dir.join("Effect Presets"), "shared.json", &preset("the folder's"));
+    write(dir, "effect-presets.json", &preset("my own"));
+    PresetLibrary::default().set_dir(dir);
+
+    // for one start and one scan the file cannot be read
+    let (file, away) = (dir.join("effect-presets.json"), dir.join("away.json"));
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let mut library = PresetLibrary::default();
+    library.set_dir(dir);
+    assert!(library.unread.as_ref().is_some_and(|unread| unread.guard().is_err()), "premise: it is left as it is");
+    library.rescan();
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&away, &file).unwrap();
+
+    let mut library = PresetLibrary::default();
+    library.set_dir(dir);
+    std::fs::remove_file(dir.join("Effect Presets").join("shared.json")).unwrap();
+    library.rescan();
+    assert_eq!(library.user.iter().map(|p| p.description.as_str()).collect::<Vec<_>>(), ["my own"]);
+}
+
 /// Two builds that take turns make a copy each time. Once there are too many, the older one still saves.
 #[test]
 fn an_added_key_never_ends_the_saves() {
