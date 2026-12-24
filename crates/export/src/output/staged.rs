@@ -81,16 +81,26 @@ impl Destination {
             Some(original) => {
                 let (target, recovery) = replace(&self.path, original, progress, |target| write_contents(target, temp.as_file_mut()))?;
                 // Keep the previous contents until the whole OP-Atom set has been published.
-                // Release the lock: on Windows it would block readers until then. Another export
-                // can then publish to the same file, so keep what identifies this revision.
+                // Hold the lock until then as well, so no other export can publish here. On
+                // Windows it would block readers, and the handle's sharing mode refuses writers.
                 if let Some(group) = group {
                     let modified = modified(&target);
+                    #[cfg(windows)]
                     let _ = target.unlock();
                     group.files.push(Published::Replaced { path: self.path, target, staged: temp, modified, recovery });
                 }
             }
             None => {
-                let entry = if group.is_some() { Some(Original::capture(temp.path(), temp.as_file().try_clone().map_err(io)?).map_err(io)?) } else { None };
+                let entry = if group.is_some() {
+                    let file = temp.as_file().try_clone().map_err(io)?;
+                    // As for a replaced file, hold it until the set commits or rolls back.
+                    // Best effort: volumes without file locks still take new files.
+                    #[cfg(not(windows))]
+                    let _ = file.try_lock();
+                    Some(Original::capture(temp.path(), file).map_err(io)?)
+                } else {
+                    None
+                };
                 temp.persist_noclobber(&self.path).map_err(|e| io(e.error))?;
                 if let (Some(group), Some(entry)) = (group, entry) {
                     group.files.push(Published::Created(Created { path: self.path, entry }));
@@ -115,7 +125,12 @@ fn replace(path: &Path, original: Original, progress: &crate::Progress, publish:
         // Allow readers, but no other writers or renames during commitment.
         fs::OpenOptions::new().read(true).write(true).share_mode(1).custom_flags(0x0020_0000).open(path).map_err(output_error)?
     };
-    target.try_lock().map_err(|e| output_error(e.into()))?;
+    target.try_lock().map_err(|e| {
+        output_error(match e {
+            fs::TryLockError::WouldBlock => io::Error::other("another export is writing this file"),
+            fs::TryLockError::Error(error) => error,
+        })
+    })?;
     original.validate(path).map_err(output_error)?;
     if !same_file(path, &target) {
         return Err(output_error(io::Error::other("output changed during linked export")));
@@ -214,12 +229,14 @@ impl Published {
 }
 
 // Put the previous contents back only while the file still holds this attempt's
-// revision. The lock keeps another export from publishing during the check and
-// the write. The time also tells apart an export that wrote the same bytes.
+// revision. The lock keeps other exports out; the check catches writers that
+// ignore it.
 fn restore(path: &Path, target: &mut File, staged: &mut File, published: Option<std::time::SystemTime>, previous: &mut File) -> io::Result<()> {
     if !same_file(path, target) {
         return Err(io::Error::other("output moved during publication"));
     }
+    // Elsewhere the lock from publication is still held.
+    #[cfg(windows)]
     match target.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Err(io::Error::other("another export is writing this file, so it was left unchanged")),
@@ -312,35 +329,42 @@ fn group_rollback_restores_a_replaced_sound_file() {
     assert_eq!(fs::read(&path).unwrap(), b"old audio");
 }
 
-// Windows refuses the second export's write while the first set holds the file.
+// Windows refuses other writers through the first set's sharing mode.
 #[cfg(not(windows))]
 #[test]
-fn group_rollback_keeps_audio_published_by_another_export() {
+fn a_set_holds_its_sound_files_until_it_commits_or_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("export_A1.mxf");
-    let export = |audio: &[u8]| {
-        let Out::Staged(mut writer, destination) = Destination::stage(path.to_str().unwrap(), false).unwrap() else { panic!("an existing output is staged") };
-        writer.write_all(audio).unwrap();
+    let export = || {
+        let Out::Staged(mut writer, destination) = Destination::stage(path.to_str().unwrap(), false).unwrap() else { panic!("the output is staged") };
+        writer.write_all(b"same audio").unwrap();
         let mut group = super::VideoGroup::default();
-        destination.publish(writer, &crate::Progress::default(), Some(&mut group)).unwrap();
-        group
+        destination.publish(writer, &crate::Progress::default(), Some(&mut group)).map(|_| group)
     };
-    // The second export can write other sound of the same length, or the same sound again.
-    for second in [b"audio 2", b"audio 1"] {
-        fs::write(&path, b"old audio").unwrap();
-        let first = export(b"audio 1");
-        let Published::Replaced { recovery, .. } = &first.files[0] else { panic!("an existing output is replaced") };
-        let backup = recovery.path().to_owned();
-        drop(export(second));
-        if second == b"audio 1" {
-            // A coarse file clock can give both writes one time.
-            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-            fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(later).unwrap();
+    // A newly created sound file and a replaced one.
+    for previous in [None, Some(b"old audio".as_slice())] {
+        if let Some(previous) = previous {
+            fs::write(&path, previous).unwrap();
         }
-        let error = first.rollback(ExportError::Cancelled).to_string();
-        assert!(error.contains("the newer version was kept") && error.contains(backup.to_str().unwrap()), "{error}");
-        assert_eq!(fs::read(&path).unwrap(), second);
-        assert_eq!(fs::read(&backup).unwrap(), b"old audio");
-        fs::remove_file(&backup).unwrap();
+        let first = export().unwrap();
+        // The same bytes again: no time or content check could tell the two apart.
+        let Err(error) = export() else { panic!("a second export published into an open set") };
+        assert!(error.to_string().contains("another export is writing this file"), "{error}");
+        assert!(matches!(first.rollback(ExportError::Cancelled), ExportError::Cancelled));
+        assert_eq!(fs::read(&path).ok().as_deref(), previous);
+        // A committed set releases its files.
+        drop(export().unwrap());
+        drop(export().unwrap());
     }
+    // A program that ignores the lock: its newer version stays and the backup is named.
+    fs::write(&path, b"old audio").unwrap();
+    let first = export().unwrap();
+    let Published::Replaced { recovery, .. } = &first.files[0] else { panic!("an existing output is replaced") };
+    let backup = recovery.path().to_owned();
+    fs::write(&path, b"other audio").unwrap();
+    let error = first.rollback(ExportError::Cancelled).to_string();
+    assert!(error.contains("the newer version was kept") && error.contains(backup.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), b"other audio");
+    assert_eq!(fs::read(&backup).unwrap(), b"old audio");
+    fs::remove_file(&backup).unwrap();
 }
