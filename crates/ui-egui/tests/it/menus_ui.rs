@@ -503,6 +503,33 @@ fn dng() -> Vec<u8> {
     write(&vec![1000u16; 24 * 16], &o)
 }
 
+/// File ▸ Save as Template… keeps its form open rather than replace a saved template, until the user ticks the box; the
+/// box is clear again the next time.
+#[test]
+fn save_as_template_asks_before_it_replaces_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::new();
+    d.app().session.prefs_path = Some(dir.path().join("prefs.json"));
+    d.menu("file.saveAsTemplate");
+    d.click("saveTemplate.ok");
+    assert!(!d.dialog_open(), "a new name is saved at once");
+    let list = d.exec("file.templates", json!({}));
+    let path = list[0]["path"].as_str().unwrap().to_string();
+    let kept = std::fs::read(&path).unwrap();
+    d.exec("file.newBin", json!({"name": "Later"}));
+    for _ in 0..2 {
+        d.menu("file.saveAsTemplate");
+        d.click("saveTemplate.ok");
+        assert!(d.dialog_open(), "the name is taken: the form stays");
+        assert!(std::fs::read(&path).unwrap() == kept, "the saved template is as it was");
+        d.click("saveTemplate.overwrite");
+        d.click("saveTemplate.ok");
+        assert!(!d.dialog_open());
+        assert!(std::fs::read(&path).unwrap() != kept, "the user asked to replace it");
+        std::fs::write(&path, &kept).unwrap();
+    }
+}
+
 /// Clip ▸ Source Settings… edits camera raw footage (white balance, exposure, demosaic) as one
 /// undo step; for other footage it only says why there are no source settings.
 #[test]
