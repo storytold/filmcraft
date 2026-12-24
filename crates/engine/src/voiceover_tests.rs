@@ -312,12 +312,14 @@ fn a_take_from_an_input_that_delivers_nothing_is_an_error() {
 fn an_empty_take_of_under_half_a_second_after_the_pre_roll_just_ends() {
     let dir = tmp("nothing-short");
     for (end, is_error) in [(1.0, false), (1.4, false), (1.6, true)] {
-        let (mut s, track, _) = demo();
+        let (mut s, track, index) = demo();
         s.voiceover.input = Some(Box::new(LiveInput(vec![Vec::new()])));
         s.execute("audio.voiceover.start", json!({"track": track, "time": sec(1.0), "preroll": 1})).unwrap();
         let r = s.execute("audio.voiceover.stop", json!({"time": sec(end), "dir": dir}));
         assert_eq!(r.is_err(), is_error, "stopped at {end} s: {r:?}");
         assert!(!s.voiceover.recording());
+        assert!(track_clips(&s, index).is_empty(), "no clip at {end} s");
+        assert!(!std::path::Path::new(&dir).exists(), "no file at {end} s");
     }
 }
 
