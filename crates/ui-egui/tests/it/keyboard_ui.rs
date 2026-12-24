@@ -156,6 +156,47 @@ fn export_select_all_leaves_the_hidden_timeline_alone() {
     assert_eq!(d.app().session.state.selection.len(), 3);
 }
 
+/// The key of Select All is free to rebind as any other is: the command it goes to runs alone, once Select All gave it up
+/// nothing else selects, and a text field still selects its text with it.
+#[test]
+fn the_select_all_key_runs_the_command_it_is_bound_to() {
+    use filmcraft_ui_egui::state::Tool;
+
+    let mut d = Driver::new();
+    let pick = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let all = |d: &mut Driver, key: &str| {
+        d.exec("timeline.select", json!({"clips": [pick.0]}));
+        d.focus("Timeline");
+        let before = d.app().session.state.selection.len();
+        d.key(key);
+        d.app().session.state.selection.len() > before
+    };
+    assert!(all(&mut d, "Cmd+A"), "Select All by default");
+
+    d.exec("shortcuts.set", json!({"command": "tool.razor", "keys": "Cmd+A"}));
+    assert!(!all(&mut d, "Cmd+A"), "the key selects nothing more once it is another command's");
+    assert_eq!(d.app().ui.tool, Tool::Razor, "and runs that command");
+
+    d.click("project.search");
+    d.ok("ui.type", json!({"text": "first"}));
+    d.key("Cmd+A");
+    d.ok("ui.type", json!({"text": "second"}));
+    d.frames(3);
+    assert!(d.shows("second") && !d.shows("firstsecond"), "a text field keeps the key for its text");
+
+    d.exec("shortcuts.set", json!({"command": "edit.selectAll", "keys": "Cmd+Alt+A"}));
+    assert!(all(&mut d, "Cmd+Alt+A"), "Select All runs from its new key");
+    d.exec("shortcuts.clear", json!({"command": "tool.razor", "keys": "Cmd+A"}));
+    assert!(!all(&mut d, "Cmd+A"), "a key bound to nothing does nothing");
+
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::DEFAULT_PRESET}));
+    assert!(all(&mut d, "Cmd+A"), "the default set gives the key back");
+    d.exec("shortcuts.set", json!({"command": "tool.razor", "keys": "Cmd+A", "panel": "Timeline"}));
+    d.exec("tool.selection", json!({}));
+    assert!(!all(&mut d, "Cmd+A"), "a panel's own binding wins in that panel");
+    assert_eq!(d.app().ui.tool, Tool::Razor);
+}
+
 #[test]
 fn edit_preset_routes_timeline_delete_keys_and_undo() {
     let mut d = Driver::new();

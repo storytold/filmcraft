@@ -481,7 +481,18 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
     // takes Cmd+=. A Cmd+Plus binding of its own outranked that panel's Cmd+= from the monitor last focused (#2253).
     let zoom_in = craft::keymap::CommandRef::from(craft::ui::canvas::ViewCommands::ZoomIn).id;
     let cmd_equals = craft::keymap::Binding::new(craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::Equals));
-    Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait).replace_defaults(zoom_in, vec![cmd_equals]))
+    let catalog = AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait).replace_defaults(zoom_in, vec![cmd_equals]);
+    // The framework's own Select All (`edit.select_all`) has Cmd+A too, under an id the shortcuts do not list. Once the
+    // app's Select All gives Cmd+A up, the framework's must as well, or it takes the key from the command it is now bound
+    // to. A text field keeps Cmd+A either way.
+    let keymap = app.session.shortcuts.keymap();
+    let cmd_a = craft::keymap::Trigger::from(craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A)).effective(keymap.platform());
+    let app_wide = Scope::app();
+    let selects = keymap
+        .bindings(&CommandRef::new("edit.selectAll"))
+        .iter()
+        .any(|bound| bound.scope_or(&app_wide) == &app_wide && bound.trigger.effective(keymap.platform()) == cmd_a);
+    Ok(if selects { catalog } else { catalog.replace_defaults(CommandRef::from(craft::ui::runtime::commands::EditCommands::SelectAll).id, Vec::new()) })
 }
 
 /// Whether a focused text field or the graphic text editor takes the Edit command `id` itself, so
