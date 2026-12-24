@@ -362,11 +362,108 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
 }
 
 /// The last step of every import ([`import_with`], [`aaf::import`], [`omf::import`]): bound what
-/// the frame arithmetic can't hold ([`bound_start_timecodes`]), then keep every sequence within the
-/// time range a saved project can be opened with ([`bound_sequence_times`]).
+/// the frame arithmetic can't hold ([`bound_start_timecodes`]), replace the numbers a project file
+/// can't hold ([`replace_non_finite`]), then keep every sequence within the time range a saved
+/// project can be opened with ([`bound_sequence_times`]). Whatever is still left that would not read
+/// back from a project file refuses the import ([`check_storable`]).
 pub(crate) fn finish_import(imported: &mut Imported, report: &mut Report) -> Result<()> {
     bound_start_timecodes(imported, report);
-    bound_sequence_times(imported, report)
+    replace_non_finite(imported, report);
+    bound_sequence_times(imported, report)?;
+    check_storable(imported)
+}
+
+/// A document's text can say `NaN`, `inf` or `1e999` where a number belongs, and Rust parses each.
+/// JSON has no such number: a project holding one was saved as `null`, and that file, like every
+/// auto-save after the import, no longer opened. Such a value takes its parameter's default and
+/// such a keyframe is left out, with a warning. A NaN coordinate of a point stays: it is how a
+/// point says "auto", and project files keep it.
+fn replace_non_finite(imported: &mut Imported, report: &mut Report) {
+    use filmcraft_project::{EffectInstance, Keyframe, ParamValue};
+    fn storable(v: &ParamValue) -> bool {
+        match v {
+            ParamValue::Float(x) => x.is_finite(),
+            ParamValue::Vec2(p) => !p.x.is_infinite() && !p.y.is_infinite(),
+            ParamValue::Color(c) => c.iter().all(|x| x.is_finite()),
+            ParamValue::Curve(points) => points.iter().flatten().all(|x| x.is_finite()),
+            ParamValue::Bool(_) | ParamValue::Choice(_) | ParamValue::Text(_) | ParamValue::Path(_) => true,
+        }
+    }
+    fn number(v: &mut f64, default: f64) -> usize {
+        let bad = !v.is_finite();
+        if bad {
+            *v = default;
+        }
+        usize::from(bad)
+    }
+    fn effect(e: &mut EffectInstance) -> usize {
+        let def = e.def();
+        let mut changed = 0;
+        for (id, p) in &mut e.params {
+            let before = p.keyframes.len();
+            p.keyframes.retain(|k| storable(&k.value));
+            changed += before - p.keyframes.len();
+            for k in &mut p.keyframes {
+                let default = Keyframe::new(k.time, ParamValue::Bool(false));
+                changed += number(&mut k.out_influence, default.out_influence) + number(&mut k.in_influence, default.in_influence);
+            }
+            if !storable(&p.value) {
+                // the static value of an animated parameter repeats its first keyframe
+                changed += usize::from(before == 0);
+                p.value = match (p.keyframes.first(), def.and_then(|d| d.param(id))) {
+                    (Some(k), _) => k.value.clone(),
+                    (None, Some(d)) => d.default.clone(),
+                    (None, None) => ParamValue::Float(0.0),
+                };
+            }
+        }
+        changed
+    }
+    for item in imported.project.items.values_mut() {
+        let name = item.name.clone();
+        // a colour matte is an item of its own; its channels can also overflow as `f32`
+        if let Some(filmcraft_project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color })) = item.as_media_mut().map(|m| &mut m.media) {
+            let mut changed = 0;
+            for (channel, default) in color.iter_mut().zip([0.0, 0.0, 0.0, 1.0]).filter(|(channel, _)| !channel.is_finite()) {
+                *channel = default;
+                changed += 1;
+            }
+            if changed > 0 {
+                report.warn(format!("\"{name}\": {changed} colour value(s) that are not finite numbers were left at their defaults"));
+            }
+        }
+        let Some(seq) = item.as_sequence_mut() else { continue };
+        let mut changed = seq.master_effects.iter_mut().map(effect).sum::<usize>();
+        for track in seq.all_tracks_mut() {
+            changed += number(&mut track.volume_db, 0.0) + number(&mut track.pan, 0.0);
+            changed += track.effects.iter_mut().map(effect).sum::<usize>();
+            changed += track.transitions.iter_mut().map(|t| effect(&mut t.effect)).sum::<usize>();
+            for it in &mut track.items {
+                changed += number(&mut it.speed, 1.0) + number(&mut it.gain_db, 0.0);
+                changed += it.effects.iter_mut().map(effect).sum::<usize>();
+            }
+        }
+        if changed > 0 {
+            report.warn(format!("sequence \"{name}\": {changed} value(s) that are not finite numbers were left at their defaults"));
+        }
+    }
+}
+
+/// Refuse an import holding a value that is written to a project file but does not read back from
+/// it, such as an infinite number in metadata an application kept in the document, or that opening
+/// refuses ([`filmcraft_project::ProjectItem::check_bounds`], the same check). The project it joined
+/// could be saved and then never opened again. The host decides about a sequence's settings, as for
+/// [`bound_sequence_times`].
+fn check_storable(imported: &Imported) -> Result<()> {
+    let host_decides = |item: &filmcraft_project::ProjectItem| item.as_sequence().is_some_and(|seq| seq.settings.validate().is_err());
+    for item in imported.project.items.values() {
+        let stored = serde_json::to_vec(item).and_then(|stored| serde_json::from_slice::<filmcraft_project::ProjectItem>(&stored));
+        stored
+            .map_err(|e| e.to_string())
+            .and_then(|stored| if host_decides(&stored) { Ok(()) } else { stored.check_bounds() })
+            .map_err(|e| Error::Other(format!("\"{}\" cannot be imported: it has a value a project file can't hold ({e})", item.name)))?;
+    }
+    Ok(())
 }
 
 /// Project load refuses a sequence that fails `Sequence::check_bounds`, so an imported clip past
@@ -454,8 +551,9 @@ const MAX_START_TIMECODE: u64 = 360_000_000_000;
 
 /// Reset what a document carries beyond what the frame arithmetic can hold, and say so: frame rates
 /// above `common::MAX_RATE` per second (an FCPXML `frameDuration` of `1/9223372036854775807s` made
-/// `frames_round` overflow on export) and start timecodes beyond `MAX_START_TIMECODE` frames. One pass
-/// after every import, so no format can let such a number through.
+/// `frames_round` overflow on export), start timecodes beyond `MAX_START_TIMECODE` frames and media
+/// frame sizes a project can't be opened with. One pass after every import, so no format can let such
+/// a number through.
 pub(crate) fn bound_start_timecodes(imported: &mut Imported, report: &mut Report) {
     for item in imported.project.items.values_mut() {
         let name = item.name.clone();
@@ -474,6 +572,13 @@ pub(crate) fn bound_start_timecodes(imported: &mut Imported, report: &mut Report
             {
                 report.warn(format!("media \"{name}\" has an implausible frame rate ({}); the default was used", v.frame_rate));
                 v.frame_rate = FrameRate::default();
+            }
+            if let Some(v) = media.info.video.as_mut()
+                && (v.width, v.height) != (0, 0)
+                && filmcraft_project::validate_frame_size(v.width, v.height).is_err()
+            {
+                report.warn(format!("media \"{name}\" has an impossible frame size ({}x{}); 1920x1080 was used", v.width, v.height));
+                (v.width, v.height) = (1920, 1080);
             }
             if media.info.start_timecode.is_some_and(|tc| tc.unsigned_abs() > MAX_START_TIMECODE) {
                 report.warn(format!("media \"{name}\" has an out-of-range start timecode; it was ignored"));
