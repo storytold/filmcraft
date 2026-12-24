@@ -418,6 +418,12 @@ inside the project's own folder or was chosen in Scratch Disks on this computer 
 project opens. Folders on another computer or a device are never used.
 
 Preferences are stored in `<data dir>/preferences.json`. The `prefs.*` commands read and change them.
+A value this version cannot use goes back to its default and leaves the others as they are. The file is
+kept in a copy like [the preset files](#preset-files-that-cannot-be-read-whole), and you are told once
+when a value could not be used or a newer version wrote it. When the file cannot be opened or copied,
+changes last for the session only. That is also so when there are 100 different copies already: move the
+old copies away and start FilmCraft again. While the Maximum Project Versions of the file cannot be read,
+no auto-save is deleted until you set another number or start FilmCraft again with preferences it can read.
 
 ## Crash recovery
 
