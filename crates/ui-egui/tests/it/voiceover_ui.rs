@@ -202,6 +202,36 @@ fn a_take_without_signal_says_what_is_wrong_with_the_input() {
     }
 }
 
+/// Ending a take with the record button answers how it ended, also while playback runs.
+#[test]
+fn the_record_toggle_answers_how_the_take_ended() {
+    let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let takes = dir.path().join("takes");
+    d.exec("file.projectSettings.scratchDisks", json!({"captured": takes.to_string_lossy()}));
+    d.exec("audio.voiceover.settings", json!({"prerollSeconds": 0}));
+    for writable in [true, false] {
+        if !writable {
+            std::fs::remove_dir_all(&takes).unwrap();
+            std::fs::write(&takes, b"not a directory").unwrap();
+        }
+        d.harness.state_mut().session.voiceover.input = Some(Box::new(SyntheticInput::new(Synthetic::Buffer(vec![vec![0.0]]))));
+        d.exec("playhead.set", json!({"seconds": 0}));
+        d.click("timeline.track.A1.voiceover");
+        d.exec("playhead.set", json!({"seconds": 1}));
+        let app = d.harness.state_mut();
+        assert!(app.playback.playing && app.session.voiceover.capturing());
+        let ended = filmcraft_ui_egui::panels::voiceover::toggle(app, None);
+        assert!(!app.playback.playing && !app.session.voiceover.capturing());
+        assert_eq!(app.session.voiceover.recording(), !writable);
+        match ended {
+            Ok(r) => assert!(writable && r["placed"] == true && r["inputProblem"]["kind"] == "silent", "{r}"),
+            Err(e) => assert!(!writable && e.contains("takes"), "{e}"),
+        }
+    }
+}
+
 #[test]
 fn microphone_button_records_onto_its_track() {
     let mut d = Driver::demo();
