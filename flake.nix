@@ -8,7 +8,7 @@
 # flake.lock: bumped with `nix flake update` by whoever updates it (nixpkgs; `nix flake update
 # craft-fonts` after the `craft-fonts-ref` in release.yml changes). Nothing bumps it automatically.
 {
-  description = "FilmCraft — video editor, a free alternative to Premiere Pro, in pure Rust";
+  description = "FilmCraft: open-source video editor in Rust";
 
   inputs = {
     # FilmCraft needs edition 2024 and rustc ≥ 1.95, so the flake tracks unstable. Consumers on a
@@ -17,8 +17,9 @@
 
     # Optional build input of the repository: the fonts that the build embeds when `CRAFT_FONTS_DIR`
     # is set. Official releases always build with them; without them everything works but some
-    # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
-    # (`nix flake update craft-fonts`).
+    # scripts have no glyphs. Pinned to `craft-fonts-ref` in
+    # .github/workflows/release.yml: when that moves, change the URL here and run
+    # `nix flake update craft-fonts`.
     craft-fonts = {
       url = "github:storytold/craft-fonts/b076417b5880bd4154bd22f00695b1d28c6bea83";
       flake = false;
@@ -78,6 +79,7 @@
           default = {
             type = "app";
             program = lib.getExe self.packages.${system}.filmcraft;
+            meta.description = self.packages.${system}.filmcraft.meta.description;
           };
         }
       );
