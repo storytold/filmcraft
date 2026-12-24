@@ -58,6 +58,10 @@ pub(super) struct Storage {
     audio_dest: Option<TrackId>,
 }
 
+/// The least audio track height that shows the clips' volume lines. On a slimmer track there is no room for a line under
+/// the clip's name: it would lie across the whole clip and take the drags that mean to move it.
+const MIN_VOLUME_LINE_TRACK_H: f32 = 28.0;
+
 struct AudioSlot {
     track: usize,
     item: usize,
@@ -546,6 +550,9 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
+        if self.app.ui.timeline.audio_track_h < MIN_VOLUME_LINE_TRACK_H {
+            return None;
+        }
         let slot = self.storage.index.audio.get(&clip.0)?;
         let make = || {
             let item = self.seq.audio_tracks.get(slot.track)?.items.get(slot.item)?;

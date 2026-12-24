@@ -171,6 +171,32 @@ fn dragging_the_volume_line_changes_the_level() {
     assert_eq!(d.level(pair.audio).0, before, "the drag was one undo step");
 }
 
+/// On slim audio tracks the volume line would lie across the clip's name, where a drag that means to move the clip
+/// would change its level: it goes, and it comes back with the height.
+#[test]
+fn slim_audio_tracks_have_no_volume_line_in_the_way_of_a_move() {
+    let (mut d, pair) = Driver::demo(&[]);
+    let line = format!("timeline.clip.{}.volume", pair.audio);
+    let clip = format!("timeline.clip.{}", pair.audio);
+    assert!(d.find(&line).is_some(), "the line shows at the usual height");
+    let (level, start) = (d.level(pair.audio), d.item(pair.audio).start);
+
+    d.exec("timeline.minimizeAllTracks", json!({}));
+    assert!(d.find(&line).is_none(), "no line on a slim track");
+    d.shot("slim-audio");
+    let body = d.rect(&clip);
+    for y in [0.2, 0.35, 0.5, 0.65, 0.8].map(|share| body[1] + body[3] * share) {
+        let hit = d.ok("ui.timeline.hit", json!({"x": body[0] + body[2] / 2.0, "y": y}));
+        assert_eq!((hit["hit"].as_str(), hit["kind"].as_str()), (Some("clip"), None), "a press takes the clip: {hit}");
+    }
+    d.drag(centre(body), (60.0, 0.0));
+    assert!(d.item(pair.audio).start > start, "the drag moved the clip");
+    assert_eq!(d.level(pair.audio), level, "and left its level alone");
+
+    d.exec("timeline.expandAllTracks", json!({}));
+    assert!(d.find(&line).is_some(), "the line is back on a tall track");
+}
+
 /// `ui.timeline.hit` on an audio clip's volume line answers the clip with the `volume` kind, as a press there edits the
 /// level; off the line, on the clip's body, it answers the clip with no kind.
 #[test]
