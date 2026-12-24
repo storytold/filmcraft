@@ -2372,7 +2372,8 @@ fn build() -> Vec<CommandSpec> {
                         // so they stay in sync
                         let is_video = |c: ClipId| q.video_tracks.iter().any(|t| t.item(c).is_some());
                         let base = unlocked.iter().copied().min_by_key(|c| (!requested.contains(c), !is_video(*c)));
-                        let speed = match (duration, base.and_then(|c| q.find_item(c))) {
+                        // (a duration under the shortest a clip can have gives the speed for that shortest one)
+                        let speed = match (duration.map(|d| d.max(ctx.min_duration)), base.and_then(|c| q.find_item(c))) {
                             (Some(d), Some((_, it))) => (it.source_out() - it.source_in).0 as f64 / d.0 as f64,
                             _ => speed,
                         };

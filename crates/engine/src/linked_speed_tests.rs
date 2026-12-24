@@ -232,3 +232,22 @@ fn a_duration_on_a_split_edit_sets_the_picture_and_keeps_the_sound_in_sync() {
     };
     assert_eq!((len(&s, picture2), len(&s, sound2)), (f24, f30), "picture 48 to 24 frames, sound 60 to 30");
 }
+
+/// A duration under one frame leaves a one-frame clip that plays the same stretch of its media, not
+/// a speed that would run a reversed clip from far past the media's end.
+#[test]
+fn a_duration_under_a_frame_plays_the_whole_source_in_one_frame() {
+    let mut s = Session::default();
+    let [(picture1, _), _, _] = three_clips(&mut s);
+    let frame = s.sequence_rate().tick_of(1);
+    let span = |s: &Session| {
+        let (_, it) = s.active_sequence().unwrap().find_item(picture1).unwrap();
+        it.source_out() - it.source_in
+    };
+    let before = span(&s);
+    s.execute("clip.speedDuration", json!({"clips": [picture1.0], "duration": 1, "reverse": true, "ripple": true})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    let (start, end) = range(&s, picture1);
+    assert_eq!(end - start, frame);
+    assert!((span(&s) - before).0.abs() <= frame.0, "{:?} of media before, {:?} after", before, span(&s));
+}
