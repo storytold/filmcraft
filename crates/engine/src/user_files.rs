@@ -107,8 +107,17 @@ fn copy_path(path: &Path, n: u32) -> PathBuf {
 }
 
 /// Whether the file `copy` is one of its own that holds `bytes`. A link is none: it can lead to the very file to copy.
+/// On Unix one that others may read is made its owner's alone, as a new copy is, or else is none either.
 fn holds(copy: &Path, bytes: &[u8]) -> io::Result<bool> {
-    Ok(copy.symlink_metadata()?.is_file() && std::fs::read(copy)? == bytes)
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+    let file = copy.symlink_metadata()?;
+    let same = file.is_file() && std::fs::read(copy)? == bytes;
+    #[cfg(unix)]
+    if same && file.permissions().mode() & 0o077 != 0 {
+        return Ok(std::fs::set_permissions(copy, std::fs::Permissions::from_mode(0o600)).is_ok());
+    }
+    Ok(same)
 }
 
 /// Keep `bytes`, read from `path`, in a file of their own beside it. `None` when an earlier copy already has them.

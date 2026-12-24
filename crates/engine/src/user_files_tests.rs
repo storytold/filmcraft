@@ -349,6 +349,23 @@ fn an_unreadable_preset_of_a_version_0_file_does_not_hide_the_others() {
     s.shutdown();
 }
 
+/// A copy that is there already, made by an older version with the file's own mode, becomes private too.
+#[cfg(unix)]
+#[test]
+fn an_earlier_copy_is_made_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("effect-presets.json");
+    let copy = dir.path().join("effect-presets.json.unreadable");
+    for path in [&file, &copy] {
+        std::fs::write(path, b"{not json").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(crate::user_files::set_aside(&file, b"{not json", "damaged"), None);
+    assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(copies(dir.path(), "effect-presets.json").len(), 1);
+}
+
 /// A link that leads to the file itself, or nowhere, is no copy of it.
 #[cfg(unix)]
 #[test]
