@@ -211,7 +211,7 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             json!({"language":"auto","track":"mix","diarize":true}),
             json!({"tracks":s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect::<Vec<_>>()).unwrap_or_default()}),
         ),
-        "file.saveAsTemplate" => (json!({"name":s.project.name}), Value::Null),
+        "file.saveAsTemplate" => (json!({"name":s.project.name,"overwrite":false}), Value::Null),
         "markers.addFlashCue" => (json!({"name":"","comment":""}), Value::Null),
         "file.newColorMatte" => {
             let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
@@ -466,7 +466,7 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             ]
         }
         "clip.sourceSettings" => source_settings_rows(info),
-        "file.saveAsTemplate" => vec![text("name", tl!("Template Name"))],
+        "file.saveAsTemplate" => vec![text("name", tl!("Template Name")), check("overwrite", tl!("Replace an existing template with this name"))],
         "markers.addFlashCue" => vec![text("name", tl!("Name")), text("comment", tl!("Comments"))],
         "file.newColorMatte" | "project.matteColor" => {
             let c = fields.color("color").unwrap_or([0.0; 3]);
