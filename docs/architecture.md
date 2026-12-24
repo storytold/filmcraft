@@ -383,6 +383,12 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   leaves none behind (parts of a batch, such as render-preview segments, keep them for the next part). A clip
   with effects, opacity masks, frame blending, colour management, or a picture that is not placed
   one to one on the output takes the general path.
+- **Hidden tracks.** Both renderers leave out the tracks under a clip that certainly hides them:
+  nothing of those is decoded or drawn. `render::covering_clip` picks the clip from the project
+  (media without alpha that fills the frame at 100 % opacity in Normal, with no effect but Color
+  Grading), and its layer decides: a frame that can't be read, one with alpha, or a proxy whose soft edge
+  would show the picture below, leaves every track drawn as before. The render bar and the hashes of
+  render previews still count hidden clips.
 - **Frame scheduling.** `crates/ui-egui/src/frames.rs` runs a small pool of worker threads with
   prioritised jobs: the frame on screen first, then playback prefetch, then thumbnails. The UI never
   decodes. It shows the exact frame when it is ready and holds the nearest cached frame meanwhile.
