@@ -457,7 +457,8 @@ fn shown_halfway(s: &Session, clip: ClipId) -> Result<(Tick, f64)> {
     let size = s.project.source_size(it.item).unwrap_or((seq.settings.width, seq.settings.height));
     let motion = filmcraft_render::layer_matrix(&s.project, seq, &it, size, s.project.source_par(it.item), time);
     let (layer_time, ..) = filmcraft_render::graphic_clip::graphic_time(&it, time);
-    Ok((layer_time, motion.determinant().abs().sqrt()))
+    // a text size is a height, which a clip scaled in width only keeps
+    Ok((layer_time, motion.c.hypot(motion.d)))
 }
 
 fn template_controls(s: &mut Session, p: &Value) -> Result<Value> {

@@ -953,6 +953,20 @@ fn a_template_style_is_as_large_in_a_scaled_clip_and_a_stretched_one() {
     assert!((in_frame - size(of_template("builtin:title-boxed", 0, "size"))).abs() < 1e-3, "{in_frame}");
 }
 
+/// A clip that Motion only makes narrower keeps the height of its letters, also when it is turned.
+#[test]
+fn a_template_style_is_as_tall_in_a_narrowed_clip() {
+    let mut s = demo("gt-style-narrow");
+    let clip = title(&mut s, 600, "Verse");
+    for (param, value) in [("uniform_scale", json!(false)), ("scale_width", json!(25)), ("rotation", json!(30))] {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": "motion", "param": param, "value": value})).unwrap();
+    }
+    apply_style(&mut s, json!({"template": "builtin:title-boxed", "clip": clip.0}));
+    let size = |value: ParamValue| value.as_f64().unwrap();
+    let (in_frame, in_template) = (size(shown(&s, clip, 0, "size")), size(of_template("builtin:title-boxed", 0, "size")));
+    assert!((in_frame - in_template).abs() < 1e-3, "{in_frame}");
+}
+
 #[test]
 fn a_template_style_goes_on_one_text_layer_and_refuses_what_has_no_text() {
     let mut s = demo("gt-style-layers");
