@@ -172,7 +172,7 @@ pub(crate) fn source_nav(app: &mut FilmcraftApp, command: &str) -> Result<serde_
     };
     let moved = app.session.execute("source.setPlayhead", json!({"time":time.0}));
     if moved.is_ok() && command.starts_with("src.step") {
-        app.note_step();
+        app.note_step(Which::Source);
     }
     moved
 }

@@ -20,6 +20,7 @@ use filmcraft_project::ItemId;
 use filmcraft_time::Tick;
 
 use crate::FilmcraftApp;
+use crate::panels::monitor::Which;
 
 /// Length of the grain played after each move.
 pub const GRAIN_S: f64 = 0.08;
@@ -82,6 +83,13 @@ struct Playheads {
     source: (Option<ItemId>, Tick),
 }
 
+/// A step by whole frames: the monitor it was in, and where it left the playheads.
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    monitor: Which,
+    at: Playheads,
+}
+
 /// What a scrub plays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sound {
@@ -101,8 +109,8 @@ pub struct ScrubAudio {
     last_tick: Option<Tick>,
     last_source: Option<(ItemId, Tick)>,
     last_move: f64,
-    /// Where the playheads were after a command stepped one by whole frames, until the next frame.
-    stepped: Option<Playheads>,
+    /// The last step, for as long as the playheads stay where it left them.
+    stepped: Option<Step>,
     /// A grain of the Source clip that did not decode, for the status line.
     failure: Arc<Mutex<Option<String>>>,
 }
@@ -135,9 +143,20 @@ impl FilmcraftApp {
         }
     }
 
-    /// A command just stepped a playhead by whole frames. Another move before the next frame takes this back.
-    pub(crate) fn note_step(&mut self) {
-        self.scrub.stepped = Some(self.playheads());
+    /// A command just stepped the playhead of `monitor` by whole frames.
+    pub(crate) fn note_step(&mut self, monitor: Which) {
+        self.scrub.stepped = Some(Step { monitor, at: self.playheads() });
+    }
+
+    /// The monitor of the last step, if the playheads are still where it left them. Its sound ends when they are not.
+    fn stepped_monitor(&mut self) -> Option<Which> {
+        let step = self.scrub.stepped?;
+        if step.at == self.playheads() {
+            return Some(step.monitor);
+        }
+        self.scrub.stepped = None;
+        self.scrub.end_grain();
+        None
     }
 
     fn playheads(&self) -> Playheads {
@@ -152,7 +171,7 @@ impl FilmcraftApp {
         let prev = self.scrub.last_tick.replace(ph);
         let source = self.session.state.source_item.map(|item| (item, self.session.state.source_playhead));
         let prev_source = std::mem::replace(&mut self.scrub.last_source, source);
-        let scrubbed = self.scrub.stepped.take() == Some(self.playheads()) || down;
+        let stepped = self.stepped_monitor();
         if self.playback.playing || self.source_playback.clock.playing {
             // playback (Program or Source) owns the playback output: it stopped the scrub stream
             // when it started, and the scrub must not stop it when the button is released. The
@@ -171,11 +190,11 @@ impl FilmcraftApp {
         let on = self.session.prefs.audio.scrub_audio || hold;
         if !on {
             self.scrub.end_grain();
-        } else if scrubbed && prev.is_some_and(|p| p != ph) {
+        } else if (down || stepped == Some(Which::Program)) && prev.is_some_and(|p| p != ph) {
             if let Some(sequence) = self.session.state.active_sequence {
                 self.scrub_grain(Sound::Sequence(sequence), ph, now);
             }
-        } else if scrubbed
+        } else if (down || stepped == Some(Which::Source))
             && let (Some((was, from)), Some((item, at))) = (prev_source, source)
             && was == item
             && from != at
@@ -484,6 +503,45 @@ mod tests {
             crate::menus::invoke(&mut app, &ctx, jump.0, jump.1.clone()).unwrap();
             app.scrub_tick(1.0, false, false);
             assert_eq!((loudness(&fill), app.scrub.is_open()), (0.0, false), "{step:?}, then {jump:?}");
+        }
+    }
+
+    /// The jump comes a frame or two later, before the output has played the step.
+    #[test]
+    fn a_jump_ends_the_sound_of_the_step_before_it() {
+        for jump in ["playhead.nextEdit", "playhead.start"] {
+            let ctx = egui::Context::default();
+            let (mut app, fill) = app(true);
+            app.session.set_playhead(app.session.sequence_rate().tick_of(60));
+            app.scrub_tick(0.0, false, false);
+            crate::menus::invoke(&mut app, &ctx, "playhead.stepForward", serde_json::json!({"monitor": "program"})).unwrap();
+            assert!(app.scrub_tick(0.01, false, false), "the step is heard");
+            app.scrub_tick(0.02, false, false);
+            assert!(app.scrub.grain.lock().unwrap().left > 0, "and goes on while the playhead stays");
+            crate::menus::invoke(&mut app, &ctx, jump, serde_json::json!({"monitor": "program"})).unwrap();
+            app.scrub_tick(0.03, false, false);
+            assert_eq!(loudness(&fill), 0.0, "{jump}");
+        }
+    }
+
+    #[test]
+    fn a_step_in_one_monitor_does_not_sound_a_jump_in_the_other() {
+        let ctx = egui::Context::default();
+        let (mut app, _fill) = app(true);
+        let clip = app.session.project.items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id;
+        app.session.execute("source.open", serde_json::json!({"item": clip.0})).unwrap();
+        let sequence = app.session.state.active_sequence.unwrap();
+        let monitors = [("source", "program", Sound::Source(clip)), ("program", "source", Sound::Sequence(sequence))];
+        for (now, (stepped, jumped, sound)) in [(1.0, monitors[0]), (2.0, monitors[1])] {
+            app.scrub_tick(now, false, false);
+            let to = Tick::from_seconds_f64(now);
+            match jumped {
+                "program" => app.session.set_playhead(to),
+                _ => drop(app.session.execute("source.setPlayhead", serde_json::json!({"time": to.0})).unwrap()),
+            }
+            crate::menus::invoke(&mut app, &ctx, "playhead.stepForward", serde_json::json!({"monitor": stepped})).unwrap();
+            app.scrub_tick(now + 0.1, false, false);
+            assert_eq!(app.scrub.sound.map(|(sound, _)| sound), Some(sound), "step in {stepped}, jump in {jumped}");
         }
     }
 

@@ -53,7 +53,7 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
     app.stop_source();
     let moved = app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())?;
     if command.starts_with("export.preview.step") {
-        app.note_step();
+        app.note_step(crate::panels::monitor::Which::Program);
     }
     Ok(moved)
 }

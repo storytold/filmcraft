@@ -1107,7 +1107,7 @@ fn route_command(
                 view.rate.tick_of(frame)
             };
             let moved = app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string())?;
-            app.note_step();
+            app.note_step(crate::panels::monitor::Which::Source);
             return Ok(moved);
         }
         "playback.forward" => {
@@ -1468,7 +1468,7 @@ fn after_playhead_move(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) {
         reveal_playhead(app, ctx);
     }
     if id.starts_with("playhead.step") {
-        app.note_step();
+        app.note_step(crate::panels::monitor::Which::Program);
         app.meter_step();
     }
 }
