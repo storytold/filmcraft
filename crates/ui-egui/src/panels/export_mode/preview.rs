@@ -39,6 +39,7 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
             // Program's restart-at-end preference must not move a one-frame export to zero.
             app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())?;
             app.playback.anchor_tick = app.session.playhead();
+            app.mark_stop_origin();
         }
         return Ok(json!({"playing": app.playback.playing}));
     }

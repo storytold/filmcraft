@@ -37,7 +37,7 @@ impl FilmcraftApp {
     pub fn stop_playback(&mut self, back: bool) {
         let back = back && self.playback.playing && !self.session.voiceover.recording() && !self.session.mcrec.active();
         let origin = self.playback.origin;
-        let back = back && self.playback.origin_sequence == self.session.state.active_sequence;
+        let back = back && self.playback.origin_document == self.session.document_epoch && self.playback.origin_sequence == self.session.state.active_sequence;
         self.stop();
         if back {
             // the Export preview stays inside its range, which can have moved since playback began
@@ -54,6 +54,7 @@ impl FilmcraftApp {
     pub(crate) fn mark_stop_origin(&mut self) {
         self.playback.origin = self.session.playhead();
         self.playback.origin_sequence = self.session.state.active_sequence;
+        self.playback.origin_document = self.session.document_epoch;
     }
 
     pub fn play(&mut self, speed: f64) {

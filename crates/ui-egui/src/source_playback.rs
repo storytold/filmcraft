@@ -96,7 +96,10 @@ impl FilmcraftApp {
         self.stop();
         // a speed change keeps where a stop goes back to; a new run, or a run of another Source
         // item, takes it from where it starts
-        let kept = (self.source_playback.clock.playing && self.source_playback.item == Some(item)).then_some(self.source_playback.clock.origin);
+        let kept = (self.source_playback.clock.playing
+            && self.source_playback.clock.origin_document == self.session.document_epoch
+            && self.source_playback.item == Some(item))
+        .then_some(self.source_playback.clock.origin);
         self.stop_source();
         let mut time = start.unwrap_or(self.session.state.source_playhead);
         // forward from the end (or before a looped range) starts over; backward runs from where it is
@@ -109,8 +112,17 @@ impl FilmcraftApp {
         self.source_playback.range_start = start;
         self.source_playback.item = Some(item);
         self.source_playback.shown = time;
-        self.source_playback.clock =
-            Playback { playing: true, speed, anchor_time: -1.0, anchor_tick: time, looping, stop_at: stop, origin, ..Default::default() };
+        self.source_playback.clock = Playback {
+            playing: true,
+            speed,
+            anchor_time: -1.0,
+            anchor_tick: time,
+            looping,
+            stop_at: stop,
+            origin,
+            origin_document: self.session.document_epoch,
+            ..Default::default()
+        };
         self.source_playback.clock.meter.start(speed);
         self.start_source_audio(0.0);
         Ok(())
@@ -121,7 +133,10 @@ impl FilmcraftApp {
     pub fn stop_source_to(&mut self, back: bool) {
         let origin = self.source_playback.clock.origin;
         // the origin is a tick of the item playback began on, not of one opened since
-        let back = back && self.source_playback.clock.playing && self.source_playback.item == self.session.state.source_item;
+        let back = back
+            && self.source_playback.clock.playing
+            && self.source_playback.clock.origin_document == self.session.document_epoch
+            && self.source_playback.item == self.session.state.source_item;
         self.stop_source();
         if back {
             let _ = self.session.execute("source.setPlayhead", json!({"time": origin.0}));

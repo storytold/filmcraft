@@ -184,6 +184,8 @@ pub struct Playback {
     pub origin: Tick,
     /// The sequence `origin` belongs to: a stop in another one (opened during playback) stays put.
     pub origin_sequence: Option<filmcraft_project::ItemId>,
+    /// `Session::document_epoch` when `origin` was set: item ids mean something else in another project.
+    pub origin_document: u64,
 }
 
 /// Incoming composition identity for the Program monitor. Interrupted compositions remain

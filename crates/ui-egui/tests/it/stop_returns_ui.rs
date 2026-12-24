@@ -353,3 +353,59 @@ fn an_export_preview_stop_returns_inside_the_range_it_has_now() {
         assert_eq!(rate.frame_at(h.state().session.playhead()), 20, "{stop}: the range's first frame, not frame 10 before it");
     }
 }
+
+/// An Export preview begun on the sequence's last frame, with a range that runs on past it, goes back
+/// to that frame and not to the range's start.
+#[test]
+fn an_export_preview_from_the_last_frame_returns_to_it() {
+    let mut h = harness(true);
+    let (rate, dur) = (h.state().session.sequence_rate(), h.state().session.active_sequence().unwrap().duration());
+    let last = rate.frame_at(dur - rate.frame_duration());
+    invoke(&mut h, "mode.export", json!({}));
+    h.step();
+    let export = &mut h.state_mut().ui.export;
+    export.range = "custom".into();
+    (export.custom_start, export.custom_end) = (1.0, dur.seconds() + 5.0);
+    h.state_mut().session.set_playhead(rate.tick_of(last));
+    invoke(&mut h, "playback.toggle", json!({}));
+    assert!(h.state().playback.playing);
+    for _ in 0..80 {
+        h.step();
+        if rate.frame_at(h.state().session.playhead()) > last {
+            break;
+        }
+    }
+    assert!(h.state().playback.playing && rate.frame_at(h.state().session.playhead()) > last, "the preview plays past the sequence's end");
+    invoke(&mut h, "playback.stop", json!({"monitor": "program"}));
+    assert_eq!(rate.frame_at(h.state().session.playhead()), last);
+}
+
+/// Reverting to the saved project during playback brings the same item ids back in another
+/// document: a stop that returns leaves its playheads where they are.
+#[test]
+fn a_stop_after_a_revert_does_not_jump_to_the_replaced_projects_start() {
+    let dir = std::env::temp_dir().join(format!("fc-stop-returns-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for monitor in ["program", "source"] {
+        let mut h = harness(true);
+        let path = dir.join(format!("{monitor}.fcproj"));
+        h.state_mut().session.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+        h.state_mut().session.set_playhead(Tick::from_seconds_f64(2.0));
+        h.state_mut().session.execute("source.setPlayhead", json!({"seconds": 2})).unwrap();
+        invoke(&mut h, "playback.toggle", json!({"monitor": monitor}));
+        h.step();
+        let s = &mut h.state_mut().session;
+        let sequence = s.state.active_sequence;
+        s.execute("file.revert", json!({})).unwrap();
+        s.execute("source.open", json!({"item": 5})).unwrap();
+        assert_eq!(s.state.active_sequence, sequence, "the same sequence id, in another document");
+        let playing = |h: &H| if monitor == "source" { h.state().source_playback.clock.playing } else { h.state().playback.playing };
+        let playhead = |h: &H| if monitor == "source" { h.state().session.state.source_playhead } else { h.state().session.playhead() };
+        assert!(playing(&h), "{monitor}: a revert does not stop playback");
+        let at = playhead(&h);
+        assert_ne!(at, Tick::from_seconds_f64(2.0));
+        invoke(&mut h, "playback.toggle", json!({"monitor": monitor}));
+        assert!(!playing(&h));
+        assert_eq!(playhead(&h), at, "{monitor}: the stop stays where it is in the reverted project");
+    }
+}
