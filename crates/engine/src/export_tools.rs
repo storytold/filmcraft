@@ -1034,9 +1034,9 @@ fn queue_path_key(path: &str) -> String {
 }
 
 /// Whether there is a file at `path`, natively or among the host's (web), which are not on the native
-/// file system.
+/// file system. A link whose target is gone takes the name too: no new file can be made there.
 fn file_there(s: &Session, path: &str) -> bool {
-    Path::new(path).exists() || s.services.file_size(path).is_ok()
+    Path::new(path).symlink_metadata().is_ok() || s.services.file_size(path).is_ok()
 }
 
 /// Whether an export to `path` would replace a file: the file itself, or for an image sequence any

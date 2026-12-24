@@ -1119,6 +1119,24 @@ fn a_bin_job_that_does_not_start_leaves_no_caption_file() {
     assert!(!Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("srt").exists());
 }
 
+/// A new file can't be made where a link is, even when its target is gone: the export says so before it encodes.
+#[cfg(unix)]
+#[test]
+fn a_bin_job_whose_caption_name_is_a_dangling_link_does_not_start() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-dangling-link"));
+    let mut s = Session::default();
+    let (bin, _) = captioned_bin(&mut s);
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+    let media = Path::new(added["items"][0]["path"].as_str().unwrap());
+    let (captions, gone) = (media.with_extension("srt"), dir.0.join("gone"));
+    std::os::unix::fs::symlink(&gone, &captions).unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let job = &queue(&mut s)[0];
+    assert_eq!(job["status"], "failed", "{job}");
+    assert!(job["error"].as_str().unwrap().contains(captions.to_str().unwrap()), "{job}");
+    assert!(!media.exists() && !gone.exists() && captions.is_symlink());
+}
+
 #[test]
 fn ordinary_queue_add_refuses_a_bin_jobs_reserved_movie_stills_or_sidecars() {
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-queue-reservations"));
