@@ -492,6 +492,9 @@ again and can read it; each start says so. The preset folder is not scanned whil
 is. The check is made at the start only: a save does not look at what another window or program wrote to
 the file since.
 
+To go back to such a copy by hand, with a FilmCraft version that can read it: quit FilmCraft, move the
+current file elsewhere, and rename the copy to the file's name without `.unreadable`.
+
 ### Effect Presets
 
 User effect presets live in `<data dir>/presets.json`. In addition, FilmCraft creates and scans
