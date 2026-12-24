@@ -524,20 +524,33 @@ impl DragCheckbox for Ui {
         }
         if let Some(mut sw) = sweep {
             sw.cancelled |= escape && (down || released);
+            let area = resp.interact_rect.intersect(self.clip_rect());
+            // where the pointer went this frame, up to the release: a fast drag passes over a checkbox,
+            // or leaves one and comes back, between two frames
+            let path = || -> Vec<Pos2> {
+                self.input(|i| {
+                    let from = i.pointer.latest_pos().map(|p| p - i.pointer.delta());
+                    let released = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. });
+                    let moves = i.events.iter().take_while(|e| !released(e)).filter_map(|e| match e {
+                        egui::Event::PointerMoved(p) => Some(*p),
+                        _ => None,
+                    });
+                    from.into_iter().chain(moves).collect()
+                })
+            };
             let set = if sw.cancelled {
                 false
             } else if resp.id == sw.origin {
                 // dragged off the checkbox it began on: it takes the state now, and the release
                 // is not a click on it
-                sw.left |= !inside && (down || released);
+                sw.left |= (down || released) && (!inside || (!pressed && path().iter().any(|p| !area.contains(*p))));
                 sw.left
             } else {
-                // a fast drag can pass over a checkbox between two frames: the stretch the pointer
-                // moved this frame counts where it crosses this one, unless something is drawn above
+                // a stretch of the path counts where it crosses this checkbox, unless something is
+                // drawn above
                 let crossed = || {
-                    let path = self.input(|i| i.pointer.latest_pos().map(|p| (p - i.pointer.delta(), p)));
-                    path.and_then(|(from, to)| crossing(from, to, resp.interact_rect.intersect(self.clip_rect())))
-                        .is_some_and(|p| self.ctx().layer_id_at(p) == Some(self.layer_id()))
+                    let path = path();
+                    path.iter().zip(path.iter().skip(1)).filter_map(|(a, b)| crossing(*a, *b, area)).any(|p| self.ctx().layer_id_at(p) == Some(self.layer_id()))
                 };
                 (down || released) && (inside || (!pressed && crossed()))
             };
@@ -949,6 +962,30 @@ mod tests {
         checkboxes_under_popup(&ctx, &mut state, vec![], rects[1]);
         // the popup's button is taller than the checkbox, so it reaches over the third one as well
         assert_eq!([state[0], state[1], state[3]], [true, false, true], "the covered one is not crossed");
+    }
+
+    /// A drag that goes over checkboxes and back within one frame sets the ones it went over.
+    #[test]
+    fn a_drag_that_turns_back_between_frames_sets_the_checkboxes_it_crossed() {
+        let ctx = egui::Context::default();
+        let mut state = [false; 4];
+        four_checkboxes(&ctx, &mut state, vec![]);
+        let rects = four_checkboxes(&ctx, &mut state, vec![]);
+        let at = |i: usize| rects[i].center();
+        four_checkboxes(&ctx, &mut state, vec![egui::Event::PointerMoved(at(0))]);
+        four_checkboxes(&ctx, &mut state, vec![primary(at(0), true)]);
+        four_checkboxes(&ctx, &mut state, vec![egui::Event::PointerMoved(at(2)), egui::Event::PointerMoved(at(0))]);
+        assert_eq!([state[1], state[2], state[3]], [true, true, false], "out to the third and back in one frame");
+        four_checkboxes(&ctx, &mut state, vec![primary(at(0), false)]);
+        four_checkboxes(&ctx, &mut state, vec![]);
+        assert_eq!(state, [true, true, true, false]);
+        // a move after the release in the same frame is no part of the sweep
+        let mut state = [false; 4];
+        four_checkboxes(&ctx, &mut state, vec![egui::Event::PointerMoved(at(0))]);
+        four_checkboxes(&ctx, &mut state, vec![primary(at(0), true)]);
+        four_checkboxes(&ctx, &mut state, vec![egui::Event::PointerMoved(at(1)), primary(at(1), false), egui::Event::PointerMoved(at(3) + vec2(0.0, 40.0))]);
+        four_checkboxes(&ctx, &mut state, vec![]);
+        assert_eq!(state, [true, true, false, false]);
     }
 
     /// A move onto the next checkbox and the release arrive in one frame, as at a low frame rate: the
