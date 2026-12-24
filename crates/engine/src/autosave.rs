@@ -497,15 +497,22 @@ impl Preferences {
         settings::migrate(&mut v);
         let written = v.clone();
         settings::sanitize(&mut v, &Self::default().to_value());
-        let repaired = repaired_key(&written, &v);
-        let clamped = |mut p: Self| {
+        let mut repaired = repaired_key(&written, &v);
+        // `clamp` takes out the labels this version does not have, and mends the colours of the others
+        let mut lost_label = None;
+        let read = user_files::json_value(v).map(|mut p: Self| {
+            let labels = p.to_value()["labels"].take();
             p.clamp();
+            let kept = p.to_value()["labels"].take();
+            lost_label = user_files::dropped_key(&labels, &kept);
+            repaired = repaired.take().or_else(|| repaired_key(&labels, &kept).map(|key| format!("labels.{key}")));
             p
-        };
+        });
         let unusable = repaired.map(|key| format!("`{key}` has a value this version cannot use"));
-        match (user_files::json_value(v).map(clamped), newer.map(|version| format!("version {version} is newer than this one reads")).or(unusable)) {
-            (Read::Whole(p) | Read::Loses(p, _), Some(why)) => Read::Part(p, why),
-            (read, _) => read,
+        match (read, newer.map(|version| format!("version {version} is newer than this one reads")).or(unusable), lost_label) {
+            (Read::Whole(p) | Read::Loses(p, _), Some(why), _) => Read::Part(p, why),
+            (Read::Whole(p), None, Some(key)) => Read::Loses(p, format!("this version has no `labels.{key}`")),
+            (read, ..) => read,
         }
     }
 

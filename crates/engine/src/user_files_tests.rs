@@ -153,6 +153,12 @@ fn a_file_that_cannot_be_copied_is_never_saved_over() {
         let mut s = start(dir);
         let error = s.execute("export.presets.save", json!({"name": "New", "from": "YouTube 1080p Full HD"})).unwrap_err().to_string();
         assert!(error.contains("left as it is"), "{error}");
+        let builtin = "YouTube 1080p Full HD";
+        s.execute("export.presets.favorite", json!({"name": builtin})).unwrap_err();
+        assert!(s.export_presets.user.is_empty() && !s.export_presets.is_favorite(builtin), "a refused change is not made");
+        let pack = json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [crate::presets::builtin_presets()[0]]});
+        let error = crate::presets::import_bytes(&mut s, "pack.json", &serde_json::to_vec(&pack).unwrap()).unwrap_err();
+        assert!(error.contains("left as it is") && s.presets.user.is_empty(), "{error}");
         assert_eq!(s.unread_files.len(), 2, "{:?}", s.unread_files);
         s.shutdown();
     }
@@ -377,6 +383,35 @@ fn a_link_is_no_copy() {
     std::os::unix::fs::symlink(dir.path().join("nowhere"), dir.path().join("export-presets.json.unreadable.1")).unwrap();
     let copy = crate::user_files::set_aside(&file, b"{not json", "damaged").unwrap().copy;
     assert_eq!(copy, Some(dir.path().join("export-presets.json.unreadable.2")));
+}
+
+/// The user's file is a link to the file that has a copy's name: a save replaces that one, so it is no copy.
+#[cfg(unix)]
+#[test]
+fn the_file_a_save_replaces_is_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, target) = (dir.path().join("preferences.json"), dir.path().join("preferences.json.unreadable"));
+    std::fs::write(&target, b"{not json").unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    let copy = crate::user_files::set_aside(&file, b"{not json", "damaged").unwrap().copy;
+    assert_eq!(copy, Some(dir.path().join("preferences.json.unreadable.1")));
+}
+
+/// Labels are mended after the file is read: one of a newer build, or a colour this one cannot use, is kept all the same.
+#[test]
+fn a_label_this_version_does_not_have_is_kept_before_a_save() {
+    for (label, told) in [(json!({"newlabel": {"name": "New", "color": "#112233"}}), 0), (json!({"violet": {"name": "Violet", "color": "teal"}}), 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut file = Preferences::default().to_value();
+        file["labels"]["colors"].as_object_mut().unwrap().extend(label.as_object().unwrap().clone());
+        let before = write(dir, "preferences.json", &file);
+        let mut s = start(dir);
+        assert_eq!(s.unread_files.len(), told, "{label}: {:?}", s.unread_files);
+        s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 8})).unwrap();
+        s.shutdown();
+        assert_eq!(copies(dir, "preferences.json"), [before], "{label}");
+    }
 }
 
 #[test]

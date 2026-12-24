@@ -210,6 +210,11 @@ impl PresetLibrary {
         ScanReport { errors, ..report }
     }
 
+    /// Asked before a change to the user's presets: an error when it could not be saved ([`user_files`]).
+    fn check_saves(&self) -> Result<()> {
+        self.unread.as_ref().map_or(Ok(()), UnreadFile::guard).map_err(EngineError::Other)
+    }
+
     fn persist(&self) -> std::result::Result<(), String> {
         let Some(d) = &self.dir else { return Ok(()) };
         self.unread.as_ref().map_or(Ok(()), UnreadFile::guard)?;
@@ -959,6 +964,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if s.presets.is_library_preset(&name) {
         return Err(bad("presets.save", format!("`{name}` is part of the preset library and cannot be overwritten")));
     }
+    s.presets.check_saves()?;
     s.presets.user.retain(|x| x.name != name);
     s.presets.user.push(preset);
     s.presets.persist().map_err(EngineError::Other)?;
@@ -1209,6 +1215,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(source) = s.presets.source_of(name) {
         return Err(bad("presets.delete", format!("`{name}` comes from {source}; delete or move that file to remove it from the preset library")));
     }
+    s.presets.check_saves()?;
     let before = s.presets.user.len();
     s.presets.user.retain(|x| x.name != name);
     if s.presets.user.len() == before {
@@ -1231,6 +1238,7 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     if s.presets.user.iter().any(|x| x.name == to) {
         return Err(bad("presets.rename", format!("a preset named `{to}` exists")));
     }
+    s.presets.check_saves()?;
     let pr = s.presets.user.iter_mut().find(|x| x.name == name).ok_or_else(|| bad("presets.rename", "no such user preset"))?;
     pr.name = to;
     s.presets.persist().map_err(EngineError::Other)?;
@@ -1319,6 +1327,7 @@ pub fn import_bytes(s: &mut Session, path: &str, bytes: &[u8]) -> std::result::R
         names.push(pr.name.clone());
         incoming.push(pr);
     }
+    s.presets.check_saves().map_err(|e| e.to_string())?;
     merge_by_key(&mut s.presets.user, incoming, |x| x.name.clone());
     s.presets.persist()?;
     let skipped: Vec<Value> = parsed.skipped.iter().map(|sk| json!({"name": sk.name, "effects": sk.effects, "reason": sk.reason})).collect();

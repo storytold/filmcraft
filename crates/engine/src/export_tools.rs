@@ -80,6 +80,11 @@ impl ExportPresetLibrary {
         self.dir.as_deref()
     }
 
+    /// Asked before a change to the user's presets: an error when it could not be saved ([`user_files`]).
+    fn check_saves(&self) -> Result<()> {
+        self.unread.as_ref().map_or(Ok(()), UnreadFile::guard).map_err(EngineError::Other)
+    }
+
     fn persist(&self) -> std::result::Result<(), String> {
         let Some(d) = &self.dir else { return Ok(()) };
         self.unread.as_ref().map_or(Ok(()), UnreadFile::guard)?;
@@ -1550,6 +1555,7 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         settings,
         builtin: false,
     };
+    s.export_presets.check_saves()?;
     match existing {
         Some(i) => s.export_presets.user[i] = pr,
         None => s.export_presets.user.push(pr),
@@ -1562,6 +1568,7 @@ fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "export.presets.delete";
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
     let k = preset_key(name);
+    s.export_presets.check_saves()?;
     let n = s.export_presets.user.len();
     s.export_presets.user.retain(|x| preset_key(&x.name) != k);
     if s.export_presets.user.len() == n {
@@ -1584,6 +1591,7 @@ fn presets_favorite(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
     let pr = s.export_presets.find(name).ok_or_else(|| bad(cmd, format!("no export preset named `{name}`")))?;
     let on = bool_p(p, "favorite").unwrap_or(!s.export_presets.is_favorite(&pr.name));
+    s.export_presets.check_saves()?;
     let k = preset_key(&pr.name);
     s.export_presets.favorites.retain(|f| preset_key(f) != k);
     if on {
@@ -1608,6 +1616,7 @@ fn presets_import(s: &mut Session, p: &Value) -> Result<Value> {
         names.push(pr.name.clone());
         incoming.push(pr);
     }
+    s.export_presets.check_saves()?;
     crate::presets::merge_by_key(&mut s.export_presets.user, incoming, |x| preset_key(&x.name));
     s.export_presets.persist().map_err(EngineError::Other)?;
     Ok(json!({"imported": names}))

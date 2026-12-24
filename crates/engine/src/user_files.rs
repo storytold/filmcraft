@@ -113,12 +113,14 @@ fn copy_path(path: &Path, n: u32) -> PathBuf {
 }
 
 /// Whether the file `copy` is one of its own that holds `bytes`. A link is none: it can lead to the very file to copy.
+/// Nor is the file that `path` itself is a link to: a save replaces that one.
 /// On Unix one that others may read is made its owner's alone, as a new copy is, or else is none either.
-fn holds(copy: &Path, bytes: &[u8]) -> io::Result<bool> {
+fn holds(path: &Path, copy: &Path, bytes: &[u8]) -> io::Result<bool> {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     let file = copy.symlink_metadata()?;
-    let same = file.is_file() && std::fs::read(copy)? == bytes;
+    let saved_over = || std::fs::canonicalize(path).is_ok_and(|target| std::fs::canonicalize(copy).is_ok_and(|copy| copy == target));
+    let same = file.is_file() && std::fs::read(copy)? == bytes && !saved_over();
     #[cfg(unix)]
     if same && file.permissions().mode() & 0o077 != 0 {
         return Ok(std::fs::set_permissions(copy, std::fs::Permissions::from_mode(0o600)).is_ok());
@@ -130,7 +132,7 @@ fn holds(copy: &Path, bytes: &[u8]) -> io::Result<bool> {
 pub fn set_aside(path: &Path, bytes: &[u8], why: &str) -> Option<UnreadFile> {
     for n in 0..MAX_COPIES {
         let copy = copy_path(path, n);
-        match holds(&copy, bytes) {
+        match holds(path, &copy, bytes) {
             Ok(true) => return None,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             _ => continue,
@@ -141,7 +143,7 @@ pub fn set_aside(path: &Path, bytes: &[u8], why: &str) -> Option<UnreadFile> {
                 UnreadFile { path: path.to_path_buf(), copy: Some(copy), reason: why.to_owned() }
             }
             // another window that starts at the same time makes the same copy
-            Err(e) => match holds(&copy, bytes) {
+            Err(e) => match holds(path, &copy, bytes) {
                 Ok(true) => return None,
                 Ok(false) => continue,
                 Err(_) => UnreadFile::left(path, format!("{why}; copying it to {}: {e}", copy.display())),
