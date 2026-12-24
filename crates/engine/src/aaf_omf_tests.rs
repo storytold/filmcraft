@@ -212,6 +212,22 @@ fn aaf_video_mixdown() {
 }
 
 #[test]
+fn aaf_mixdown_and_audio_files_stay_apart() {
+    let dir = tmp_dir("aaf-mixdown-name");
+    // the source's name gives its audio file the name the mixdown would take
+    let movie = dir.join("mix Video Mixdown.mov");
+    make_movie(&movie, filmcraft_media::DemoScene::Aurora, 320, 180, 24);
+    let (mut s, _items, seq) = session_with(&[&movie]);
+    let path = dir.join("mix.aaf").to_string_lossy().into_owned();
+    let args = json!({"path": path, "sequence": seq.0, "audio": "separate", "audioFormat": "mxf", "mixdownVideo": true, "mixdownFormat": "mxf"});
+    let r = s.execute("file.exportAaf", args).unwrap();
+    let files: Vec<String> = r["mediaFiles"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_ascii_lowercase()).collect();
+    assert_eq!(files.len(), 2, "{r}");
+    assert_ne!(files[0], files[1], "{r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn omf_renders_clip_effects_into_embedded_audio() {
     let (mut s, _items, seq, dir) = setup("omf-render");
     // −6.0206 dB on the first audio clip: half amplitude

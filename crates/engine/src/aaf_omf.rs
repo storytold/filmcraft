@@ -437,7 +437,15 @@ pub fn export_aaf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut mixdown_file = None;
     let mixdown_video = if bool_p(p, "mixdownVideo").unwrap_or(false) {
         let ext = if str_p(p, "mixdownFormat") == Some("mxf") { "mxf" } else { "mov" };
-        let m = mixdown(s, seq, &join(&media_dir, &format!("{} Video Mixdown.{ext}", safe_name(&stem))))?;
+        let base = format!("{} Video Mixdown", safe_name(&stem));
+        let mut out = join(&media_dir, &format!("{base}.{ext}"));
+        // the audio files are written after the mixdown: it must not take the name of one of them
+        let mut k = 1;
+        while companions.iter().any(|(file, _)| file.eq_ignore_ascii_case(&out)) {
+            k += 1;
+            out = join(&media_dir, &format!("{base} ({k}).{ext}"));
+        }
+        let m = mixdown(s, seq, &out)?;
         mixdown_file = Some(m.path.clone());
         Some(m)
     } else {
