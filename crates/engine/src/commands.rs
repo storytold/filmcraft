@@ -6181,7 +6181,7 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
     // snapshot opens with its media wherever the project file is (#3621).
     let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
     let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
-    let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
+    let max = usize::try_from(s.auto_save_prefs().max_versions).unwrap_or(usize::MAX).max(1);
     // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
     // barrier), and with a short version limit its rotation could remove the snapshot just written. So the
     // snapshot is checked after rotating and taken again when it is gone, a few times, before giving up.

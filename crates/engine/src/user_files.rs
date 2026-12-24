@@ -1,4 +1,4 @@
-//! Reading the user's own files (their export and effect presets) without losing what this build
+//! Reading the user's own files (preferences, export and effect presets) without losing what this build
 //! cannot read.
 //!
 //! A file can be damaged, or written by a newer build. What is readable in it is used. Before such a
@@ -12,8 +12,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+/// How many candidate values [`readable_part`] tries at most: the files are not trusted.
+const MAX_TRIES: usize = 512;
 /// The most copies kept of one file.
 pub const MAX_COPIES: u32 = 100;
 
@@ -83,8 +85,7 @@ pub fn load<T: Default>(path: &Path, max: u64, read: impl FnOnce(&[u8]) -> Read<
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (T::default(), None),
         Err(e) => return (T::default(), Some(UnreadFile::left(path, e))),
     };
-    // some editors put a byte order mark in front, which no JSON reader takes
-    match read(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)) {
+    match read(without_mark(&bytes)) {
         Read::Whole(value) => (value, None),
         // someone who goes back and forth between two builds gets a copy each time: that must not end their saves
         Read::Loses(value, _) if (0..MAX_COPIES).all(|n| copy_path(path, n).symlink_metadata().is_ok()) => (value, None),
@@ -92,6 +93,11 @@ pub fn load<T: Default>(path: &Path, max: u64, read: impl FnOnce(&[u8]) -> Read<
         Read::Part(value, why) => (value, set_aside(path, &bytes, &why)),
         Read::Failed(why) => (T::default(), set_aside(path, &bytes, &why)),
     }
+}
+
+/// `bytes` without the byte order mark some editors put in front, which no JSON reader takes.
+pub fn without_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 
 fn read_bytes(path: &Path, max: u64) -> io::Result<Vec<u8>> {
@@ -145,6 +151,34 @@ pub fn set_aside(path: &Path, bytes: &[u8], why: &str) -> Option<UnreadFile> {
     Some(UnreadFile::left(path, format!("{why}; it has too many copies already")))
 }
 
+/// [`load`]'s reader for a JSON settings file: every field that `T` can read, the others at their defaults.
+pub fn json<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Read<T> {
+    match serde_json::from_slice(bytes) {
+        Ok(value) => json_value(value),
+        Err(e) => Read::Failed(e.to_string()),
+    }
+}
+
+/// [`json`] of a parsed document.
+pub fn json_value<T: DeserializeOwned + Serialize>(value: Value) -> Read<T> {
+    if !value.is_object() {
+        return Read::Failed("not a JSON object".into());
+    }
+    let why = match serde_json::from_value(value.clone()) {
+        Ok(value_read) => return whole(Some(&value), value_read),
+        Err(e) => e.to_string(),
+    };
+    let mut tries = MAX_TRIES;
+    let part = readable_part(value, &mut |v| {
+        tries = tries.saturating_sub(1);
+        tries > 0 && serde_json::from_value::<T>(v.clone()).is_ok()
+    });
+    match part.and_then(|part| serde_json::from_value(part).ok()) {
+        Some(part) => Read::Part(part, why),
+        None => Read::Failed(why),
+    }
+}
+
 /// `value`, read from `document`, as a file read whole, unless saving it leaves out a key of the document. `None`: the
 /// file is no JSON, so what a save leaves out is not known.
 pub fn whole<T: Serialize>(document: Option<&Value>, value: T) -> Read<T> {
@@ -167,6 +201,44 @@ pub fn dropped_key(written: &Value, saved: &Value) -> Option<String> {
             // an entry may have moved
             (!now.contains(entry)).then(|| if inner.is_empty() { n.to_string() } else { format!("{n}.{inner}") })
         }),
+        _ => None,
+    }
+}
+
+/// `v` without the fields and list entries that make it unreadable; `ok` says whether a value reads.
+fn readable_part(v: Value, ok: &mut dyn FnMut(&Value) -> bool) -> Option<Value> {
+    if ok(&v) {
+        return Some(v);
+    }
+    match v {
+        Value::Object(fields) => {
+            let mut kept = Map::new();
+            if !ok(&Value::Object(kept.clone())) {
+                return None;
+            }
+            for (key, field) in fields {
+                let part = readable_part(field, &mut |candidate| {
+                    let mut with = kept.clone();
+                    with.insert(key.clone(), candidate.clone());
+                    ok(&Value::Object(with))
+                });
+                if let Some(part) = part {
+                    kept.insert(key, part);
+                }
+            }
+            Some(Value::Object(kept))
+        }
+        Value::Array(entries) => {
+            let mut kept = Vec::new();
+            if !ok(&Value::Array(Vec::new())) {
+                return None;
+            }
+            for entry in entries {
+                // each on its own: with the ones before it a long list takes minutes
+                kept.extend(readable_part(entry, &mut |candidate| ok(&Value::Array(vec![candidate.clone()]))));
+            }
+            Some(Value::Array(kept))
+        }
         _ => None,
     }
 }

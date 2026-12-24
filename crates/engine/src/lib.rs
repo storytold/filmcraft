@@ -746,6 +746,9 @@ pub struct Session {
     pub caption_style_presets: captions::CaptionStyleLibrary,
     /// Files of the user that could not be read whole since the app started, for the frontend to tell the user.
     pub unread_files: Vec<user_files::UnreadFile>,
+    /// The number of auto-saves in `prefs` when it is not the one of the preferences file, which could not be read: none
+    /// is deleted while it stays ([`Session::auto_save_prefs`]).
+    keep_count_unread: Option<u32>,
     /// Caption style copied for use on another track in this session.
     pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
@@ -923,6 +926,7 @@ impl Session {
             presets: Default::default(),
             caption_style_presets: Default::default(),
             unread_files: Vec::new(),
+            keep_count_unread: None,
             caption_style_clipboard: None,
             export_presets: Default::default(),
             template_library: None,
@@ -973,7 +977,10 @@ impl Session {
     /// ([`Session::recovery_candidates`]).
     pub fn start_autosave(&mut self, cfg: autosave::AutosaveConfig) -> std::io::Result<()> {
         let prefs_path = cfg.data_dir.join("preferences.json");
-        self.prefs = autosave::Preferences::load(&prefs_path);
+        let (prefs, unread) = autosave::Preferences::load_keeping(&prefs_path);
+        self.prefs = prefs;
+        self.unread_files.extend(unread);
+        self.keep_count_unread = self.prefs.keep_count_unread(&prefs_path).then_some(self.prefs.auto_save.max_versions);
         // a restart restores the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         self.prefs.apply_hardware_decoding();
@@ -986,7 +993,7 @@ impl Session {
         self.unread_files.extend(unread.into_iter().flatten().cloned());
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
-        self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
+        self.persistence = Some(autosave::Persistence::start(&cfg, self.auto_save_prefs())?);
         self.sync_persistence();
         Ok(())
     }
@@ -1060,17 +1067,25 @@ impl Session {
         let mut next = self.prefs.clone();
         next.integrations = agents;
         let saved = self.set_prefs(next);
-        if saved.is_err() {
+        // Preferences that are not saved over hold for the session, these too.
+        if saved.is_err() && self.prefs_left().is_none() {
             // Nothing else follows the agent settings, so only they go back.
             self.prefs.integrations = before;
         }
         saved
     }
 
+    /// Whether the user's file at `path` may be saved over: an error for one that could not be read and has no copy.
+    pub fn check_replaceable(&self, path: &std::path::Path) -> std::result::Result<(), String> {
+        self.unread_files.iter().filter(|file| file.path == path).try_for_each(user_files::UnreadFile::guard)
+    }
+
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
         let decoding_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;
         self.prefs = p;
+        // another number is the user's own
+        self.keep_count_unread = self.keep_count_unread.filter(|count| *count == self.prefs.auto_save.max_versions);
         // the session mirrors the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         // The switch is process-wide: a change of another setting leaves it as it is.
@@ -1085,12 +1100,30 @@ impl Session {
             self.bump_view();
         }
         if let Some(w) = &self.persistence {
-            w.set_prefs(self.prefs.auto_save.clone());
+            w.set_prefs(self.auto_save_prefs());
         }
-        match &self.prefs_path {
-            Some(path) => self.prefs.save(path),
-            None => Ok(()),
+        self.save_prefs()
+    }
+
+    /// The Auto Save settings the worker keeps to: with every version kept while the user's own number is not known.
+    fn auto_save_prefs(&self) -> autosave::AutoSavePrefs {
+        let mut prefs = self.prefs.auto_save.clone();
+        if self.keep_count_unread.is_some() {
+            prefs.max_versions = u32::MAX;
         }
+        prefs
+    }
+
+    /// Write the preferences to their file, unless that is one to leave as it is.
+    pub fn save_prefs(&self) -> std::io::Result<()> {
+        let Some(path) = &self.prefs_path else { return Ok(()) };
+        self.check_replaceable(path).map_err(std::io::Error::other)?;
+        self.prefs.save(path)
+    }
+
+    /// Why the preferences are not saved in this session: their file could not be read and is left as it is.
+    pub fn prefs_left(&self) -> Option<String> {
+        self.check_replaceable(self.prefs_path.as_ref()?).err()
     }
 
     /// Keep render previews next to the saved project (moves an unsaved project's previews).

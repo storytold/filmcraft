@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::settings;
+use crate::user_files::{self, Read, UnreadFile};
 
 // ------------------------------------------------------------------ preferences
 
@@ -454,6 +455,18 @@ impl AudioPrefs {
     }
 }
 
+/// The first key of `written` whose value is another one in `repaired`; `5` and `5.0` are the same number.
+fn repaired_key(written: &Value, repaired: &Value) -> Option<String> {
+    match (written, repaired) {
+        (Value::Object(fields), Value::Object(now)) => fields.iter().find_map(|(key, value)| {
+            let inner = repaired_key(value, now.get(key)?)?;
+            Some(if inner.is_empty() { key.clone() } else { format!("{key}.{inner}") })
+        }),
+        (Value::Number(a), Value::Number(b)) if a.as_f64() == b.as_f64() => None,
+        _ => (written != repaired).then(String::new),
+    }
+}
+
 impl Preferences {
     fn clamp(&mut self) {
         self.auto_save.clamp();
@@ -469,15 +482,31 @@ impl Preferences {
     }
 
     /// Parse a preferences document: migrate older layouts, repair values against the schema.
-    pub fn from_value(mut v: Value) -> Self {
+    pub fn from_value(v: Value) -> Self {
+        match Self::read_value(v) {
+            Read::Whole(p) | Read::Loses(p, _) | Read::Part(p, _) => p,
+            Read::Failed(_) => Self::default(),
+        }
+    }
+
+    /// [`Self::from_value`], telling whether everything could be read. A key with a value this version does not know, or
+    /// of the wrong type, is repaired or at its default and leaves the others as they are. A newer version's file is
+    /// never whole: this version saves it as its own.
+    fn read_value(mut v: Value) -> Read<Self> {
+        let newer = v.get("version").and_then(Value::as_u64).filter(|version| *version > u64::from(settings::PREFS_VERSION));
         settings::migrate(&mut v);
+        let written = v.clone();
         settings::sanitize(&mut v, &Self::default().to_value());
-        let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
-            log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
-            Preferences::default()
-        });
-        p.clamp();
-        p
+        let repaired = repaired_key(&written, &v);
+        let clamped = |mut p: Self| {
+            p.clamp();
+            p
+        };
+        let unusable = repaired.map(|key| format!("`{key}` has a value this version cannot use"));
+        match (user_files::json_value(v).map(clamped), newer.map(|version| format!("version {version} is newer than this one reads")).or(unusable)) {
+            (Read::Whole(p) | Read::Loses(p, _), Some(why)) => Read::Part(p, why),
+            (read, _) => read,
+        }
     }
 
     pub fn to_value(&self) -> Value {
@@ -541,6 +570,25 @@ impl Preferences {
         Ok(())
     }
 
+    /// [`Self::load`] for a session that saves the file again: one that cannot be read whole is kept in a copy first
+    /// ([`user_files`]).
+    pub fn load_keeping(path: &Path) -> (Self, Option<UnreadFile>) {
+        user_files::load(path, u64::MAX, |bytes| serde_json::from_slice(bytes).map_or_else(|e| Read::Failed(e.to_string()), Self::read_value))
+    }
+
+    /// Whether the file at `path` says how many auto-saves to keep, or may say it, and `self`, read from it, has another
+    /// number: rotating by that one deletes what the user wanted kept.
+    pub(crate) fn keep_count_unread(&self, path: &Path) -> bool {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => return e.kind() != io::ErrorKind::NotFound,
+        };
+        let Ok(Value::Object(file)) = serde_json::from_slice(user_files::without_mark(&bytes)) else { return true };
+        let Some(auto_save) = file.get("autoSave") else { return false };
+        let Some(auto_save) = auto_save.as_object() else { return true };
+        auto_save.get("maxVersions").is_some_and(|count| count.as_f64() != Some(f64::from(self.auto_save.max_versions)))
+    }
+
     pub fn load(path: &Path) -> Self {
         let bytes = match fs::read(path) {
             Ok(b) => b,
@@ -549,7 +597,7 @@ impl Preferences {
                 return Self::default();
             }
         };
-        match serde_json::from_slice::<Value>(&bytes) {
+        match serde_json::from_slice::<Value>(user_files::without_mark(&bytes)) {
             Ok(v) => Self::from_value(v),
             Err(e) => {
                 log::warn!("parse preferences failed: {:?}, using defaults", e.classify());

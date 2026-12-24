@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::autosave::AutosaveConfig;
+use crate::autosave::{AutosaveConfig, Preferences};
 use crate::presets::PresetLibrary;
 
 fn start(dir: &Path) -> Session {
@@ -377,4 +377,166 @@ fn a_link_is_no_copy() {
     std::os::unix::fs::symlink(dir.path().join("nowhere"), dir.path().join("export-presets.json.unreadable.1")).unwrap();
     let copy = crate::user_files::set_aside(&file, b"{not json", "damaged").unwrap().copy;
     assert_eq!(copy, Some(dir.path().join("export-presets.json.unreadable.2")));
+}
+
+#[test]
+fn an_unreadable_preference_neither_resets_nor_wipes_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut prefs = Preferences::default();
+    prefs.auto_save.max_versions = 7;
+    prefs.general.recent_projects = vec!["/work/cut.fcproj".into()];
+    let mut file = prefs.to_value();
+    file["voiceOver"]["name"] = json!({"a newer build's": "name"});
+    file["general"]["recentProjects"].as_array_mut().unwrap().push(json!({"path": "/work/new.fcproj"}));
+    let before = write(dir, "preferences.json", &file);
+
+    let mut s = start(dir);
+    assert_eq!(s.prefs.auto_save.max_versions, 7);
+    assert_eq!(s.prefs.general.recent_projects, ["/work/cut.fcproj"]);
+    s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 8})).unwrap();
+    assert_eq!(copies(dir, "preferences.json"), [before], "the file as it was is kept");
+    assert_eq!(Preferences::load(&dir.join("preferences.json")).general.recent_projects, ["/work/cut.fcproj"]);
+    s.shutdown();
+}
+
+#[test]
+fn a_damaged_preferences_file_is_kept_before_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    std::fs::write(dir.join("preferences.json"), b"{\"autoSave\": {\"maxVer").unwrap();
+    let mut s = start(dir);
+    s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 8})).unwrap();
+    assert_eq!(copies(dir, "preferences.json"), [b"{\"autoSave\": {\"maxVer".to_vec()]);
+    s.shutdown();
+}
+
+/// A choice, a number and a favourite theme of a newer build: the known favourites stay, and the file is kept.
+#[test]
+fn a_preference_value_of_a_newer_version_is_kept_before_a_save() {
+    let path = Path::new("preferences.json");
+    let mut prefs = Preferences::default();
+    prefs.appearance.favorite_themes = vec!["dark".into(), "light".into()];
+    let whole = tempfile::tempdir().unwrap();
+    write(whole.path(), "preferences.json", &prefs.to_value());
+    assert_eq!(Preferences::load_keeping(&whole.path().join(path)).1, None, "a file of this version is whole");
+
+    for (key, value) in [
+        ("/general/atStartup", json!("a choice of a newer build")),
+        ("/trim/largeTrimOffset", json!("five")),
+        ("/appearance/favoriteThemes", json!(["dark", "a theme of a newer build", "light"])),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut file = prefs.to_value();
+        *file.pointer_mut(key).unwrap() = value;
+        let before = write(dir, "preferences.json", &file);
+        let mut s = start(dir);
+        assert_eq!(s.prefs.appearance.favorite_themes, ["dark", "light"], "{key}");
+        s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 8})).unwrap();
+        assert_eq!(copies(dir, "preferences.json"), [before], "{key}");
+        s.shutdown();
+    }
+}
+
+/// Every preference reads, but the file has a key this build does not save: it is kept. The user is told only of
+/// a newer version, as an older one's retired settings look the same.
+#[test]
+fn preferences_with_a_key_this_version_does_not_save_are_kept_before_a_save() {
+    let added = json!({"since": "a newer build"});
+    let mut newer = Preferences::default().to_value();
+    newer["version"] = json!(99);
+    let mut prefs = Preferences::default().to_value();
+    prefs["general"]["addedLater"] = added.clone();
+    let mut newer_added = newer.clone();
+    newer_added["addedLater"] = added.clone();
+    for (file, told) in [(&newer, 1), (&newer_added, 1), (&prefs, 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let before = write(dir, "preferences.json", file);
+        let mut s = start(dir);
+        assert_eq!(s.unread_files.len(), told, "{:?}", s.unread_files);
+        s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 8})).unwrap();
+        s.shutdown();
+        assert_eq!(copies(dir, "preferences.json"), [before]);
+    }
+}
+
+/// The preferences this version writes are whole, and ones that cannot be copied are never saved over.
+#[test]
+fn preferences_are_copied_only_when_needed_and_never_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let set = |s: &mut Session| s.execute("prefs.set", json!({"key": "autoSave.maxVersions", "value": 8}));
+    let mut s = start(dir);
+    set(&mut s).unwrap();
+    s.shutdown();
+    start(dir).shutdown();
+    assert!(copies(dir, "preferences.json").is_empty());
+
+    std::fs::write(dir.join("preferences.json"), b"{not json").unwrap();
+    std::fs::write(dir.join("preferences.json.unreadable"), b"another").unwrap();
+    for n in 1..crate::user_files::MAX_COPIES {
+        std::fs::write(dir.join(format!("preferences.json.unreadable.{n}")), b"another").unwrap();
+    }
+    let mut s = start(dir);
+    let error = set(&mut s).unwrap_err().to_string();
+    assert!(error.contains("left as it is"), "{error}");
+    assert_eq!(s.prefs.auto_save.max_versions, 8, "the change holds for the session");
+    s.shutdown();
+    assert_eq!(std::fs::read(dir.join("preferences.json")).unwrap(), b"{not json");
+}
+
+/// Preferences with a byte order mark read like any others, also for a reader that does not save them.
+#[test]
+fn preferences_with_a_byte_order_mark_are_read_like_any_other() {
+    let mut prefs = Preferences::default();
+    prefs.auto_save.max_versions = 7;
+    let mut added = prefs.to_value();
+    added["addedLater"] = json!(true);
+    let mut unusable = prefs.to_value();
+    unusable["trim"]["largeTrimOffset"] = json!("five");
+    for (file, kept, told) in [(prefs.to_value(), false, 0), (added, true, 0), (unusable, true, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let path = dir.join("preferences.json");
+        let bytes = [b"\xef\xbb\xbf".to_vec(), serde_json::to_vec(&file).unwrap()].concat();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(Preferences::load(&path).auto_save.max_versions, 7);
+        let mut s = start(dir);
+        assert_eq!((s.prefs.auto_save.max_versions, s.unread_files.len()), (7, told), "{:?}", s.unread_files);
+        s.shutdown();
+        assert_eq!(copies(dir, "preferences.json"), if kept { vec![bytes] } else { vec![] });
+    }
+}
+
+/// Whatever a user can set, the file this version writes of it is whole: no start copies it, tells of it or changes it.
+#[test]
+fn no_setting_makes_the_preferences_file_less_than_whole() {
+    use crate::settings::{Kind, fields};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    let mut set = 0;
+    for (_, field) in fields() {
+        let values: Vec<Value> = match field.kind {
+            Kind::Choice(options) => options.iter().map(|option| json!(option.0)).collect(),
+            Kind::Int { min, max, .. } => vec![json!(min), json!(max)],
+            Kind::Float { min, max, .. } => vec![json!(min), json!(min + (max - min) / 3.0), json!(max)],
+            Kind::Duration { .. } => vec![json!(0.7), json!(12)],
+            Kind::Color => vec![json!("#2f6bdf")],
+            _ => vec![json!(true), json!(false)],
+        };
+        for value in values {
+            if s.execute("prefs.set", json!({"key": field.key, "value": value})).is_err() {
+                continue;
+            }
+            set += 1;
+            let (read, unread) = Preferences::load_keeping(&path);
+            assert_eq!(unread, None, "{} = {value}", field.key);
+            assert_eq!(read.to_value(), s.prefs.to_value(), "{} = {value}", field.key);
+        }
+    }
+    assert!(set > 100, "premise: the settings can be set ({set})");
+    assert!(copies(dir.path(), "preferences.json").is_empty());
 }
