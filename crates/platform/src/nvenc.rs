@@ -274,7 +274,7 @@ static HEVC_AVAILABLE: ProbeAnswer = ProbeAnswer::new();
 pub fn warm_hevc_probe() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("nvenc-hevc-probe".into()).spawn(|| {
+        let spawned = crate::probes::spawn("nvenc-hevc-probe", || {
             if std::panic::catch_unwind(hevc_available).is_err() {
                 log::warn!("the hardware HEVC probe panicked; the format list will ask again");
             }
@@ -373,7 +373,7 @@ static AV1_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 pub fn warm_av1_probe() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("nvenc-av1-probe".into()).spawn(|| {
+        let spawned = crate::probes::spawn("nvenc-av1-probe", || {
             if std::panic::catch_unwind(av1_available).is_err() {
                 log::warn!("the hardware AV1 probe panicked; the format list will ask again");
             }
