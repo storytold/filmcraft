@@ -69,7 +69,7 @@ pub struct EventLog {
     pub entries: VecDeque<LogEntry>,
     next: u64,
     /// Jobs already reported: id → finished.
-    jobs: BTreeMap<u64, bool>,
+    pub(crate) jobs: BTreeMap<u64, bool>,
 }
 
 fn now_ms() -> u64 {
@@ -105,11 +105,30 @@ impl EventLog {
     }
 }
 
-/// The media an export job drew as offline, for the line that reports it: `a.mov (missing)`, the
-/// first three by name. None when it used all its media.
-fn unavailable_media(s: &Session, job: u64) -> Option<String> {
-    let list = s.export_offline.get(&job)?.lock().unwrap_or_else(|e| e.into_inner());
-    let named: Vec<String> = list.iter().take(3).map(|m| format!("{} ({})", m.name, m.status)).collect();
+/// `name` with its middle left out when it is long, so that a message has room for the others.
+fn short_name(name: &str) -> String {
+    let n = name.chars().count();
+    if n <= 40 {
+        return name.to_string();
+    }
+    let (start, end): (String, String) = (name.chars().take(26).collect(), name.chars().skip(n - 12).collect());
+    format!("{start}…{end}")
+}
+
+/// The media export `jobs` drew as offline, each once, for the line that reports it:
+/// `a.mov (missing)`, the first three by name. None when they used all their media.
+pub(crate) fn unavailable_media(s: &Session, jobs: impl IntoIterator<Item = u64>) -> Option<String> {
+    let mut list: Vec<crate::media_pool::OfflineMedia> = Vec::new();
+    for job in jobs {
+        let Some(of_job) = s.export_offline.get(&job) else { continue };
+        for media in of_job.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            // the same file missing in several exports, whatever each project calls it by number
+            if !list.iter().any(|m| (&m.name, &m.path, m.status) == (&media.name, &media.path, media.status)) {
+                list.push(media.clone());
+            }
+        }
+    }
+    let named: Vec<String> = list.iter().take(3).map(|m| format!("{} ({})", short_name(&m.name), m.status)).collect();
     let more = match list.len().saturating_sub(named.len()) {
         0 => String::new(),
         n => format!(" and {n} more"),
@@ -139,7 +158,7 @@ pub fn log_jobs(s: &mut Session) {
                     out.push((Level::Info, format!("Finished: {}", j.label)));
                     // what the export said about how it ran: hardware encoding asked for, software ran
                     out.extend(report.warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
-                    if let Some(media) = unavailable_media(s, j.id) {
+                    if let Some(media) = unavailable_media(s, [j.id]) {
                         let message = format!("{} finished without some of its media: {media}", j.label);
                         out.push((Level::Warning, message.clone()));
                         messages.push(message);
