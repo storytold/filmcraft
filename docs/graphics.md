@@ -49,7 +49,9 @@ property changed there (Font, Font Size, Fill and the rest) is set on the same l
 selected graphic clip whose layer at that place is the same kind (text or shape), as one undo
 step. Position and Anchor point change only the coordinate you edit, and an Align button moves
 that layer on every one of these clips. The other selected clips on locked tracks keep their
-values. Character styles of a Type-tool selection stay on the clip being edited.
+values, unless they share a source graphic with a clip that changes: its instances always look
+the same, also on locked tracks. Character styles of a Type-tool selection stay on the clip being
+edited.
 
 ### Point text and paragraph text
 
