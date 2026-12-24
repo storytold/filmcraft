@@ -93,13 +93,9 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
     let select_all_id = id.with("select-all");
     arrows_start_from_the_end(ui, edit_id, buf);
     // Up/Down step the typed value and commit it, leaving it selected (before the `TextEdit` sees the key)
-    let stepped = step_typed_value(ui, edit_id, buf, value, range, suffix);
+    let stepped = step_typed_value(ui, id, buf, value, range, suffix);
     let r = accessible_name(ui.add(egui::TextEdit::singleline(buf).id(edit_id).desired_width(56.0).font(Tokens::ui(12.0))), label);
     let mut out = stepped;
-    if stepped.is_some() {
-        let applied = buf.clone();
-        ui.data_mut(|d| d.insert_temp(applied_id, applied));
-    }
     if r.lost_focus() {
         // text that is still what the field showed or last applied is not a new edit: committing it
         // again would round the value, or re-limit it against a partner value that has moved on
@@ -142,8 +138,10 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
 /// shown digit when the range is narrow (Exposure steps 0.01); Shift is x10 and Command x0.1, the
 /// drag multipliers. The new value replaces the text, stays selected (typing still replaces it) and
 /// is returned to be applied. The keys are consumed so the `TextEdit` does not move its caret.
-/// Call before drawing the `TextEdit` with id `edit_id` that holds `buf`.
-fn step_typed_value(ui: &Ui, edit_id: egui::Id, buf: &mut String, value: f64, range: (f64, f64), suffix: &str) -> Option<f64> {
+/// The stepped text is recorded as applied here, not after the `TextEdit`: that can replace it with
+/// text typed in the same frame, which is a new edit.
+/// Call before drawing the `TextEdit` of the hot number `id` that holds `buf`.
+fn step_typed_value(ui: &Ui, id: egui::Id, buf: &mut String, value: f64, range: (f64, f64), suffix: &str) -> Option<f64> {
     let mut direction = 0.0;
     let mut mult = 1.0;
     ui.input_mut(|i| {
@@ -192,7 +190,10 @@ fn step_typed_value(ui: &Ui, edit_id: egui::Id, buf: &mut String, value: f64, ra
     let text = format!("{:.decimals$}", (current + direction * step).clamp(range.0, range.1));
     let new = text.parse::<f64>().ok()?;
     let len = text.chars().count();
+    // also at the edge of the range, where the text can change (more digits) and the value does not
+    ui.data_mut(|d| d.insert_temp(id.with("applied"), text.clone()));
     *buf = text;
+    let edit_id = id.with("edit");
     let mut st = egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
     st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(len))));
     st.store(ui.ctx(), edit_id);

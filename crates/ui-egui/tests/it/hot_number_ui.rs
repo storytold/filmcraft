@@ -277,6 +277,32 @@ mod arrow_step {
     }
 
     #[test]
+    fn text_typed_in_the_same_frame_as_a_step_is_still_applied() {
+        let mut h = editing(12.5, "12.5", (-36000.0, 36000.0), 1);
+        // both events reach the field in one frame: the step selects its text, and "3" replaces it
+        h.input_mut().events.push(Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        h.input_mut().events.push(Event::Text("3".into()));
+        h.step();
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().changes, [13.5, 3.0], "the typed 3 is a new edit, not the applied step");
+    }
+
+    #[test]
+    fn leaving_the_field_after_a_step_at_the_limit_applies_nothing() {
+        let mut h = editing(4.9, "4.9", (-5.0, 5.0), 1);
+        press(&mut h, Key::ArrowUp, Modifiers::NONE);
+        // Command shows one more digit (5.00), but the value is already at the limit
+        press(&mut h, Key::ArrowUp, Modifiers::COMMAND);
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().changes, [5.0], "only the first step changed the value");
+        // typed past the limit, then stepped: the text goes back to the limit, which is the value
+        let mut h = editing(5.0, "99", (-5.0, 5.0), 1);
+        press(&mut h, Key::ArrowUp, Modifiers::NONE);
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert!(h.state().changes.is_empty(), "{:?}", h.state().changes);
+    }
+
+    #[test]
     fn the_value_stays_selected_so_typing_replaces_it() {
         let mut h = editing(0.5, "0.50", (-5.0, 5.0), 2);
         press(&mut h, Key::ArrowUp, Modifiers::NONE);
