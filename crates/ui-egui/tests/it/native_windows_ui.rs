@@ -573,6 +573,40 @@ fn floating_timeline_keys_run_their_commands_once() {
     assert_eq!(d.app().session.state.snapping, snap, "S is not a shortcut while a text field has the keys");
 }
 
+/// Clicking the already active tab of a floating panel restores its keyboard focus.
+/// The tab is a dock tab, distinct from a sequence tab inside the Timeline body.
+#[test]
+fn clicking_active_floating_timeline_tab_restores_shortcuts() {
+    let mut d = Driver::new(5);
+    let main = d
+        .app()
+        .session
+        .project
+        .items
+        .values()
+        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+        .map(|item| item.id.0)
+        .expect("the demo sequence");
+    d.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    d.ok("ui.set", json!({"focused": "Project"}));
+    d.frames(4);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Project);
+    let tab = d.element("panel.tab.Timeline");
+    assert!(tab["window"].is_u64(), "the dock tab belongs to the floating viewport");
+    let at = rect(&tab).center();
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    window_frame(&mut d, vec![egui::Event::PointerMoved(at)]);
+    d.frames(2);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Project, "hover and viewport focus alone do not select the panel");
+    click_in(&mut d, true, at);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline, "the tab restores Timeline focus");
+    d.frames(3);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline, "focus survives later passes");
+    assert_key(&mut d, true, egui::Key::ArrowRight, false);
+    assert_key(&mut d, true, egui::Key::ArrowLeft, false);
+}
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
 /// rather than refusing it for not being in the main window.
 #[test]
