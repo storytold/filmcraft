@@ -195,17 +195,29 @@ impl<A: Accel> Front<A> {
     }
 
     fn handle_slice(&mut self, nal: &[u8], hdr: NalHeader, pts: i64, frames: &mut Vec<DecodedFrame>) -> Result<()> {
-        let rbsp = unescape_rbsp(nal.get(1..).unwrap_or_default());
+        let payload = nal.get(1..).unwrap_or_default();
         let (ppss, spss) = (&self.ppss, &self.spss);
-        let mut found: Option<(Arc<Pps>, Arc<Sps>)> = None;
-        let (sh, _, _) = SliceHeader::parse(&rbsp, hdr, |id| {
-            let missing = |what: String| craft_video::h264::decode::Error::MissingParameterSet(what);
-            let pps = ppss.get(id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("PPS {id}")))?;
-            let sps = spss.get(pps.sps_id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("SPS {}", pps.sps_id)))?;
-            found = Some((pps.clone(), sps.clone()));
-            Ok((&**pps, &**sps))
-        })
-        .map_err(decode_err)?;
+        let parse = |rbsp: &[u8]| {
+            let mut found: Option<(Arc<Pps>, Arc<Sps>)> = None;
+            let (sh, _, _) = SliceHeader::parse(rbsp, hdr, |id| {
+                let missing = |what: String| craft_video::h264::decode::Error::MissingParameterSet(what);
+                let pps = ppss.get(id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("PPS {id}")))?;
+                let sps = spss.get(pps.sps_id as usize).and_then(Option::as_ref).ok_or_else(|| missing(format!("SPS {}", pps.sps_id)))?;
+                found = Some((pps.clone(), sps.clone()));
+                Ok((&**pps, &**sps))
+            })?;
+            Ok::<_, craft_video::h264::decode::Error>((sh, found))
+        };
+        const HEADER_PREFIX: usize = 512;
+        let (sh, found) = if payload.len() <= HEADER_PREFIX {
+            parse(&unescape_rbsp(payload)).map_err(decode_err)?
+        } else {
+            let prefix = unescape_rbsp(&payload[..HEADER_PREFIX]);
+            match parse(&prefix) {
+                Ok(parsed) if (parsed.0.header_bits / 8).saturating_add(4) < prefix.len() => parsed,
+                _ => parse(&unescape_rbsp(payload)).map_err(decode_err)?,
+            }
+        };
         let Some((pps, sps)) = found else { return Err(decode_err("slice without a PPS")) };
         sps.check_supported().map_err(decode_err)?;
         if pps.num_slice_groups > 1 {
