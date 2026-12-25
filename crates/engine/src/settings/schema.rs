@@ -492,6 +492,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             ),
             b("media.hardwareDecoding", "Enable hardware accelerated decoding (requires restart)", false),
             b("media.proresHardwareEncoding", "Enable ProRes hardware accelerated encoding, if available", false),
+            b("media.exportVersionNumber", "Add version number to export file names", true),
         ],
     },
     Category {

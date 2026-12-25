@@ -7,7 +7,7 @@ use craft_media::mxf::{
 };
 use filmcraft_time::FrameRate;
 
-use crate::{ColorSignal, EncodedPacket, ExportError, ExportSettings, Format, H264Profile, Out, Result};
+use crate::{ColorSignal, EncodedPacket, ExportError, ExportSettings, Format, H264Profile, Out, Result, path_is_file};
 
 /// The identification set FilmCraft's MXF files carry (company, product, version).
 fn named(cfg: &mut WriterConfig) {
@@ -96,6 +96,47 @@ pub(crate) struct MxfSetup<'a> {
     pub timecode: (i64, bool),
 }
 
+/// The OP-Atom channel files an exclusive export made on disk. They are removed when it stops with its picture file
+/// still empty, as a retry makes every file only where none is. The export queue takes back the empty picture file of a
+/// queued automatic version; that of another exclusive export stays. With picture written the channel files stay beside
+/// it.
+struct ChannelFiles {
+    /// The picture file.
+    picture: String,
+    /// Each with the handle it was made with: a file that took its name since is not removed.
+    made: Vec<(String, std::fs::File)>,
+}
+
+impl ChannelFiles {
+    /// Notes the file of `out`, just opened at `path`. A file that is not only new, or is in memory, is not noted.
+    fn note(&mut self, settings: &ExportSettings, path: &str, out: &Out) {
+        if settings.exclusive_output
+            && let Out::File(file) = out
+            && let Ok(file) = file.get_ref().try_clone()
+        {
+            self.made.push((path.to_owned(), file));
+        }
+    }
+
+    fn remove(&mut self) {
+        for (path, file) in self.made.drain(..) {
+            let ours = path_is_file(&path, &file);
+            drop(file);
+            if ours {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+impl Drop for ChannelFiles {
+    fn drop(&mut self) {
+        if !self.made.is_empty() && std::fs::metadata(&self.picture).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            self.remove();
+        }
+    }
+}
+
 /// An MXF export in progress.
 pub(crate) struct MxfMux {
     video: MxfWriter<Out>,
@@ -109,6 +150,8 @@ pub(crate) struct MxfMux {
     first_offset: Option<i64>,
     max_display: i64,
     frame_den: i64,
+    /// The last field: the writers above are closed, and what they hold is written, before it is dropped.
+    channel_files: ChannelFiles,
 }
 
 impl MxfMux {
@@ -130,6 +173,7 @@ impl MxfMux {
             cfg.sound = vec![SoundDesc { sample_rate: sr, channels: ch as u32, bits }];
         }
         let mut audio = Vec::new();
+        let mut channel_files = ChannelFiles { picture: settings.path.clone(), made: Vec::new() };
         let video = (|| {
             if atom && let Some((sr, ch)) = s.audio {
                 for (k, path) in opatom_audio_paths(&settings.path, ch).into_iter().enumerate() {
@@ -150,6 +194,8 @@ impl MxfMux {
                     a.timecode = cfg.timecode;
                     a.modified = cfg.modified;
                     let out = Out::create_path(settings, &path)?;
+                    // before the header, which can fail
+                    channel_files.note(settings, &path, &out);
                     audio.push((path, MxfWriter::new(out, a).map_err(io)?));
                 }
             }
@@ -159,13 +205,9 @@ impl MxfMux {
             Ok(video) => video,
             Err(error) => {
                 // An exclusive export created these audio files itself: do not leave them behind
-                // when the picture file cannot be opened. Close them first.
-                let created: Vec<String> = audio.drain(..).map(|(path, _)| path).collect();
-                if settings.exclusive_output && settings.sink.is_none() {
-                    for path in created {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
+                // when one of them or the picture file cannot be started. Close them first.
+                drop(audio);
+                channel_files.remove();
                 return Err(error);
             }
         };
@@ -179,6 +221,7 @@ impl MxfMux {
             first_offset: None,
             max_display: -1,
             frame_den: s.rate.den.max(1),
+            channel_files,
         })
     }
 
@@ -225,13 +268,14 @@ impl MxfMux {
     }
 
     /// Finish every file; returns (total bytes, extra files written besides `settings.path`).
-    pub fn finish(self, settings: &ExportSettings) -> Result<(u64, Vec<String>)> {
+    pub fn finish(mut self, settings: &ExportSettings) -> Result<(u64, Vec<String>)> {
         let mut total = self.video.finish().map_err(io)?.finish_path(settings, &settings.path)?;
         let mut extra = Vec::new();
         for (path, w) in self.audio {
             total += w.finish().map_err(io)?.finish_path(settings, &path)?;
             extra.push(path);
         }
+        self.channel_files.made.clear();
         Ok((total, extra))
     }
 }
