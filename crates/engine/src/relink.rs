@@ -358,6 +358,14 @@ pub fn apply_remap(path: &str, from: &str, to: &str) -> Option<String> {
     Some(format!("{}{rest}", to.trim_end_matches('/')))
 }
 
+/// How many of the folder and file names of `old` are in `new` (in any letter case): of several
+/// files with the item's name, as on every card of a camera (`A002/…/C0001.MP4`), the one that
+/// passes the checks and keeps the most of its folders is the item's.
+fn shared_names(old: &str, new: &str) -> usize {
+    let names = |p: &str| p.split(['/', '\\']).filter(|n| !n.is_empty()).map(str::to_lowercase).collect::<BTreeSet<_>>();
+    names(old).intersection(&names(new)).count()
+}
+
 /// One planned relink: item → (new path, checked candidate).
 struct Plan {
     item: ItemId,
@@ -543,6 +551,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
 fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
+    // the same file has one real path, also spelled in another letter case where that names it
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let is_new = |p: &Path| p == Path::new(new) || real(p).is_some_and(|r| real(Path::new(new)) == Some(r));
     let mut out = Vec::new();
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
@@ -556,7 +567,11 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
             tries.push(p);
         }
         if let Some(d) = &new_dir {
-            tries.push(d.join(&m.file_name).to_string_lossy().into_owned());
+            let beside = d.join(&m.file_name);
+            // the file just linked is not that of an item that read another file of the same name
+            if Path::new(&m.path) == Path::new(old) || !is_new(&beside) {
+                tries.push(beside.to_string_lossy().into_owned());
+            }
         }
         for p in tries {
             if s.services.file_size(&p).is_err() {
@@ -638,17 +653,19 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
         let index = index_folder(Path::new(folder), 20_000);
         for m in &missing {
             let key = m.file_name.to_ascii_lowercase();
-            let mut best: Option<Candidate> = None;
+            let mut best: Option<((u32, usize), Candidate)> = None;
             for cand in index.get(&key).into_iter().flatten() {
                 if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
                     && c.ok
-                    && best.as_ref().is_none_or(|b| c.score > b.score)
                 {
-                    best = Some(c);
+                    let rank = (c.score, shared_names(&m.path, &c.path));
+                    if best.as_ref().is_none_or(|(b, _)| rank > *b) {
+                        best = Some((rank, c));
+                    }
                 }
             }
             match best {
-                Some(c) => plans.push(Plan { item: ItemId(m.item), cand: c }),
+                Some((_, c)) => plans.push(Plan { item: ItemId(m.item), cand: c }),
                 None => failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]})),
             }
         }
@@ -734,7 +751,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.cmp(&b.path)));
+        cands.sort_by_cached_key(|c| (std::cmp::Reverse((c.score, shared_names(&path, &c.path))), c.path.clone()));
         out.push(json!({"item": id.0, "candidates": cands}));
     }
     Ok(json!({"results": out}))
