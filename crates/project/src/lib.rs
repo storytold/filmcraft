@@ -29,7 +29,7 @@ pub mod script;
 pub mod transcript;
 pub mod vtransition;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::{Generator, MediaInfo};
@@ -204,13 +204,16 @@ impl Project {
 
     /// Take over the entries of `from`, a project whose items are about to be added to this one
     /// ([`Self::missing_media`]). An item here that has the same path without an entry was never
-    /// at the place `from` knows, and a file `from` found is no longer missing.
+    /// at the place `from` knows, and a file `from` found is no longer missing. An entry whose item
+    /// was deleted or linked elsewhere has no say; an undo brings it back with the item.
     pub fn merge_missing_media(&mut self, from: &Project) {
+        let used: BTreeSet<String> = self.media_file_paths().cloned().collect();
+        self.missing_media.retain(|path, _| used.contains(path));
         for path in from.media_file_paths().filter(|p| !from.missing_media.contains_key(*p)) {
             self.missing_media.remove(path);
         }
         for (path, last_known) in &from.missing_media {
-            let known = self.missing_media.contains_key(path) || !self.media_file_paths().any(|p| p == path);
+            let known = self.missing_media.contains_key(path) || !used.contains(path);
             self.note_missing_media(path.clone(), if known { last_known.clone() } else { None });
         }
     }
