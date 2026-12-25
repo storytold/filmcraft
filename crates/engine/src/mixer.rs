@@ -119,6 +119,18 @@ pub struct Recorder {
     /// after playback crossed a clip boundary still commits to that clip, not the one now under
     /// the playhead.
     clip_holds: Vec<(TrackId, String, ClipId)>,
+    /// The fixed settings held now. They are no part of a pass, so they outlast it.
+    fixed_holds: Vec<FixedHold>,
+}
+
+/// A fixed setting ([`fixed_lane`]) that is held: the sequence it was grabbed in (the open one then, whichever a pass
+/// records), where its release stores `value` even if another sequence is open by then.
+#[derive(Clone, Debug)]
+struct FixedHold {
+    seq: ItemId,
+    strip: TrackId,
+    lane: String,
+    value: f64,
 }
 
 impl Recorder {
@@ -127,6 +139,11 @@ impl Recorder {
     }
     fn find(&mut self, strip: TrackId, lane: &str) -> Option<&mut Gesture> {
         self.gestures.iter_mut().find(|g| g.strip == strip && g.lane == lane)
+    }
+    /// Takes the fixed setting held on `lane` of `strip` out of the held ones.
+    fn take_fixed(&mut self, strip: TrackId, lane: &str) -> Option<FixedHold> {
+        let at = self.fixed_holds.iter().position(|h| h.strip == strip && h.lane == lane)?;
+        Some(self.fixed_holds.remove(at))
     }
 }
 
@@ -284,20 +301,46 @@ pub fn record_start(s: &mut Session, t: Tick) -> Result<Value> {
             gestures.push(g);
         }
     }
-    s.previews.live.clear_all();
+    clear_recorded_holds(s);
     for g in &gestures {
         s.previews.live.hold(g.strip, &g.lane, g.value());
     }
     let n = gestures.len();
-    s.mixrec = Recorder { seq: Some(seq_id), start: t, gestures, clip_holds: std::mem::take(&mut s.mixrec.clip_holds) };
+    s.mixrec.seq = Some(seq_id);
+    s.mixrec.start = t;
+    s.mixrec.gestures = gestures;
     Ok(json!({"recording": true, "writing": n}))
+}
+
+/// Whether `lane` is an insert's setting that takes no automation (its `animatable` is off, as for all of Ducking's
+/// numbers): a move of it changes its one value, in every automation mode, and a pass records none of it.
+fn fixed_lane(tr: &Track, lane: &str) -> bool {
+    parse_fx_lane(lane).and_then(|(slot, p)| tr.effects.get(slot)?.def()?.param(p)).is_some_and(|d| !d.animatable)
+}
+
+/// [`fixed_lane`] on `strip` of the sequence `seq`.
+fn fixed_in(s: &Session, seq: ItemId, strip: TrackId, lane: &str) -> bool {
+    s.project.sequence(seq).and_then(|q| q.strip(strip)).is_some_and(|tr| fixed_lane(&tr, lane))
 }
 
 /// A control moved to `v` at `t`.
 pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<Value> {
     let v = clamp_lane(lane, v);
+    // A fixed setting is no part of the pass, so the sequence being recorded has no say: a move that goes on belongs to
+    // the sequence it began in, a new one to the open sequence.
+    let begun = s.mixrec.take_fixed(strip, lane).map(|held| held.seq);
+    if let Some(seq) = begun.into_iter().chain(s.state.active_sequence).find(|seq| fixed_in(s, *seq, strip, lane)) {
+        if [s.state.active_sequence, s.mixrec.seq].contains(&Some(seq)) {
+            s.previews.live.hold(strip, lane, v);
+        } else {
+            s.previews.live.clear(strip, lane);
+        }
+        s.mixrec.fixed_holds.push(FixedHold { seq, strip, lane: lane.to_string(), value: v });
+        return Ok(json!({"recording": false, "value": v}));
+    }
     let seq_id = s.mixrec.seq.or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
-    let strip_mode = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?.mixer.mode;
+    let tr = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?;
+    let (strip_mode, fixed) = (tr.mixer.mode, fixed_lane(&tr, lane));
     let mode = if is_clip_lane(lane) { clip_mode(s, strip) } else { strip_mode };
     s.previews.live.hold(strip, lane, v);
     if is_clip_lane(lane) {
@@ -307,7 +350,7 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
             s.mixrec.clip_holds.push((strip, lane.to_string(), clip));
         }
     }
-    if !s.mixrec.active() || !mode.writes() {
+    if !s.mixrec.active() || !mode.writes() || fixed {
         return Ok(json!({"recording": false, "value": v}));
     }
     match s.mixrec.find(strip, lane) {
@@ -352,6 +395,11 @@ fn reads_automation(s: &Session, strip: TrackId, lane: &str, t: Tick, clip: Opti
 
 /// A control let go at `t`.
 pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<Value> {
+    if let Some(held) = s.mixrec.take_fixed(strip, lane) {
+        s.previews.live.clear(strip, lane);
+        s.edit("Track Mixer Adjust", |p, _| set_strip_value(p.sequence_mut(held.seq).ok_or(EngineError::NoSequence)?, strip, lane, held.value, t))?;
+        return Ok(json!({"recording": false, "value": held.value}));
+    }
     let clip = s.mixrec.clip_holds.iter().position(|(h, l, _)| *h == strip && l == lane).map(|i| s.mixrec.clip_holds.remove(i).2);
     let automatch = Tick::from_seconds_f64(s.prefs.audio.automatch_time);
     if s.mixrec.active() {
@@ -396,6 +444,7 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
 /// the lane returns to what it played before the touch.
 pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
     s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
+    s.mixrec.take_fixed(strip, lane);
     let index = s.mixrec.gestures.iter().position(|g| g.strip == strip && g.lane == lane);
     let before = index.and_then(|i| s.mixrec.gestures.get_mut(i)).and_then(|g| g.before_touch.take());
     match (index, before) {
@@ -422,11 +471,25 @@ pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
     json!({"recording": s.mixrec.active(), "cancelled": true})
 }
 
+/// Let go of what plays as held where a pass starts or ends. A fixed setting ([`fixed_lane`]) still held is no part of
+/// the pass, so it stays held until its own release stores it or its cancel takes it back; it plays on only while its
+/// sequence is the open one.
+fn clear_recorded_holds(s: &Session) {
+    let plays_on =
+        |strip: TrackId, lane: &str| s.mixrec.fixed_holds.iter().any(|h| h.strip == strip && h.lane == lane && Some(h.seq) == s.state.active_sequence);
+    for (strip, lane) in s.previews.live.overrides().into_keys() {
+        if !plays_on(strip, &lane) {
+            s.previews.live.clear(strip, &lane);
+        }
+    }
+}
+
 /// End the pass at `t`: write every gesture as keyframes (one undo step).
 pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
-    let rec = std::mem::take(&mut s.mixrec);
+    let mut rec = std::mem::take(&mut s.mixrec);
+    s.mixrec.fixed_holds = std::mem::take(&mut rec.fixed_holds);
     let Some(seq_id) = rec.seq.filter(|_| !rec.gestures.is_empty()) else {
-        s.previews.live.clear_all();
+        clear_recorded_holds(s);
         return Ok(json!({"recording": false, "lanes": 0}));
     };
     let automatch = Tick::from_seconds_f64(s.prefs.audio.automatch_time);
@@ -496,7 +559,7 @@ pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
         }
         Ok(())
     });
-    s.previews.live.clear_all();
+    clear_recorded_holds(s);
     s.previews.live.publish_project(s.project.clone());
     result?;
     Ok(json!({"recording": false, "lanes": written.len(), "keyframes": keyframes, "written": written}))
@@ -616,6 +679,30 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     Ok(lane)
 }
 
+/// The strip and lane that `p` lets go of. A fixed setting that is held is looked up in the sequence it was grabbed in,
+/// which need not be the open one any more; anything else in the open one.
+fn held_p(s: &Session, p: &Value, cmd: &str) -> Result<(TrackId, String)> {
+    let named = |h: &&FixedHold| {
+        str_p(p, "lane") == Some(h.lane.as_str())
+            && p.get("strip").or_else(|| p.get("track")).zip(s.project.sequence(h.seq)).is_some_and(|(v, q)| strip_ref(q, v) == Some(h.strip))
+    };
+    if let Some(held) = s.mixrec.fixed_holds.iter().rev().find(named) {
+        return Ok((held.strip, held.lane.clone()));
+    }
+    let id = strip_p(s, p, cmd)?;
+    Ok((id, lane_p(s, p, id, cmd)?))
+}
+
+/// [`lane_p`] for a command that writes automation: a fixed setting (an insert's setting that takes no automation) is
+/// refused.
+fn automated_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
+    let lane = lane_p(s, p, strip, cmd)?;
+    if s.state.active_sequence.is_some_and(|seq| fixed_in(s, seq, strip, &lane)) {
+        return Err(bad(cmd, format!("`{lane}` is a fixed setting and takes no automation: set it with mixer.setInsert")));
+    }
+    Ok(lane)
+}
+
 fn value_p(p: &Value, lane: &str, cmd: &str) -> Result<f64> {
     let v = p.get("value").ok_or_else(|| bad(cmd, "need `value`"))?;
     let x = v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 })).ok_or_else(|| bad(cmd, "`value` must be a number"))?;
@@ -623,23 +710,31 @@ fn value_p(p: &Value, lane: &str, cmd: &str) -> Result<f64> {
 }
 
 /// Set a control outside a recording pass: the static value, or a keyframe at `t` when the lane
-/// is automated and the strip reads automation.
+/// is automated and the strip reads automation. A fixed setting ([`fixed_lane`]) gets its one value: keyframes it
+/// still has from a file or an older build go, or they would play instead of it.
 pub fn set_value(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<()> {
-    let lane = lane.to_string();
-    let hold = lane_info(&lane).is_some_and(|i| i.hold);
-    s.edit_sequence("Track Mixer Adjust", move |q, _, _| {
-        q.with_strip_mut(strip, |tr| {
-            let animated = tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
-            if animated {
-                if let Some(p) = tr.lane_mut(&lane) {
-                    set_keyframe(p, t, v, hold);
-                }
-            } else {
-                tr.set_lane_static(&lane, v);
+    s.edit_sequence("Track Mixer Adjust", |q, _, _| set_strip_value(q, strip, lane, v, t))
+}
+
+/// [`set_value`] on `q`.
+fn set_strip_value(q: &mut Sequence, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<()> {
+    let hold = lane_info(lane).is_some_and(|i| i.hold);
+    q.with_strip_mut(strip, |tr| {
+        if fixed_lane(tr, lane)
+            && let Some(p) = tr.lane_mut(lane)
+        {
+            p.keyframes.clear();
+        }
+        let animated = tr.lane(lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
+        if animated {
+            if let Some(p) = tr.lane_mut(lane) {
+                set_keyframe(p, t, v, hold);
             }
-        })
-        .ok_or_else(|| EngineError::Other("no such strip".into()))
+        } else {
+            tr.set_lane_static(lane, v);
+        }
     })
+    .ok_or_else(|| EngineError::Other("no such strip".into()))
 }
 
 fn set_keyframe(p: &mut Param, t: Tick, v: f64, hold: bool) {
@@ -717,6 +812,7 @@ pub fn strip_json(s: &Session, seq: &Sequence, id: TrackId, t: Tick) -> Value {
         "pans51": seq.pans_51(id),
         "pan51": {"x": shown(LANE_PAN51_X), "y": shown(LANE_PAN51_Y), "center": shown(pm::LANE_PAN51_CENTER), "lfeDb": shown(pm::LANE_PAN51_LFE)},
         "lanes": lanes,
+        "ducking": ducking_slot(&tr).map_or(Value::Null, |slot| ducking_json(s, seq, id, slot, &tr.effects[slot])),
     })
 }
 
@@ -845,13 +941,14 @@ fn slot_p(p: &Value, cmd: &str) -> Result<usize> {
     u64_p(p, "slot").map(|v| v as usize).ok_or_else(|| bad(cmd, "need `slot` (0-based)"))
 }
 
-/// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`. Hidden
-/// flags (not declared parameters) are left out.
+/// An insert's scalar parameter values (numbers; toggles as booleans; text as strings) for
+/// `mixer.inspect`. Hidden flags (not declared parameters) are left out.
 fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     let mut m = serde_json::Map::new();
     for (k, p) in e.params.iter().filter(|(k, _)| e.def().is_none_or(|d| d.param(k).is_some())) {
         let v = match &p.value {
             ParamValue::Bool(b) => json!(b),
+            ParamValue::Text(t) => json!(t),
             v => v.as_f64().map_or(Value::Null, |x| json!(x)),
         };
         m.insert(k.clone(), v);
@@ -868,7 +965,12 @@ fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let mut inst = def.instance();
     inst.post_fader = bool_p(p, "postFader").unwrap_or(false);
     let slot = u64_p(p, "slot").map(|v| v as usize);
-    let n = active_seq(s)?.strip(id).map(|t| t.effects.len()).unwrap_or(0);
+    let strip = active_seq(s)?.strip(id);
+    // the Ducking commands and the Listen To menu address the Ducking of a strip: it has one
+    if eid == pm::DUCKING_EFFECT && strip.as_ref().is_some_and(|t| ducking_slot(t).is_some()) {
+        return Err(bad("mixer.addInsert", "this track already has Ducking"));
+    }
+    let n = strip.map(|t| t.effects.len()).unwrap_or(0);
     if n >= pm::MAX_INSERTS {
         return Err(bad("mixer.addInsert", format!("all {} effect slots are in use", pm::MAX_INSERTS)));
     }
@@ -910,13 +1012,22 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    let fixed = e.def().and_then(|d| d.param(k)).is_some_and(|d| !d.animatable);
                     // a hidden per-instance flag is not a parameter, so an edit can't flip it
                     let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
+                    // a text parameter (Ducking's track list) would be wiped by a number
+                    if matches!(par.value, ParamValue::Text(_)) {
+                        return Err(bad("mixer.setInsert", format!("`{k}` is text: use mixer.setDucking")));
+                    }
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
                         (ParamValue::Choice(_), v) => ParamValue::Choice(v.as_u64().unwrap_or(0) as u32),
                         (_, v) => ParamValue::Float(v.as_f64().ok_or_else(|| bad("mixer.setInsert", format!("`{k}` needs a number")))?),
                     };
+                    // a setting that takes no automation has one value: old keyframes would play instead of it
+                    if fixed {
+                        par.keyframes.clear();
+                    }
                 }
             }
             Ok(())
@@ -1000,6 +1111,142 @@ fn remove_send(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+// ------------------------------------------------------------------------------------- live ducking
+
+/// The settings of `mixer.setDucking` and their Ducking parameter ids.
+const DUCK_NUMBERS: [(&str, &str); 5] =
+    [("amountDb", "amount"), ("thresholdDb", "threshold"), ("attackMs", "attack"), ("holdMs", "hold"), ("releaseMs", "release")];
+
+/// A Ducking number as it is played: the plain stored value inside the effect's range; the default when the stored
+/// value is not a number.
+fn duck_value(e: &filmcraft_project::EffectInstance, id: &str) -> f64 {
+    let def = e.def().and_then(|d| d.param(id));
+    let stored = e.param(id).and_then(|p| p.value.as_f64()).filter(|v| !v.is_nan());
+    let v = stored.or_else(|| def.and_then(|d| d.default.as_f64())).unwrap_or(0.0);
+    match def.map(|d| &d.kind) {
+        Some(filmcraft_project::ParamKind::Float { min, max, .. }) => v.clamp(*min, *max),
+        _ => v,
+    }
+}
+
+/// What a Ducking effect on strip `id` does, for `mixer.setDucking` and `mixer.inspect`. It is active while it has a
+/// track to listen to that is not muted throughout (Mute automation and live Mute counted, as the mixer counts them).
+fn ducking_json(s: &Session, seq: &Sequence, id: TrackId, slot: usize, e: &filmcraft_project::EffectInstance) -> Value {
+    let heard: Vec<&Track> = pm::ducking_listen(e).into_iter().filter(|&t| t != id).filter_map(|t| seq.audio_tracks.iter().find(|x| x.id == t)).collect();
+    let active = e.enabled && heard.iter().any(|t| !filmcraft_render::mixer::muted_throughout(t, s.previews.live.get(t.id, LANE_MUTE)));
+    let mut v = json!({
+        "strip": strip_label(seq, id),
+        "slot": slot,
+        "on": e.enabled,
+        "active": active,
+        "listen": heard.iter().map(|t| strip_label(seq, t.id)).collect::<Vec<_>>(),
+    });
+    for (key, param) in DUCK_NUMBERS {
+        v[key] = json!(duck_value(e, param));
+    }
+    if e.enabled && !active {
+        v["note"] = json!("no track to listen to");
+    }
+    v
+}
+
+/// The first Ducking effect of a strip.
+fn ducking_slot(tr: &Track) -> Option<usize> {
+    tr.effects.iter().position(|e| e.effect == pm::DUCKING_EFFECT)
+}
+
+fn set_ducking(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "mixer.setDucking";
+    let id = strip_p(s, p, CMD)?;
+    let seq = active_seq(s)?;
+    let tr = seq.strip(id).ok_or_else(|| bad(CMD, "no such strip"))?;
+    // every check runs before the edit
+    let on = match p.get("on") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "`on` must be true or false"))?),
+    };
+    let listen = match p.get("listen") {
+        None => None,
+        Some(v) => {
+            let list = v.as_array().ok_or_else(|| bad(CMD, "`listen` must be a list of audio tracks (\"A1\" or an id)"))?;
+            if list.len() > pm::MAX_DUCK_LISTEN {
+                return Err(bad(CMD, format!("Ducking listens to at most {} tracks", pm::MAX_DUCK_LISTEN)));
+            }
+            let mut ids = Vec::new();
+            for entry in list {
+                let t = strip_ref(seq, entry)
+                    .filter(|t| seq.audio_tracks.iter().any(|x| x.id == *t))
+                    .ok_or_else(|| bad(CMD, format!("{entry} is not an audio track of this sequence")))?;
+                if t == id {
+                    return Err(bad(CMD, "a track cannot listen to itself"));
+                }
+                ids.push(t);
+            }
+            Some(ids)
+        }
+    };
+    let def = find_effect(pm::DUCKING_EFFECT).ok_or_else(|| bad(CMD, "Ducking is not available"))?;
+    let mut numbers = Vec::new();
+    for (key, param) in DUCK_NUMBERS {
+        if let Some(v) = p.get(key) {
+            let v = v.as_f64().ok_or_else(|| bad(CMD, format!("`{key}` must be a number")))?;
+            // the amount is how far the strip goes down: "-12 dB" clamped to the range would duck nothing
+            if param == "amount"
+                && let Some(filmcraft_project::ParamKind::Float { min, max, .. }) = def.param(param).map(|d| &d.kind)
+                && v < *min
+            {
+                return Err(bad(CMD, format!("`{key}` is how far the strip goes down: {min} to {max} dB, not negative")));
+            }
+            numbers.push((param, v));
+        }
+    }
+    let existing = ducking_slot(&tr);
+    if existing.is_none() && tr.effects.len() >= pm::MAX_INSERTS {
+        return Err(bad(CMD, format!("no free effect slot: all {} are in use", pm::MAX_INSERTS)));
+    }
+    let (slot, created) = match existing {
+        Some(i) => (i, false),
+        None => (tr.effects.len(), true),
+    };
+    let mut e = existing.map_or_else(|| def.instance(), |i| tr.effects[i].clone());
+    if let Some(on) = on {
+        e.enabled = on;
+    }
+    if let Some(ids) = &listen {
+        pm::set_ducking_listen(&mut e, ids);
+    }
+    for (param, v) in numbers {
+        let v = match def.param(param).map(|d| &d.kind) {
+            Some(filmcraft_project::ParamKind::Float { min, max, .. }) if !v.is_nan() => v.clamp(*min, *max),
+            _ => continue,
+        };
+        e.params.insert(param.to_string(), Param::new(ParamValue::Float(v)));
+    }
+    let stored = e.clone();
+    s.edit_sequence("Ducking Settings", move |q, _, _| {
+        q.with_strip_mut(id, |t| {
+            if created {
+                t.effects.push(stored);
+            } else if let Some(slot) = t.effects.get_mut(slot) {
+                *slot = stored;
+            }
+        })
+        .ok_or_else(|| EngineError::Other("no such strip".into()))
+    })?;
+    let seq = active_seq(s)?;
+    let mut v = ducking_json(s, seq, id, slot, &e);
+    v["created"] = json!(created);
+    Ok(v)
+}
+
+fn remove_ducking(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "mixer.removeDucking";
+    let id = strip_p(s, p, CMD)?;
+    let slot = active_seq(s)?.strip(id).and_then(|t| ducking_slot(&t)).ok_or_else(|| bad(CMD, "no ducking on this strip"))?;
+    s.edit_sequence("Remove Ducking", move |q, _, _| Ok(q.with_strip_mut(id, |t| t.remove_insert(slot)).unwrap_or(false)))?;
+    Ok(json!({"slot": slot}))
+}
+
 /// The undo-step key a gesture sends (`merge`): edits under one key share an undo step, and
 /// `begin: true` starts a new one.
 fn merge_key(s: &mut Session, p: &Value) -> Option<String> {
@@ -1014,7 +1261,7 @@ const MAX_SET_KEYS: usize = 1024;
 
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;
-    let lane = lane_p(s, p, id, "mixer.setKeyframe")?;
+    let lane = automated_lane_p(s, p, id, "mixer.setKeyframe")?;
     // `keys`: several keyframes at explicit times (both ends of a dragged segment), in one step
     let keys: Vec<(Tick, f64)> = match p.get("keys") {
         Some(keys) => {
@@ -1128,7 +1375,7 @@ fn clear_lane(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn write_automation(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.writeAutomation")?;
-    let lane = lane_p(s, p, id, "mixer.writeAutomation")?;
+    let lane = automated_lane_p(s, p, id, "mixer.writeAutomation")?;
     let pts: Vec<(Tick, f64)> = p
         .get("points")
         .and_then(Value::as_array)
@@ -1370,7 +1617,8 @@ pub fn commands() -> Vec<CommandSpec> {
                 let lane = lane_p(s, p, id, "mixer.setValue")?;
                 let v = value_p(p, &lane, "mixer.setValue")?;
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
-                if s.mixrec.active() {
+                // a fixed setting is no part of the pass, which may record another sequence than the open one
+                if s.mixrec.active() && !s.state.active_sequence.is_some_and(|seq| fixed_in(s, seq, id, &lane)) {
                     touch(s, id, &lane, v, t)?;
                     return release(s, id, &lane, t);
                 }
@@ -1384,13 +1632,17 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Touch Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time":ticks?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time":ticks?,"begin":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.touch")?;
                 let lane = lane_p(s, p, id, "mixer.touch")?;
                 let v = value_p(p, &lane, "mixer.touch")?;
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
+                if bool_p(p, "begin").unwrap_or(false) {
+                    // a new drag: a hold left over from one that was never let go does not lead it to its sequence
+                    s.mixrec.take_fixed(id, &lane);
+                }
                 touch(s, id, &lane, v, t)
             },
             journal: false,
@@ -1403,8 +1655,7 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
-                let id = strip_p(s, p, "mixer.release")?;
-                let lane = lane_p(s, p, id, "mixer.release")?;
+                let (id, lane) = held_p(s, p, "mixer.release")?;
                 if bool_p(p, "cancel").unwrap_or(false) {
                     return Ok(cancel(s, id, &lane));
                 }
@@ -1556,6 +1807,26 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"strip":"A1"|"S1"|"Mix"|id,"slot":n,"enabled":bool?,"postFader":bool?,"params":{id:value}?}"#,
             enabled: has_seq,
             run: set_insert,
+            journal: true,
+        }),
+        spec(CommandDefinition {
+            id: "mixer.setDucking",
+            label: "Ducking Settings",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"on":bool?,"listen":["A1"|id]?,"amountDb":f64?,"thresholdDb":f64?,"attackMs":f64?,"holdMs":f64?,"releaseMs":f64?}"#,
+            enabled: has_seq,
+            run: set_ducking,
+            journal: true,
+        }),
+        spec(CommandDefinition {
+            id: "mixer.removeDucking",
+            label: "Remove Ducking",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id}"#,
+            enabled: has_seq,
+            run: remove_ducking,
             journal: true,
         }),
         spec(CommandDefinition {

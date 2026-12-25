@@ -218,6 +218,14 @@ impl Project {
                 ItemKind::Sequence(s) => {
                     s.markers.iter().for_each(|mk| see(mk.id.0));
                     mixer(&s.master_mixer).for_each(&mut see);
+                    // the tracks a Ducking listens to. Its list is free text: a number past the usable ids is no
+                    // track, and counting it would keep the project from opening
+                    let effects = s.master_effects.iter().chain(s.all_tracks().chain(&s.submix_tracks).flat_map(|t| &t.effects));
+                    effects
+                        .filter(|e| e.effect == crate::mixer::DUCKING_EFFECT)
+                        .flat_map(crate::mixer::ducking_listen)
+                        .filter(|t| t.0 < Self::MAX_NEXT_ID)
+                        .for_each(|t| see(t.0));
                     for t in s.all_tracks().chain(&s.submix_tracks) {
                         see(t.id.0);
                         mixer(&t.mixer).for_each(&mut see);
