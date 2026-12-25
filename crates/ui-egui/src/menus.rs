@@ -656,10 +656,10 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
 }
 
-/// The interface's Transcribe runs in the background, with progress and Cancel in the Transcript tab; agents and
-/// scripts (`engine.execute`) keep waiting for it unless they ask otherwise.
+/// The interface's Transcribe and Identify Speakers run in the background, with progress and Cancel in the Transcript
+/// tab; agents and scripts (`engine.execute`) keep waiting for them unless they ask otherwise.
 fn in_background(id: &str, params: &mut Value) {
-    if id != "transcript.generate" || params.get("wait").is_some() {
+    if !matches!(id, "transcript.generate" | "transcript.identifySpeakers") || params.get("wait").is_some() {
         return;
     }
     if params.is_null() {
