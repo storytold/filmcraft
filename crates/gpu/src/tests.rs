@@ -68,15 +68,22 @@ fn ordinary_layer_taps_follow_the_footprint_up_to_four() {
 
 /// The effect-source draw of a layer decimated by n takes exactly n taps per axis, so every
 /// texel of the CPU's n×n box is read (#3798), at every quarter turn. Its cost is bounded by
-/// the source size; above the CPU's largest draft decimation (16) it stays at 16 taps.
+/// the source size. As on the CPU, the box is no larger than the picture; above the CPU's largest
+/// draft decimation (16) the taps stay at 16, and such a layer is drawn on the CPU instead.
 #[test]
 fn effect_source_taps_match_the_decimation() {
     let frame = VideoFrame::rgba_f32(64, 48, vec![0.0; 64 * 48 * 4]);
-    for (n, taps) in [(1, 1.0), (2, 2.0), (5, 5.0), (6, 6.0), (7, 7.0), (8, 8.0), (16, 16.0), (256, 16.0), (1024, 16.0)] {
+    #[rustfmt::skip]
+    let cases = [
+        // (decimation, taps, box)
+        (1, 1.0, 1.0), (2, 2.0, 2.0), (5, 5.0, 5.0), (6, 6.0, 6.0), (7, 7.0, 7.0), (8, 8.0, 8.0),
+        (16, 16.0, 16.0), (17, 16.0, 17.0), (256, 16.0, 64.0), (1024, 16.0, 64.0),
+    ];
+    for (n, taps, side) in cases {
         for turns in 0..4 {
             let fx = filmcraft_render::plan::LayerFx { size: (1, 1), decimation: n, turns, ops: Vec::new() };
             let u = GpuCompositor::fx_source_uniforms(&rgba_src((64, 48)), &frame, &fx);
-            assert_eq!((u[U_TAPS], u[U_FOOTPRINT]), (taps, n as f32), "decimation {n} turns {turns}");
+            assert_eq!((u[U_TAPS], u[U_FOOTPRINT]), (taps, side), "decimation {n} turns {turns}");
         }
     }
 }

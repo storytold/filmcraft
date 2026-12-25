@@ -990,6 +990,38 @@ fn effect_source_integer_decimation_preserves_cpu_box_oracle() {
     }
 }
 
+/// A decimation beyond the GPU's taps is refused and composited on the CPU, and one larger than
+/// the picture is bounded to it, as the CPU box does (#3798). No planner makes either.
+#[test]
+fn effect_source_decimation_beyond_the_taps_matches_the_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    for (w, h, n) in [(64u32, 64u32, 17u32), (64, 64, 128), (67, 41, u32::MAX), (4, 4, 128), (16, 16, 128)] {
+        let frame = VideoFrame::rgba_f32(w, h, picture(w, h));
+        let (ow, oh, cpu) = frame.to_linear_f32_decimated(n as usize);
+        let fx = LayerFx { size: (ow as u32, oh as u32), decimation: n, turns: 0, ops: Vec::new() };
+        // the box the CPU really averages: no larger than the picture
+        if n.min(w.max(h)) > 16 {
+            assert!(c.effect_image(&frame, &fx).is_none(), "{w}x{h} n{n} drawn on the GPU");
+        } else {
+            let (_, _, gpu) = c.effect_image(&frame, &fx).expect("decimated source image");
+            let (worst, flips) = compare(&cpu, &gpu);
+            assert!(worst <= EXACT && flips == 0.0, "{w}x{h} n{n} source box: {worst}, {flips}");
+        }
+        let layer = PlanLayer { fx: Some(Arc::new(fx)), ..PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal) };
+        let plan = FramePlan::Layers { width: ow, height: oh, layers: vec![layer] };
+        let cpu = execute_cpu(&plan).over_black_rgba8();
+        c.composite(&plan);
+        let (_, _, gpu) = c.read_output().expect("readback");
+        assert_eq!(gpu.len(), cpu.len());
+        let worst = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(worst <= 2, "{w}x{h} n{n} composite: {worst}");
+    }
+}
+
 /// A Y'CbCr 4:2:0 frame of hashed codes: neighbouring chroma samples differ, so any chroma
 /// interpolation shows.
 fn hashed_yuv420(w: u32, h: u32) -> VideoFrame {

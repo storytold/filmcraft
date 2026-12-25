@@ -52,6 +52,8 @@ pub use mask::GpuMask;
 /// shader applies the sRGB encoding.
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The most taps per axis an effect source takes: the CPU's largest draft decimation.
+const MAX_FX_TAPS: u32 = 16;
 
 struct Uploaded {
     /// Y, Cb, Cr (or the RGBA texture) and the alpha plane (the dummy texture when there is none).
@@ -801,9 +803,16 @@ impl GpuCompositor {
         })
     }
 
+    /// `fx`'s decimation of `frame` as the CPU box applies it: never larger than the picture.
+    fn fx_decimation(frame: &VideoFrame, fx: &filmcraft_render::plan::LayerFx) -> u32 {
+        fx.decimation.clamp(1, frame.width.max(frame.height).max(1))
+    }
+
     /// The uniforms drawing `frame` onto `fx`'s working image: box-decimated, then turned.
+    /// The box must be at most `MAX_FX_TAPS`; larger ones go to the CPU.
     fn fx_source_uniforms(src: &SrcInfo, frame: &VideoFrame, fx: &filmcraft_render::plan::LayerFx) -> [f32; UNIFORM_FLOATS] {
-        let n = fx.decimation.max(1) as f64;
+        let taps = Self::fx_decimation(frame, fx);
+        let n = taps as f64;
         let m = filmcraft_geom::Affine::scale(1.0 / n, 1.0 / n).then_apply(&filmcraft_render::plan::quarter_turns(
             fx.turns,
             frame.width as f64,
@@ -812,7 +821,7 @@ impl GpuCompositor {
         let mut su = Self::uniforms(src, &m, 1.0, Blend::Normal, (fx.size.0.max(1), fx.size.1.max(1)));
         // n taps per axis read every texel of the CPU's n×n box, up to its largest draft
         // decimation (16): n² taps per working pixel, so the draw costs about one read per source texel (#3798).
-        su[14] = fx.decimation.clamp(1, 16) as f32;
+        su[14] = taps.min(MAX_FX_TAPS) as f32;
         // Effect sources use the working pixel center, avoiding interpolated vertex coordinates.
         su[26] = n as f32;
         su[27] = (fx.turns % 4) as f32;
@@ -958,14 +967,15 @@ impl GpuCompositor {
             None
         };
         let out_view = Self::target(&self.device, &mut self.output, w, h, OUTPUT_FORMAT, wgpu::TextureUsages::COPY_SRC);
-        // Layers whose effects the GPU stage can't run (no stage on this device, or a working image
-        // larger than a texture) are rendered on the CPU here and drawn as plain RGBA layers.
+        // Layers whose effects the GPU stage can't run (no stage on this device, a working image
+        // larger than a texture, or a decimation beyond its taps) are rendered on the CPU here and
+        // drawn as plain RGBA layers.
         let max_side = self.device.limits().max_texture_dimension_2d;
         let cpu_fx: Vec<Option<PlanLayer>> = layers
             .iter()
             .map(|l| {
                 let lfx = l.fx.as_ref()?;
-                if self.fx.is_some() && lfx.size.0.max(lfx.size.1) <= max_side {
+                if self.fx.is_some() && lfx.size.0.max(lfx.size.1) <= max_side && Self::fx_decimation(&l.frame, lfx) <= MAX_FX_TAPS {
                     return None;
                 }
                 let img = filmcraft_render::plan::effect_image(&l.frame, lfx);
@@ -1358,8 +1368,12 @@ impl GpuCompositor {
 
     /// Run the effect stage of a layer alone: `frame` decoded into its working image and `fx`
     /// applied, read back as linear premultiplied RGBA f32 (what `LayerFx` ops produce on the
-    /// CPU from the same frame). None when the working image does not fit in a texture.
+    /// CPU from the same frame). None when the working image does not fit in a texture, or when
+    /// the decimation is beyond what the GPU averages exactly.
     pub fn effect_image(&mut self, frame: &VideoFrame, fx: &filmcraft_render::plan::LayerFx) -> Option<(u32, u32, Vec<f32>)> {
+        if Self::fx_decimation(frame, fx) > MAX_FX_TAPS {
+            return None;
+        }
         let key = self.upload(frame, None);
         let src = self.src_info(frame, key)?;
         let views = self.uploads.get(&key)?.views.clone();
