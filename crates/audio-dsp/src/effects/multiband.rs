@@ -282,8 +282,8 @@ pub const MB_BANDS: usize = 4;
 macro_rules! mb_band {
     ($n:literal) => {
         [
-            ParamSpec::new(concat!("b", $n, "_threshold"), concat!("Band ", $n, " Threshold"), -60.0, 0.0, -18.0, Unit::Decibels),
-            ParamSpec::new(concat!("b", $n, "_ratio"), concat!("Band ", $n, " Ratio"), 1.0, 30.0, 3.0, Unit::Ratio),
+            ParamSpec::new(concat!("b", $n, "_threshold"), concat!("Band ", $n, " Threshold"), -60.0, 0.0, 0.0, Unit::Decibels),
+            ParamSpec::new(concat!("b", $n, "_ratio"), concat!("Band ", $n, " Ratio"), 1.0, 30.0, 2.0, Unit::Ratio),
             ParamSpec::new(concat!("b", $n, "_attack"), concat!("Band ", $n, " Attack"), 0.0, 500.0, 10.0, Unit::Milliseconds),
             ParamSpec::new(concat!("b", $n, "_release"), concat!("Band ", $n, " Release"), 0.0, 5000.0, 100.0, Unit::Milliseconds),
             ParamSpec::new(concat!("b", $n, "_gain"), concat!("Band ", $n, " Gain"), -18.0, 18.0, 0.0, Unit::Decibels),
@@ -597,8 +597,8 @@ const TUBE_KNEE: f32 = 10.0;
 
 impl TubeCompressor {
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::new("threshold", "Threshold", -60.0, 0.0, -20.0, Unit::Decibels),
-        ParamSpec::new("ratio", "Ratio", 1.0, 30.0, 4.0, Unit::Ratio),
+        ParamSpec::new("threshold", "Threshold", -60.0, 0.0, 0.0, Unit::Decibels),
+        ParamSpec::new("ratio", "Ratio", 1.0, 30.0, 1.0, Unit::Ratio),
         ParamSpec::new("attack", "Attack", 0.0, 500.0, 10.0, Unit::Milliseconds),
         ParamSpec::new("release", "Release", 0.0, 5000.0, 100.0, Unit::Milliseconds),
         ParamSpec::new("output", "Output Gain", -30.0, 30.0, 0.0, Unit::Decibels),
@@ -679,6 +679,8 @@ mod tests {
     fn zero_tube_times_follow_the_detector_even_after_sustained_reduction() {
         for rate in [44100.0, 96000.0] {
             let mut fx = TubeCompressor::new(rate, 1);
+            fx.set_param("threshold", -20.0);
+            fx.set_param("ratio", 4.0);
             fx.set_param("attack", 0.0);
             fx.set_param("release", 0.0);
             let mut loud = vec![0.8; rate as usize / 4];

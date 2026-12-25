@@ -91,8 +91,8 @@ fn multiband() -> Vec<ParamDef> {
         v.extend(group(
             name,
             vec![
-                db(i[0], "Threshold", -18.0, -60.0, 0.0),
-                num(i[1], "Ratio", 3.0, 1.0, 30.0, ":1", 1),
+                db(i[0], "Threshold", 0.0, -60.0, 0.0),
+                num(i[1], "Ratio", 2.0, 1.0, 30.0, ":1", 1),
                 ms(i[2], "Attack", 10.0, 0.0, 500.0),
                 ms(i[3], "Release", 100.0, 0.0, 5000.0),
                 db(i[4], "Gain", 0.0, -18.0, 18.0),
@@ -239,8 +239,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Dynamics Processing",
             A_AMP,
             vec![
-                db("threshold", "Threshold", -20.0, -60.0, 0.0),
-                num("ratio", "Ratio", 4.0, 1.0, 30.0, ":1", 1),
+                db("threshold", "Threshold", 0.0, -60.0, 0.0),
+                num("ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1),
                 ms("attack", "Attack", 10.0, 0.1, 500.0),
                 fs("release", "Release", 100.0, (1.0, 5000.0), (1.0, 5000.0), "ms", 0),
             ],
@@ -263,8 +263,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Single-band Compressor",
             A_AMP,
             vec![
-                db("threshold", "Threshold", -20.0, -60.0, 0.0),
-                num("ratio", "Ratio", 4.0, 1.0, 30.0, ":1", 1),
+                db("threshold", "Threshold", 0.0, -60.0, 0.0),
+                num("ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1),
                 ms("attack", "Attack", 10.0, 0.1, 300.0),
                 ms("release", "Release", 100.0, 1.0, 3000.0),
                 db("output", "Output Gain", 0.0, -30.0, 30.0),
@@ -275,8 +275,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Tube-modeled Compressor",
             A_AMP,
             vec![
-                db("threshold", "Threshold", -20.0, -60.0, 0.0),
-                num("ratio", "Ratio", 4.0, 1.0, 30.0, ":1", 1),
+                db("threshold", "Threshold", 0.0, -60.0, 0.0),
+                num("ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1),
                 ms("attack", "Attack", 10.0, 0.0, 500.0),
                 ms("release", "Release", 100.0, 0.0, 5000.0),
                 db("output", "Output Gain", 0.0, -30.0, 30.0),
