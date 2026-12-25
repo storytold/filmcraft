@@ -29,6 +29,7 @@ pub mod import;
 pub mod names;
 pub mod opfs;
 pub mod recovery;
+pub mod retry;
 pub mod webcodecs;
 
 use std::cell::RefCell;
