@@ -356,6 +356,12 @@ impl VideoDecoder for MfDecoder {
     fn flush(&mut self) -> Vec<DecodedFrame> {
         let mut out = Vec::new();
         if gpu::ensure_com().is_err() {
+            // Nothing was drained, but the hybrid decoder arms its header reload from
+            // `flush_reloads_headers` alone: arm the restart here too, so the next decode
+            // restarts at an IDR with the headers again (or the hybrid falls back) instead
+            // of continuing mid-GOP under a tracker that believes a reload happened.
+            self.need_headers = true;
+            self.drained = true;
             return out;
         }
         let drained = self.mft.as_ref().map(Mft::drain).transpose().and_then(|_| self.collect(&mut out));
@@ -384,6 +390,11 @@ impl VideoDecoder for MfDecoder {
 
     fn name(&self) -> &str {
         self.name
+    }
+
+    fn flush_reloads_headers(&self) -> bool {
+        // flush sets `need_headers`, so the next decode prepends the configured sets again.
+        true
     }
 
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {

@@ -242,6 +242,9 @@ impl Pipeline {
         } else {
             None
         };
+        // GPU Rendering Off keeps the CPU reference renderer for every format, H.265
+        // included: hardware encoding and GPU compositing are separate choices, and a
+        // hardware encoder takes the CPU-composited pictures just as well.
         let renderer = if settings.gpu_rendering == GpuRendering::Off {
             None
         } else {
