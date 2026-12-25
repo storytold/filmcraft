@@ -16,7 +16,7 @@ use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecod
 use serde_json::{Value, json};
 
 use crate::rolls::RollLimits;
-use crate::{EngineError, Result, Session};
+use crate::{EngineError, Result, SaveKind, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
@@ -2120,15 +2120,15 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("file.save", "Save", ["File"], Some("Cmd+S"), r#"{"path":str?}"#, always, |s, p| {
             let path = str_p(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| bad("file.save", "no path (use Save As)"))?;
-            write_project(s, &path, true)
+            write_project(s, &path, SaveKind::Save)
         }),
         cmd!("file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), r#"{"path":str}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.saveAs", "need `path`"))?.to_string();
-            write_project(s, &path, true)
+            write_project(s, &path, SaveKind::SaveAs)
         }),
         cmd!("file.saveCopy", "Save a Copy…", ["File"], Some("Cmd+Alt+S"), r#"{"path":str}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.saveCopy", "need `path`"))?.to_string();
-            write_project(s, &path, false)
+            write_project(s, &path, SaveKind::Copy)
         }),
         cmd!("file.revert", "Revert", ["File"], None, "{}", has_saved_path, |s, _| {
             let path = s.path.clone().ok_or_else(|| bad("file.revert", "project was never saved"))?;
@@ -5857,7 +5857,8 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
     p.name = name;
 }
 
-fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
+fn write_project(s: &mut Session, path: &str, kind: SaveKind) -> Result<Value> {
+    let adopt = kind != SaveKind::Copy;
     let t0 = web_time::Instant::now();
     #[cfg(not(target_arch = "wasm32"))]
     if crate::folder_edit::is_manifest(path) {
@@ -5893,7 +5894,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
                 backup = Some(b);
             }
         }
-        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+        s.services.write_project(path, &bytes, kind).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     })();
     if let Err(e) = written {
         // nothing was saved: the project keeps its name
@@ -5952,7 +5953,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
     if let Some(path) = &path {
         // The folder can be gone by now: it isn't made again.
-        s.services.write_file_new_in_folder(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
+        s.services.write_new_project(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => taken(path),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => no_folder(path),
             _ => EngineError::Other(format!("{path}: {e}")),
