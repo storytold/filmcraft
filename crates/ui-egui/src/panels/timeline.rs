@@ -252,6 +252,9 @@ fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
         .collect()
 }
 
+/// The width (points) the clips keep beside the track headers, however wide the user set those.
+const MIN_LANES_W: f32 = 120.0;
+
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -309,7 +312,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .linked_selection(shared.session.state.linked_selection)
                     .no_modifier_trims(prefs.trim.selection_tool_roll_ripple)
                     .follow(follow, shared.playback.playing)
-                    .header_width(ColumnWidth::Fixed(tv.header_w))
+                    // headers set wide in a wide window leave the clips room in a narrow one; the set width is kept
+                    .header_width(ColumnWidth::Fixed(tv.header_w.min(rect.width() - MIN_LANES_W)))
                     .divider(tv.split)
                     .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
                     .wheel_scroll(wheel)

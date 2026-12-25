@@ -277,10 +277,10 @@ impl TimelineSetup {
     }
 
     /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought
-    /// into it, and a file that does not read gives the default. The ranges are the Timeline's own, so what the user
-    /// can set there comes back: the line between video and audio goes to either end (a pane dragged shut), and the
-    /// headers have no widest width of their own (the limit here only keeps an edited file from giving a Timeline
-    /// that is all header).
+    /// into it, and a file that does not read gives the default. What the user can set in the Timeline comes back: the
+    /// line between video and audio goes to either end (a pane dragged shut), and the headers have no widest width of
+    /// their own (the limit here only keeps a number from an edited file within reason; the Timeline itself draws them
+    /// no wider than leaves the clips room).
     pub fn load(path: &std::path::Path) -> Self {
         // the heights the track height commands keep to
         use crate::panels::keyboard::{MAX_TRACK_H, MIN_TRACK_H};

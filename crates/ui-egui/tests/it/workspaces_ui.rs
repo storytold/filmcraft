@@ -390,6 +390,33 @@ fn a_timeline_pane_dragged_shut_and_wide_headers_come_back() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Headers kept from a wide window leave the clips room in a narrow one, and are as wide as before back in the wide one.
+#[test]
+fn wide_headers_leave_the_lanes_room_in_a_narrow_window() {
+    let data = data_dir("timeline-narrow");
+    std::fs::write(data.join("timeline.json"), r#"{"headerWidth": 1200.0}"#).unwrap();
+    let open = |width: f32| {
+        let mut session = demo_session();
+        session.prefs_path = Some(data.join("preferences.json"));
+        let mut d = Driver::open(session, builder().with_size(egui::vec2(width, 800.0)));
+        d.frames(4);
+        d
+    };
+    let mut d = open(1000.0);
+    let [panel_x, _, panel_w, _] = d.element("panel.Timeline").unwrap();
+    let [lanes_x, _, lanes_w, _] = d.element("timeline.tracks").unwrap();
+    assert!(lanes_w > 0.0 && lanes_x + lanes_w <= panel_x + panel_w, "lanes {lanes_x}+{lanes_w} in panel {panel_x}+{panel_w}");
+    eframe::App::on_exit(d.app());
+    drop(d);
+    let mut d = open(2400.0);
+    let [panel_x, _, panel_w, _] = d.element("panel.Timeline").unwrap();
+    let [lanes_x, _, lanes_w, _] = d.element("timeline.tracks").unwrap();
+    assert_eq!(d.app().ui.timeline.header_w, 1200.0, "the narrow window did not overwrite it");
+    assert!(panel_w > 1200.0 && lanes_w > 0.0, "premise: room for the headers as set: {panel_w}");
+    assert!(lanes_x - panel_x >= 1199.0, "as wide as it was set: lanes at {lanes_x}, panel at {panel_x}");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A set-up that changes in every frame (the wheel over the headers, a held key) is not written to its file in every
 /// frame: the first change is written at once, the ones right after it wait, and the last one is written in the end.
 #[test]
