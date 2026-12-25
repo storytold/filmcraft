@@ -654,33 +654,62 @@ fn decode_pool() -> Option<&'static rayon::ThreadPool> {
 /// rayon worker would also run other jobs of its pool while it waits for the decode pool, some
 /// of them asking for a cache's lock while it holds this one: it waits on a plain thread instead.
 fn isolated<T: Send>(f: impl FnOnce() -> crate::Result<T> + Send) -> crate::Result<T> {
-    let ctx = filmcraft_media::cancel::Context::current();
-    let resident = filmcraft_frame::wants_resident_nv12();
-    let job = move || filmcraft_frame::with_resident_nv12(resident, || ctx.run(f));
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(pool) = decode_pool() {
-        if rayon::current_thread_index().is_none() {
-            return pool.install(job);
-        }
-        let slot = Mutex::new(Some(job));
-        let waited = std::thread::scope(|scope| {
-            let spawned = std::thread::Builder::new().name("decode-wait".into()).spawn_scoped(scope, || {
-                let job = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-                job.map(|job| pool.install(job))
-            });
-            spawned.map(std::thread::ScopedJoinHandle::join)
-        });
-        return match waited {
-            Ok(Ok(Some(r))) => r,
-            Ok(Err(_)) => Err(CodecError::Decode("internal error while decoding".into())),
-            // no thread to wait on: decode here, as before
-            Ok(Ok(None)) | Err(_) => match slot.into_inner().unwrap_or_else(PoisonError::into_inner) {
-                Some(job) => job(),
-                None => Err(CodecError::Decode("internal error while decoding".into())),
-            },
-        };
+        return waiting_for(pool, f).unwrap_or_else(|_| Err(CodecError::Decode("internal error while decoding".into())));
     }
-    job()
+    f()
+}
+
+/// Open a file with `f` while the caller holds a lock that other jobs of its rayon pool ask for.
+/// Some formats decode their first picture to open, so this runs as the caches' decoding does: on
+/// threads that never wait for such a lock, the caller waiting without doing other rayon work
+/// meanwhile. The threads are made for this one open: a drive that does not answer can hold it for
+/// minutes, and neither playback's decoding nor another file's open waits for it then. A job opens
+/// each file once, so making them costs little. Where none can be made `f` runs in the caller, as
+/// it is. `f` must not take the caller's lock. A panic of `f` goes on in the caller.
+pub fn on_opening_threads<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(2).thread_name(|i| format!("open-{i}")).build() {
+        return waiting_for(&pool, f).unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+    f()
+}
+
+/// Run `f` on `pool`, the caller waiting without doing other rayon work meanwhile (see
+/// [`isolated`]). A panic of `f` is the error for a rayon worker and goes on in any other caller.
+#[cfg(not(target_arch = "wasm32"))]
+fn waiting_for<T: Send>(pool: &rayon::ThreadPool, f: impl FnOnce() -> T + Send) -> std::thread::Result<T> {
+    let ctx = filmcraft_media::cancel::Context::current();
+    let resident = filmcraft_frame::wants_resident_nv12();
+    // a deferred read is noted on the thread that made it: note it on the caller's
+    let job = move || (filmcraft_frame::with_resident_nv12(resident, || ctx.run(f)), filmcraft_media::pending::take());
+    let noted = |(r, deferred): (T, bool)| {
+        if deferred {
+            filmcraft_media::pending::mark();
+        }
+        r
+    };
+    if rayon::current_thread_index().is_none() {
+        return Ok(noted(pool.install(job)));
+    }
+    let slot = Mutex::new(Some(job));
+    let waited = std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new().name("decode-wait".into()).spawn_scoped(scope, || {
+            let job = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            job.map(|job| pool.install(job))
+        });
+        spawned.map(std::thread::ScopedJoinHandle::join)
+    });
+    match waited {
+        Ok(Ok(Some(r))) => Ok(noted(r)),
+        Ok(Err(panic)) => Err(panic),
+        // no thread to wait on: run it here, as before
+        Ok(Ok(None)) | Err(_) => match slot.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            Some(job) => Ok(noted(job())),
+            None => Err(Box::new("the work was lost")),
+        },
+    }
 }
 
 /// Most sync candidates, and bytes read from them, one search for a random-access sample may try.

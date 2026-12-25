@@ -1146,12 +1146,15 @@ impl PoolProvider {
     /// This provider's own copy of `media`'s file, opened the first time it is asked for; None
     /// when it shares the pool's source.
     fn own_copy(&self, media: ItemId) -> Option<OwnCopy> {
-        // opened under the lock: the job's threads open each file once
+        // opened under the lock: the job's threads open each file once. Opening may decode (an
+        // MPEG-2 file's first picture) on several threads, so it runs on threads of its own: a
+        // rayon worker of the job that waited for that work here could pick up another frame,
+        // which asks for this lock. A panic of an opener ends the job, as one in a frame does.
         let mut own = self.own.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(copy) = own.get(&media) {
             return copy.clone();
         }
-        let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of);
+        let copy = filmcraft_codecs::gop::on_opening_threads(|| self.pool.own_source(&self.project, media, &*self.services, self.as_of));
         // the host is still fetching the file's bytes (the browser): try again next time
         if copy.is_some() || !filmcraft_media::pending::is_set() {
             own.insert(media, copy.clone());
@@ -1236,16 +1239,16 @@ impl MediaSource for SlateSource {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
         let (w, h) = (((v.width as f32 * s).round() as u32).max(2), ((v.height as f32 * s).round() as u32).max(2));
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(f) = last.as_ref()
-            && f.width == w
-            && f.height == h
-        {
-            return Ok(Arc::new((**f).clone().with_pts(req.time)));
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(f) = last.filter(|f| f.width == w && f.height == h) {
+            return Ok(Arc::new((*f).clone().with_pts(req.time)));
         }
+        // Drawn without the lock: a rayon worker waiting for its part of the drawing can pick up
+        // another frame of the same job, which asks for this slate too. Frames that miss together
+        // each draw it.
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
-        *last = Some(f.clone());
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(f.clone());
         Ok(Arc::new((*f).clone().with_pts(req.time)))
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
@@ -1627,6 +1630,38 @@ mod tests {
         assert!(job.source(items[0]).is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "its own copy once they are there");
     }
 
+    /// A host whose first reader panics.
+    struct PanicsFirst(std::sync::atomic::AtomicBool);
+    impl Services for PanicsFirst {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+            assert!(self.0.swap(true, Ordering::Relaxed), "the opener broke");
+            Some(std::fs::read(path).map(|b| Arc::new(filmcraft_media::reader::MemReader(b.into())) as filmcraft_media::SharedReader))
+        }
+    }
+
+    /// A panic while a job opens its copy of a file ends the job, on a render worker too, instead
+    /// of passing for a file that is shared with the monitors.
+    #[test]
+    fn a_panic_while_a_job_opens_its_copy_reaches_the_job() {
+        use filmcraft_render::SourceProvider;
+        let movie = crate::media_test_util::tmp_dir("own-sources-panic").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let monitor = s.media.full_res_source(&s.project, items[0], &*s.services).unwrap();
+        let job = s.media.full_res_provider(s.project.clone(), Arc::new(PanicsFirst(Default::default()))).own_sources();
+        let worker = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let ask = || worker.install(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.source(items[0]))));
+        let first = ask().map(|x| x.is_some_and(|x| Arc::ptr_eq(&x, &monitor)));
+        assert!(first.is_err(), "the panic was swallowed; the monitors' source: {first:?}");
+        assert!(ask().unwrap().is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "nothing was decided by it");
+    }
+
     /// The combined lookup hands back the very source the pool caches for the item, with the
     /// path of the file supplying its audio from that same lookup.
     #[test]
@@ -1672,6 +1707,98 @@ mod tests {
         let pooled = s.media.full_res_source(&s.project, generator, &*s.services).unwrap();
         let job = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
         assert!(job.source(generator).is_some_and(|x| Arc::ptr_eq(&x, &pooled)));
+    }
+
+    /// Runs `frame` as an export renders a batch (several frames at once on a rayon pool) in many
+    /// rounds, and says whether they all came back.
+    fn batches_finish<T: Send + Sync + 'static>(source: impl Fn() -> T + Send + 'static, frame: impl Fn(&T) + Send + Sync + 'static) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // left behind when the frames wait for each other, so the test fails instead of hanging
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+            for _ in 0..64 {
+                let source = source();
+                pool.in_place_scope(|scope| {
+                    for _ in 0..16 {
+                        scope.spawn(|_| frame(&source));
+                    }
+                });
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(120)).is_ok()
+    }
+
+    /// An MPEG-2 elementary stream of one gray 1920x1088 I picture.
+    fn gray_mpeg2() -> Vec<u8> {
+        fn unit(out: &mut Vec<u8>, code: u8, fields: impl IntoIterator<Item = (u32, u32)>) {
+            out.extend([0, 0, 1, code]);
+            let (mut byte, mut n) = (0u8, 0);
+            for (value, bits) in fields {
+                for i in (0..bits).rev() {
+                    byte = byte << 1 | (value >> i & 1) as u8;
+                    n += 1;
+                    if n == 8 {
+                        out.push(std::mem::take(&mut byte));
+                        n = 0;
+                    }
+                }
+            }
+            if n > 0 {
+                out.push(byte << (8 - n));
+            }
+        }
+        let mut out = Vec::new();
+        // sequence header and extension: 25 fps, progressive 4:2:0
+        unit(&mut out, 0xB3, [(1920, 12), (1088, 12), (1, 4), (3, 4), (10_000, 18), (1, 1), (100, 10), (0, 3)]);
+        unit(&mut out, 0xB5, [(1, 4), (0x44, 8), (1, 1), (1, 2), (0, 16), (1, 1), (0, 16)]);
+        // picture header (I) and coding extension (frame picture, frame prediction only)
+        unit(&mut out, 0, [(0, 10), (1, 3), (0xFFFF, 16), (0, 1)]);
+        unit(&mut out, 0xB5, [(8, 4), (0xFFFF, 16), (0, 2), (3, 2), (0, 1), (1, 1), (0, 5), (1, 1), (1, 1), (0, 1)]);
+        for row in 1..=68 {
+            // each macroblock: address +1, intra, four luma and two chroma blocks without coefficients
+            let blocks = [(0b11, 2), (0b10010, 5), (0b10010, 5), (0b10010, 5), (0b10010, 5), (0b0010, 4), (0b0010, 4)];
+            unit(&mut out, row, [(1, 5), (0, 1)].into_iter().chain((0..120).flat_map(|_| blocks)));
+        }
+        unit(&mut out, 0xB7, []);
+        out
+    }
+
+    /// Opening an MPEG-2 file decodes its first picture on several threads. A job's frames that
+    /// ask for the file at the same moment all get its one copy; none waits for another for good.
+    #[test]
+    fn frames_rendered_together_open_a_file_that_decodes_while_opening() {
+        use filmcraft_render::SourceProvider;
+        let movie = crate::media_test_util::tmp_dir("own-sources-mpeg2").join("a.m2v");
+        std::fs::write(&movie, gray_mpeg2()).unwrap();
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let item = items[0];
+        let monitor = s.source(item).unwrap();
+        assert!(monitor.video_frame(FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 1.0 }).is_ok(), "the picture decodes");
+        let job = move || (s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources(), Mutex::new(None::<SharedSource>));
+        let finished = batches_finish(job, move |(job, first)| {
+            let own = job.source(item).unwrap();
+            assert!(!Arc::ptr_eq(&own, &monitor), "the job reads the monitors' source");
+            let first = first.lock().unwrap().get_or_insert_with(|| own.clone()).clone();
+            assert!(Arc::ptr_eq(&own, &first), "one copy per job");
+        });
+        assert!(finished, "the frames wait for each other");
+    }
+
+    /// The same for the slate of offline media, which is drawn on several threads.
+    #[test]
+    fn frames_rendered_together_all_show_the_slate() {
+        let mut info =
+            GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 640, 360, Default::default(), filmcraft_time::Tick(100))
+                .info()
+                .clone();
+        info.name = "a.mov".into();
+        let slate = move || SlateSource::new(info.clone(), "a.mov", OfflineReason::Missing);
+        let finished = batches_finish(slate, |slate| {
+            let f = slate.video_frame(FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 1.0 }).unwrap();
+            assert_eq!((f.width, f.height), (640, 360));
+        });
+        assert!(finished, "the frames wait for each other");
     }
 
     #[test]
