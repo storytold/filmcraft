@@ -1239,7 +1239,7 @@ impl FrameServer {
     /// must already exclude cached frames (see [`FrameServer::contains`]); `est_bytes`
     /// is their total estimated size, charged against the warm budget up front. Returns
     /// whether the strip was queued.
-    pub fn request_warm_strip(&self, samples: Vec<(FrameKey, Tick, f32)>, project: &Arc<Project>, est_bytes: usize) -> bool {
+    pub fn request_warm_strip(&self, samples: Vec<(FrameKey, Tick, f32)>, project: &Arc<Project>, est_bytes: usize, prio: u32) -> bool {
         if samples.is_empty() {
             return true;
         }
@@ -1266,7 +1266,7 @@ impl FrameServer {
             time,
             scale,
             project: project.clone(),
-            prio: WARM_PRIO,
+            prio,
             view: 0,
             scrub_thumb: false,
             warm: true,
@@ -3005,7 +3005,7 @@ mod tests {
         let p = Arc::new(filmcraft_project::Project::new("Frames"));
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 112, revision: 0, draft: false };
         let samples: Vec<_> = (0..20).map(|i| (key(i * 15), filmcraft_time::Tick(i * 15), 0.03)).collect();
-        assert!(fs.request_warm_strip(samples, &p, 20_000), "the strip queues");
+        assert!(fs.request_warm_strip(samples, &p, 20_000, 60), "the strip queues");
         {
             let q = fs.shared.queue.lock().unwrap();
             assert_eq!(q.len(), 1, "twenty samples queue as one strip job, not twenty jobs");

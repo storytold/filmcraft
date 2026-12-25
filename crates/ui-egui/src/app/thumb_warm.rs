@@ -160,8 +160,34 @@ impl FilmcraftApp {
                 self.thumb_warm.pending.remove(&wkey);
                 continue;
             }
+            // First pass: sync (key) frames only. Each decodes on its own in one seek,
+            // so the whole clip has stand-ins within a second or two of import, long
+            // before the full strip below has walked it. MP4/MOV sources enumerate
+            // theirs; others return none and skip straight to the full strip.
+            if is_media
+                && hover_scrub
+                && let Some(src) = self.session.media.source_for(&proj, id, &*self.session.services)
+            {
+                let syncs: Vec<Tick> = src.sync_times().into_iter().filter(|t| *t >= Tick::ZERO && *t < duration).collect();
+                if syncs.len() >= 2 {
+                    let step = syncs.len().saturating_add(255) / 256;
+                    let ksamples: Vec<(FrameKey, Tick, f32)> = syncs
+                        .iter()
+                        .step_by(step.max(1))
+                        .filter_map(|t| {
+                            let frame = rate.frame_at(*t);
+                            let key = FrameKey { target: Target::Item(id), frame, size: side, revision: rev, draft: false };
+                            (!self.frames.contains(&key)).then_some((key, rate.tick_of(frame), scale))
+                        })
+                        .collect();
+                    if !ksamples.is_empty() {
+                        let kest = est_bytes.saturating_mul(ksamples.len());
+                        let _ = self.frames.request_warm_strip(ksamples, &proj, kest, 50);
+                    }
+                }
+            }
             let est_total = est_bytes.saturating_mul(samples.len());
-            if self.frames.request_warm_strip(samples, &proj, est_total) {
+            if self.frames.request_warm_strip(samples, &proj, est_total, 60) {
                 if let Some(last) = last_key {
                     self.thumb_warm.pending.insert(wkey, last);
                 }

@@ -620,6 +620,21 @@ impl MediaSource for Mp4Source {
         Ok(f)
     }
 
+    fn sync_times(&self) -> Vec<Tick> {
+        let Some(ti) = self.vtrack else { return Vec::new() };
+        let Some(t) = self.file.tracks.get(ti) else { return Vec::new() };
+        if t.timescale == 0 {
+            return Vec::new();
+        }
+        t.sync_samples()
+            .iter()
+            .filter_map(|&i| {
+                let i = i as usize;
+                (i < self.video_held).then(|| Tick::from_rational((t.samples[i].pts.saturating_add(t.edit_offset)).max(0), 1, i64::from(t.timescale)))
+            })
+            .collect()
+    }
+
     /// The frame as decoded, with the display matrix's rotation left to the caller (#3467). The
     /// time lookup is `video_at`'s.
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
