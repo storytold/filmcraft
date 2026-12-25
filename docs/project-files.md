@@ -334,7 +334,8 @@ unsaved. A save of a project folder checks the records it writes in the same way
 
 Auto-save and the recovery journal then keep the copies they have and write the project as it is to
 `<name> (cannot be opened <session>).fcproj` in the auto-save folder. With automatic saves off, the
-recovery journal's copy goes to `<data dir>/Auto-Save/` instead. Each opened project has one such file
+recovery journal's copy goes to `<data dir>/Auto-Save/` instead, where on macOS and Linux only this
+account can read it. Each opened project has one such file
 and writes over it each time. The next name (`<session>-2`, up to `-11`) is used when another project
 of that name was opened in the same session, or when the file was changed since, as by a repair: then
 the file stays. When there are more than five for a name, the oldest are deleted, but none of the last
