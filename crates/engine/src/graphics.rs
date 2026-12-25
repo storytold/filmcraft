@@ -823,10 +823,16 @@ fn has_graphics_in_seq(s: &Session) -> std::result::Result<(), String> {
 }
 
 const ALIGN_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers; selected video clips move by Motion Position)}"#;
+/// Aligning to the frame also runs with no layer selected, so one `layer` can stand in.
+const ALIGN_FRAME_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers; selected video clips move by Motion Position),"layer":n|name? (only when no layers are given or selected)}"#;
+
+fn align_params(mode: AlignTo) -> &'static str {
+    if mode == AlignTo::Frame { ALIGN_FRAME_PARAMS } else { ALIGN_PARAMS }
+}
 
 macro_rules! align_cmd {
     ($id:literal, $label:literal, $menu:expr, $how:literal, $mode:expr, $en:expr) => {
-        spec($id, $label, &["Graphics", $menu], None, ALIGN_PARAMS, $en, |s, p| align_layers(s, p, $how, $mode))
+        spec($id, $label, &["Graphics", $menu], None, align_params($mode), $en, |s, p| align_layers(s, p, $how, $mode))
     };
 }
 
@@ -859,7 +865,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             "Vertical Text",
             &["Graphics", "New Layer"],
             None,
-            r#"{"text":str="New Text","position":[x,y]?,"clip":id?,"size":px=100,"seconds":f64=5,"time":ticks?}"#,
+            r#"{"text":str="New Text","position":[x,y]?,"clip":id?,"newClip":bool?,"size":px=100,"font":str?,"fontStyle":str?,"seconds":f64=5,"track":index?,"time":ticks?|"frame":i64?|"timecode":str?}"#,
             has_seq,
             |s, p| {
                 let mut p = if p.is_object() { p.clone() } else { json!({}) };
@@ -872,7 +878,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             "Rectangle",
             &["Graphics", "New Layer"],
             Some("Cmd+Alt+R"),
-            r#"{"position":[x,y]?,"size":[w,h]=[400,200],"clip":id?,"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"position":[x,y]?,"size":[w,h]=[400,200],"clip":id?,"seconds":f64=5,"track":index?,"time":ticks?|"frame":i64?|"timecode":str?}"#,
             has_seq,
             |s, p| new_shape_cmd(s, p, "rectangle"),
         ),
@@ -881,7 +887,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             "Ellipse",
             &["Graphics", "New Layer"],
             Some("Cmd+Alt+E"),
-            r#"{"position":[x,y]?,"size":[w,h]=[400,200],"clip":id?,"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"position":[x,y]?,"size":[w,h]=[400,200],"clip":id?,"seconds":f64=5,"track":index?,"time":ticks?|"frame":i64?|"timecode":str?}"#,
             has_seq,
             |s, p| new_shape_cmd(s, p, "ellipse"),
         ),
@@ -890,7 +896,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             "Polygon",
             &["Graphics", "New Layer"],
             None,
-            r#"{"position":[x,y]?,"size":[w,h]=[300,300],"sides":n=6,"clip":id?,"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"position":[x,y]?,"size":[w,h]=[300,300],"sides":n=6,"clip":id?,"seconds":f64=5,"track":index?,"time":ticks?|"frame":i64?|"timecode":str?}"#,
             has_seq,
             |s, p| {
                 let mut q = if p.is_object() { p.clone() } else { json!({}) };
@@ -905,7 +911,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             "From file…",
             &["Graphics", "New Layer"],
             None,
-            r#"{"path":str,"time":ticks?,"track":index?} (imports the image or video and places it above the clips at the playhead)"#,
+            r#"{"path":str,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"track":index?} (imports the image or video and places it above the clips at the playhead)"#,
             has_seq,
             |s, p| {
                 let path = str_p(p, "path").ok_or_else(|| bad("graphics.newFromFile", "need `path`"))?.to_string();
@@ -1028,7 +1034,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Text",
             &["Graphics", "New Layer"],
             Some("Cmd+T"),
-            r#"{"text":str="New Text","position":[x,y]? (point text: its alignment point on the first baseline; with `box`: the box's top-left corner),"box":[w,h]? (paragraph text wrapped in a box this size),"clip":id?,"newClip":bool?,"vertical":bool=false,"size":px=100,"font":str?,"fontStyle":str?,"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"text":str="New Text","position":[x,y]? (point text: its alignment point on the first baseline; with `box`: the box's top-left corner),"box":[w,h]? (paragraph text wrapped in a box this size),"clip":id?,"newClip":bool?,"vertical":bool=false,"size":px=100,"font":str?,"fontStyle":str?,"seconds":f64=5,"track":index?,"time":ticks?|"frame":i64?|"timecode":str?}"#,
             has_seq,
             |s, p| {
                 let text = str_p(p, "text").unwrap_or("New Text").to_string();
@@ -1071,7 +1077,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Shape",
             &[],
             None,
-            r#"{"shape":"rectangle|ellipse|polygon|path","position":[x,y]? (the shape's centre),"size":[w,h]=[400,200],"points":[[x,y],…]?,"sides":n=6 (of a polygon),"clip":id? (add the shape to this graphic),"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"shape":"rectangle|ellipse|polygon|path","position":[x,y]? (the shape's centre),"size":[w,h]=[400,200],"points":[[x,y],…]?,"sides":n=6 (of a polygon),"clip":id? (add the shape to this graphic),"seconds":f64=5,"track":index?,"time":ticks?|"frame":i64?|"timecode":str?}"#,
             has_seq,
             |s, p| {
                 let shape = str_p(p, "shape").unwrap_or("rectangle").to_ascii_lowercase();
@@ -1128,7 +1134,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Set Graphic Properties",
             &[],
             None,
-            r##"{"clip":id?,"clips":[id]? (instead of `clip`: the same props on that layer of each listed graphic clip, as one undo step),"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y],"scale":100,"rotation":0,"opacity":100,…},"time":ticks? (timeline time, default the playhead: a property that is already animated gets or changes a keyframe there, any other changes its fixed value),"keyframe":bool? (true: every property in `props` gets a keyframe at `time` and becomes animated; the result lists each one's keyframe count),"merge":bool?,"begin":bool?}"##,
+            r##"{"clip":id?,"clips":[id]? (instead of `clip`: the same props on that layer of each listed graphic clip, as one undo step),"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y],"scale":100,"rotation":0,"opacity":100,…},"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str? (timeline time, default the playhead: a property that is already animated gets or changes a keyframe there, any other changes its fixed value),"keyframe":bool? (true: every property in `props` gets a keyframe at `time` and becomes animated; the result lists each one's keyframe count),"merge":bool?,"begin":bool?}"##,
             has_graphic,
             |s, p| {
                 // `clips`: several selected text clips take a property change together (#4625)
@@ -1177,7 +1183,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Move Graphic Layers",
             &[],
             None,
-            r#"{"clip":id?,"layers":[n]? (default: the selected layers),"delta":[dx,dy] (graphic pixels)}"#,
+            r#"{"clip":id?,"layers":[n]? (default: the selected layers),"layer":n|name? (only when no layers are given or selected),"delta":[dx,dy] (graphic pixels)}"#,
             has_graphic,
             |s, p| {
                 // #2186: several selected layers dragged together on the Program monitor move as one
@@ -1231,7 +1237,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Align Layers",
             &[],
             None,
-            r#"{"clip":id?,"layers":[n]?,"align":"left|hcenter|right|top|vcenter|bottom","to":"frame|group|selection"="frame" (frame: each layer; group: the layers' union; one layer always aligns to the frame)}"#,
+            r#"{"clip":id?,"layers":[n]?,"layer":n|name? (only when no layers are given or selected),"align":"left|hcenter|right|top|vcenter|bottom","to":"frame|group|selection"="frame" (frame: each layer; group: the layers' union; one layer always aligns to the frame)}"#,
             has_graphic,
             |s, p| {
                 let how = str_p(p, "align").ok_or_else(|| bad("graphics.align", "need `align`"))?.to_string();

@@ -1842,7 +1842,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
     const FILE_IMPORT_ARGS: &str =
-        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
+        r#"{"paths":[str]|"path":str,"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
@@ -1986,39 +1986,55 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(json!({"item": id.0}))
         }),
-        cmd!("file.newBarsAndTone", "Bars and Tone…", ["File", "New"], None, r#"{"seconds":f64=10,"bin":binId?}"#, always, |s, p| new_generator(
-            s,
-            Generator::BarsAndTone,
-            "Bars and Tone",
-            Label::Lavender,
-            p
-        )),
-        cmd!("file.newBlackVideo", "Black Video…", ["File", "New"], None, r#"{"seconds":f64,"bin":binId?}"#, always, |s, p| new_generator(
-            s,
-            Generator::BlackVideo,
-            "Black Video",
-            Label::Lavender,
-            p
-        )),
-        cmd!("file.newColorMatte", "Color Matte…", ["File", "New"], None, r##"{"color":"#rrggbb"?,"seconds":f64=5,"bin":binId?}"##, always, |s, p| {
-            let c = str_p(p, "color").and_then(filmcraft_color::parse_hex).unwrap_or([0.1, 0.1, 0.1, 1.0]);
-            new_generator(s, Generator::ColorMatte { color: c }, "Color Matte", Label::Lavender, p)
-        }),
+        cmd!(
+            "file.newBarsAndTone",
+            "Bars and Tone…",
+            ["File", "New"],
+            None,
+            r#"{"seconds":f64=10,"width":u32?,"height":u32?,"name":str?,"bin":binId?}"#,
+            always,
+            |s, p| new_generator(s, Generator::BarsAndTone, "Bars and Tone", Label::Lavender, p)
+        ),
+        cmd!(
+            "file.newBlackVideo",
+            "Black Video…",
+            ["File", "New"],
+            None,
+            r#"{"seconds":f64,"width":u32?,"height":u32?,"name":str?,"bin":binId?}"#,
+            always,
+            |s, p| new_generator(s, Generator::BlackVideo, "Black Video", Label::Lavender, p)
+        ),
+        cmd!(
+            "file.newColorMatte",
+            "Color Matte…",
+            ["File", "New"],
+            None,
+            r##"{"color":"#rrggbb"?,"seconds":f64=5,"width":u32?,"height":u32?,"name":str?,"bin":binId?}"##,
+            always,
+            |s, p| {
+                let c = str_p(p, "color").and_then(filmcraft_color::parse_hex).unwrap_or([0.1, 0.1, 0.1, 1.0]);
+                new_generator(s, Generator::ColorMatte { color: c }, "Color Matte", Label::Lavender, p)
+            }
+        ),
         cmd!("project.matteColor", "Color Matte Color…", [], None, r##"{"item":id?,"color":"#rrggbb"}"##, always, set_matte_color),
-        cmd!("file.newCountingLeader", "Universal Counting Leader…", ["File", "New"], None, r#"{"bin":binId?}"#, always, |s, p| new_generator(
-            s,
-            Generator::CountingLeader,
-            "Universal Counting Leader",
-            Label::Lavender,
-            p
-        )),
-        cmd!("file.newTransparentVideo", "Transparent Video…", ["File", "New"], None, r#"{"bin":binId?}"#, always, |s, p| new_generator(
-            s,
-            Generator::TransparentVideo,
-            "Transparent Video",
-            Label::Lavender,
-            p
-        )),
+        cmd!(
+            "file.newCountingLeader",
+            "Universal Counting Leader…",
+            ["File", "New"],
+            None,
+            r#"{"seconds":f64=5,"width":u32?,"height":u32?,"name":str?,"bin":binId?}"#,
+            always,
+            |s, p| new_generator(s, Generator::CountingLeader, "Universal Counting Leader", Label::Lavender, p)
+        ),
+        cmd!(
+            "file.newTransparentVideo",
+            "Transparent Video…",
+            ["File", "New"],
+            None,
+            r#"{"seconds":f64=5,"width":u32?,"height":u32?,"name":str?,"bin":binId?}"#,
+            always,
+            |s, p| new_generator(s, Generator::TransparentVideo, "Transparent Video", Label::Lavender, p)
+        ),
         cmd!(
             "file.importDemoFootage",
             "Demo Footage",
@@ -2077,22 +2093,22 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             crate::interchange::export
         ),
-        cmd!("file.exportEdl", "EDL…", ["File", "Export"], None, r#"{"path":str}"#, has_seq, |s, p| {
+        cmd!("file.exportEdl", "EDL…", ["File", "Export"], None, r#"{"path":str,"sequence":id?}"#, has_seq, |s, p| {
             let mut q = p.clone();
             q["format"] = json!("edl");
             crate::interchange::export(s, &q)
         }),
-        cmd!("file.exportFcp7Xml", "Final Cut Pro XML…", ["File", "Export"], None, r#"{"path":str}"#, has_seq, |s, p| {
+        cmd!("file.exportFcp7Xml", "Final Cut Pro XML…", ["File", "Export"], None, r#"{"path":str,"sequence":id?}"#, has_seq, |s, p| {
             let mut q = p.clone();
             q["format"] = json!("xml");
             crate::interchange::export(s, &q)
         }),
-        cmd!("file.exportFcpxml", "FCPXML…", ["File", "Export"], None, r#"{"path":str}"#, has_seq, |s, p| {
+        cmd!("file.exportFcpxml", "FCPXML…", ["File", "Export"], None, r#"{"path":str,"sequence":id?}"#, has_seq, |s, p| {
             let mut q = p.clone();
             q["format"] = json!("fcpxml");
             crate::interchange::export(s, &q)
         }),
-        cmd!("file.exportOtio", "OpenTimelineIO…", ["File", "Export"], None, r#"{"path":str}"#, has_seq, |s, p| {
+        cmd!("file.exportOtio", "OpenTimelineIO…", ["File", "Export"], None, r#"{"path":str,"sequence":id?}"#, has_seq, |s, p| {
             let mut q = p.clone();
             q["format"] = json!("otio");
             crate::interchange::export(s, &q)
@@ -2254,7 +2270,7 @@ fn build() -> Vec<CommandSpec> {
             "Media…",
             ["File", "Export"],
             None,
-            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt|scc|mcc|stl|ttml|dfxp"?,"captionSidecarEveryFrame":bool=false,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"uncompressedPixelFormat":"uyvy8|v210|rgb24"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
+            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt|scc|mcc|stl|ttml|dfxp"?,"captionSidecarEveryFrame":bool=false,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"uncompressedPixelFormat":"uyvy8|v210|rgb24"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"gpuRendering":"off|auto"?,"maxThreads":u32?,"maxBitrateKbps":u32?,"keyframeDistance":u32?,"sdr":bool?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?|"startFrame":i64?|"startTime":ticks?|"startTimecode":str?,"endSeconds":f64?|"endFrame":i64?|"endTime":ticks?|"endTimecode":str?,"wait":bool=false}"#,
             has_seq,
             crate::export_tools::export_media
         ),
@@ -2589,7 +2605,7 @@ fn build() -> Vec<CommandSpec> {
             "Speed/Duration…",
             ["Clip"],
             Some("Cmd+R"),
-            r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
+            r#"{"clips":[id]?|"clip":id?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
                 // a `speed` that is present but not a number is an error, not "100 %"
@@ -2650,7 +2666,7 @@ fn build() -> Vec<CommandSpec> {
         ),
         // Each clip flips on its own, as in Premiere (#484): with one enabled and one disabled clip
         // selected, Enable swaps them rather than first making both the same.
-        cmd!("clip.enable", "Enable", ["Clip"], Some("Shift+E"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
+        cmd!("clip.enable", "Enable", ["Clip"], Some("Shift+E"), r#"{"clips":[id]?|"clip":id?}"#, has_selection, |s, p| {
             // An Alt selection is already exact (#3031); explicit targets keep the linked behavior.
             let mut sel = if p.get("clips").is_some() || p.get("clip").is_some() { with_links(s, &clips_p(s, p)) } else { s.state.selection.clone() };
             // a clip named twice must still flip once
@@ -2666,7 +2682,7 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
+        cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips":[id]?|"clip":id?}"#, has_selection, |s, p| {
             let sel = clips_p(s, p);
             // Unlink when any selected clip is linked, as the menus say (#1103)
             let linked = link_unlinks(s, &sel);
@@ -2799,13 +2815,19 @@ fn build() -> Vec<CommandSpec> {
             |s, p| crate::mixer::audio_gain(s, p)
         ),
         query!("clip.audioPeak", "Audio Clip Peak Amplitude", r#"{"clips":[id]?}"#, |s, p| crate::mixer::audio_peak(s, p)),
-        cmd!("clip.frameHold", "Add Frame Hold", ["Clip", "Video Options"], None, r#"{"clips":[id]?,"time":ticks?}"#, has_seq, |s, p| {
-            crate::clip_ops::add_frame_hold(s, p)
-        }),
+        cmd!(
+            "clip.frameHold",
+            "Add Frame Hold",
+            ["Clip", "Video Options"],
+            None,
+            r#"{"clips":[id]?|"clip":id?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
+            has_seq,
+            |s, p| { crate::clip_ops::add_frame_hold(s, p) }
+        ),
         cmd!("clip.nest", "Nest…", ["Clip"], None, r#"{"name":str?}"#, has_selection, |s, p| nest(s, p)),
         // Reveal in Project (clip context menu) and Reveal Sequence in Project (Timeline tab menu):
         // select the item in the Project panel and show it there
-        cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?}"#, has_seq, |s, p| {
+        cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?|"clips":[id]?}"#, has_seq, |s, p| {
             let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
             // the named or first selected clip, else the topmost clip under the playhead on a targeted track
             let item = clips_p(s, p)
@@ -2863,7 +2885,7 @@ fn build() -> Vec<CommandSpec> {
             s.state.open_sequences.insert(to, tab);
             Ok(json!({"index": to}))
         }),
-        cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
+        cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#, has_seq, |s, p| {
             // a time between frames cuts on the nearest frame, as the playhead (always on one) does
             let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
             // Like Premiere: selected clips under the playhead are cut, and only they (#164);
@@ -2879,16 +2901,24 @@ fn build() -> Vec<CommandSpec> {
             };
             Ok(json!({"cuts": n.len()}))
         }),
-        cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
-            // a time between frames cuts on the nearest frame, as in sequence.addEdit
-            let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
-            let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
-                let mut n = add_edit(q, t, ctx, |_, _| true);
-                n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
-                Ok(n)
-            })?;
-            Ok(json!({"cuts": n.len()}))
-        }),
+        cmd!(
+            "sequence.addEditAllTracks",
+            "Add Edit to All Tracks",
+            ["Sequence"],
+            Some("Cmd+Shift+K"),
+            r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
+            has_seq,
+            |s, p| {
+                // a time between frames cuts on the nearest frame, as in sequence.addEdit
+                let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
+                let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
+                    let mut n = add_edit(q, t, ctx, |_, _| true);
+                    n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
+                    Ok(n)
+                })?;
+                Ok(json!({"cuts": n.len()}))
+            }
+        ),
         cmd!("sequence.lift", "Lift", ["Sequence"], Some(";"), "{}", has_in_out, |s, _| {
             let r = in_out_range(s)?;
             let tg = s.targeting().targeted;
@@ -2945,7 +2975,7 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             set_transition
         ),
-        cmd!("sequence.removeTransition", "Clear Transition", [], None, r#"{"transitions":[id]?}"#, has_seq, |s, p| {
+        cmd!("sequence.removeTransition", "Clear Transition", [], None, r#"{"transitions":[id]?|"transition":id?}"#, has_seq, |s, p| {
             let ids: Vec<TransitionId> = match p.get("transitions").or_else(|| p.get("transition")) {
                 Some(v) => transition_ids_p(v).ok_or_else(|| bad("sequence.removeTransition", "`transitions` is a list of transition ids"))?,
                 None => s.state.transition_selection.clone(),
@@ -2955,21 +2985,29 @@ fn build() -> Vec<CommandSpec> {
             }
             remove_transitions(s, &ids, "Clear Transition")
         }),
-        cmd!("sequence.closeGap", "Close Gap", ["Sequence"], None, r#"{"track":"V1"|id?,"time":ticks?}"#, has_seq, |s, p| {
-            // Shortcuts and menus have no parameters. That form closes the selected gap (#1135),
-            // or with none selected every gap between In and Out, as Premiere's Sequence ▸ Close
-            // Gap does (#1986); explicit requests keep their existing track/time validation.
-            if p.as_object().is_some_and(|p| p.is_empty()) {
-                return match s.state.gap_selection {
-                    Some(gap) => ripple_delete_gap(s, gap).map(|_| Value::Null),
-                    None => close_sequence_gaps(s),
-                };
+        cmd!(
+            "sequence.closeGap",
+            "Close Gap",
+            ["Sequence"],
+            None,
+            r#"{"track":"V1"|id?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
+            has_seq,
+            |s, p| {
+                // Shortcuts and menus have no parameters. That form closes the selected gap (#1135),
+                // or with none selected every gap between In and Out, as Premiere's Sequence ▸ Close
+                // Gap does (#1986); explicit requests keep their existing track/time validation.
+                if p.as_object().is_some_and(|p| p.is_empty()) {
+                    return match s.state.gap_selection {
+                        Some(gap) => ripple_delete_gap(s, gap).map(|_| Value::Null),
+                        None => close_sequence_gaps(s),
+                    };
+                }
+                let tr = track_p(s, p, "track", "sequence.closeGap")?.ok_or_else(|| bad("sequence.closeGap", "need `track`"))?;
+                let t = time_p(s, p, "").unwrap_or(s.playhead());
+                close_gap(s, tr, t)?;
+                Ok(Value::Null)
             }
-            let tr = track_p(s, p, "track", "sequence.closeGap")?.ok_or_else(|| bad("sequence.closeGap", "need `track`"))?;
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
-            close_gap(s, tr, t)?;
-            Ok(Value::Null)
-        }),
+        ),
         cmd!("sequence.snap", "Snap in Timeline", ["Sequence"], Some("S"), r#"{"on":bool?}"#, always, |s, p| {
             s.state.snapping = bool_p(p, "on").unwrap_or(!s.state.snapping);
             Ok(json!({"snapping": s.state.snapping}))
@@ -3290,7 +3328,7 @@ fn build() -> Vec<CommandSpec> {
             "Add Marker",
             ["Markers"],
             Some("M"),
-            r#"{"target":"program|source","time":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?,"durationFrames":i64?}"#,
+            r#"{"target":"program|source","time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str? (on the program; a Source monitor marker takes only `time`),"name":str?,"comment":str?,"color":label_or_hex?,"author":str?,"durationFrames":i64?}"#,
             always,
             |s, p| {
                 if let Some(v) = crate::source_monitor::route(s, "markers.add", p)? {
@@ -3503,7 +3541,7 @@ fn build() -> Vec<CommandSpec> {
             "Place Clip",
             [],
             None,
-            r#"{"item":id|"items":[id] (back to back, one undo step),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time":ticks|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode"}?,"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
+            r#"{"item":id|"items":[id] (back to back, one undo step),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time":ticks|"timecode":str|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode"}?,"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
             has_seq,
             |s, p| {
                 let first = item_p(p, "item").or_else(|| p.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId));
@@ -3567,7 +3605,7 @@ fn build() -> Vec<CommandSpec> {
             }
             Ok(json!({"selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
         }),
-        cmd!("timeline.selectGap", "Select Gap", [], None, r#"{"track":"V1"|id,"time":ticks|"frame":n|"seconds":f}"#, has_seq, select_gap),
+        cmd!("timeline.selectGap", "Select Gap", [], None, r#"{"track":"V1"|id,"time":ticks|"timecode":str|"frame":n|"seconds":f}"#, has_seq, select_gap),
         cmd!(
             "timeline.move",
             "Move Clips",
@@ -3771,20 +3809,28 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("timeline.rateStretch", "Rate Stretch", [], None, r#"{"clip":id,"edge":"in|out","delta":ticks,"linked":bool?}"#, has_seq, |s, p| {
-            let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.rateStretch", "need `clip`"))?;
-            let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-            let d = p
-                .get("delta")
-                .and_then(Value::as_i64)
-                .map(Tick)
-                .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
-                .unwrap_or_default();
-            let clips = with_links_p(s, p, c);
-            let sp = s.edit_sequence("Rate Stretch", |q, ctx, _| Ok(edit::rate_stretch_items(q, &clips, edge, d, ctx)?))?;
-            Ok(json!({"speed": sp}))
-        }),
-        cmd!("timeline.razor", "Razor", [], None, r#"{"time":ticks,"track":"V1"|id?,"clip":id?}"#, has_seq, |s, p| {
+        cmd!(
+            "timeline.rateStretch",
+            "Rate Stretch",
+            [],
+            None,
+            r#"{"clip":id,"edge":"in|out","delta":ticks|"deltaFrames":i64,"linked":bool?}"#,
+            has_seq,
+            |s, p| {
+                let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.rateStretch", "need `clip`"))?;
+                let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
+                let d = p
+                    .get("delta")
+                    .and_then(Value::as_i64)
+                    .map(Tick)
+                    .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
+                    .unwrap_or_default();
+                let clips = with_links_p(s, p, c);
+                let sp = s.edit_sequence("Rate Stretch", |q, ctx, _| Ok(edit::rate_stretch_items(q, &clips, edge, d, ctx)?))?;
+                Ok(json!({"speed": sp}))
+            }
+        ),
+        cmd!("timeline.razor", "Razor", [], None, r#"{"time":ticks|"frame":i64|"seconds":f64|"timecode":str,"track":"V1"|id?,"clip":id?}"#, has_seq, |s, p| {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
@@ -3873,67 +3919,79 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Effects =================
-        cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…"}"#, has_seq, |s, p| {
-            let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
-            let def = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
-            if filmcraft_project::graphic::is_layer_id(def.id) {
-                return Err(bad("effects.apply", "graphic layers are added with graphics.newText / graphics.newShape"));
-            }
-            if matches!(def.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition) {
-                let mut q = p.clone();
-                q["effect"] = json!(def.id);
-                return apply_transition(s, &q, if def.kind == filmcraft_project::EffectKind::VideoTransition { TrackKind::Video } else { TrackKind::Audio });
-            }
-            let clips = clips_p(s, p);
-            if clips.is_empty() {
-                return Err(bad("effects.apply", "select clips first"));
-            }
-            let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
-            // Audio effects belong on audio clips. A video clip in an A/V pair is retargeted to
-            // its linked audio so double-click / drop on the picture still applies Parametric EQ.
-            let clips = if is_audio { audio_effect_targets(s, &clips) } else { clips };
-            if clips.is_empty() {
-                return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
-            }
-            let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
-            let label = format!("Apply {}", def.name);
-            // standard effects run on the clip's source picture, so "auto" points (the centre) are
-            // measured in it, not in the sequence frame
-            let source_sizes: std::collections::BTreeMap<ClipId, (u32, u32)> = s
-                .active_sequence()
-                .map(|q| clips.iter().filter_map(|c| q.find_item(*c).and_then(|(_, i)| s.project.source_size(i.item)).map(|sz| (*c, sz))).collect())
-                .unwrap_or_default();
-            // Answer `{"applied":[{"clip","index","effect"}]}`: where each instance landed, so an
-            // agent can address it (`effects.setParam`, `effects.remove`) without a `sequence_inspect`
-            // round trip, as `timeline.place` answers with its clips (#1545).
-            let applied = s.edit_sequence(&label, |q, _, _| {
-                let mut applied = Vec::new();
-                for t in q.all_tracks_mut() {
-                    if (t.kind == TrackKind::Audio) != is_audio {
-                        continue;
-                    }
-                    for i in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
-                        let mut inst = def.instance();
-                        let size = source_sizes.get(&i.id).copied().unwrap_or((fw, fh));
-                        // intrinsic effects (Motion) are laid out in the sequence frame, as `reset_params` does
-                        let frame = if def.intrinsic { (fw, fh) } else { size };
-                        resolve_auto_points(&mut inst, frame, size);
-                        // at the end of the stack, as in Premiere, so the indices already
-                        // handed out (graphics.list effectIndex…) stay valid (#1879); the
-                        // renderer applies the intrinsic ones after the standard ones anyway
-                        i.effects.push(inst);
-                        let pos = i.effects.len() - 1;
-                        applied.push(json!({"clip": i.id.0, "index": pos, "effect": def.id}));
-                    }
+        cmd!(
+            "effects.apply",
+            "Apply Effect",
+            [],
+            None,
+            r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…","clip":id?,"frames":i64?,"edge":"in"|"out"?,"align":"center"|"start"|"end"?,"params":{param:value}?,"reverse":bool? (frames, edge, align, params and reverse are for a transition)}"#,
+            has_seq,
+            |s, p| {
+                let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
+                let def = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
+                if filmcraft_project::graphic::is_layer_id(def.id) {
+                    return Err(bad("effects.apply", "graphic layers are added with graphics.newText / graphics.newShape"));
                 }
-                // a video effect on only audio clips changes nothing: refuse before the edit commits an empty undo step
-                if applied.is_empty() {
-                    return Err(bad("effects.apply", format!("`{}` does not apply to the selected clips", def.name)));
+                if matches!(def.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition) {
+                    let mut q = p.clone();
+                    q["effect"] = json!(def.id);
+                    return apply_transition(
+                        s,
+                        &q,
+                        if def.kind == filmcraft_project::EffectKind::VideoTransition { TrackKind::Video } else { TrackKind::Audio },
+                    );
                 }
-                Ok(applied)
-            })?;
-            Ok(json!({"applied": applied}))
-        }),
+                let clips = clips_p(s, p);
+                if clips.is_empty() {
+                    return Err(bad("effects.apply", "select clips first"));
+                }
+                let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
+                // Audio effects belong on audio clips. A video clip in an A/V pair is retargeted to
+                // its linked audio so double-click / drop on the picture still applies Parametric EQ.
+                let clips = if is_audio { audio_effect_targets(s, &clips) } else { clips };
+                if clips.is_empty() {
+                    return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
+                }
+                let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
+                let label = format!("Apply {}", def.name);
+                // standard effects run on the clip's source picture, so "auto" points (the centre) are
+                // measured in it, not in the sequence frame
+                let source_sizes: std::collections::BTreeMap<ClipId, (u32, u32)> = s
+                    .active_sequence()
+                    .map(|q| clips.iter().filter_map(|c| q.find_item(*c).and_then(|(_, i)| s.project.source_size(i.item)).map(|sz| (*c, sz))).collect())
+                    .unwrap_or_default();
+                // Answer `{"applied":[{"clip","index","effect"}]}`: where each instance landed, so an
+                // agent can address it (`effects.setParam`, `effects.remove`) without a `sequence_inspect`
+                // round trip, as `timeline.place` answers with its clips (#1545).
+                let applied = s.edit_sequence(&label, |q, _, _| {
+                    let mut applied = Vec::new();
+                    for t in q.all_tracks_mut() {
+                        if (t.kind == TrackKind::Audio) != is_audio {
+                            continue;
+                        }
+                        for i in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
+                            let mut inst = def.instance();
+                            let size = source_sizes.get(&i.id).copied().unwrap_or((fw, fh));
+                            // intrinsic effects (Motion) are laid out in the sequence frame, as `reset_params` does
+                            let frame = if def.intrinsic { (fw, fh) } else { size };
+                            resolve_auto_points(&mut inst, frame, size);
+                            // at the end of the stack, as in Premiere, so the indices already
+                            // handed out (graphics.list effectIndex…) stay valid (#1879); the
+                            // renderer applies the intrinsic ones after the standard ones anyway
+                            i.effects.push(inst);
+                            let pos = i.effects.len() - 1;
+                            applied.push(json!({"clip": i.id.0, "index": pos, "effect": def.id}));
+                        }
+                    }
+                    // a video effect on only audio clips changes nothing: refuse before the edit commits an empty undo step
+                    if applied.is_empty() {
+                        return Err(bad("effects.apply", format!("`{}` does not apply to the selected clips", def.name)));
+                    }
+                    Ok(applied)
+                })?;
+                Ok(json!({"applied": applied}))
+            }
+        ),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
@@ -3978,7 +4036,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4263,13 +4321,19 @@ fn build() -> Vec<CommandSpec> {
             "Add/Remove Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"value":any?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| { keyframe_op(s, p, "add") }
         ),
-        cmd!("effects.deleteKeyframe", "Delete Keyframe", [], None, r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks}"#, has_seq, |s, p| {
-            keyframe_op(s, p, "delete")
-        }),
+        cmd!(
+            "effects.deleteKeyframe",
+            "Delete Keyframe",
+            [],
+            None,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"mediaTime":ticks,"merge":bool?,"begin":bool?}"#,
+            has_seq,
+            |s, p| { keyframe_op(s, p, "delete") }
+        ),
         cmd!(
             "effects.deleteKeyframes",
             "Delete Keyframes",
@@ -4284,7 +4348,7 @@ fn build() -> Vec<CommandSpec> {
             "Move Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"to":ticks,"value":any?,"merge":bool?,"begin":bool?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"mediaTime":ticks,"to":ticks,"value":any?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "move")
         ),
@@ -4302,7 +4366,7 @@ fn build() -> Vec<CommandSpec> {
             "Keyframe Interpolation",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"mediaTime":ticks?|"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str? (the keyframe at mediaTime, else at that program time or the playhead),"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut","merge":bool?,"begin":bool?}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str}"#,
             has_seq,
             |s, p| if p.get("keyframes").is_some() { crate::keyframe_move::interpolate_many(s, p) } else { keyframe_op(s, p, "interp") }
         ),
@@ -4311,7 +4375,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"merge":bool?,"begin":bool?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "set")
         ),
