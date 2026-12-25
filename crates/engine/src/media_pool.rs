@@ -1147,14 +1147,14 @@ impl PoolProvider {
     /// when it shares the pool's source.
     fn own_copy(&self, media: ItemId) -> Option<OwnCopy> {
         // opened under the lock: the job's threads open each file once. Opening may decode (an
-        // MPEG-2 file's first picture) on several threads, so it runs on the decode threads: a
+        // MPEG-2 file's first picture) on several threads, so it runs on threads of its own: a
         // rayon worker of the job that waited for that work here could pick up another frame,
-        // which asks for this lock. An opener must not ask a frame cache for a picture there.
+        // which asks for this lock. A panic of an opener ends the job, as one in a frame does.
         let mut own = self.own.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(copy) = own.get(&media) {
             return copy.clone();
         }
-        let copy = filmcraft_codecs::gop::on_decode_threads(|| self.pool.own_source(&self.project, media, &*self.services, self.as_of)).flatten();
+        let copy = filmcraft_codecs::gop::on_opening_threads(|| self.pool.own_source(&self.project, media, &*self.services, self.as_of));
         // the host is still fetching the file's bytes (the browser): try again next time
         if copy.is_some() || !filmcraft_media::pending::is_set() {
             own.insert(media, copy.clone());
@@ -1628,6 +1628,38 @@ mod tests {
         assert!(job.source(items[0]).is_some_and(|x| Arc::ptr_eq(&x, &monitor)), "shared while the bytes are fetched");
         assert!(filmcraft_media::pending::take());
         assert!(job.source(items[0]).is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "its own copy once they are there");
+    }
+
+    /// A host whose first reader panics.
+    struct PanicsFirst(std::sync::atomic::AtomicBool);
+    impl Services for PanicsFirst {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+            assert!(self.0.swap(true, Ordering::Relaxed), "the opener broke");
+            Some(std::fs::read(path).map(|b| Arc::new(filmcraft_media::reader::MemReader(b.into())) as filmcraft_media::SharedReader))
+        }
+    }
+
+    /// A panic while a job opens its copy of a file ends the job, on a render worker too, instead
+    /// of passing for a file that is shared with the monitors.
+    #[test]
+    fn a_panic_while_a_job_opens_its_copy_reaches_the_job() {
+        use filmcraft_render::SourceProvider;
+        let movie = crate::media_test_util::tmp_dir("own-sources-panic").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let monitor = s.media.full_res_source(&s.project, items[0], &*s.services).unwrap();
+        let job = s.media.full_res_provider(s.project.clone(), Arc::new(PanicsFirst(Default::default()))).own_sources();
+        let worker = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let ask = || worker.install(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.source(items[0]))));
+        let first = ask().map(|x| x.is_some_and(|x| Arc::ptr_eq(&x, &monitor)));
+        assert!(first.is_err(), "the panic was swallowed; the monitors' source: {first:?}");
+        assert!(ask().unwrap().is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "nothing was decided by it");
     }
 
     /// The combined lookup hands back the very source the pool caches for the item, with the
