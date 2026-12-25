@@ -853,6 +853,17 @@ fn build_effects() -> Vec<EffectDef> {
             NOISE,
             vec![f("amount", "Amount of Noise", 0.0, 0.0, 100.0, "%"), b("color", "Use Color Noise", true), b("clip", "Clipping", true)],
         ),
+        video(
+            "screen_moire",
+            "Reduce Screen Moiré",
+            NOISE,
+            vec![
+                f("chroma", "Color Smoothing", 75.0, 0.0, 100.0, "%"),
+                f("luma", "Brightness Ripple Reduction", 75.0, 0.0, 100.0, "%"),
+                f("period", "Ripple Spacing", 8.0, 2.0, 64.0, "px"),
+                f("direction", "Ripple Direction", 0.0, 0.0, 180.0, "°"),
+            ],
+        ),
         video("median", "Median", vfx::OBSOLETE, vec![fs("radius", "Radius", 0.0, (0.0, 100.0), (0.0, 20.0), "", 0)]),
         video(
             "crop",
@@ -1158,6 +1169,7 @@ pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
         "channel_mix" => &["Color Mixer"],
         "clone" => &["Motion Tile"],
+        "screen_moire" => &["Reduce Screen Moire"],
         _ => &[],
     }
 }
