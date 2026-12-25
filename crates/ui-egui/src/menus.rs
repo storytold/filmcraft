@@ -1494,14 +1494,22 @@ enum Media {
 /// Copied clips live in the session, but on Windows and Linux Ctrl+V only reaches the app when the
 /// system clipboard holds text (an empty clipboard sends no paste at all, #199). Put the copied
 /// clip names there, like other editors put their own data on the clipboard, so Ctrl+V pastes the
-/// clips right after a copy.
+/// clips right after a copy. A copied mask (or captions) has no clip names to offer, but it must
+/// still claim the system clipboard: writing any text through `put` is what `holds_ours()`
+/// recognizes, so a stale external image copied before the mask copy is not imported instead of
+/// pasting the mask, while an image copied afterwards still is.
 fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
     let names: Vec<&str> = app.session.state.clipboard.iter().map(|(_, _, c)| c.name.as_str()).collect();
-    if names.is_empty() {
+    let text = if !names.is_empty() {
+        let text = names.join("\n");
+        if text.trim().is_empty() { format!("{} clips", names.len()) } else { text }
+    } else if let Some(mask) = &app.session.state.mask_clipboard {
+        if mask.name.trim().is_empty() { "1 mask".to_string() } else { mask.name.clone() }
+    } else if !app.session.state.caption_clipboard.is_empty() {
+        format!("{} captions", app.session.state.caption_clipboard.len())
+    } else {
         return;
-    }
-    let text = names.join("\n");
-    let text = if text.trim().is_empty() { format!("{} clips", names.len()) } else { text };
+    };
     craft::ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft::ui::runtime::commands::ClipItem::Text(text.into())]);
 }
 
