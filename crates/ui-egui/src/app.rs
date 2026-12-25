@@ -489,6 +489,7 @@ impl FilmcraftApp {
         let tag = i18n::bcp47(i18n::lang());
         frame.set_ui_language(Some(tag.as_str()));
         let ctx = ui.ctx().clone();
+        panels::project::settle_selected_bin(self);
         if ctx.current_pass_index() == 0 {
             // Whether this frame's input carries a control client's injected input (or the window takes control input
             // only): what it clicks or types is an agent's or a script's. Later passes of the same frame get no new
