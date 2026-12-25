@@ -265,6 +265,10 @@ struct ReservedOutput {
     path: PathBuf,
     file: Option<Arc<std::fs::File>>,
     keep: bool,
+    /// The folder the file was created in, opened then: on Unix the file is created and removed
+    /// through it, so a link put in the folder's place later leads nothing anywhere.
+    #[cfg(unix)]
+    dir: Option<std::os::fd::OwnedFd>,
 }
 
 impl ReservedOutput {
@@ -284,6 +288,18 @@ impl ReservedOutput {
 impl Drop for ReservedOutput {
     fn drop(&mut self) {
         if !self.keep {
+            #[cfg(unix)]
+            if let (Some(dir), Some(name), Some(file)) = (self.dir.as_ref(), self.path.file_name(), self.file.as_deref()) {
+                // Only our own file goes, found in the folder it was made in: what the folder's
+                // path names now does not matter, and a replacement of the file is not ours.
+                let ours = rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                    .is_ok_and(|a| rustix::fs::fstat(file).is_ok_and(|b| a.st_ino == b.st_ino && a.st_dev == b.st_dev));
+                if ours {
+                    let _ = rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty());
+                }
+                self.file.take();
+                return;
+            }
             // Only our own file goes: a replacement someone put at the path is theirs.
             let ours = self.file.as_deref().is_none_or(|f| filmcraft_export::path_is_file(&self.path.to_string_lossy(), f));
             // Release our handle before removal, which is required on Windows.
@@ -298,17 +314,41 @@ impl Drop for ReservedOutput {
 /// Reserve a numbered output name without following a later replacement of its pathname.
 fn reserve_unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[String]) -> Result<ReservedOutput> {
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
+    #[cfg(unix)]
+    let dir_fd = rustix::fs::open(dir, rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty())
+        .map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
     let mut n = 1;
     loop {
         let name = if n == 1 { format!("{stem}{suffix}.{ext}") } else { format!("{stem}{suffix} {n}.{ext}") };
-        let path = dir.join(name);
+        let path = dir.join(&name);
         if taken.contains(&path.to_string_lossy().into_owned()) {
             n += 1;
             continue;
         }
-        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+        // On Unix created in the folder opened above, so the file and its later removal are in
+        // one folder whatever the folder's path comes to name.
+        #[cfg(unix)]
+        let created = rustix::fs::openat(
+            &dir_fd,
+            name.as_str(),
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::EXCL | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::from_raw_mode(0o666),
+        )
+        .map(std::fs::File::from)
+        .map_err(std::io::Error::from);
+        #[cfg(not(unix))]
+        let created = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path);
+        match created {
             Ok(file) => {
-                return Ok(ReservedOutput { path, file: Some(Arc::new(file)), keep: false });
+                #[cfg(unix)]
+                let dir = Some(dir_fd);
+                return Ok(ReservedOutput {
+                    path,
+                    file: Some(Arc::new(file)),
+                    keep: false,
+                    #[cfg(unix)]
+                    dir,
+                });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
             Err(e) => return Err(EngineError::Other(format!("{}: {e}", path.display()))),
@@ -1203,5 +1243,29 @@ fn has_file_media(s: &Session) -> std::result::Result<(), String> {
         Ok(())
     } else {
         Err("the project has no file-based media".into())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod reserved_output_tests {
+    use super::*;
+
+    /// The folder of a cancelled transcode's output replaced by a link: cleanup removes the file
+    /// it made (where the folder went), and a file of the same name that the link leads to stays.
+    #[test]
+    fn cleanup_follows_the_folder_it_was_made_in_not_its_path() {
+        let base = std::env::temp_dir().join(format!("fc-reserved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (out, moved, other) = (base.join("out"), base.join("moved"), base.join("other"));
+        std::fs::create_dir_all(&other).unwrap();
+        let reserved = reserve_unique_path(&out, "clip", " proxy", "mov", &[]).unwrap();
+        let name = reserved.path().file_name().unwrap().to_owned();
+        std::fs::write(other.join(&name), b"the user's own file").unwrap();
+        std::fs::rename(&out, &moved).unwrap();
+        std::os::unix::fs::symlink(&other, &out).unwrap();
+        drop(reserved);
+        assert!(other.join(&name).exists(), "the file the link leads to is not removed");
+        assert!(!moved.join(&name).exists(), "the file made for the job is removed where it is");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
