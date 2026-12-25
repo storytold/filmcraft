@@ -71,6 +71,7 @@ pub mod menus;
 pub mod native_dialogs;
 pub mod notices;
 pub mod os_window;
+mod other_media_notice;
 pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -419,6 +420,8 @@ pub struct FilmcraftApp {
     pub(crate) program_shown: Option<FrameKey>,
     /// A panic in the UI pass, shown in an error window until dismissed.
     pub ui_error: Option<String>,
+    /// The card that tells which media files are not the project's own ([`other_media_notice`]).
+    pub(crate) other_media_card: Option<other_media_notice::Card>,
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
     /// button back to the default mode (see [`graphics_notice`]).
     pub graphics_notice: Option<graphics_notice::GraphicsNotice>,

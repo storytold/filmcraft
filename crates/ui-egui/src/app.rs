@@ -141,6 +141,7 @@ impl FilmcraftApp {
             monitor_asked: HashMap::new(),
             program_shown: None,
             ui_error: None,
+            other_media_card: None,
             graphics_notice: None,
             notice: None,
             shortcuts_notice: None,
@@ -534,6 +535,7 @@ impl FilmcraftApp {
             // a broken notice must not take the session down: drop it
             self.graphics_notice = None;
         }
+        crate::other_media_notice::show(self, ui.ctx());
         // Only the web renders queued frames in the UI pass (`pump`): poll for them there. Native
         // workers wake the UI when a frame is done, so a backlog (thumbnails after launch, slow
         // effects) doesn't run empty passes at 60 Hz beside them (#1142, #1606).

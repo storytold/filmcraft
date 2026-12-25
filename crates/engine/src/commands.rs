@@ -5991,6 +5991,7 @@ pub(crate) fn install_project(s: &mut Session, proj: Project, path: Option<Strin
 }
 
 fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<String>, clean: bool, before_change: impl FnOnce(&Project)) {
+    let beside = crate::other_media::beside(&proj, path.as_deref());
     // analyses of the project that was open must not outlive it
     filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
@@ -6007,6 +6008,7 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
     s.project = std::sync::Arc::new(proj);
     s.begin_document();
+    crate::other_media::start(s, beside);
     s.history = Default::default();
     s.history.limit = 200;
     // The new pool opens every file anew: what is there now is what the project reads. Reads
