@@ -2366,7 +2366,7 @@ fn build() -> Vec<CommandSpec> {
                     None => s.state.selection.clone(),
                 };
                 let caps = if clips_and_captions_selected(s, p) { s.state.caption_selection.clone() } else { Default::default() };
-                s.edit_sequence("Ripple Delete", |q, _, st| {
+                let spans = s.edit_sequence("Ripple Delete", |q, _, st| {
                     let spans = edit::ripple_delete_items(q, &sel)?;
                     if st.ripple_sequence_markers {
                         for r in spans.iter().rev() {
@@ -2379,8 +2379,9 @@ fn build() -> Vec<CommandSpec> {
                         edit::captions::delete_captions(q, &live, true)?;
                     }
                     st.caption_selection.retain(|c| q.find_caption(*c).is_some());
-                    Ok(())
+                    Ok(spans)
                 })?;
+                follow_ripple_delete(s, &spans);
                 Ok(Value::Null)
             }
         ),
@@ -5475,6 +5476,26 @@ fn select_gap(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"track": track.0, "start": range.start.0, "end": range.end().0}))
 }
 
+/// Use the same non-overlapping spans as the edit, in their original timeline coordinates.
+fn follow_ripple_delete(s: &mut Session, spans: &[TimeRange]) {
+    if !s.prefs.timeline.move_playhead_on_ripple_delete {
+        return;
+    }
+    let original = s.playhead();
+    let mut at = original;
+    // Close the rightmost span first. A frame inside a span lands at its start.
+    for span in spans.iter().rev() {
+        if at > span.start {
+            at = (at - span.duration).max(span.start);
+        }
+    }
+    if at != original {
+        // Keep the selection clear so holding Delete cannot pick up the next clip
+        // via Selection Follows Playhead.
+        s.position_playhead(at);
+    }
+}
+
 /// Close the selected gap (Delete, Backspace or Ripple Delete on a gap).
 fn ripple_delete_gap(s: &mut Session, g: crate::GapSelection) -> Result<Value> {
     let still = s.active_sequence().and_then(|q| q.track(g.track)).is_some_and(|tr| edit::through::track_gaps(tr).contains(&g.range));
@@ -5483,6 +5504,7 @@ fn ripple_delete_gap(s: &mut Session, g: crate::GapSelection) -> Result<Value> {
         return Err(EngineError::Other("the selected gap is no longer there".into()));
     }
     close_gap(s, g.track, g.range.start)?;
+    follow_ripple_delete(s, &[g.range]);
     s.state.gap_selection = None;
     Ok(json!({"closed": g.range.duration.0}))
 }

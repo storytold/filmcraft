@@ -1404,6 +1404,7 @@ fn route_command(
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
+    let reanchor = id == "playhead.set" || follows_ripple_delete(app, id, &params);
     let r = execute_engine(app, id, params).map_err(|e| e.to_string());
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
@@ -1419,7 +1420,7 @@ fn route_command(
             saved_status(app, id, &path);
         }
     }
-    if r.is_ok() && id == "playhead.set" {
+    if r.is_ok() && reanchor {
         // A playhead move while playback runs continues from the new position (the pump would
         // otherwise overwrite it on the next tick: #1622). Use the playback clock: a control
         // request can run on a hidden logic tick, where egui's input time is stale.
@@ -1458,6 +1459,21 @@ fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Val
         }
     }
     executed
+}
+
+/// Capture gap selection before the edit clears it. Refresh the mix even when the
+/// playhead was already at the join and the footage beneath it changed.
+fn follows_ripple_delete(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
+    if !app.session.prefs.timeline.move_playhead_on_ripple_delete {
+        return false;
+    }
+    let gap = app.session.state.gap_selection.is_some();
+    match id {
+        "edit.rippleDelete" => true,
+        "timeline.delete" => params["ripple"] == true || gap,
+        "edit.clear" | "sequence.closeGap" => gap,
+        _ => false,
+    }
 }
 
 /// Commands that move the playhead a frame or to an edit point: playback stops where they land,

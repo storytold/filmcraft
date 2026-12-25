@@ -1751,12 +1751,17 @@ impl Session {
     }
 
     pub fn set_playhead(&mut self, t: Tick) {
+        self.position_playhead(t);
+        if self.state.active_sequence.is_some() && self.state.selection_follows_playhead {
+            sequence_tools::select_under_playhead(self);
+        }
+    }
+
+    /// Reposition the playhead without changing the selection.
+    fn position_playhead(&mut self, t: Tick) {
         if let Some(s) = self.state.active_sequence {
-            let rate = self.active_sequence().map(|s| s.settings.frame_rate).unwrap_or_default();
+            let rate = self.sequence_rate();
             self.state.playheads.insert(s, rate.snap(t.max(Tick::ZERO)));
-            if self.state.selection_follows_playhead {
-                sequence_tools::select_under_playhead(self);
-            }
         }
     }
 
