@@ -642,7 +642,10 @@ impl Exporter {
             return Ok(Step::Progress);
         }
         if self.next < self.f1 {
-            return self.step_batch(sources, progress);
+            let from = self.next;
+            let step = self.step_batch(sources, progress);
+            sources.rendered(self.pipe.rate.tick_of(self.next) - self.pipe.rate.tick_of(from));
+            return step;
         }
         self.ahead = None;
         if self.first_pass {

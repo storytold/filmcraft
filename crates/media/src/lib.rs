@@ -314,6 +314,11 @@ pub trait MediaSource: Send + Sync {
     fn reel(&self) -> Option<String> {
         None
     }
+    /// The job that opened this source for itself, and reads it in timeline order, has rendered
+    /// `span` more of its timeline. A source it has not asked for a picture in a while may give up
+    /// what it only keeps to answer the next request faster (decoded frames, its decoder). Never
+    /// called on a source something else reads too.
+    fn rendered(&self, _span: Tick) {}
 }
 
 /// Longest reel name kept, in characters (a damaged file can name one of any size).

@@ -835,6 +835,10 @@ impl MediaSource for MpegSource {
         &self.info
     }
 
+    fn rendered(&self, span: Tick) {
+        self.gop.rendered(span)
+    }
+
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
         if let Some(why) = &self.unsupported_video {
             return Err(MediaError::Unsupported(why.clone()));

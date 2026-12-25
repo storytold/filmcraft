@@ -611,6 +611,10 @@ impl MediaSource for Mp4Source {
         &self.info
     }
 
+    fn rendered(&self, span: Tick) {
+        self.video.rendered(span)
+    }
+
     fn reel(&self) -> Option<String> {
         self.reel.clone()
     }

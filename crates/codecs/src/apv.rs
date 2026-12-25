@@ -145,6 +145,10 @@ impl MediaSource for ApvSource {
         &self.info
     }
 
+    fn rendered(&self, span: Tick) {
+        self.video.rendered(span)
+    }
+
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
         let frame_idx = self.rate.frame_at(req.time.max(Tick::ZERO));
         Ok(self.video.frame(&ApvVideo(self), frame_idx)?)
