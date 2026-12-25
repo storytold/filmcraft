@@ -633,7 +633,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("trim.shiftOverlappingClips", "Shift clips that overlap trim point during ripple trimming", false),
             sub("trim.rippleAddsEdits", "Ripple trim adds edits to keep both sides of trim in sync", Kind::Bool, "trim.shiftOverlappingClips", false),
             b("trim.playheadDeterminesLoop", "Playhead position determines trim monitor loop playback", true),
-            b("trim.dynamicRippleUpdates", "Update timeline dynamically during ripple edits.", false),
+            b("trim.dynamicRippleUpdates", "Update timeline dynamically during ripple edits.", true),
         ],
     },
     // The agent settings (`integrations.*`): drawn whole by the shared Agents page, set only there.

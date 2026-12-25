@@ -301,6 +301,9 @@ impl<'a> SequenceModel<'a> {
     }
 
     fn transition_info(&self, tr: &Track, trn: &Transition, span: TimeRange) -> TransitionInfo {
+        // A running dynamic ripple draws the transition as the release leaves it: its cut and reach come from the
+        // rippled track.
+        let (tr, trn) = self.app.tl.preview.rippled(tr.id, trn.id).unwrap_or((tr, trn));
         let end_of = |id: Option<ClipId>| id.and_then(|c| tr.item(c));
         let cut = end_of(trn.from).map(|c| c.end()).or_else(|| end_of(trn.to).map(|c| c.start)).unwrap_or(span.start);
         let frame = self.seq.settings.frame_rate.frame_duration();
@@ -568,7 +571,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let (running, copying) = (preview.is_running(), preview.copying());
         let mut out = Vec::new();
         for tr in self.seq.all_tracks().filter(|t| t.id == pid || running) {
-            for trn in &tr.transitions {
+            for trn in tr.transitions.iter().filter(|t| !preview.removes(t.id)) {
                 // a plain move draws a carried transition where the drop leaves it; a copy keeps it at home and
                 // adds the ghost of its copy where the copy lands
                 let carried = preview.transition(trn.id).map(|(s, e, d)| (TimeRange::from_bounds(s, e), d));
