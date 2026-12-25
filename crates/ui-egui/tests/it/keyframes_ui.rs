@@ -786,6 +786,27 @@ fn the_keyframes_stay_while_the_playhead_is_outside_the_clip() {
     assert!(zoomed > whole);
 }
 
+/// #7083: a scrub on the ruler stops on the clip's first and last frames, so the selection stays when it follows the
+/// playhead.
+#[test]
+fn a_ruler_scrub_keeps_the_playhead_inside_the_clip() {
+    let (mut d, _) = Driver::demo();
+    // a clip with a neighbour on either side and none above it
+    let session = &d.harness.state().session;
+    let it = &session.active_sequence().unwrap().video_tracks[0].items[3];
+    let (clip, start, end, rate) = (it.id, it.start, it.end(), session.sequence_rate());
+    d.exec("timeline.select", json!({"clips": [clip.0]}));
+    d.harness.state_mut().session.state.selection_follows_playhead = true;
+    let ruler = d.rect("effectControls.ruler");
+    let (middle, y) = (ruler[0] + ruler[2] / 2.0, ruler[1] + 4.0);
+    for (x, expected) in [(ruler[0] + ruler[2] + 200.0, rate.snap(end - Tick(1))), (ruler[0] - 200.0, start)] {
+        d.ok("ui.drag", json!({"from": {"x": middle, "y": y}, "to": {"x": x, "y": y}, "steps": 8}));
+        d.frames(4);
+        assert_eq!(d.playhead(), expected.0);
+        assert!(d.harness.state().session.state.selection.contains(&clip), "the clip stays selected");
+    }
+}
+
 /// Zoomed in, a dragged keyframe keeps under the pointer up to the lane's edge, and a drag covers less time.
 #[test]
 fn a_keyframe_drags_at_the_zoom() {

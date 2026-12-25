@@ -363,7 +363,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();
-                                app.session.set_playhead(*time);
+                                // the panel shows this clip only: a scrub past either end stops on its first or last frame
+                                app.session.set_playhead((*time).clamp(start, end - Tick(1)));
                             }
                         }
                         ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
