@@ -26,7 +26,7 @@ use filmcraft_project::{ItemId, ItemKind, Project, Sequence, TrackItem};
 use filmcraft_time::Tick;
 
 use crate::gpufx::FxOp;
-use crate::{Blend, RenderOptions, SourceProvider, motion_matrix, output_size};
+use crate::{Blend, FrameErrorReporter, RenderOptions, SourceProvider, motion_matrix, output_size};
 
 /// A GPU frame plan retains every resolved source frame. Nested sequences may share the same
 /// child sequence many times, so recursion depth alone does not bound this expansion.
@@ -606,8 +606,12 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
         let request = FrameRequest { time, scale: want };
-        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)) else { return false };
-        let frame = recoverable(frame, &src, request, turns);
+        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request))
+            .inspect_err(|error| sources.report_video_frame_error(item.item, error))
+        else {
+            return false;
+        };
+        let frame = recoverable(frame, &src, request, turns, sources.video_frame_error_reporter(item.item));
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
         // HDR and wide-gamut media on a Rec. 709 sequence is converted on the GPU too (#965); log
@@ -679,15 +683,20 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
 /// `frame`, a device-resident picture that a CPU consumer (effects or colour management the GPU
 /// does not run, a plan composited on the CPU) may have to read back: when the device cannot give
 /// it up, the picture is decoded again on the CPU, as `src` returns it for `request`, instead of
-/// turning transparent.
-pub(crate) fn recoverable(frame: Arc<VideoFrame>, src: &SharedSource, request: FrameRequest, turns: u8) -> Arc<VideoFrame> {
+/// turning transparent. A CPU decode that fails too goes to `report`.
+pub(crate) fn recoverable(frame: Arc<VideoFrame>, src: &SharedSource, request: FrameRequest, turns: u8, report: Option<FrameErrorReporter>) -> Arc<VideoFrame> {
     if !matches!(frame.data, filmcraft_frame::PixelData::Nv12(_)) {
         return frame;
     }
     let src = src.clone();
     Arc::new(VideoFrame::clone(&frame).with_cpu_recovery(move |cause| {
         log::warn!("Downloading the NVDEC picture failed, decoding it again on the CPU: {cause}");
-        let (cpu, cpu_turns) = filmcraft_frame::with_resident_nv12(false, || src.video_frame_unturned(request)).map_err(|e| e.to_string())?;
+        let (cpu, cpu_turns) = filmcraft_frame::with_resident_nv12(false, || src.video_frame_unturned(request)).map_err(|error| {
+            if let Some(report) = &report {
+                report(&error);
+            }
+            error.to_string()
+        })?;
         // The device picture is as decoded, `turns` still to apply; a source may hand the CPU picture over already upright (4:2:0 planes turn back exactly)
         let back = match (cpu_turns, turns) {
             (have, want) if have == want => 0,

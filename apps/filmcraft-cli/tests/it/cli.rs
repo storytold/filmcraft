@@ -744,7 +744,7 @@ fn a_queued_export_reads_only_the_items_it_added() {
             item(1, "done", "earlier-item.wav", &json!([])),
             item(2, "done", "new.wav", &offline),
             false,
-            "1 offline media item(s)",
+            "1 media item(s) were unavailable during rendering:",
         ),
     ];
     let mut wrong = Vec::new();

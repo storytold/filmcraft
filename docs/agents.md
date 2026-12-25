@@ -227,8 +227,9 @@ progress and stop it:
 - The export runs as the same background job `jobs.list` shows. The session is locked only for short
   polls, so other requests (`ping`, `doc_inspect`, `jobs.list`, …) are answered while it encodes.
 - `file.exportMedia` with `wait: true`, an export job in `jobs.list` and each `export.queue.list`
-  item carry `offlineMedia`: the offline items the export drew the placeholder for (see §2b), `[]`
-  when none. The export itself still succeeds; deciding what to do about it is up to the caller.
+  item carry `offlineMedia`: the offline items the export drew the placeholder for and the media
+  with frames that failed to read or decode (see §2b), `[]` when none. The export itself still
+  succeeds; deciding what to do about it is up to the caller.
 - Every job in `jobs.list` carries `kind` (`export`, `quickExport`, `queue`, `preview`, `audioPreview`, or `other`). Every job and every encoding item of `export.queue.list` carries `etaSeconds`: the
   time left at the job's speed over the last 15 seconds, measured between the batches of frames it
   finishes and counting down in between, `null` until a second of progress has been measured (a
@@ -435,11 +436,14 @@ stderr and saves anyway.
 Media that is offline when it is needed (the file is missing, was made offline, or can't be read)
 renders as the "media not found" placeholder. `export` and `render` then name each such item on
 stderr (`item 8 a.mp4 (missing): /path/a.mp4`) and exit 1 after writing the output, so a moved or
-unmounted media folder doesn't pass as a good render. `--allow-offline` accepts the placeholder
-frames: the warning stays and the exit status is 0. The export result lists the same items as
-`offlineMedia` (`[{item, name, path, status, error}]`, `status` as in `media.status`: `missing`,
-`offline` or `unreadable`), and `[]` when every clip it drew was online; check before exporting with
-`exec media.status` or `exec media.findMissing`.
+unmounted media folder doesn't pass as a good render. Media with frames that fail to read or
+decode is named the same way (`unreadable`, with the first read or decode error) and exits 1 too.
+A damaged frame draws nothing, a frame the decoder doesn't support shows the placeholder, and an
+image sequence holds its nearest readable picture. `--allow-offline` accepts both: the warning
+stays and the exit status is 0. The export result lists the same items as `offlineMedia` (`[{item, name, path, status,
+error}]`, `status` as in `media.status`: `missing`, `offline` or `unreadable`), and `[]` when every
+clip it drew was online and decoded; check before exporting with `exec media.status` or
+`exec media.findMissing`.
 
 `markers.exportCsv {path}` exports all markers in the active sequence, including colours hidden
 in the UI and markers outside In/Out, sorted by start then id. The UTF-8 CSV has a header and CRLF

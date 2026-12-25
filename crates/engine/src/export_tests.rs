@@ -109,6 +109,134 @@ fn demo() -> Session {
     s
 }
 
+struct PartialVideo {
+    source: filmcraft_media::SharedSource,
+    failed_frames: std::ops::Range<i64>,
+    unsupported: bool,
+}
+
+impl filmcraft_media::MediaSource for PartialVideo {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.source.info()
+    }
+
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+        if self.failed_frames.contains(&self.info().frame_rate().frame_at(req.time)) {
+            if self.unsupported {
+                return Err(filmcraft_media::MediaError::Unsupported("test decoder rejected this frame".into()));
+            }
+            return Err(filmcraft_media::MediaError::Decode("test decoder could not read this frame".into()));
+        }
+        self.source.video_frame(req)
+    }
+
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.source.audio(start, frames, rate)
+    }
+}
+
+fn partial_video_session(failed_frames: std::ops::Range<i64>) -> (Session, filmcraft_project::ItemId) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 48, "fps": 24})).unwrap();
+    let item = s.execute("file.newColorMatte", json!({"color": "#ff6600", "seconds": 0.25})).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let item = filmcraft_project::ItemId(item);
+    let source = s.media.cached(item).unwrap();
+    s.media.insert(item, std::sync::Arc::new(PartialVideo { source, failed_frames, unsupported: false }));
+    (s, item)
+}
+
+#[test]
+fn export_reports_failed_video_frames_without_marking_the_source_offline() {
+    let (mut s, item) = partial_video_session(0..2);
+    let dir = Scratch::new("decode-failures");
+    let r = s.execute("file.exportMedia", json!({"path": dir.path("all.png"), "format": "png", "wait": true})).unwrap();
+    let offline = r["offlineMedia"].as_array().unwrap();
+    assert_eq!(offline.len(), 1, "{r}");
+    assert_eq!(offline[0]["item"], item.0);
+    assert_eq!(offline[0]["status"], "unreadable");
+    assert!(offline[0]["error"].as_str().unwrap().contains("test decoder"));
+    assert!(s.media.offline_status(item).is_none());
+    let r = s.execute("file.exportMedia", json!({"path": dir.path("healthy.png"), "format": "png", "startFrame": 3, "endFrame": 5, "wait": true})).unwrap();
+    assert_eq!(r["offlineMedia"], json!([]), "{r}");
+}
+
+#[test]
+fn export_reports_an_unsupported_frame_from_an_unwrapped_source() {
+    let (mut s, item) = partial_video_session(0..0);
+    let source = s.media.cached(item).unwrap();
+    s.media.insert(item, std::sync::Arc::new(PartialVideo { source, failed_frames: 0..1, unsupported: true }));
+    let dir = Scratch::new("unsupported-frame");
+    let r = s.execute("file.exportMedia", json!({"path": dir.path("all.png"), "format": "png", "wait": true})).unwrap();
+    assert_eq!(r["offlineMedia"][0]["item"], item.0);
+    assert_eq!(r["offlineMedia"][0]["status"], "unreadable");
+    assert!(r["offlineMedia"][0]["error"].as_str().unwrap().contains("rejected this frame"));
+    assert!(s.media.offline_status(item).is_none());
+}
+
+#[test]
+fn a_shared_file_reports_only_the_slate_read_by_this_render() {
+    use std::sync::Arc;
+    let (mut s, item) = partial_video_session(0..0);
+    let path = "/media/partial.mov";
+    let source = s.media.cached(item).unwrap();
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().media = filmcraft_project::MediaRef::File { path: path.into() };
+    s.media.insert_file(item, path, Arc::new(PartialVideo { source, failed_frames: 0..1, unsupported: true }));
+
+    let (_, failed) = s.try_render_program_with_offline_at(1.0, filmcraft_time::Tick::ZERO).unwrap();
+    assert_eq!(failed[0].item, item.0);
+    assert_eq!(failed[0].path, path);
+    assert!(failed[0].error.contains("rejected this frame"));
+    let (_, healthy) = s.try_render_program_with_offline_at(1.0, s.sequence_rate().tick_of(3)).unwrap();
+    assert!(healthy.is_empty());
+    assert!(s.media.offline_status(item).is_some(), "the Project panel keeps its diagnostic");
+}
+
+#[test]
+fn a_held_image_sequence_frame_keeps_its_picture_and_reports_the_failed_read() {
+    use filmcraft_media::sequence::ImageSequenceSource;
+    use std::sync::Arc;
+    let (mut s, item) = partial_video_session(0..0);
+    let path = "f0.png";
+    let frames = vec![Some(path.into()), Some("f1.png".into())];
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 0, 0, 255])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let loader = Arc::new(move |p: &str| if p == path { Ok(bytes.get_ref().clone()) } else { Err(std::io::Error::other("read failed")) });
+    let sequence = ImageSequenceSource::new(path, frames, s.sequence_rate(), loader).unwrap();
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().media = filmcraft_project::MediaRef::File { path: path.into() };
+    s.media.insert_file(item, path, Arc::new(sequence));
+
+    let (image, offline) = s.try_render_program_with_offline_at(1.0, s.sequence_rate().tick_of(1)).unwrap();
+    assert!(image.get(10, 10)[0] > 0.5, "the previous picture remains visible");
+    assert_eq!(offline[0].item, item.0);
+    assert!(offline[0].error.contains("f1.png: read failed"));
+    assert!(s.media.offline_status(item).is_none());
+}
+
+#[test]
+fn single_frame_render_reports_only_the_failed_request() {
+    let (s, item) = partial_video_session(0..2);
+    let (_, offline) = s.try_render_program_with_offline_at(1.0, filmcraft_time::Tick::ZERO).unwrap();
+    assert_eq!(offline.iter().map(|o| (o.item, o.status)).collect::<Vec<_>>(), [(item.0, "unreadable")]);
+    let (_, offline) = s.try_render_program_with_offline_at(1.0, s.sequence_rate().tick_of(3)).unwrap();
+    assert!(offline.is_empty());
+}
+
+#[test]
+fn single_frame_render_reports_a_failed_interpolation_frame() {
+    let (mut s, item) = partial_video_session(2..3);
+    let sequence = std::sync::Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap();
+    let clip = &mut sequence.video_tracks[0].items[0];
+    clip.speed = 1.5;
+    clip.time_interpolation = filmcraft_project::TimeInterpolation::FrameBlending;
+
+    // At 1x the first output frame after zero needs only source frame 1. At 1.5x it also needs
+    // frame 2, which the decoder cannot read.
+    let (image, offline) = s.try_render_program_with_offline_at(1.0, s.sequence_rate().tick_of(1)).unwrap();
+    assert!(image.get(10, 10)[0] > 0.5, "the primary frame still draws");
+    assert_eq!(offline.iter().map(|o| (o.item, o.status)).collect::<Vec<_>>(), [(item.0, "unreadable")]);
+}
+
 #[test]
 fn each_job_reports_the_kind_that_started_it() {
     use filmcraft_media::{Generator, generators::GeneratorSource};
