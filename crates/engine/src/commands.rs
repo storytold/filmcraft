@@ -594,7 +594,10 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
 /// before and after (ticks) and the clips what is left of it now lives on as (none = removed; a
 /// clip a moved clip lands inside is split in two). With `copy: true` (Option-drag) the clips stay
 /// where they are and copies land at the destinations instead; the copies are selected and listed
-/// as `copied`. `captions` (caption ids) move with them by the same offset in the same undo step,
+/// as `copied`. `copied` keeps every copy in the order of `moves`, including a copy that a later
+/// copy overwrote. That copy is not in the sequence and not selected, so a caller that picks the
+/// surviving copies from `copied` checks that each id is still in the sequence.
+/// `captions` (caption ids) move with them by the same offset in the same undo step,
 /// and are listed as `captions` when they moved; if they cannot go that far (they would overlap
 /// captions that stay, or sit on a locked track) or an entry is not a caption, nothing moves. Not
 /// with `copy`, and not with `insert`, which already carries the sync-locked caption tracks.
@@ -723,8 +726,9 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         let label = if ins { "Copy (Insert)" } else { "Copy" };
         s.edit_sequence(label, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
-            let ids = edit::copy_items(q, &destinations, ins, ctx)?;
-            st.selection = ids.clone();
+            let (ids, surviving) = edit::copy_items(q, &destinations, ins, ctx)?;
+            // a copy that another copy overwrote is not in the sequence to select
+            st.selection = surviving;
             st.transition_selection.clear();
             Ok(ids)
         })?
@@ -5053,7 +5057,8 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
 
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of
 /// overwriting). Caption clipboards go to the caption track. Pasted clips get fresh ids, links
-/// and groups of their own, are selected, and the playhead moves to their end.
+/// and groups of their own, are selected, and the playhead moves to their end. A clip pasted
+/// without its linked partner is not linked, as an Option-drag copy is not.
 fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
@@ -5084,8 +5089,13 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             }
             placements.push((t.id, it));
         }
+        // a pasted clip whose linked partner was not copied (or found no track) has nothing to
+        // follow, so it is not linked, as an Option-drag copy is not
+        edit::unlink_lone_copies(&mut placements);
         let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
         let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
+        // clips pasted onto one track overwrite each other, so a survivor can lose its partner
+        let ids = edit::unlink_lone_placed(q, &ids);
         // the copied transitions go onto the pasted clips, on the track those clips landed on
         for (_, _, x) in &transitions {
             let from = x.from.and_then(|c| new_ids.get(&c).copied());
