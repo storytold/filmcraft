@@ -194,21 +194,23 @@ fn replaces_unseen(app: &FilmcraftApp, ctx: &egui::Context, name: &str) -> bool 
 const SAVED: u32 = 1;
 const OVERRIDDEN: u32 = 2;
 
-/// A translated built-in and a saved workspace can share a title after a language
-/// change. Resolve automation input once and keep selection keyed by persistent ID.
+/// A saved name can also be another row's ID or translated title. Keep IDs
+/// separate so automation can always address either row.
 struct EditWorkspaces {
     list: HostedListManager,
-    ids: std::collections::HashMap<String, String>,
+    names: std::collections::HashMap<String, String>,
+    ids: std::collections::HashSet<String>,
 }
 
 impl EditWorkspaces {
     fn refresh(&mut self, app: &FilmcraftApp) {
         let listed = app.workspaces.listed();
-        // Resolve explicit IDs first, then canonical names, then display titles.
+        // A canonical name wins over a translated title.
+        self.names.clear();
+        self.names.extend(listed.iter().map(|w| (w.title().to_owned(), w.id.clone())));
+        self.names.extend(listed.iter().map(|w| (w.name.clone(), w.id.clone())));
         self.ids.clear();
-        self.ids.extend(listed.iter().map(|w| (w.title().to_owned(), w.id.clone())));
-        self.ids.extend(listed.iter().map(|w| (w.name.clone(), w.id.clone())));
-        self.ids.extend(listed.iter().map(|w| (w.id.clone(), w.id.clone())));
+        self.ids.extend(listed.iter().map(|w| w.id.clone()));
         let entries = listed
             .into_iter()
             .map(|w| {
@@ -241,14 +243,19 @@ impl StackDialog for EditWorkspaces {
         self.list.json_fields()
     }
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
-        if field == "name"
-            && let Some(name) = value.as_str()
-        {
-            let id = self.ids.get(name).ok_or_else(|| format!("unknown workspace `{name}`"))?;
-            self.list.select(id.clone());
-            return Ok(());
+        if !matches!(field, "id" | "name") {
+            return self.list.set_json_field(ctx, field, value);
         }
-        self.list.set_json_field(ctx, field, value)
+        let key = value.as_str().ok_or_else(|| format!("workspace {field} must be text"))?;
+        let id = if field == "id" {
+            self.ids.get(key)
+        } else {
+            // Older clients supplied an ID in the name field.
+            self.names.get(key).or_else(|| self.ids.get(key))
+        };
+        let id = id.ok_or_else(|| format!("unknown workspace {field} `{key}`"))?;
+        self.list.select(id.clone());
+        Ok(())
     }
 }
 
@@ -263,7 +270,7 @@ fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, Strin
         .automation_key("workspaces.edit")
         .cancel_label(tl!("Close"))
         .layout(ListManagerLayout::Stacked);
-    let mut dialog = EditWorkspaces { list, ids: Default::default() };
+    let mut dialog = EditWorkspaces { list, names: Default::default(), ids: Default::default() };
     dialog.refresh(app);
     let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))

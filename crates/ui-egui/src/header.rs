@@ -173,8 +173,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .automation_keys("header.workspaceName", "header.workspaces")
                 .show(ui)
                 .switched;
-            if let Some(name) = switched {
-                app.set_workspace(&name);
+            if let Some(id) = switched {
+                app.set_workspace_id(&id);
             }
             // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
             // The mode the theme selection shows, which a theme picked from any surface sets, not the saved preference.

@@ -295,6 +295,28 @@ Confirmations (`file.revert`, `file.recover`, Close Project and Quit with unsave
 New Project's and Demo Project's: the [copy they keep](project-files.md#auto-save) of the unsaved changes, or
 their refusal when no copy can be kept, stands in for the question.
 
+### Selecting a workspace in Edit Workspaces
+
+Open `window.workspace.edit` and read the dialog's `fields.entries` in `ui.inspect`.
+Each row provides an `id` and a displayed `name`. To select a specific row, pass its
+exact ID to `ui.dialog.set`. An unknown ID leaves the selection unchanged and returns
+an error.
+
+```json
+{"id": 4, "method": "ui.dialog.set", "params": {"dialog": "top", "field": "id", "value": "captions-and-graphics"}}
+```
+
+The `name` field checks the workspace's saved or built-in name first, then the
+translated title. For older clients it also accepts an ID if neither name matches.
+If a saved workspace is named `captions-and-graphics`, that value in `name` selects
+the saved workspace. The same value in `id` selects the built-in **Captions and Graphics**.
+Use `id` when two rows display the same title.
+
+Outside the dialog, `ui.set` (`workspace`), `window.workspace.rename` (`from`) and
+`window.workspace.delete` (`name`) prefer an exact workspace name over a matching ID.
+If names and IDs overlap, use the full original name of the built-in workspace
+or select the exact ID in Edit Workspaces before acting on it.
+
 ## Panel docking commands
 
 `ui.menu.invoke` and `engine.execute` route these frontend commands:

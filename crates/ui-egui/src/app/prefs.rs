@@ -1,7 +1,7 @@
 use craft::theme::MotionChoice;
 use craft::theme_store::SelectionChange;
 
-use super::{FilmcraftApp, dock, i18n, state};
+use super::{FilmcraftApp, i18n, state};
 
 impl FilmcraftApp {
     fn apply_tooltips(&self, ctx: &egui::Context) {
@@ -129,10 +129,11 @@ impl FilmcraftApp {
             // reopen the workspace in use when the app last closed, with the layout it had then.
             // When it names no workspace (a damaged or edited file) and a layout is remembered,
             // nothing is remembered this session: the default layout must not replace it.
-            if let Some(w) = dock::find(&self.workspaces, &self.workspaces.current) {
+            if let Some(current) = self.workspaces.current() {
+                let (id, name) = (current.id.clone(), current.name.clone());
                 self.workspace_restored = true;
-                self.set_workspace(&w);
-                self.restore_remembered_layout(&w);
+                self.set_workspace_id(&id);
+                self.restore_remembered_layout(&name);
             } else if self.unrestored_layout.is_none() {
                 self.workspace_restored = true;
             }

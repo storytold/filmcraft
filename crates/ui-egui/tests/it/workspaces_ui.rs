@@ -576,10 +576,25 @@ fn a_saved_name_like_a_builtin_id_opens_its_own_workspace() {
     let name = "captions-and-graphics";
     let own = SavedWorkspace::new(name, &workspace("Editing")).unwrap();
     let prefs = WorkspacePrefs { saved: vec![own.clone()], current: name.into(), last: Some(own), ..WorkspacePrefs::default() };
+    let data = data_dir("reopen-name-like-id");
+    prefs.save(&data.join("workspaces.json")).unwrap();
     let set = prefs.into_set(&builtin_set());
     let current = set.current().expect("a current workspace");
     assert_eq!(current.name, name, "the user's workspace, not Captions and Graphics");
     assert!(set.edited.contains_key(&current.id) && set.edited.len() == 1, "the remembered layout is the user's workspace's");
+
+    // Applying preferences and switching from the Window menu must preserve the same choice.
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), name);
+    d.menu("window.workspace.captionsandgraphics", json!({}));
+    assert_eq!(d.workspace(), "Captions and Graphics");
+    d.menu("window.workspace.captions-and-graphics", json!({}));
+    assert_eq!(d.workspace(), name);
+    d.ok("ui.set", json!({"workspace": "Editing"}));
+    d.ok("ui.set", json!({"workspace": current.id}));
+    assert_eq!(d.workspace(), name);
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
 }
 
 /// A workspace named Restore stays selectable by its menu command: the panel menu's Restore Workspace has an id of
@@ -717,7 +732,9 @@ fn workspace_dialog_targets_ids_when_translated_titles_collide() {
 
     // The shared action button must restore only the selected built-in.
     select(&mut d, "editing");
+    assert!(d.app().workspaces.overrides.contains_key("editing"));
     d.click("workspaces.edit.delete");
+    assert!(!d.app().workspaces.overrides.contains_key("editing"), "Restore Original must remove the Editing override");
     let file = saved_file(&data);
     let saved = file["saved"].as_array().unwrap();
     assert_eq!(saved.len(), 1);
@@ -725,6 +742,42 @@ fn workspace_dialog_targets_ids_when_translated_titles_collide() {
     select(&mut d, "эвлүүлэг");
     d.click("workspaces.edit.delete");
     assert_eq!(saved_file(&data)["saved"], json!([]));
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn workspace_dialog_distinguishes_a_saved_name_from_a_builtin_id() {
+    use filmcraft_ui_egui::dock::{SavedWorkspace, WorkspacePrefs, workspace};
+
+    // Older preferences may contain a name the current Save As dialog refuses.
+    let data = data_dir("name-like-id");
+    let key = "captions-and-graphics";
+    let own = SavedWorkspace::new(key, &workspace("Editing")).unwrap();
+    let changed = SavedWorkspace::new("Captions and Graphics", &workspace("Color")).unwrap();
+    let prefs = WorkspacePrefs { saved: vec![own, changed], current: "Editing".into(), ..WorkspacePrefs::default() };
+    prefs.save(&data.join("workspaces.json")).unwrap();
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.edit", json!({}));
+    d.frames(3);
+    let saved_id = d.app().workspaces.saved.iter().find(|w| w.name == key).unwrap().id.clone();
+    assert_ne!(saved_id, key);
+    let set = |field: &str, value: &str| json!({"dialog":"top","field":field,"value":value});
+    let select = |d: &mut Driver, field: &str, value: &str, name: &str, can_rename: bool| {
+        d.ok("ui.dialog.set", set(field, value));
+        d.frames(3);
+        assert_eq!(d.find_element("workspaces.edit.name").unwrap()["value"], name);
+        assert_eq!(d.find_element("workspaces.edit.rename").unwrap()["enabled"], can_rename);
+    };
+    select(&mut d, "name", key, key, true);
+    select(&mut d, "id", key, "Captions and Graphics", false);
+    select(&mut d, "id", &saved_id, key, true);
+    assert_eq!(d.call("ui.dialog.set", set("id", "Captions and Graphics"))["ok"], false, "ID lookup must be exact");
+    assert!(d.app().workspaces.overrides.contains_key(key));
+    d.click("workspaces.edit.delete");
+    assert!(d.app().workspaces.saved.is_empty());
+    assert!(d.app().workspaces.overrides.contains_key(key), "deleting the saved row must preserve the built-in override");
+    assert_eq!(d.call("ui.dialog.set", set("id", &saved_id))["ok"], false, "the deleted ID must no longer resolve");
     drop(d);
     let _ = std::fs::remove_dir_all(data);
 }

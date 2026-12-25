@@ -450,9 +450,11 @@ pub fn names(set: &WorkspaceSet<PanelKind>) -> Vec<String> {
     v
 }
 
-/// The id of the workspace called `query` (its id, or its name in any case with spaces optional).
+/// A canonical name wins over a different row's ID. Callers that already have an
+/// ID should use the workspace set directly.
 pub fn workspace_id(set: &WorkspaceSet<PanelKind>, query: &str) -> Option<String> {
-    set.builtin.iter().chain(&set.saved).find(|w| w.id == query || slug(&w.name) == slug(query)).map(|w| w.id.clone())
+    let mut all = set.builtin.iter().chain(&set.saved);
+    all.clone().find(|w| w.name == query).or_else(|| set.find(query)).or_else(|| all.find(|w| slug(&w.name) == slug(query))).map(|w| w.id.clone())
 }
 
 /// The id of the workspace a saved file names `name` (its `current` and `last.name`): the workspace of

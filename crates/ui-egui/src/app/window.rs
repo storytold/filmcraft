@@ -99,6 +99,11 @@ impl FilmcraftApp {
             self.ui.status = format!("unknown workspace `{name}`");
             return;
         };
+        self.set_workspace_id(&id);
+    }
+
+    /// A switcher row has already resolved its ID, even if another row has that name.
+    pub(crate) fn set_workspace_id(&mut self, id: &str) {
         let switched = self.workspaces.current != id;
         if switched {
             // another workspace leaves Help's practice, as leaving the panel does
@@ -106,8 +111,8 @@ impl FilmcraftApp {
         }
         self.sync_live();
         let live = std::sync::Arc::make_mut(&mut self.dock_live);
-        if self.workspaces.select(&id, live).is_err() {
-            self.ui.status = format!("unknown workspace `{name}`");
+        if self.workspaces.select(id, live).is_err() {
+            self.ui.status = format!("unknown workspace `{id}`");
             return;
         }
         self.show_current_workspace();
