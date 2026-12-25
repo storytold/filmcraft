@@ -384,6 +384,11 @@ impl Pipeline {
             note_gpu_fallback();
             return self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t);
         }
+        self.finish(self.render(t, sources, pool), t)
+    }
+
+    /// Sequence time `t` rendered in linear light: by a pooled GPU renderer, else on the CPU.
+    fn render(&self, t: Tick, sources: &dyn SourceProvider, pool: Option<&RendererPool>) -> Image {
         let gpu = match pool {
             Some(pool) => {
                 let asked = web_time::Instant::now();
@@ -395,7 +400,7 @@ impl Pipeline {
             }
             None => None,
         };
-        let img = match gpu {
+        match gpu {
             Some(img) => {
                 note_gpu_frame();
                 img
@@ -406,8 +411,21 @@ impl Pipeline {
                 }
                 filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources)
             }
-        };
-        self.finish(img, t)
+        }
+    }
+
+    /// Output frame `f` as the compositor holds it (premultiplied linear light, 0..1), for stills
+    /// that store more than 8 bits: what [`frame`](Self::frame) returns before it rounds to RGBA8.
+    /// Without alpha the picture is opaque, over black.
+    pub fn linear_frame(&self, f: i64, sources: &dyn SourceProvider) -> Image {
+        let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
+        let t = self.rate.tick_of(f);
+        let mut img = self.place(self.render(t, sources, self.gpu_pool(t)));
+        self.overlays(&mut img, t);
+        let lim = &self.effects.video_limiter;
+        let limits = lim.enabled.then(|| (lim.min_percent.clamp(0.0, 100.0) / 100.0, lim.max_percent.clamp(0.0, 100.0) / 100.0));
+        clamp_linear(&mut img, self.alpha, limits);
+        img
     }
 
     /// The 8-bit picture a renderer returned for an export that does nothing else to it, if it has
@@ -705,6 +723,25 @@ pub(crate) fn srgb_floats(img: &Image, straight: bool) -> Vec<f32> {
         }
     });
     out
+}
+
+/// Bring a premultiplied linear image into 0..1 as [`srgb_floats`] does, keeping it linear: colour
+/// over black (alpha becomes 1), or with `straight` limited by its alpha. NaN counts as 0. `limits`
+/// is the video limiter's luma range, applied to the display-encoded colour.
+pub(crate) fn clamp_linear(img: &mut Image, straight: bool, limits: Option<(f32, f32)>) {
+    let unit = |v: f32| if v > 0.0 { v.min(1.0) } else { 0.0 };
+    img.px.par_chunks_mut(4 * 1024).for_each(|chunk| {
+        for p in chunk.as_chunks_mut::<4>().0 {
+            let a = if straight { unit(p[3]) } else { 1.0 };
+            let mut c = [p[0], p[1], p[2]].map(|v| if a > 0.0 { unit(v / a) } else { 0.0 });
+            if let Some((lo, hi)) = limits {
+                c = c.map(filmcraft_color::linear_to_srgb);
+                limit_px(&mut c, lo, hi);
+                c = c.map(filmcraft_color::srgb_to_linear);
+            }
+            *p = [c[0] * a, c[1] * a, c[2] * a, a];
+        }
+    });
 }
 
 /// Keep BT.709 luma of display-encoded RGBA8 inside [min, max] percent: above the ceiling the
