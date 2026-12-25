@@ -358,6 +358,7 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     app.ui.language = selected.to_owned();
     set_lang(ctx, shown);
     crate::dock::retitle(&mut app.workspaces);
+    crate::panels::workspaces::refresh_edit(app, ctx);
     crate::graphics_notice::retranslate(app, ctx);
 }
 

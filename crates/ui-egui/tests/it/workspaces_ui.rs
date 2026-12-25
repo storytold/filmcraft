@@ -574,8 +574,11 @@ fn an_unreadable_saved_workspace_survives_the_app_saving() {
 fn a_saved_name_like_a_builtin_id_opens_its_own_workspace() {
     use filmcraft_ui_egui::dock::{SavedWorkspace, WorkspacePrefs, builtin_set, workspace};
     let name = "captions-and-graphics";
-    let own = SavedWorkspace::new(name, &workspace("Editing")).unwrap();
-    let prefs = WorkspacePrefs { saved: vec![own.clone()], current: name.into(), last: Some(own), ..WorkspacePrefs::default() };
+    let mut layout = workspace("Editing");
+    let own = SavedWorkspace::new(name, &layout).unwrap();
+    layout.apply(craft_behavior::dock::Action::close(PanelKind::Info)).unwrap();
+    let last = SavedWorkspace::new(name, &layout).unwrap();
+    let prefs = WorkspacePrefs { saved: vec![own], current: name.into(), last: Some(last), ..WorkspacePrefs::default() };
     let data = data_dir("reopen-name-like-id");
     prefs.save(&data.join("workspaces.json")).unwrap();
     let set = prefs.into_set(&builtin_set());
@@ -586,6 +589,9 @@ fn a_saved_name_like_a_builtin_id_opens_its_own_workspace() {
     // Applying preferences and switching from the Window menu must preserve the same choice.
     let mut d = Driver::launch(&data);
     assert_eq!(d.workspace(), name);
+    assert!(!d.shows(PanelKind::Info), "launch restores the last edited arrangement");
+    d.menu("window.workspace.reset", json!({}));
+    assert!(d.shows(PanelKind::Info), "reset restores the saved arrangement");
     d.menu("window.workspace.captionsandgraphics", json!({}));
     assert_eq!(d.workspace(), "Captions and Graphics");
     d.menu("window.workspace.captions-and-graphics", json!({}));
@@ -746,17 +752,93 @@ fn workspace_dialog_targets_ids_when_translated_titles_collide() {
     let _ = std::fs::remove_dir_all(data);
 }
 
-#[test]
-fn workspace_dialog_distinguishes_a_saved_name_from_a_builtin_id() {
+fn save_overlapping_workspaces(data: &Path) {
     use filmcraft_ui_egui::dock::{SavedWorkspace, WorkspacePrefs, workspace};
 
-    // Older preferences may contain a name the current Save As dialog refuses.
-    let data = data_dir("name-like-id");
     let key = "captions-and-graphics";
     let own = SavedWorkspace::new(key, &workspace("Editing")).unwrap();
     let changed = SavedWorkspace::new("Captions and Graphics", &workspace("Color")).unwrap();
     let prefs = WorkspacePrefs { saved: vec![own, changed], current: "Editing".into(), ..WorkspacePrefs::default() };
     prefs.save(&data.join("workspaces.json")).unwrap();
+}
+
+#[test]
+fn legacy_workspace_commands_keep_builtin_ids_and_allow_explicit_saved_ids() {
+    let data = data_dir("legacy-workspace-id");
+    save_overlapping_workspaces(&data);
+    let mut d = Driver::launch(&data);
+    let key = "captions-and-graphics";
+    let saved_id = d.app().workspaces.saved.iter().find(|w| w.name == key).unwrap().id.clone();
+    assert_eq!(d.menu("window.workspace.delete", json!({"name":key}))["restored"], "Captions and Graphics");
+    assert!(!d.app().workspaces.overrides.contains_key(key));
+    d.menu_err("window.workspace.delete", json!({"name":key}));
+    assert!(d.menu_err("window.workspace.rename", json!({"from":key,"to":"Mine"})).contains("built-in"));
+    assert_eq!(saved_file(&data)["saved"][0]["name"], key);
+
+    d.menu_err("window.workspace.rename", json!({"id":key,"from":saved_id,"to":"Mine"}));
+    d.menu_err("window.workspace.delete", json!({"id":key,"name":saved_id}));
+    assert_eq!(d.menu("window.workspace.rename", json!({"id":saved_id,"to":"Mine"}))["renamed"], key);
+    d.menu_err("window.workspace.delete", json!({"id":"Mine"}));
+    assert_eq!(d.menu("window.workspace.delete", json!({"id":saved_id}))["deleted"], "Mine");
+    assert_eq!(saved_file(&data)["saved"], json!([]));
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn ambiguous_saved_workspace_commands_require_an_exact_id() {
+    let data = data_dir("ambiguous-saved-id");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.saveAs", json!({"name":"First Desk"}));
+    let id = d.app().workspaces.current.clone();
+    d.menu("window.workspace.saveAs", json!({"name":id}));
+    let before = saved_file(&data);
+    assert!(d.menu_err("window.workspace.delete", json!({"name":id})).contains("ambiguous"));
+    assert!(d.menu_err("window.workspace.rename", json!({"from":id,"to":"New"})).contains("ambiguous"));
+    d.menu_err("window.workspace.delete", json!({"id":null,"name":"First Desk"}));
+    assert_eq!(saved_file(&data), before);
+    assert_eq!(d.menu("window.workspace.delete", json!({"id":id}))["deleted"], "First Desk");
+    assert_eq!(saved_file(&data)["saved"][0]["name"], id);
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn workspace_dialog_tracks_external_changes_and_drops_deleted_selections() {
+    let data = data_dir("workspace-dialog-refresh");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.saveAs", json!({"name":"ReviewBefore"}));
+    d.menu("window.workspace.edit", json!({}));
+    d.frames(3);
+    let select = |field: &str, value: &str| json!({"dialog":"top","field":field,"value":value});
+    d.menu("window.workspace.rename", json!({"from":"ReviewBefore","to":"ReviewAfter"}));
+    d.frames(3);
+    let state = d.ok("ui.inspect", json!({}));
+    let entries = state["dialogs"].as_array().unwrap().last().unwrap()["fields"]["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|e| e["name"] == "ReviewAfter"));
+    assert_eq!(d.call("ui.dialog.set", select("name", "ReviewBefore"))["ok"], false);
+    d.ok("ui.dialog.set", select("name", "ReviewAfter"));
+    let id = d.app().workspaces.current.clone();
+    d.menu("window.workspace.delete", json!({"name":"ReviewAfter"}));
+    assert_eq!(d.call("ui.dialog.set", select("id", &id))["ok"], false);
+    d.menu("window.workspace.saveAs", json!({"name":"ReviewBefore"}));
+    d.frames(3);
+    assert_eq!(d.find_element("workspaces.edit.rename").unwrap()["enabled"], false, "a reused ID must not inherit selection");
+    d.ok("ui.dialog.set", select("name", "ReviewBefore"));
+    d.menu("app.language.mongolian", json!({}));
+    d.frames(3);
+    d.ok("ui.dialog.set", select("name", "Эвлүүлэг"));
+    d.frames(3);
+    assert_eq!(d.find_element("workspaces.edit.name").unwrap()["value"], "Эвлүүлэг");
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn workspace_dialog_distinguishes_a_saved_name_from_a_builtin_id() {
+    let data = data_dir("name-like-id");
+    save_overlapping_workspaces(&data);
+    let key = "captions-and-graphics";
     let mut d = Driver::launch(&data);
     d.menu("window.workspace.edit", json!({}));
     d.frames(3);

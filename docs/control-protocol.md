@@ -312,10 +312,23 @@ If a saved workspace is named `captions-and-graphics`, that value in `name` sele
 the saved workspace. The same value in `id` selects the built-in **Captions and Graphics**.
 Use `id` when two rows display the same title.
 
-Outside the dialog, `ui.set` (`workspace`), `window.workspace.rename` (`from`) and
-`window.workspace.delete` (`name`) prefer an exact workspace name over a matching ID.
-If names and IDs overlap, use the full original name of the built-in workspace
-or select the exact ID in Edit Workspaces before acting on it.
+The list updates when another command changes a workspace or the interface language.
+Select the row again after a refresh. In `ui.set`, `workspace` still prefers an exact
+name over a matching ID.
+
+For compatibility with older scripts, `window.workspace.rename` (`from`) and
+`window.workspace.delete` (`name`) check built-ins first. They accept an exact ID
+or a name with spaces and ASCII case ignored. Deleting `captions-and-graphics`
+this way restores the built-in layout or returns an error if it has no saved
+changes. It never deletes the saved workspace of that name.
+
+If several saved rows match and no built-in matches, the command fails.
+Pass the exact `id` from the current list in place of `from` or `name` to target
+one row. Supplying both selectors or an unknown ID returns an error.
+
+```json
+{"id": 5, "method": "ui.menu.invoke", "params": {"id": "window.workspace.rename", "params": {"id": "captions-and-graphics-2", "to": "My Captions"}}}
+```
 
 ## Panel docking commands
 
