@@ -93,8 +93,11 @@ deliberately, in every job at once.
   `entitlements.plist`. The Developer ID certificate is imported into a temporary keychain by
   `packaging/macos/import-cert.sh`.
 - **Notarization:** the app is sent with `xcrun notarytool submit`, then the ticket is stapled
-  and checked with `stapler validate`. The app goes on a DMG (`hdiutil makehybrid`), which is
-  signed and notarized too. The universal `filmcraft-cli` is signed the same way (without the app's
+  and checked with `stapler validate`. The app goes on a DMG (`hdiutil create`), which is
+  signed and notarized too. Before notarizing it, the script mounts the DMG and checks the app in
+  it, and a copy installed from it, with `codesign --verify --strict --deep` (an image made with
+  `makehybrid` failed that, #882; `packaging/macos/dmg-test.sh` tests it on a Mac).
+  The universal `filmcraft-cli` is signed the same way (without the app's
   entitlements) twice: inside the app at `Contents/MacOS/filmcraft-cli`, before the bundle is signed,
   and on its own, zipped, with the zip notarized.
   Its Finder window (background, icon size and positions) comes from
