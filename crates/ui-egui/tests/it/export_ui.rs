@@ -877,6 +877,7 @@ fn an_odd_frame_size_shows_the_size_the_file_gets() {
         let out = d.app().ui.export.settings.resolve(1920, 1080, filmcraft_time::FrameRate::FPS_24, 48_000);
         let shown = (field(&mut d, "export.video.width"), field(&mut d, "export.video.height"));
         assert_eq!(shown, (out.width, out.height), "{format:?}: the fields show the size the file gets");
+        assert_eq!(d.app().ui.export.settings.frame_size, Some(shown), "{format:?}: a typed size is stored as the fields show it");
         if format == Format::H264 {
             assert_eq!(shown, (typed.0 - 1, typed.1 - 1), "H.264 stores the even size below the typed one");
             let summary = d.find_element("export.summary.video").expect("the summary")["label"].as_str().unwrap_or_default().to_string();
@@ -885,4 +886,48 @@ fn an_odd_frame_size_shows_the_size_the_file_gets() {
             assert_eq!(shown, typed, "GIF keeps an odd size");
         }
     }
+    // the odd size left from GIF reads as what the file gets once the format needs even sizes, with no edit
+    let left = d.app().ui.export.settings.frame_size.expect("the GIF size");
+    assert_eq!((left.0 % 2, left.1 % 2), (1, 1), "premise: an odd size is stored");
+    d.app().ui.export.settings.format = Format::H264;
+    d.frames(3);
+    let shown = (field(&mut d, "export.video.width"), field(&mut d, "export.video.height"));
+    let out = d.app().ui.export.settings.resolve(1920, 1080, filmcraft_time::FrameRate::FPS_24, 48_000);
+    assert_eq!(shown, (out.width, out.height), "the fields show the size the file gets after a format change");
+    // one arrow press reaches the next size the file can have
+    for id in ["export.video.width", "export.video.height"] {
+        for format in [Format::H264, Format::Gif] {
+            d.app().ui.export.settings.format = format;
+            d.frames(3);
+            d.click(id);
+            let before = field(&mut d, id);
+            d.ok("ui.key", json!({"key": "ArrowUp"}));
+            d.frames(3);
+            assert!(field(&mut d, id) > before, "{format:?}: Up makes {id} larger than {before}");
+            d.ok("ui.key", json!({"key": "Enter"}));
+            d.frames(3);
+        }
+    }
+}
+
+/// A size still being typed when Export is clicked is the size of the file.
+#[test]
+fn a_typed_size_applies_when_export_is_clicked() {
+    let mut d = Driver::new("typed-export");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let location = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "YouTube 1080p Full HD", "location": location, "fileName": "typed", "range": "custom", "customStart": 0.0, "customEnd": 0.2}}));
+    d.frames(3);
+    d.app().ui.export.settings.format = filmcraft_engine::export::Format::Gif;
+    d.app().ui.export.settings.frame_size = Some((320, 180));
+    d.frames(3);
+    d.click("export.video.width");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "161"}));
+    d.frames(2);
+    d.click("export.button");
+    d.wait_until("the export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
+    let file = std::fs::read(d.path("typed.gif")).expect("the exported GIF");
+    // the GIF header holds the frame width at bytes 6 and 7
+    assert_eq!(file.get(6..8), Some(&161u16.to_le_bytes()[..]), "the file has the typed width");
 }

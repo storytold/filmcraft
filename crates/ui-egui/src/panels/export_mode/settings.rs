@@ -441,13 +441,19 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
         });
     });
     if let Some((w, h)) = s.frame_size {
-        let mut typed = (w, h);
+        // The fields show the size the file gets, also for an odd size nobody typed here: an odd sequence with Match
+        // Source off, or a size left from a format that stores odd ones. The stored pair stays until a field changes.
+        let shown = s.stored_frame_size(w, h);
+        let step = f64::from(s.frame_size_step());
+        let mut typed = shown;
         unlabelled(tl!("Frame Size")).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 // A typed size applies when it is committed, so rounding it to the size the file gets never rewrites
                 // the number while it is being typed.
-                let width = NumberField::new(tl!("Width"), Bind::given(Some(f64::from(w))))
+                let width = NumberField::new(tl!("Width"), Bind::given(Some(f64::from(shown.0))))
                     .range(16.0..=8192.0)
+                    // one arrow press or wheel notch reaches the next size the file can have
+                    .step(step)
                     .fixed_decimals(0)
                     .commit_typed(true)
                     .automation_key("export.video.width");
@@ -455,8 +461,10 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     typed.0 = value.round() as u32;
                 }
                 Text::new("×").show(ui);
-                let height = NumberField::new(tl!("Height"), Bind::given(Some(f64::from(h))))
+                let height = NumberField::new(tl!("Height"), Bind::given(Some(f64::from(shown.1))))
                     .range(16.0..=8192.0)
+                    // one arrow press or wheel notch reaches the next size the file can have
+                    .step(step)
                     .fixed_decimals(0)
                     .commit_typed(true)
                     .automation_key("export.video.height");
@@ -465,8 +473,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                 }
             });
         });
-        if typed != (w, h) {
-            // The fields show the size the file gets: an odd size is rounded down to even where the format needs it.
+        if typed != shown {
             s.frame_size = Some(s.stored_frame_size(typed.0, typed.1));
         }
     }
