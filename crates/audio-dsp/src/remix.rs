@@ -23,9 +23,10 @@
 //! | variations | 0 … 100 | 50 | how far from the evenly spaced positions a joint may move to find a better match: ±(1 + 7·v/100) beats |
 //!
 //! The first piece starts at the beginning of the source and the last ends at its end (intro and
-//! outro are kept). The plan length is within half a beat of the target whenever the beat grid
-//! allows it, always within one beat. Everything is deterministic: the same audio, target and
-//! parameters give the same plan.
+//! outro are kept). Joints jump an even number of beats when they can, unless the music counts in
+//! three: slow music is often read at double tempo, and an odd jump would cut it half a beat off.
+//! The plan length is always within one beat of the target. Everything is deterministic: the same
+//! audio, target and parameters give the same plan.
 //!
 //! Positions are in samples of the analysed signal (`i64`).
 
@@ -33,6 +34,10 @@ use crate::fft::Fft;
 
 /// Beats of context on each side of a joint that the similarity looks at.
 pub const CONTEXT: usize = 4;
+/// Longest distance, in beats, looked at to tell whether the music counts in three.
+const LONGEST_REPEAT_LAG: i64 = 10;
+/// Least `repeat_strength` of music in three.
+const MIN_THREE_STRENGTH: f32 = 0.01;
 /// Shortest piece, in beats (no stutter edits).
 pub const MIN_PIECE_BEATS: usize = 4;
 /// Crossfade at each joint (seconds).
@@ -181,6 +186,41 @@ impl Analysis {
             }
         }
         if n > 0.0 { s / n } else { 0.0 }
+    }
+
+    /// Mean similarity of beats whose `numbers` are `lag` apart, if there are any.
+    fn lag_similarity(&self, numbers: &[i64], lag: i64) -> Option<f32> {
+        let partner = |number: &i64| numbers.binary_search(&number.saturating_add(lag)).ok();
+        let pairs = numbers.iter().enumerate().filter_map(|(i, number)| partner(number).map(|j| self.sim(i, j)));
+        let (sum, count) = pairs.fold((0.0, 0usize), |(sum, count), sim| (sum + sim, count + 1));
+        (count > 0).then(|| sum / count as f32)
+    }
+
+    /// How much more alike beats are a multiple of `count` apart than one beat more or less.
+    fn repeat_strength(&self, count: usize) -> f32 {
+        let numbers = self.beat_numbers();
+        let similarity = |lag| self.lag_similarity(&numbers, lag);
+        let peak = |lag: i64| Some(similarity(lag)? - (similarity(lag - 1)? + similarity(lag + 1)?) / 2.0);
+        let peaks: Vec<f32> = (count as i64..=LONGEST_REPEAT_LAG).step_by(count).filter_map(peak).collect();
+        peaks.iter().sum::<f32>() / peaks.len().max(1) as f32
+    }
+
+    /// Whether the music counts its beats in three (3/4), where a jump of three beats fits.
+    fn counts_in_three(&self) -> bool {
+        let three = self.repeat_strength(3);
+        three > MIN_THREE_STRENGTH && three > self.repeat_strength(2)
+    }
+
+    /// The number of each beat, counting the ones the tracker missed. Counted from beat to beat, so
+    /// a small error of the period doesn't add up.
+    fn beat_numbers(&self) -> Vec<i64> {
+        let steps = self.beats.windows(2).map(|w| ((w[1] - w[0]) as f64 / self.period).round() as i64);
+        std::iter::once(0)
+            .chain(steps.scan(0i64, |n, step| {
+                *n = n.saturating_add(step);
+                Some(*n)
+            }))
+            .collect()
     }
 }
 
@@ -565,6 +605,16 @@ pub fn joints_for(segments: f64) -> usize {
 
 /// Plan a remix of the analysed music to `target` samples.
 pub fn plan(a: &Analysis, target: i64, params: Params) -> Result<Plan, RemixError> {
+    if !a.counts_in_three()
+        && let Ok(even) = plan_joints(a, target, params, true)
+    {
+        return Ok(even);
+    }
+    plan_joints(a, target, params, false)
+}
+
+/// [`plan`], whose joints jump an even number of beats when they can if `even_jumps`.
+fn plan_joints(a: &Analysis, target: i64, params: Params, even_jumps: bool) -> Result<Plan, RemixError> {
     let xfade = (XFADE_S * a.sample_rate as f64).round() as i64;
     let len = a.len;
     let b = &a.beats;
@@ -582,7 +632,9 @@ pub fn plan(a: &Analysis, target: i64, params: Params) -> Result<Plan, RemixErro
         return Err(RemixError::TargetTooShort);
     }
     let window = 1 + (7.0 * params.variations.clamp(0.0, 100.0) / 100.0).round() as usize;
-    let mut k = joints_for(params.segments).min(((target - len).abs() as f64 / a.period).round().max(1.0) as usize);
+    // samples of the shortest jump
+    let jump = if even_jumps { 2.0 * a.period } else { a.period };
+    let mut k = joints_for(params.segments).min(((target - len).abs() as f64 / jump).round().max(1.0) as usize);
     // pieces may not get shorter than the minimum
     while k > 1 && target / (k as i64 + 1) < min_piece {
         k -= 1;
@@ -594,77 +646,125 @@ pub fn plan(a: &Analysis, target: i64, params: Params) -> Result<Plan, RemixErro
             k += 1;
         }
     }
-    let nearest = |x: i64| -> usize { b.partition_point(|&v| v < x).min(m - 1) };
-    let closest = |x: i64| -> usize {
-        let i = nearest(x);
-        if i > 0 && (x - b[i - 1]).abs() <= (b[i] - x).abs() { i - 1 } else { i }
-    };
+    let cutter = Cutter { a, target, numbers: a.beat_numbers(), min_piece, window, jump, even_jumps, half: half.max(1) };
     let mut pieces = Vec::new();
-    let mut src = 0i64; // start of the current piece in the source
-    let mut out = 0i64; // output length so far
-    for jn in 0..k {
-        let left = (k - jn) as i64; // joints still to place (this one included)
-        let out_left = target - out; // output still to make
-        let piece = out_left / (left + 1); // even split of what is left
-        let src_left = len - src;
-        let span = (src_left - out_left) / left; // source skipped (+) or replayed (−) per joint
-        let ni = closest(src + piece);
-        let last = jn + 1 == k;
-        let mut best: Option<(f32, i64, usize, usize)> = None;
-        let lo_i = ni.saturating_sub(window);
-        for i in lo_i..=(ni + window).min(m - 1) {
-            if b[i] - src < min_piece {
-                continue;
-            }
-            let nj = closest(b[i] + span);
-            for j in nj.saturating_sub(window)..=(nj + window).min(m - 1) {
-                if j == i || len - b[j] < min_piece || (b[j] > b[i]) != (target < len) {
-                    continue;
-                }
-                let new_out = out + (b[i] - src);
-                let rest_src = len - b[j];
-                // what the remaining joints still have to absorb
-                let err = (target - new_out) - rest_src;
-                if last {
-                    if err.abs() > half.max(1) * 2 {
-                        continue;
-                    }
-                } else {
-                    // remaining joints must still be able to fit pieces of the minimum length
-                    let rem_out = target - new_out;
-                    if rem_out < (left) * min_piece {
-                        continue;
-                    }
-                    // the joints after this one must still each skip (or replay) a beat or more
-                    let rem = rest_src - rem_out;
-                    if rem.signum() != (len - target).signum() || (rem.abs() as f64) < (left - 1) as f64 * a.period * 0.75 {
-                        continue;
-                    }
-                }
-                let score = a.jump_score(i, j);
-                // final joint: land as close to the target as possible, then by similarity
-                let key_err = if last { err.abs() / half.max(1) } else { 0 };
-                let better = match best {
-                    None => true,
-                    Some((s, e, bi, bj)) => {
-                        let bad = key_err.cmp(&e);
-                        bad.is_lt() || (bad.is_eq() && (score > s || (score == s && (i, j) < (bi, bj))))
-                    }
-                };
-                if better {
-                    best = Some((score, key_err, i, j));
-                }
+    let mut at = Position { src: 0, out: 0 };
+    for left in (1..=k as i64).rev() {
+        let (i, j) = cutter.best_cut(at, left).ok_or(RemixError::TargetTooShort)?;
+        pieces.push(Piece { src: at.src, len: b[i] - at.src });
+        at = cutter.after(at, i, j);
+    }
+    pieces.push(Piece { src: at.src, len: len - at.src });
+    Ok(Plan { pieces, xfade })
+}
+
+/// Where a piece starts: in the source, and in the output.
+#[derive(Clone, Copy)]
+struct Position {
+    src: i64,
+    out: i64,
+}
+
+/// Places the joints of one plan, first to last. A cut `(i, j)` leaves the source at beat `i` and goes on at beat `j`.
+struct Cutter<'a> {
+    a: &'a Analysis,
+    target: i64,
+    numbers: Vec<i64>,
+    min_piece: i64,
+    /// Beats looked at on each side of the ideal place.
+    window: usize,
+    /// Samples of the shortest jump.
+    jump: f64,
+    even_jumps: bool,
+    /// Half a beat in samples.
+    half: i64,
+}
+
+impl Cutter<'_> {
+    /// The best cut from `at` with `left` joints to place, this one included: jumping evenly comes first, then landing
+    /// the final joint close to the target, then similarity.
+    fn best_cut(&self, at: Position, left: i64) -> Option<(usize, usize)> {
+        let mut best: Option<(f32, (usize, i64), usize, usize)> = None;
+        for (i, j) in self.cuts(at, left) {
+            let odd_jumps = if self.even_jumps { self.odd_jumps(at, left, (i, j)) } else { 0 };
+            let landing = if left == 1 { self.error(self.after(at, i, j)).abs() / self.half } else { 0 };
+            let misses = (odd_jumps, landing);
+            let score = self.a.jump_score(i, j);
+            let better = best.is_none_or(|(s, m, bi, bj)| match misses.cmp(&m) {
+                std::cmp::Ordering::Equal => score > s || (score == s && (i, j) < (bi, bj)),
+                order => order.is_lt(),
+            });
+            if better {
+                best = Some((score, misses, i, j));
             }
         }
-        let Some((_, _, i, j)) = best else {
-            return Err(RemixError::TargetTooShort);
-        };
-        pieces.push(Piece { src, len: b[i] - src });
-        out += b[i] - src;
-        src = b[j];
+        best.map(|(_, _, i, j)| (i, j))
     }
-    pieces.push(Piece { src, len: len - src });
-    Ok(Plan { pieces, xfade })
+
+    /// How many odd jumps a cut brings: its own, and the last one's when an even one can't follow (2 when none can).
+    fn odd_jumps(&self, at: Position, left: i64, (i, j): (usize, usize)) -> usize {
+        let own = usize::from(self.is_odd(i, j));
+        if left != 2 {
+            return own;
+        }
+        let last = self.cuts(self.after(at, i, j), 1).map(|(i, j)| usize::from(self.is_odd(i, j))).min();
+        own + last.unwrap_or(2)
+    }
+
+    fn is_odd(&self, i: usize, j: usize) -> bool {
+        (self.numbers[j] - self.numbers[i]) % 2 != 0
+    }
+
+    fn after(&self, at: Position, i: usize, j: usize) -> Position {
+        Position { src: self.a.beats[j], out: at.out + self.a.beats[i] - at.src }
+    }
+
+    /// What the output misses at the target when the source plays on to its end from `at`.
+    fn error(&self, at: Position) -> i64 {
+        (self.target - at.out) - (self.a.len - at.src)
+    }
+
+    /// The cuts possible from `at` with `left` joints to place, near where they split the rest evenly.
+    fn cuts(&self, at: Position, left: i64) -> impl Iterator<Item = (usize, usize)> {
+        let b = &self.a.beats;
+        let last_beat = b.len() - 1;
+        let around = move |beat: usize| beat.saturating_sub(self.window)..=(beat + self.window).min(last_beat);
+        let piece = (self.target - at.out) / (left + 1);
+        // source skipped (+) or replayed (−) per joint
+        let span = -self.error(at) / left;
+        around(self.closest(at.src + piece))
+            .filter(move |&i| b[i] - at.src >= self.min_piece)
+            .flat_map(move |i| around(self.closest(b[i] + span)).map(move |j| (i, j)))
+            .filter(move |&(i, j)| self.jumps_toward_target(i, j) && self.can_finish(self.after(at, i, j), left - 1))
+    }
+
+    fn closest(&self, x: i64) -> usize {
+        let b = &self.a.beats;
+        let next = b.partition_point(|&v| v < x).min(b.len() - 1);
+        if next > 0 && (x - b[next - 1]).abs() <= (b[next] - x).abs() { next - 1 } else { next }
+    }
+
+    fn jumps_toward_target(&self, i: usize, j: usize) -> bool {
+        j != i && (self.a.beats[j] > self.a.beats[i]) == (self.target < self.a.len)
+    }
+
+    /// Whether `joints` more joints can still reach the target from `at`.
+    fn can_finish(&self, at: Position, joints: i64) -> bool {
+        // how far from the target the last joint may land
+        let tolerance = self.half * 2;
+        let rest = self.a.len - at.src;
+        if rest < self.min_piece {
+            return false;
+        }
+        let missing = -self.error(at);
+        if joints == 0 {
+            return missing.abs() <= tolerance;
+        }
+        // each joint must still skip (or replay) a whole jump, between pieces of the minimum length
+        let jumps = joints as f64 * self.jump;
+        let least = if self.even_jumps { jumps - tolerance as f64 } else { jumps * 0.75 };
+        self.target - at.out >= (joints + 1) * self.min_piece && missing.signum() == (self.a.len - self.target).signum() && missing.abs() as f64 >= least
+    }
 }
 
 // ------------------------------------------------------------------------------------- render
@@ -891,6 +991,97 @@ mod tests {
                         eprintln!("{secs} s: {} pieces, error {:.1} ms", p.pieces.len(), err as f64 * 1000.0 / SR as f64);
                     }
                 }
+            }
+        }
+    }
+
+    /// Cuts of the plan for `target` that move the music by about half a beat of `beat` samples.
+    fn cuts_off_the_beat(plan: &Plan, beat: f64) -> usize {
+        let off = |&(out_end, in_start): &(i64, i64)| {
+            let beats = (in_start - out_end) as f64 / beat;
+            (beats - beats.round()).abs() > 0.2
+        };
+        plan.cuts().iter().filter(|cut| off(cut)).count()
+    }
+
+    #[test]
+    fn slow_music_read_at_double_tempo_is_cut_on_the_beat() {
+        for bpm in [60.0, 66.0, 70.0, 80.0] {
+            let (_, _, a) = music(bpm, 24);
+            let scaled = [0.5, 0.6, 0.75, 0.9, 1.2, 1.5, 2.0].map(|scale| (a.len as f64 * scale) as i64);
+            let few_beats = [-4.0, -3.0, -2.0, 2.0, 3.0, 4.0].map(|beats| a.len + (beats * a.period) as i64);
+            for target in scaled.into_iter().chain(few_beats) {
+                for (segments, variations) in [(0.0, 50.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 100.0)] {
+                    let p = plan(&a, target, Params { segments, variations }).expect("plan");
+                    let case = format!("{bpm} BPM read as {:.0}, {:+} samples, segments {segments}, variations {variations}", a.bpm, target - a.len);
+                    assert_eq!(cuts_off_the_beat(&p, SR as f64 * 60.0 / bpm), 0, "{case}");
+                    assert!((p.len() - target).abs() as f64 <= a.period, "{case}: more than a beat from the target");
+                }
+            }
+        }
+    }
+
+    /// Beats 100 samples apart that sound alike when `alike` says so for their distance.
+    fn analysis_of(beats: Vec<i64>, alike: impl Fn(i64) -> bool) -> Analysis {
+        let sim = beats.iter().flat_map(|x| beats.iter().map(|y| if alike((x - y) / 100) { 1.0 } else { 0.4 }).collect::<Vec<f32>>()).collect();
+        Analysis { sample_rate: SR, len: beats[beats.len() - 1] + 100, beats, period: 100.0, bpm: 0.0, sim }
+    }
+
+    #[test]
+    fn a_short_song_is_still_remixed_when_even_jumps_cannot_reach_the_target() {
+        let (_, _, a) = music(160.0, 6);
+        let target = a.len + (11.0 * a.period) as i64;
+        let sliders = Params::default();
+        assert_eq!(plan_joints(&a, target, sliders, true), Err(RemixError::TargetTooShort));
+        assert!(plan(&a, target, sliders).is_ok());
+    }
+
+    #[test]
+    fn music_in_three_may_jump_three_beats() {
+        let waltz = analysis_of((0..60).map(|i| i * 100).collect(), |distance| distance % 3 == 0);
+        let one_joint = Params { segments: 0.0, variations: 50.0 };
+        let p = plan(&waltz, waltz.len - 900, one_joint).unwrap();
+        assert_eq!(p.cuts().iter().map(|(out_end, in_start)| in_start - out_end).collect::<Vec<_>>(), [900]);
+    }
+
+    #[test]
+    fn music_in_three_is_known_when_the_tracker_missed_beats() {
+        let beats = (0..60).filter(|i| ![7, 16, 26, 35, 44, 53].contains(i)).map(|i| i * 100).collect();
+        assert!(analysis_of(beats, |distance| distance % 3 == 0).counts_in_three());
+    }
+
+    #[test]
+    fn even_jumps_may_end_as_far_from_the_target_as_the_last_joint_allows() {
+        let song = analysis_of((0..60).map(|i| i * 100).collect(), |distance| distance % 2 == 0);
+        for (target, length) in [(6320, 6400), (5680, 5600)] {
+            let p = plan(&song, target, Params::default()).unwrap();
+            assert_eq!(p.len(), length, "{:?}", p.cuts());
+            assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
+        }
+    }
+
+    #[test]
+    fn an_even_jump_leaves_room_for_an_even_last_one() {
+        let beats = (0..18).filter(|i| ![2, 10].contains(i)).map(|i| i * 100).collect();
+        let song = analysis_of(beats, |_| true);
+        let p = plan(&song, 1200, Params { segments: 50.0, variations: 0.0 }).unwrap();
+        assert!(p.cuts().iter().all(|(out_end, in_start)| (in_start - out_end) % 200 == 0), "{:?}", p.cuts());
+    }
+
+    #[test]
+    fn a_short_song_in_four_is_not_read_as_in_three() {
+        let four = analysis_of((0..10).map(|i| i * 100).collect(), |distance| distance % 4 == 0);
+        assert!(!four.counts_in_three());
+    }
+
+    #[test]
+    fn an_even_jump_counts_the_beats_the_tracker_missed() {
+        // beats 20, 21 and 33 are missing, and the period is read 1% long
+        let beats = (0..80).filter(|i| ![20, 21, 33].contains(i)).map(|i| i * 100).collect();
+        let a = Analysis { period: 101.0, ..analysis_of(beats, |distance| distance % 2 == 0) };
+        for target in [2000, 3000, 4000, 5000, 6000] {
+            for (out_end, in_start) in plan(&a, target, Params::default()).unwrap().cuts() {
+                assert_eq!((in_start - out_end) % 200, 0, "target {target}: from {out_end} to {in_start}");
             }
         }
     }
