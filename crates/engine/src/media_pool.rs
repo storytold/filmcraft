@@ -48,6 +48,7 @@ use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
 use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
+use filmcraft_time::Tick;
 
 use crate::Services;
 
@@ -1205,6 +1206,14 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         }
         src
     }
+    /// Told to its own copies only: the monitors read the pool's sources too.
+    fn rendered(&self, span: Tick) {
+        let Some(own) = &self.own else { return };
+        let copies: Vec<SharedSource> = own.lock().unwrap_or_else(PoisonError::into_inner).values().flatten().map(|c| c.source.clone()).collect();
+        for source in copies {
+            source.rendered(span);
+        }
+    }
 }
 
 /// The offline slate as a media source: video frames are the slate at the requested scale of the
@@ -1398,6 +1407,9 @@ impl MediaSource for UnsupportedAsSlate {
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
     }
+    fn rendered(&self, span: Tick) {
+        self.inner.rendered(span)
+    }
     fn raw_info(&self) -> Option<filmcraft_media::raw::RawInfo> {
         self.inner.raw_info()
     }
@@ -1471,6 +1483,9 @@ impl MediaSource for DamagedAsSlate {
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+    fn rendered(&self, span: Tick) {
+        self.inner.rendered(span)
     }
 }
 
@@ -1672,6 +1687,52 @@ mod tests {
         let pooled = s.media.full_res_source(&s.project, generator, &*s.services).unwrap();
         let job = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
         assert!(job.source(generator).is_some_and(|x| Arc::ptr_eq(&x, &pooled)));
+    }
+
+    /// Notes the timeline it is told a job has rendered.
+    struct Told(MediaInfo, Arc<AtomicU64>);
+
+    impl MediaSource for Told {
+        fn info(&self) -> &MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            Err(MediaError::NoStream("video"))
+        }
+        fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+            Err(MediaError::NoStream("audio"))
+        }
+        fn rendered(&self, span: Tick) {
+            self.1.fetch_add(span.0 as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Only a job's own copies are told what the job has rendered (and may let go of their
+    /// decoders), also through the wrappers around them: the pool's sources are the monitors' too.
+    #[test]
+    fn only_own_copies_are_told_what_a_job_has_rendered() {
+        use filmcraft_render::SourceProvider;
+        let movie = crate::media_test_util::tmp_dir("own-sources-rendered").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let item = items[0];
+        let info = s.source(item).unwrap().info().clone();
+        let (own, pooled) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let told = |n: &Arc<AtomicU64>| -> SharedSource { Arc::new(Told(info.clone(), n.clone())) };
+        let job = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
+        let (source, state, _) = s.media.unsupported_as_slate(item, &movie.to_string_lossy(), told(&own));
+        let source = filmcraft_media::exact_source(source);
+        job.own.as_ref().unwrap().lock().unwrap().extend([(item, Some(OwnCopy { source, state })), (ItemId(item.0 + 1), None)]);
+        filmcraft_render::ExactSources(&job).rendered(Tick(5));
+        job.rendered(Tick(2));
+        assert_eq!(own.load(Ordering::Relaxed), 7);
+        // a source the job shares with the monitors hears nothing
+        let source = told(&pooled);
+        s.media.insert(item, source.clone());
+        let job = s.media.full_res_provider(s.project.clone(), Arc::new(WholeFiles)).own_sources();
+        assert!(job.source(item).is_some_and(|x| Arc::ptr_eq(&x, &source)));
+        job.rendered(Tick(5));
+        assert_eq!(pooled.load(Ordering::Relaxed), 0);
     }
 
     #[test]
