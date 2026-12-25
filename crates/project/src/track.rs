@@ -206,6 +206,15 @@ impl TrackItem {
             None => self.source_time_at(t),
         }
     }
+    /// Seconds of media time [`effect_time_at`](Self::effect_time_at) goes through in one second of the timeline:
+    /// negative on a reversed clip, 0 where a frame hold stops the effects too.
+    pub fn effect_speed(&self) -> f64 {
+        match self.frame_hold {
+            Some(_) if self.hold_filters => 0.0,
+            _ if self.reverse => -self.speed.abs(),
+            _ => self.speed.abs(),
+        }
+    }
     /// Media time at timeline time `t` ignoring any frame hold.
     pub fn moving_source_time_at(&self, t: Tick) -> Tick {
         let rel = t - self.start;

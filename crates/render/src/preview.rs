@@ -316,7 +316,20 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
         c.name.clear();
     }
     h.json(&c);
+    if kind == TrackKind::Video && shutter_follows_speed(it) {
+        // the clip itself is as before, but its blur is not: draw its previews again
+        h.json(&"transform shutter follows the clip's speed");
+    }
     hash_source(h, project, it.item, kind, depth);
+}
+
+/// `it` has a Transform whose own shutter may be open, at a speed where the blur is not as long as at normal speed.
+fn shutter_follows_speed(it: &TrackItem) -> bool {
+    (it.effect_speed().abs() - 1.0).abs() > 1e-9
+        && it.effects.iter().filter(|e| e.enabled && e.effect == "transform").any(|e| {
+            e.param("shutter_override").and_then(|p| p.value.as_bool()) == Some(true)
+                && e.param("shutter_angle").is_none_or(|p| p.is_animated() || p.value.as_f64().is_none_or(|a| a > 0.5))
+        })
 }
 
 fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, depth: u32) {
@@ -566,5 +579,46 @@ impl std::io::Write for Fnv128 {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    use filmcraft_project::{Label, ParamValue, find_effect};
+    use filmcraft_time::{FrameRate, TimeRange};
+
+    #[test]
+    fn a_rendered_preview_is_drawn_again_only_where_the_shutter_follows_the_speed() {
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("p");
+        let item = p.add_item("adj", Label::Iris, ItemKind::AdjustmentLayer { width: 320, height: 180, rate: r, duration: r.tick_of(48) }, None);
+        let mut clip = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(48)), r).unwrap();
+        clip.effects.push(find_effect("transform").unwrap().instance());
+        // the name without the mark: the clip and its source alone, as previews were named before
+        let renamed = |it: &TrackItem| {
+            let (mut named, mut plain) = (Fnv128::new(), Fnv128::new());
+            hash_item(&mut named, &p, it, Tick::ZERO, TrackKind::Video, 0);
+            let mut c = it.clone();
+            c.id = Default::default();
+            c.name.clear();
+            c.label = Label::ALL[0];
+            plain.json(&c);
+            hash_source(&mut plain, &p, it.item, TrackKind::Video, 0);
+            named.hex() != plain.hex()
+        };
+        let set = |it: &mut TrackItem, id: &str, v: ParamValue| it.effect_mut("transform").unwrap().param_mut(id).unwrap().value = v;
+        clip.speed = 2.0;
+        assert!(!renamed(&clip), "no shutter, no blur to redraw");
+        set(&mut clip, "shutter_override", ParamValue::Bool(true));
+        assert!(renamed(&clip));
+        for (speed, reverse) in [(1.0, false), (1.0, true)] {
+            (clip.speed, clip.reverse) = (speed, reverse);
+            assert!(!renamed(&clip), "the picture at normal speed is the same, reverse {reverse}");
+        }
+        (clip.frame_hold, clip.hold_filters) = (Some(Tick::ZERO), true);
+        assert!(renamed(&clip), "a held clip was blurred and is sharp now");
+        set(&mut clip, "shutter_angle", ParamValue::Float(0.0));
+        assert!(!renamed(&clip), "a closed shutter draws no blur");
     }
 }
