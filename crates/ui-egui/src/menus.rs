@@ -972,6 +972,11 @@ fn route_command(
     if menu && let Some(r) = crate::panels::clip_dialogs::route(app, ctx, id, &params) {
         return r;
     }
+    // The Create Captions dialog answers only the menu, like the others (#1540): `engine.execute`
+    // without params runs the engine command with its defaults.
+    if menu && let Some(r) = crate::panels::caption_dialog::route(app, ctx, id, &params) {
+        return r;
+    }
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
