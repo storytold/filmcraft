@@ -398,9 +398,9 @@ struct Waveform {
 }
 
 /// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
-/// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
-/// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one. Quiet sources
-/// keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
+/// band, rectified, one column a point. As in Premiere it shows the clip's Volume; while Essential Sound mutes the clip
+/// it shows none. `dynamic` is View ▸ Dynamic Audio Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of
+/// the linear one. Quiet sources keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
 pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, preview: bool) {
     let body = face.picture;
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
@@ -458,7 +458,7 @@ impl Waveform {
         let Self { body, shown, col, dynamic, boost_quiet } = self;
         let bottom = body.max.y - 1.0;
         let height = bottom - body.min.y;
-        let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
+        let gain = if filmcraft_render::audio::muted(it) { 0.0 } else { waveform_display_gain(peaks.max, it.gain_db, boost_quiet) };
         let volume = crate::panels::timeline_volume::waveform_gain(it);
         let mut mesh = egui::Mesh::default();
         let dur_px = body.width().max(1.0);

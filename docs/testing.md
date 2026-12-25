@@ -286,6 +286,9 @@ switches, a slider drag as one undo step, section bypass, Auto-Match, ducking, B
 Volume, Channel Volume and Panner in Effect Controls and Properties, and the Volume line on audio
 clips in the Timeline (a drag is one undo step, Pen-tool keyframes, keyframe drags, a click or
 right-click on the line still reaches the clip; `FILMCRAFT_UI_SHOTS=<dir>` writes `volume-*.png`).
+`crates/ui-egui/tests/it/effect_waves_ui.rs` checks the waveforms painted on audio clips: a clip muted
+in Essential Sound shows none, and shows it again when unmuted (`FILMCRAFT_UI_SHOTS=<dir>` writes
+`essential-muted.png`).
 
 Essential Sound engine tests (`crates/engine/src/essential_sound_tests.rs`) build projects from
 generated speech-like and tonal WAVs: Auto-Match lands within ±0.5 LU of the target (measured: 0.000 LU,

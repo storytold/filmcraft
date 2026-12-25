@@ -554,6 +554,8 @@ essentialSound.generateDucking   trigger clips' summed level (10 ms hops) → ac
   removes its effect, clearing the type removes them all. Auto-match gain, Clip Volume (an offset on
   the Volume level or on all its keyframes) and Pan are applied as deltas, so clearing restores the
   clip. Because these are normal effects, playback, the mixer and export need nothing special.
+- **Mute** is not an effect: the mixer skips the clip (`render::audio::muted`) and the Timeline draws
+  no waveform on it.
 - **Loudness.** The clip signal (clip gain + effects, before Volume) is measured with the BS.1770
   meter; the gain is linear after the effects, so one measurement hits the target exactly. Targets are
   preferences (`audio.dialogueTargetLufs` −23, `musicTargetLufs` −25, `sfxTargetLufs` −21,
