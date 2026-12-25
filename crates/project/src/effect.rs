@@ -1158,6 +1158,7 @@ pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
         "channel_mix" => &["Color Mixer"],
         "clone" => &["Motion Tile"],
+        "spacer" => &["Spacer"],
         _ => &[],
     }
 }
@@ -1168,6 +1169,7 @@ pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
 pub fn interchange_name(def: &EffectDef) -> &'static str {
     match def.id {
         "lumetri" => "Lumetri Color",
+        "spacer" => "Spacer",
         _ => def.name,
     }
 }
@@ -1270,6 +1272,7 @@ mod tests {
             ("ultra_key", "Ultra Key", "Ultra Key"),
             ("warp_stabilizer", "Warp Stabilizer", "Warp Stabilizer"),
             ("morph_cut", "Morph Cut", "Morph Cut"),
+            ("spacer", "Spacer", "Clip Inset"),
         ] {
             let def = find_effect(id).unwrap();
             assert_eq!(def.name, label);
@@ -1290,12 +1293,16 @@ mod tests {
         let lumetri = find_effect("lumetri").unwrap();
         assert_eq!(lumetri.name, "Color Grading");
         assert_eq!(interchange_name(lumetri), "Lumetri Color");
+        let clip_inset = find_effect("spacer").unwrap();
+        assert_eq!(clip_inset.name, "Clip Inset");
+        assert_eq!(interchange_name(clip_inset), "Spacer");
         for id in ["gaussian_blur", "cross_dissolve", "ultra_key", "warp_stabilizer"] {
             let def = find_effect(id).unwrap();
             assert_eq!(interchange_name(def), def.name, "{id}");
         }
         // and a file naming the old label still imports as the same effect
         assert_eq!(find_effect_by_name(interchange_name(lumetri)).unwrap().id, "lumetri");
+        assert_eq!(find_effect_by_name(interchange_name(clip_inset)).unwrap().id, "spacer");
     }
 
     #[test]
@@ -1311,6 +1318,10 @@ mod tests {
         assert_eq!(clone.name, "Clone");
         assert_eq!(interchange_name(clone), "Clone");
         assert_eq!(search_aliases(clone), &["Motion Tile"]);
+        let clip_inset = find_effect("spacer").unwrap();
+        assert_eq!(clip_inset.name, "Clip Inset");
+        assert_eq!(interchange_name(clip_inset), "Spacer");
+        assert_eq!(search_aliases(clip_inset), &["Spacer"]);
         // An alias must never be another effect's name or alias, or a search would present
         // that effect as this one's equivalent.
         for def in effect_defs() {

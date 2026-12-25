@@ -758,7 +758,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         ),
         video(
             "spacer",
-            "Spacer",
+            "Clip Inset",
             TRANSFORM,
             vec![
                 px("left", "Left", 40.0, 4000.0, 400.0),
@@ -1270,7 +1270,6 @@ mod tests {
                 "Move",
                 "Offset",
                 "Shrink",
-                "Spacer",
                 "Spin",
                 "Transform",
                 "Vertical Flip",
@@ -1311,7 +1310,7 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 93);
+        assert_eq!(n, 92);
         assert_eq!(CATALOGUE.len(), 16);
         // Keep the 26 baseline above intact and check the additional Generate effect separately.
         let fill = find_effect_by_name("Fill").unwrap();
@@ -1321,6 +1320,11 @@ mod tests {
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
             if f == "Obsolete" {
+                continue;
+            }
+            // FilmCraft's clip insetting effect keeps the stored ID `spacer`, but it is not the
+            // character-spacing Spacer in Premiere's catalog.
+            if d.id == "spacer" {
                 continue;
             }
             let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));

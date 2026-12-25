@@ -443,7 +443,54 @@ fn parse_prfpset_extracts_presets_cleanly() {
     assert_eq!(parsed.presets[0].effects[0].effect, "black_white");
 }
 
+/// Premiere's reference Spacer is unsupported; FilmCraft Clip Inset remains resolvable by its name.
 #[test]
+fn parse_prfpset_skips_reference_spacer_but_resolves_clip_inset() {
+    let xml_for = |match_name: &str, display_name: Option<&str>| {
+        let xml = SAMPLE_PRFPSET_XML.replace("Sample Black and White", "Sample Clip Inset").replace("ae.adbe black and white", match_name);
+        match display_name {
+            Some(display_name) => xml.replace("<Component Version=\"6\">", &format!("<Component Version=\"6\"><DisplayName>{display_name}</DisplayName>")),
+            None => xml,
+        }
+    };
+
+    for match_name in ["AE.ADBE Spacer", "AE.ADBE Spacer2", "ADBE Spacer 2"] {
+        let skipped = crate::presets::parse_file_detailed(xml_for(match_name, None).as_bytes()).expect("parse reference Spacer preset");
+        assert!(skipped.presets.is_empty());
+        assert_eq!(skipped.skipped.len(), 1);
+        assert_eq!(skipped.skipped[0].effects, [match_name]);
+    }
+
+    for match_name in ["AE.ADBE Spacer (Legacy)", "AE.ADBE Spacers"] {
+        let skipped = crate::presets::parse_file_detailed(xml_for(match_name, None).as_bytes()).expect("loose reference Spacer name must be skipped");
+        assert!(skipped.presets.is_empty());
+        assert_eq!(skipped.skipped[0].effects, [match_name]);
+    }
+
+    let combined = crate::presets::parse_file_detailed(xml_for("AE.ADBE Spacer", Some("Spacer")).as_bytes()).expect("parse Spacer names with display name");
+    assert!(combined.presets.is_empty());
+    assert_eq!(combined.skipped[0].effects, ["AE.ADBE Spacer"]);
+
+    for display_name in ["Spacer", "AE.ADBE Spacer2"] {
+        let skipped =
+            crate::presets::parse_file_detailed(xml_for("AE.ADBE unknown effect", Some(display_name)).as_bytes()).expect("parse reference Spacer display name");
+        assert!(skipped.presets.is_empty());
+        assert_eq!(skipped.skipped.len(), 1);
+    }
+
+    let clip_inset = crate::presets::parse_file_detailed(xml_for("AE.ADBE unknown effect", Some("Clip Inset")).as_bytes())
+        .expect("Clip Inset display name remains supported");
+    assert_eq!(clip_inset.presets.len(), 1);
+    assert_eq!(clip_inset.presets[0].effects[0].effect, "spacer");
+
+    let unsupported = crate::presets::parse_file_detailed(xml_for("AE.ThirdParty.UnsupportedWarp", Some("Unsupported Warp")).as_bytes())
+        .expect("parse unsupported neighbor preset");
+    assert!(unsupported.presets.is_empty());
+    assert_eq!(unsupported.skipped.len(), 1);
+    assert_eq!(unsupported.skipped[0].effects, ["Unsupported Warp (AE.ThirdParty.UnsupportedWarp)"]);
+}
+#[test]
+
 fn mixed_supported_and_unsupported_preset_reports_warning() {
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PremiereData Version="3">
