@@ -1335,17 +1335,96 @@ fn bokeh_kernel_matches_the_bilinear_taps() {
     }
 }
 
+/// What Echo makes of `layers` (index 0 = the current frame) with all of them at hand at once.
+fn combine_echoes(layers: &[(Image, f32)], op: u32) -> Image {
+    let (w, h) = (layers[0].0.w, layers[0].0.h);
+    let mut out = Image::new(w, h);
+    let wsum: f32 = layers.iter().map(|l| l.1).sum::<f32>().max(1e-6);
+    out.px.par_chunks_mut(4).enumerate().for_each(|(i, o)| {
+        let px = |l: &(Image, f32)| -> [f32; 4] {
+            if l.0.w != w || l.0.h != h {
+                return [0.0; 4];
+            }
+            let p = &l.0.px[i * 4..i * 4 + 4];
+            [p[0] * l.1, p[1] * l.1, p[2] * l.1, p[3] * l.1]
+        };
+        let mut acc = match op {
+            2 => [f32::INFINITY; 4],
+            3 => [1.0; 4],
+            _ => [0.0; 4],
+        };
+        match op {
+            4 => {
+                // composite in back: the current frame in front, older echoes behind
+                for l in layers.iter().rev() {
+                    over(&mut acc, px(l));
+                }
+            }
+            5 => {
+                // composite in front: echoes over the current frame
+                for l in layers {
+                    over(&mut acc, px(l));
+                }
+            }
+            _ => {
+                for l in layers {
+                    let p = px(l);
+                    for k in 0..4 {
+                        acc[k] = match op {
+                            1 => acc[k].max(p[k]),
+                            2 => acc[k].min(p[k]),
+                            3 => acc[k] * (1.0 - p[k].min(1.0)),
+                            6 => acc[k] + p[k] / wsum,
+                            _ => acc[k] + p[k],
+                        };
+                    }
+                }
+                if op == 3 {
+                    acc = acc.map(|v| 1.0 - v);
+                }
+            }
+        }
+        if op == 0 {
+            acc[3] = acc[3].min(1.0);
+        }
+        o.copy_from_slice(&acc.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 }));
+    });
+    out
+}
+
 #[test]
 fn echo_combines_operators() {
     let a = Image::filled(1, 1, [0.2, 0.4, 0.1, 1.0]);
     let b = Image::filled(1, 1, [0.6, 0.1, 0.3, 1.0]);
     let layers = vec![(a.clone(), 1.0), (b.clone(), 0.5)];
-    let add = temporal::combine_echoes(&layers, 0);
+    let add = combine_echoes(&layers, 0);
     assert!(close(add.get(0, 0)[0], 0.5, 1e-6) && close(add.get(0, 0)[3], 1.0, 1e-6));
-    let max = temporal::combine_echoes(&layers, 1);
+    let max = combine_echoes(&layers, 1);
     assert!(close(max.get(0, 0)[0], 0.3, 1e-6) && close(max.get(0, 0)[1], 0.4, 1e-6));
-    let back = temporal::combine_echoes(&layers, 4);
+    let back = combine_echoes(&layers, 4);
     assert_eq!(back.get(0, 0), a.get(0, 0), "the current frame stays in front");
+}
+
+#[test]
+fn echo_mixes_one_frame_at_a_time_to_the_same_pixels() {
+    // noise with see-through parts, highlights over 1 and values that are not finite
+    let layer = |k: usize| {
+        let mut f = Image::new(40, 24);
+        f.px.iter_mut().enumerate().for_each(|(i, v)| *v = hash01(i as i64, k as i64, 0, 5) * 1.6 - 0.1);
+        (f.px[k * 8], f.px[k * 8 + 401]) = (f32::NAN, f32::INFINITY);
+        f
+    };
+    let bits = |i: &Image| i.px.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for op in 0..7 {
+        // `gap`: an echo whose picture can't be had
+        for (n, decay, gap) in [(1, 0.5f32, 0), (5, 0.7, 0), (5, 0.7, 3), (5, 1.3, 5), (30, 0.9, 1)] {
+            let weight = |k: usize| 0.8 * decay.powi(k as i32);
+            let frame = |k: usize| (k != gap).then(|| layer(k));
+            let layers: Vec<_> = (0..=n).filter(|&k| k == 0 || k != gap).map(|k| (layer(k), weight(k))).collect();
+            let mixed = temporal::mix_echoes(&layer(0), op, n, weight, frame);
+            assert_eq!(bits(&mixed), bits(&combine_echoes(&layers, op)), "operator {op}, {n} echoes, decay {decay}, gap {gap}");
+        }
+    }
 }
 
 /// A clip environment over a synthetic moving picture (for the analysis effects).
