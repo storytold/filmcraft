@@ -156,6 +156,7 @@ impl Session {
     pub fn apply_media_cache(&mut self) {
         let Some(dir) = self.media_cache_dir() else { return };
         let root = previews_root(&dir);
+        crate::previews::remove_abandoned(&root);
         if self.previews.temp_root() != Some(root.clone()) {
             self.previews.set_temp_root(Some(root));
             if self.path.is_none() && self.previews.count() == 0 {
