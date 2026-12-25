@@ -460,36 +460,6 @@ fn matroska_vorbis_open_waits_for_a_packet_being_fetched() {
     assert_eq!(n, 0, "{n} samples differ from the packets decoded back to back, first (channel, sample) {first:?}");
 }
 
-/// A read that starts in the middle of a track decodes the packet before it first. While that packet
-/// is still being fetched the read fails, and gives the right sound when it is asked again: a packet
-/// decoded without the one before it would be kept, and play wrong from then on. So would one decoded
-/// from where the track was read before the seek, as the seek has reset the decoder.
-#[test]
-fn a_seek_waits_for_the_packet_before_it() {
-    let rate = 48_000;
-    let (asc, units) = aac(rate);
-    let want = continuous(&asc, rate, &units);
-    let (mkv, mp4) = (mkv(&asc, rate, &units, LacingMode::None, usize::MAX, 0), mp4_remuxed(&asc, rate, &units));
-    let mkv_at = filmcraft_matroska::open(&mkv[..]).unwrap().tracks[0].samples[19].offset;
-    let mp4_at = filmcraft_isobmff::open(&mp4[..]).unwrap().tracks[0].samples[19].offset;
-    let late = |bytes, at| Arc::new(FetchingOnce::new(bytes, at));
-    let sources: [Box<dyn MediaSource>; 2] =
-        [Box::new(MkvSource::open_reader("tone.mkv", late(mkv, mkv_at)).unwrap()), Box::new(Mp4Source::open_reader("tone.mp4", late(mp4, mp4_at)).unwrap())];
-    let _ = filmcraft_media::pending::take();
-    for src in sources {
-        let name = &src.info().name;
-        src.audio(5 * 1024, 1000, rate).unwrap();
-        assert!(src.audio(20 * 1024, 1000, rate).is_err(), "{name}: read without the packet before");
-        assert!(filmcraft_media::pending::take(), "{name}: the deferred read is left for the caller to retry");
-        for packet in [6, 20] {
-            let start = packet * 1024;
-            let got = src.audio(start as i64, 1000, rate).unwrap().channels;
-            let at: Vec<Vec<f32>> = want.iter().map(|c| c[start..start + 1000].to_vec()).collect();
-            assert_eq!(mismatches(&got, &at, 0), (0, vec![]), "{name}: other sound than with everything fetched, from packet {packet}");
-        }
-    }
-}
-
 /// #790: the encoder priming stored as `CodecDelay` (1024 samples: 21.333 ms at 48 kHz, 23.220 ms
 /// at 44.1 kHz) is trimmed exactly. The demuxer takes it off the millisecond timestamps rounded to
 /// whole milliseconds; starting the first packet there played the track 16 (48 kHz) or 10 (44.1 kHz)

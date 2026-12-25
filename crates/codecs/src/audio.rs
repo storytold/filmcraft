@@ -742,17 +742,27 @@ pub(crate) fn cache_packet<P: PacketBytes>(packets: &mut HashMap<usize, Arc<P>>,
     }
 }
 
-/// A packet (`what`) that another one is decoded with, or None to decode that one without it when it
-/// can't be read. One that is still loading is an error: a packet decoded without it would be kept,
-/// while the caller asks again once it is there.
-pub(crate) fn beside<T>(read: Result<T>, what: std::fmt::Arguments) -> Result<Option<T>> {
-    match read {
-        Ok(packet) => Ok(Some(packet)),
-        Err(e) if filmcraft_media::pending::is_set() => Err(e),
-        Err(e) => {
-            log::debug!("{what} unreadable: {e:?}");
-            Ok(None)
+struct RestorePending(bool);
+
+impl Drop for RestorePending {
+    fn drop(&mut self) {
+        if self.0 {
+            filmcraft_media::pending::mark();
         }
+    }
+}
+
+/// Read a decoder pre-roll packet, separating deferred web reads from ordinary I/O errors:
+/// deferred reads propagate `Err` to stop the request at once, while ordinary I/O errors return
+/// `Ok(None)` so the target packet can still be concealed without caching.
+pub(crate) fn read_preroll<T>(read: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    let _restore = RestorePending(filmcraft_media::pending::take());
+    let result = read();
+    let deferred = filmcraft_media::pending::is_set();
+    match result {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if deferred => Err(e),
+        Err(_) => Ok(None),
     }
 }
 
