@@ -630,11 +630,14 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   [crates/color/README.md](../crates/color/README.md)), with the HLG OOTF and its system gamma
   from craft-libs' `craft_color_transform::hlg`; the renderer side is `render::colorman`.
 - **Fast path.** A Rec. 709 sequence without wide gamut and media whose metadata says Rec. 709 /
-  sRGB decodes exactly as before, and its layers stay on the GPU. Display-referred HDR/wide-gamut
-  Y'CbCr on a plain Rec. 709 sequence also stays on the GPU: `GpuInputParams` carries the curve,
-  HLG OOTF, tone-map method, gamut matrix and desaturation. BT.2446 A runs in BT.2020 before the
-  matrix; BT.2390 retains its post-matrix stage. Log and HDR/wide-gamut sequences are converted
-  on the CPU and drawn as pre-rendered images.
+  sRGB decodes exactly as before, and its layers stay on the GPU. Display-referred HDR or
+  wide-gamut media (PQ, HLG, BT.2020, P3) is converted in the compositor's shader:
+  `GpuInputParams` carries the curve, HLG OOTF, tone-map method, gamut matrix and desaturation.
+  BT.2446 A runs in BT.2020 before the matrix; BT.2390 retains its post-matrix stage. An HDR /
+  wide-gamut sequence composites on the GPU too: the resolve pass runs its display transform
+  (working space → monitor, `OutputTransform::gpu_params`); a display transform the shader cannot
+  encode keeps the whole frame on the CPU. Log media and camera gamuts are converted on the CPU
+  (the GPU path draws them as pre-rendered images, like layers with effects).
 - **HLG → SDR.** Sequence colour settings pick the conversion (`hlgSdr`): the default
   re-runs the BT.2100 OOTF at the SDR display's system gamma (≈ 0.846 at 100 cd/m², matching
   phones and Apple's own conversion, no second tone map); `bt2446` keeps the 1000-nit OOTF
@@ -657,7 +660,8 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   0 … HDR White like black … white in SDR, exposure is stops of light, and highlights above HDR
   White continue above it (contrast keeps their distance from HDR White, so positive contrast
   leaves them alone and negative contrast moves them with white, without a step; **HDR Specular**
-  scales their distance from the graded white). Rec. 709 sequences grade exactly as before. HSL
+  scales their distance from the graded white). The GPU Lumetri op (basic, creative, vignette, Input LUT,
+  Look LUT) grades the same signal. Rec. 709 sequences grade exactly as before. HSL
   Secondary ▸ Refine: **Denoise** (median of the key, radius 1–3 px) and **Blur** (Gaussian of the
   key, σ ≤ 20 px), both scaled with the playback resolution.
 - **HDR metadata.** `VideoStreamInfo::hdr` (`HdrMetadata`: ST 2086 mastering luminance, MaxCLL,
@@ -692,7 +696,11 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
 - **LUTs.** Color Grading Input LUT and Creative Look reference `lib:<id>` (the project's LUT library,
   `Project::luts`, embedded `.cube`/`.3dl` text) or `builtin:<id>` (code-generated camera
   conversions and looks). `filmcraft-gpu::GpuLut` is the WGSL tetrahedral counterpart, tested for
-  parity.
+  parity. In playback and GPU export the Lumetri op carries its resolved LUTs
+  (`render::gpufx::LumetriLut`): the effect stage runs a LUT pass before the grade (Input LUT, on
+  the HDR White signal) and after it (Look LUT mixed by Intensity, on the curves' HDR Range
+  signal), reading the shaper and cube from a storage buffer uploaded once per LUT and kept while
+  frames use it. Cubes above 65³ and shapers above 65536 entries render the effect on the CPU.
 
 ### 5.4 Multi-camera and synchronisation
 
