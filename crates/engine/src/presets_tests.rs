@@ -456,6 +456,32 @@ fn a_motion_preset_takes_the_size_as_a_whole_or_leaves_it_alone() {
     }
 }
 
+/// Position says where the anchor point lands: a preset that places the clip (PiP) brings its own
+/// anchor, so a clip whose anchor was moved lands where an untouched one does.
+#[test]
+fn a_motion_preset_that_places_the_clip_brings_its_anchor() {
+    let (mut s, clips) = demo();
+    let c = clips[0];
+    let placed = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        filmcraft_render::motion_matrix(q, q.find_item(c).unwrap().1, (1920, 1080), None, Tick(0))
+    };
+    let apply = |s: &mut Session, command: &str| {
+        let preset = "PiP 35% Upper Right";
+        let index = item(s, c).effects.iter().position(|e| e.effect == "motion").unwrap();
+        let args = if command == "presets.apply" { json!({"preset": preset, "clips": [c.0]}) } else { json!({"preset": preset, "clip": c.0, "index": index}) };
+        s.execute(command, args).unwrap();
+    };
+    apply(&mut s, "presets.apply");
+    let expected = placed(&s);
+    for command in ["presets.apply", "presets.applyEffect"] {
+        s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "anchor", "value": [0.0, 0.0]})).unwrap();
+        assert_ne!(placed(&s), expected, "the moved anchor moves the picture");
+        apply(&mut s, command);
+        assert_eq!(placed(&s), expected, "{command} puts the picture where the preset does");
+    }
+}
+
 #[test]
 fn mask_geometry_scales_to_the_target_frame_size() {
     let (s, clips) = demo();

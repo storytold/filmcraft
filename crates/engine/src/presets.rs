@@ -837,7 +837,8 @@ const SIZE_PARAMS: [&str; 3] = ["scale", "scale_width", "uniform_scale"];
 /// neither animates nor moves from its default (an Opacity blend mode under Fade In, a Motion
 /// position left "auto" or out by a scale-only preset) keeps the clip's value, and the clip's masks
 /// stay when the preset brings none. Motion's [`SIZE_PARAMS`] go together: a preset that sets one
-/// of them sets the size, so all three are the preset's. `new` comes with its points unresolved,
+/// of them sets the size, so all three are the preset's. Position says where the anchor point lands,
+/// so a preset that sets or keyframes it brings its anchor too ("auto" = centred). `new` comes with its points unresolved,
 /// so an "auto" point is told from one the preset sets; the preset's own points are then placed in
 /// `frame` like [`resolve_new_points`] does.
 fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance, frame: (u32, u32)) {
@@ -847,7 +848,10 @@ fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance, frame: (u3
     // PiP's 35 % scale keeps Uniform Scale at its default: the clip's own "off" and Scale Width
     // would leave the width as it was
     let sets_size = SIZE_PARAMS.iter().any(|id| !alone(id));
-    let keep: Vec<String> = old.params.keys().filter(|id| alone(id) && !(sets_size && SIZE_PARAMS.contains(&id.as_str()))).cloned().collect();
+    // the clip's own anchor under the preset's position would put the picture somewhere else
+    let places = !alone("position");
+    let of_preset = |id: &str| (sets_size && SIZE_PARAMS.contains(&id)) || (places && id == "anchor");
+    let keep: Vec<String> = old.params.keys().filter(|id| alone(id) && !of_preset(id)).cloned().collect();
     if sets_size {
         // one the preset does not carry is at its default, not missing
         for q in def.into_iter().flat_map(|d| &d.params).filter(|q| SIZE_PARAMS.contains(&q.id)) {
