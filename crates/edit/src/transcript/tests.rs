@@ -316,6 +316,28 @@ fn a_phrase_ending_too_short_for_a_frame_is_cut_whole_or_left() {
     assert!(cut(&v).is_empty(), "the phrase is in two clips");
 }
 
+/// A phrase with length whose last word has none goes with that word, or stays when the next word is too close.
+#[test]
+fn a_phrase_with_length_takes_its_zero_length_last_word_along() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let hit = 3..5;
+    let cut = |v: &[SeqWord]| filler_ranges(v, std::slice::from_ref(&hit), R);
+    let frame = R.frame_duration();
+    let mut v = w.clone();
+    let at = R.snap(v[3].start) + Tick(frame.0 * 10);
+    // rounds down to the frame boundary before it, where the first word ends
+    let last = at + Tick(frame.0 / 4);
+    v[3].end = at;
+    (v[4].start, v[4].end) = (last, last);
+    v[5].start = v[5].start.max(at + Tick(frame.0 * 5));
+    let ranges = cut(&v);
+    assert_eq!(ranges.len(), 1);
+    assert!(last < ranges[0].end() && ranges[0].end() <= v[5].start, "{ranges:?}");
+    // the next word starts in the same frame
+    v[5].start = at + Tick(frame.0 / 2);
+    assert!(cut(&v).is_empty(), "the cut would leave the last word");
+}
+
 /// A filler too short for a frame whose ends round to the same frame boundary, with nothing after
 /// it in its clip, takes the frames on both sides of that boundary: the cut holds its midpoint, so
 /// the filler it reports as removed leaves the sequence.

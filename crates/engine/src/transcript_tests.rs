@@ -182,6 +182,29 @@ fn remove_fillers_takes_a_zero_length_filler() {
     s.active_sequence().unwrap().check().unwrap();
 }
 
+/// A filler on a locked track stays, with length or without, and so do the other tracks at that time.
+#[test]
+fn remove_fillers_leaves_a_locked_track() {
+    for end in [0.66, 0.9] {
+        let (mut s, item, _) = session();
+        let sin = s.active_sequence().unwrap().audio_tracks[0].items[0].source_in;
+        let at = |x: f64| (sin + Tick::from_seconds_f64(x)).0;
+        let t = json!({"language": "en", "words": [
+            {"text": "Hello", "start": at(0.2), "end": at(0.5)},
+            {"text": "Um,", "start": at(0.66), "end": at(end)},
+            {"text": "world.", "start": at(1.7), "end": at(2.0)},
+        ]});
+        s.execute("transcript.set", json!({"item": item.0, "transcript": t})).unwrap();
+        s.execute("timeline.setTrack", json!({"track": "A1", "locked": true})).unwrap();
+        let before = s.active_sequence().unwrap().clone();
+        let r = s.execute("transcript.removeFillers", json!({})).unwrap();
+        assert_eq!(r["removed"], 0, "{end}: {r}");
+        assert_eq!(*s.active_sequence().unwrap(), before, "{end}");
+        s.execute("timeline.setTrack", json!({"track": "A1", "locked": false})).unwrap();
+        assert_eq!(s.execute("transcript.removeFillers", json!({})).unwrap()["removed"], 1, "{end}");
+    }
+}
+
 #[test]
 fn set_delete_and_models() {
     let (mut s, item, _) = session();

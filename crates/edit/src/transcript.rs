@@ -351,7 +351,8 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
 /// ends on a sample) has no time of its own and is left. So is one whose time would cut into a word
 /// still being said on another track, or that holds no whole frame around its midpoint (the point
 /// [`sequence_words`] keeps a word by): a filler reported as removed is gone from the sequence. A
-/// phrase is cut whole or left: every word of it has to be in one clip, with its midpoint in the cut.
+/// phrase with such a word is cut whole or left: every word of it has to be in one clip, with its
+/// midpoint in the cut.
 pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: FrameRate) -> Vec<TimeRange> {
     // The latest end of the words before each one, on any track.
     let said: Vec<Option<Tick>> = words
@@ -364,6 +365,7 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
         .collect();
     // The point `sequence_words` keeps a word by.
     let midpoint = |w: &SeqWord| Tick(w.start.0 + (w.end.0 - w.start.0) / 2);
+    let frameless = |w: &SeqWord| rate.snap_nearest(w.end) <= rate.snap_nearest(w.start);
     let mut out = Vec::new();
     for h in hits {
         let (a, b) = (h.start, h.end - 1);
@@ -394,6 +396,9 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
             // Through the frame that holds its midpoint, so the filler leaves the sequence.
             .max(rate.snap(midpoint(&words[b])) + rate.frame_duration())
             .min(rate.snap(words[b].clip_range.end()));
+        } else if frameless(&words[b]) {
+            // A phrase with length whose last word has none: through the frame that holds that word.
+            e = e.max((rate.snap(midpoint(&words[b])) + rate.frame_duration()).min(rate.snap(words[b].clip_range.end())));
         }
         if let Some(n) = next
             && e > n.start
@@ -402,7 +407,8 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
         }
         // Every word of the hit leaves with the cut, or the hit stays: a phrase found across two
         // tracks can have a longer word than its last one.
-        if no_frame && words[a..=b].iter().any(|w| w.clip != words[b].clip || !(s..e).contains(&midpoint(w))) {
+        let short = no_frame || words[a..=b].iter().any(frameless);
+        if short && words[a..=b].iter().any(|w| w.clip != words[b].clip || !(s..e).contains(&midpoint(w))) {
             continue;
         }
         if e > s {
