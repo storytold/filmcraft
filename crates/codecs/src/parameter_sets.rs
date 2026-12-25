@@ -40,6 +40,14 @@ struct Searched {
     warned: bool,
 }
 
+impl Searched {
+    fn warn_limit(&mut self) {
+        if !std::mem::replace(&mut self.warned, true) {
+            log::warn!("parameter sets: no more key pictures are searched after {}, a joined stream may decode wrongly past them", self.own.len());
+        }
+    }
+}
+
 /// The parameter sets of one Annex B stream, looked up as decoders start.
 pub(crate) struct ParameterSets {
     hevc: bool,
@@ -118,8 +126,9 @@ impl ParameterSets {
 
     /// `data`, the access unit of key picture `key`, as the first one of a decoder. It comes back
     /// untouched when it carries an SPS and a PPS, or when no earlier picture has any. Otherwise the
-    /// ones in force go in front, for each id the latest: from the key pictures back to the nearest
-    /// one that carries an SPS and a PPS, then, for ids none of these has, from the first picture.
+    /// ones in force go in front ([`Self::replay`]), for each id the latest: from the key pictures
+    /// back to the nearest one that carries an SPS and a PPS, then, for ids none of these has, from
+    /// the first picture.
     ///
     /// `key_before(i)`: the last key picture before sample `i`. `read(i, max)`: sample `i`, or at
     /// least its first `max` bytes.
@@ -133,9 +142,9 @@ impl ParameterSets {
         if key == 0 || self.complete(&self.sets_in(&data, false).unwrap_or_default()) {
             return Ok(data);
         }
-        let sets = self.in_force_before(key, key_before, read)?;
-        let mut out = Vec::with_capacity(data.len() + sets.values().map(|n| n.len() + 4).sum::<usize>());
-        for nal in sets.values() {
+        let sets = self.replay(&self.in_force_before(key, key_before, read)?);
+        let mut out = Vec::with_capacity(data.len() + sets.iter().map(|n| n.len() + 4).sum::<usize>());
+        for nal in &sets {
             out.extend_from_slice(&[0, 0, 0, 1]);
             out.extend_from_slice(nal);
         }
@@ -143,61 +152,108 @@ impl ParameterSets {
         Ok(out)
     }
 
-    fn in_force_before(&self, key: usize, key_before: impl Fn(usize) -> Option<usize>, read: impl Fn(usize, usize) -> Result<Vec<u8>>) -> Result<Sets> {
-        let mut sets = Sets::new();
-        let mut take = |own: &Sets| {
-            for (id, nal) in own {
-                sets.entry(*id).or_insert_with(|| nal.clone());
+    /// The sets in force after the pictures of `found` (the latest first), in the order a decoder
+    /// takes them. An H.264 decoder reads a PPS by the SPS it has then, so a PPS that outlived its
+    /// SPS comes behind that SPS and in front of the one that replaced it, as in the stream.
+    fn replay(&self, found: &[Arc<Sets>]) -> Vec<Arc<[u8]>> {
+        let pps = if self.hevc { 34 } else { 8 };
+        let mut latest = BTreeMap::new();
+        for (at, own) in found.iter().enumerate().rev() {
+            latest.extend(own.keys().map(|id| (*id, at)));
+        }
+        let (mut now, mut given, mut out) = (Sets::new(), Sets::new(), Vec::new());
+        for (at, own) in found.iter().enumerate().rev() {
+            now.extend(own.iter().filter(|((kind, _), _)| *kind != pps).map(|(id, nal)| (*id, nal.clone())));
+            let kept: Vec<_> = own.iter().filter(|(id, _)| id.0 == pps && latest.get(id) == Some(&at)).collect();
+            if kept.is_empty() && at > 0 {
+                continue;
             }
-        };
+            for (id, nal) in &now {
+                if given.get(id) != Some(nal) {
+                    given.insert(*id, nal.clone());
+                    out.push(nal.clone());
+                }
+            }
+            out.extend(kept.into_iter().map(|(_, nal)| nal.clone()));
+        }
+        out
+    }
+
+    /// The sets of the key pictures before `key` that count there, the latest picture first.
+    fn in_force_before(
+        &self,
+        key: usize,
+        key_before: impl Fn(usize) -> Option<usize>,
+        read: impl Fn(usize, usize) -> Result<Vec<u8>>,
+    ) -> Result<Vec<Arc<Sets>>> {
+        let mut found: Vec<Arc<Sets>> = Vec::new();
         let mut at = key;
         while let Some(k) = key_before(at).filter(|&k| 0 < k && k < at) {
             at = k;
-            let Some(own) = self.own_sets(k, &read)? else { continue };
-            take(&own);
-            if self.complete(&own) {
+            let Some(own) = self.own_sets(k, &read)? else {
+                // no picture is read any more: on to the nearest one that was
+                let Some(known) = self.searched_before(k) else { break };
+                at = known + 1;
+                continue;
+            };
+            let complete = self.complete(&own);
+            if !own.is_empty() {
+                found.push(own);
+            }
+            if complete {
                 break;
             }
         }
         match self.own_sets(0, &read) {
-            Ok(own) => own.iter().for_each(|own| take(own)),
+            Ok(own) => found.extend(own),
             Err(CodecError::Cancelled) => return Err(CodecError::Cancelled),
             // a damaged first picture must not cost the pictures that can do without it
-            Err(e) if self.complete(&sets) => log::debug!("parameter sets: the first picture can't be read: {e}"),
+            Err(e) if self.complete(&found.iter().flat_map(|own| own.iter()).map(|(id, nal)| (*id, nal.clone())).collect()) => {
+                log::debug!("parameter sets: the first picture can't be read: {e}")
+            }
             Err(e) => return Err(e),
         }
-        Ok(sets)
+        Ok(found)
+    }
+
+    /// The last key picture before `k`, but for the first one, whose sets are known.
+    fn searched_before(&self, k: usize) -> Option<usize> {
+        self.searched.lock().unwrap_or_else(PoisonError::into_inner).own.range(1..k).next_back().map(|(k, _)| *k)
     }
 
     /// The sets key picture `k` carries, read once. `None`: past [`MAX_SEARCH_BYTES`] no more
-    /// pictures are read (the first one always is).
+    /// pictures are read (the first one always is, whole if need be).
     fn own_sets(&self, k: usize, read: impl Fn(usize, usize) -> Result<Vec<u8>>) -> Result<Option<Arc<Sets>>> {
         if filmcraft_media::cancel::cancelled() {
             return Err(CodecError::Cancelled);
         }
-        {
+        let left = {
             let mut searched = self.searched.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(own) = searched.own.get(&k) {
                 return Ok(Some(own.clone()));
             }
             if k > 0 && searched.bytes >= self.max_bytes {
-                if !searched.warned {
-                    searched.warned = true;
-                    log::warn!("parameter sets: no more key pictures are searched after {}, a joined stream may decode wrongly past them", searched.own.len());
-                }
+                searched.warn_limit();
                 return Ok(None);
             }
-        }
+            if k > 0 { self.max_bytes - searched.bytes } else { usize::MAX }
+        };
         // read without the lock: another decoder's start does not wait for a slow drive
         let head = read(k, HEAD_BYTES)?;
         let mut bytes = head.len();
         let own = match self.sets_in(&head, true) {
-            Some(own) => own,
+            Some(own) => Some(own),
             None => {
-                let whole = read(k, usize::MAX)?;
-                bytes = bytes.saturating_add(whole.len());
-                self.sets_in(&whole, false).unwrap_or_default()
+                let more = read(k, left)?;
+                bytes = bytes.saturating_add(more.len());
+                self.sets_in(&more, more.len() >= left)
             }
+        };
+        let Some(own) = own else {
+            let mut searched = self.searched.lock().unwrap_or_else(PoisonError::into_inner);
+            searched.bytes = searched.bytes.saturating_add(bytes);
+            searched.warn_limit();
+            return Ok(None);
         };
         let kept: usize = 128 + own.values().map(|n| n.len() + 64).sum::<usize>();
         let own = Arc::new(own);

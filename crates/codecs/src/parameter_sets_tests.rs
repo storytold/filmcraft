@@ -226,8 +226,43 @@ fn a_set_no_later_key_picture_repeats_comes_from_the_first_picture() {
     let units = [unit(&[&sps(1), &pps(0, 1), &pps(1, 1), idr]), unit(&[&sps(2), &pps(0, 2), idr]), unit(&[&pps(0, 3), idr]), unit(&[idr])];
     let sets = crate::parameter_sets::ParameterSets::new(false);
     let start = |k: usize| sets.start(k, units[k].clone(), |i| i.checked_sub(1), |k, _| Ok(units[k].clone())).unwrap();
-    assert_eq!(start(3), unit(&[&sps(2), &pps(0, 3), &pps(1, 1), idr]));
+    // the PPS that outlived its SPS comes behind that one, as in the stream
+    assert_eq!(start(3), unit(&[&sps(1), &pps(1, 1), &sps(2), &pps(0, 3), idr]));
     assert_eq!(start(1), units[1]);
+}
+
+/// H.264: the first picture's PPS 1 is only valid with its own 10-bit SPS 0, which the next stream's
+/// 8-bit one replaced. Decoding from a later key picture works as decoding through does.
+#[test]
+fn a_pps_that_outlived_its_sps_is_no_error() {
+    let bits = |start: &[u8], fields: &str| -> Vec<u8> {
+        let mut fields: Vec<u8> = fields.bytes().filter(|b| *b != b' ').map(|b| b - b'0').collect();
+        fields.push(1);
+        fields.resize(fields.len().next_multiple_of(8), 0);
+        let rbsp = fields.chunks(8).map(|byte| byte.iter().fold(0, |v, bit| v << 1 | bit));
+        start.iter().copied().chain(rbsp).collect()
+    };
+    // High 10, 64x64: id 0, 4:2:0, 10 bits twice, no bypass, no lists, frame number, order type 2,
+    // one reference, no gaps, 4 x 4 macroblocks, frames only, direct 8x8, no crop, no VUI
+    let sps = bits(&[0x67, 110, 0, 30], "1 010 011 011 0 0 1 011 010 0 00100 00100 1 1 0 0");
+    // id 1 of SPS 0, CAVLC, one slice group, one reference each, no weights, QP 26 - 32
+    let pps = bits(&[0x68], "010 1 0 0 1 1 1 0 00 0000001000001 1 1 0 0 0");
+    let mut units = vec![unit(&[&sps, &pps, &[0x65, 0x88, 0x80]])];
+    units.extend(annexb(false, &[h264(true)], Sets::Once).into_iter().map(|(data, _)| data));
+    let keys = [0, 1, 1 + GOP];
+    let sets = crate::parameter_sets::ParameterSets::new(false);
+    let before = |i: usize| keys.into_iter().rfind(|k| *k < i);
+    let data = sets.start(1 + GOP, units[1 + GOP].clone(), before, |k, _| Ok(units[k].clone())).unwrap();
+    let decode = |units: &[&[u8]]| {
+        let mut decoder = craft_video::h264::decode::Decoder::new();
+        for unit in units {
+            decoder.decode(unit, 0).unwrap();
+        }
+        decoder.flush();
+        assert!(decoder.take_error().is_none());
+    };
+    decode(&[&unit(&[&sps, &pps]), &units[1]]); // the stream itself is fine
+    decode(&[&data]);
 }
 
 /// A search that is cancelled or fails keeps what it read: the next one reads only the rest.
@@ -319,6 +354,55 @@ fn a_search_past_its_limit_uses_what_it_has_read() {
     assert_eq!(start(7), unit(&[&sps(2), &pps(2), idr]));
     assert_eq!(start(1), unit(&[&sps(1), &pps(1), idr]));
     assert_eq!(*reads.borrow(), [2, 0]);
+}
+
+/// A picture whose start shows no slice is read on only as far as the limit allows.
+#[test]
+fn a_long_picture_is_not_read_past_the_limit() {
+    let sps: &[u8] = &[0x67, 77, 0, 30, 0x80, 1];
+    let pps: &[u8] = &[0x68, 0x80, 1];
+    let idr: &[u8] = &[0x65, 0x88, 0x80];
+    let filler = [&[12][..], &[0xFF; 1 << 20]].concat();
+    let units = [unit(&[sps, pps, idr]), unit(&[&filler, idr]), unit(&[idr])];
+    let limit = 4 * crate::parameter_sets::HEAD_BYTES;
+    let sets = crate::parameter_sets::ParameterSets::with_limit(false, limit);
+    let read_bytes = std::cell::Cell::new(0);
+    let start = || {
+        let read = |k: usize, max: usize| {
+            let part = &units[k][..units[k].len().min(max)];
+            read_bytes.set(read_bytes.get() + part.len());
+            Ok(part.to_vec())
+        };
+        sets.start(2, units[2].clone(), |i| i.checked_sub(1), read).unwrap()
+    };
+    assert_eq!(start(), units[0]);
+    let first = read_bytes.get();
+    assert!(first < 2 * limit, "{first}");
+    assert_eq!(start(), units[0]);
+    assert_eq!(read_bytes.get(), first, "nothing is read again");
+}
+
+/// Past the limit a start does not go through all the pictures it can't read.
+#[test]
+fn a_start_past_the_limit_skips_the_unread_pictures() {
+    let sps: &[u8] = &[0x67, 77, 0, 30, 0x80, 1];
+    let pps: &[u8] = &[0x68, 0x80, 1];
+    let idr: &[u8] = &[0x65, 0x88, 0x80];
+    let (with, without) = (unit(&[sps, pps, idr]), unit(&[idr]));
+    let sets = crate::parameter_sets::ParameterSets::with_limit(false, 1);
+    let steps = std::cell::Cell::new(0);
+    let start = |key: usize| {
+        steps.set(0);
+        let before = |i: usize| {
+            steps.set(steps.get() + 1);
+            i.checked_sub(1)
+        };
+        let read = |k: usize, _: usize| Ok(if k == 2 { with.clone() } else { without.clone() });
+        assert_eq!(sets.start(key, without.clone(), before, read).unwrap(), with);
+        steps.get()
+    };
+    start(3);
+    assert_eq!(start(10), start(1000));
 }
 
 /// A search reads each earlier key picture once, whichever way the requests jump.
