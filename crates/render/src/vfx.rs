@@ -118,6 +118,16 @@ pub fn reframes_to_sequence(item: &TrackItem) -> bool {
         .any(|e| e.enabled && e.effect == "auto_reframe" && chv(e, "aspect") == 0 && e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None))
 }
 
+impl ItemEnv<'_> {
+    /// The media time of the picture shown: of a nested sequence, the start of its frame when reversed.
+    fn shown_time(&self) -> Tick {
+        match self.project.item(self.item.item).map(|p| &p.kind) {
+            Some(filmcraft_project::ItemKind::Sequence(nested)) => crate::nested_time(self.item, self.t, nested),
+            _ => self.item.source_time_at(self.t),
+        }
+    }
+}
+
 impl FxEnv for ItemEnv<'_> {
     fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
         let t2 = self.t + Tick::from_seconds_f64(dt);
@@ -171,7 +181,7 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn media_timecode(&self) -> String {
         let s = &self.seq.settings;
-        format_time(self.item.source_time_at(self.t), s.frame_rate, s.drop_frame, TimeDisplay::Timecode, s.sample_rate as i64)
+        format_time(self.shown_time(), s.frame_rate, s.drop_frame, TimeDisplay::Timecode, s.sample_rate as i64)
     }
     fn sequence_time(&self, display: TimeDisplay) -> Option<String> {
         let s = &self.seq.settings;
@@ -182,7 +192,7 @@ impl FxEnv for ItemEnv<'_> {
         // frames of the clip's own media: counted at the source's frame rate (the sequence's when
         // the source has no video rate)
         let rate = self.sources.source(self.item.item).map(|src| src.info().frame_rate()).filter(|r| r.num > 0 && r.den > 0).unwrap_or(s.frame_rate);
-        Some(format_time(self.item.source_time_at(self.t), rate, s.drop_frame, display, s.sample_rate as i64))
+        Some(format_time(self.shown_time(), rate, s.drop_frame, display, s.sample_rate as i64))
     }
     fn file_name(&self) -> String {
         self.project.item(self.item.item).map(|p| p.name.clone()).unwrap_or_default()

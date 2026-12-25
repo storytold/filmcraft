@@ -169,17 +169,95 @@ fn speed_reverse_and_frame_hold_on_a_nest_pick_the_frame_of_its_sequence() {
     r.clip(outer, nest).speed = 2.0;
     assert!(worst(&r.frame(outer, f(10)), &r.frame(inner, f(20))) < 0.01);
     // reversed (48 frames at normal speed): 10 frames in is 10 frames back from the end of what it
-    // covers, a tick short of frame 38
+    // covers, frame 37
     let c = r.clip(outer, nest);
     c.speed = 1.0;
     c.reverse = true;
-    assert!(worst(&r.frame(outer, f(10)), &r.frame(inner, f(38) - Tick(1))) < 0.01);
+    assert!(worst(&r.frame(outer, f(10)), &r.frame(inner, f(37))) < 0.01);
     // a frame hold shows one frame of the sequence throughout
     let c = r.clip(outer, nest);
     c.reverse = false;
     c.frame_hold = Some(f(30));
     assert!(worst(&r.frame(outer, f(5)), &r.frame(inner, f(30))) < 0.01);
     assert!(worst(&r.frame(outer, f(40)), &r.frame(inner, f(30))) < 0.01);
+}
+
+/// A reversed nest shows its sequence's frames 29 down to 10, each once. Its time used to be the
+/// instant just before the frame after, from where the reader of the footage inside (it rounds to
+/// its timescale, as for MP4 files, #318) took that next frame: 30, outside the clip, to 11.
+#[test]
+fn a_reversed_nest_shows_exactly_its_range_of_its_sequence() {
+    let rate = FrameRate::FPS_24;
+    let mut r = Rig::new();
+    let color = [0.2, 0.4, 0.6, 1.0];
+    let item = r.matte(color, 64, 64);
+    let inner = GeneratorSource::new(Generator::ColorMatte { color }, 64, 64, rate, Tick(10 * TICKS_PER_SECOND));
+    let src = Arc::new(crate::tests::NearestUnitSource { inner, asked: Default::default() });
+    r.map.0.insert(item, src.clone() as SharedSource);
+    let nested = r.seq("inner", 64, 64, rate);
+    r.put(nested, item, 60);
+    let outer = r.seq("outer", 64, 64, rate);
+    let nest = r.put(outer, nested, 20);
+    let c = r.clip(outer, nest);
+    c.source_in = rate.tick_of(10);
+    c.reverse = true;
+    // with an effect the nest is rendered to an image, without one its layers are planned directly
+    for effect in [false, true] {
+        if effect {
+            let invert = filmcraft_project::effect::find_effect("invert").unwrap().instance();
+            r.clip(outer, nest).effects.push(invert);
+        }
+        for planned in [false, true] {
+            let shown: Vec<i64> = (0..20)
+                .flat_map(|f| {
+                    src.asked.lock().unwrap().clear();
+                    let t = rate.tick_of(f);
+                    if planned {
+                        r.planned(outer, t)
+                    } else {
+                        r.frame(outer, t)
+                    };
+                    let mut asked = src.asked.lock().unwrap().clone();
+                    asked.dedup();
+                    asked
+                })
+                .collect();
+            assert_eq!(shown, (10..=29).rev().collect::<Vec<_>>(), "effect {effect}, planned {planned}");
+        }
+    }
+}
+
+/// The media time a burn-in on a reversed nest writes is that of the picture shown: a 24 fps nest in a
+/// 48 fps sequence starts on its frame 47, at 94 of 48 fps, not on the instant before its end, 95.
+#[test]
+fn a_burn_in_on_a_reversed_nest_tells_the_time_of_its_picture() {
+    use crate::vfx::FxEnv;
+    let mut r = Rig::new();
+    let red = r.matte(RED, 64, 64);
+    let nested = r.seq("inner", 64, 64, FrameRate::FPS_24);
+    r.put(nested, red, 48);
+    let rate = FrameRate::new(48, 1);
+    let outer = r.seq("outer", 64, 64, rate);
+    let nest = r.put(outer, nested, 96);
+    let mut shown = |reverse| {
+        r.clip(outer, nest).reverse = reverse;
+        let seq = r.p.sequence(outer).unwrap();
+        let env = crate::vfx::ItemEnv {
+            project: &r.p,
+            seq,
+            item: seq.find_item(nest).unwrap().1,
+            t: Tick::ZERO,
+            opts: RenderOptions::default(),
+            sources: &r.map,
+            want: 1.0,
+            layer_size: (64, 64),
+            layer_to_output: Affine::IDENTITY,
+            tc: "",
+        };
+        (env.media_time(filmcraft_time::TimeDisplay::Frames).unwrap(), env.media_timecode())
+    };
+    assert_eq!(shown(true), ("94".into(), "00:00:01:46".into()));
+    assert_eq!(shown(false), ("0".into(), "00:00:00:00".into()));
 }
 
 #[test]
