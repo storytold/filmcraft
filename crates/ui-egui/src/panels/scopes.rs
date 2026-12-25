@@ -85,10 +85,9 @@ pub fn worker_signal_pq(app: &FilmcraftApp, slot: &str) -> Option<bool> {
 /// The active sequence's frame `frame` for the scopes: the monitor picture (¼ resolution, from
 /// the frame workers at priority `prio`) or, for Rec. 2100 scopes of an HDR sequence, a small
 /// working-space render. Both are turned into a signal on the scope worker, never in the UI pass.
-/// Until the next one is ready, `keep_last` (software scopes) returns the previous signal of this
-/// document, sequence and encoding; without it (GPU traces) only a picture following playback does,
-/// so a paused seek or a parked Reference never plots an earlier frame.
-fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32, keep_last: bool) -> Option<ScopeFrame> {
+/// Until the next one is ready, the previous signal of this document, sequence and encoding stays,
+/// so a seek or an edit keeps the last counts or traces until the new ones land.
+fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32) -> Option<ScopeFrame> {
     let seq_id = app.session.state.active_sequence?;
     let q = app.session.active_sequence()?;
     let hdr_seq = q.settings.color.working.is_hdr();
@@ -131,7 +130,7 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
             });
         }
     }
-    cached.filter(|_| keep_last || app.playback.playing && (slot != "reference" || app.ui.panels.reference.ganged))
+    cached
 }
 
 pub(super) struct ScopePicture {
@@ -160,7 +159,7 @@ pub(super) fn scope_picture(
         && !shown.is_empty()
     {
         if app.gpu.is_none() || crate::panels::menu_commands::software_renderer(app) {
-            picture.software = frame_signal(app, ctx, slot, frame, st, prio, true);
+            picture.software = frame_signal(app, ctx, slot, frame, st, prio);
         } else if app.supports_gpu_scopes() {
             picture.textures = live::textures(app, ctx, slot, frame, shown, st, prio).unwrap_or_default();
         } else {

@@ -82,6 +82,9 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     app.ui.panels.reference.ganged = false;
     assert_eq!(draw(app, key.frame, true), (reference, 0), "a parked reference may reuse the exact picture");
     assert!(draw(app, key.frame + 1, true).1 > 0, "a parked reference requests its own frame at another time");
+    let parked = until_drawn(|| draw(app, key.frame + 1, true).0, "the parked reference's own signal never finished");
+    assert_eq!(parked.len(), ScopeKind::ALL.len());
+    assert_eq!(draw(app, key.frame + 3, true).0, parked, "a seek of a parked reference keeps its traces until the new signal is ready");
     app.playback.playing = false;
     app.program_plan_requested = Some(key.frame + 2);
     let (waiting, requests) = draw(app, key.frame + 2, false);
@@ -140,6 +143,14 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     check_floating_scopes(app, &ctx, screen);
     app.ui.dock = docked;
 
+    // Rec. 2100 scopes of an HDR sequence plot their own working-space signal, never Program's
+    // texture. A paused seek must keep their traces until the new signal lands.
+    app.session.execute("sequence.colorSettings", serde_json::json!({"workingSpace": "rec2100-pq"})).expect("HDR working space");
+    let hdr = until_drawn(|| draw(app, 5, false).0, "the working-space signal never finished");
+    assert_eq!(hdr.len(), ScopeKind::ALL.len());
+    assert_eq!(draw(app, 8, false).0, hdr, "a paused HDR seek keeps its traces until the new signal is ready");
+    app.session.execute("sequence.colorSettings", serde_json::json!({"workingSpace": "rec709"})).expect("SDR working space");
+
     app.ui.keys.maximized = Some(crate::dock::PanelKind::LumetriScopes);
     crate::framework::before_input(&ctx, app);
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
@@ -158,6 +169,19 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
         assert!(app.program_picture().is_none());
     });
     out.textures_delta.clear();
+}
+
+/// Draw until the scope worker has finished a signal and traces appear.
+fn until_drawn(mut draw: impl FnMut() -> std::collections::BTreeSet<egui::TextureId>, never: &str) -> std::collections::BTreeSet<egui::TextureId> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let textures = draw();
+        if !textures.is_empty() {
+            return textures;
+        }
+        assert!(std::time::Instant::now() < until, "{never}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// A floating Scopes window runs before a floating Program window behind it in the layout. It

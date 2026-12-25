@@ -690,7 +690,7 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   a document change) and are replaced when the exact picture arrives. A separately parked Reference or a hidden monitor can need its own signal.
   Rec. 2100 scopes of an HDR sequence use a separate working-space render (PQ levels in cd/m² and a BT.2020 vectorscope),
   started at most every 100 ms during playback. These separate signals are uploaded once per
-  panel and shared by its traces. The compositor never reads the Program texture back.
+  panel and shared by its traces. Until the next separate signal is ready, its traces stay. The compositor never reads the Program texture back.
   A GPU without scope compute support shows an unavailable status. The software renderer
   computes counts on the scope worker (`crates/ui-egui/src/scope_worker.rs`), where the
   newest request per scope wins; the last counts stay until the next are ready, paused or

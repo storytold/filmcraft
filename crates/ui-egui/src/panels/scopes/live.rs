@@ -74,7 +74,7 @@ pub(super) fn textures(
         }
         // A separately parked Reference, hidden monitor or working-space PQ signal
         // needs its own input. Upload it once, then render every trace on the GPU.
-        let sf = frame_signal(app, ctx, slot, frame, st, prio, false)?;
+        let sf = frame_signal(app, ctx, slot, frame, st, prio)?;
         let (view, size) = app.scope_signal_source(slot, sf.key, &sf.signal)?;
         (view, size, None, hash_of(("signal", sf.key)))
     };
