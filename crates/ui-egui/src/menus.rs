@@ -528,6 +528,12 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
+        // The Project panel copies, cuts, pastes and clears its own items, whatever the Timeline has selected.
+        "edit.copy" | "edit.cut" if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) => !st.project_selection.is_empty(),
+        "edit.paste" if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) => true,
+        "edit.clear" if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) => {
+            !st.project_selection.is_empty() || app.ui.project_panel.selected_bin.is_some()
+        }
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
         // Help's practice has its own history, and its example clip is no project clip.
@@ -864,6 +870,13 @@ fn route_command(
     }
     if project_focused && id == "edit.deselectAll" {
         return invoke(app, ctx, "project.deselectAll", params);
+    }
+    // Copy, Cut and Clear follow the focused Project panel too, never the Timeline's clips (#168). Here
+    // because macOS hands the Edit menu's key equivalents to the native menu before the panel sees a key.
+    // Paste is routed below, after files on the system clipboard have had their turn. An explicit target
+    // (clips, items) is a request for that target and stays as given.
+    if let Some(result) = project_edit_command(app, ctx, id, &params) {
+        return result;
     }
     if id == "edit.selectAll" && crate::panels::effect_controls::select_all_keyframes(app) {
         return Ok(Value::Null);
@@ -1338,7 +1351,7 @@ fn route_command(
         // *after* them still wins; while the clipboard still holds those names, Paste of
         // cut/copied clips works (#697).
         _ if params.as_object().is_none_or(|m| m.is_empty()) && pastes_system_media(app, id) => {
-            if let Some(r) = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted) {
+            if let Some(r) = paste_into_focused_panel(app, ctx, id, pasted) {
                 return r;
             }
         }
@@ -1489,6 +1502,88 @@ pub(crate) fn saved_status(app: &mut FilmcraftApp, id: &str, path: &str) {
 enum Media {
     Files(Vec<String>),
     Image { width: usize, height: usize, rgba: Vec<u8> },
+}
+
+/// Paste for the Timeline or the Project panel: files or an image on the system clipboard first, else (Project panel
+/// only) the Project items copied there. None when neither applies.
+fn paste_into_focused_panel(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    pasted: Option<craft::ui::runtime::commands::ClipContent>,
+) -> Option<Result<Value, String>> {
+    paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted).or_else(|| paste_project_items(app, id))
+}
+
+/// Paste in the focused Project panel: the Project items copied there go into the shown bin. None when `id` is not a
+/// plain Paste or the Project panel does not have focus.
+fn paste_project_items(app: &mut FilmcraftApp, id: &str) -> Option<Result<Value, String>> {
+    if id != "edit.paste" || !matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) {
+        return None;
+    }
+    let bin = app.import_bin().0;
+    let result = app.session.execute("project.paste", json!({"bin": bin})).map_err(|e| e.to_string());
+    // the pasted items are the selection now; a bin selected before is not
+    if result.is_ok() {
+        app.ui.project_panel.selected_bin = None;
+    }
+    Some(report_project_command(app, result))
+}
+
+/// Copy, Cut and Clear of the focused Project panel: its selected items, else (for Clear) its selected bin.
+fn project_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let focused = matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_));
+    if !focused || !matches!(id, "edit.copy" | "edit.cut" | "edit.clear") || params.as_object().is_some_and(|object| !object.is_empty()) {
+        return None;
+    }
+    let result = match id {
+        "edit.copy" | "edit.cut" => {
+            let command = if id == "edit.copy" { "project.copy" } else { "project.cut" };
+            if app.session.state.project_selection.is_empty() && app.ui.project_panel.selected_bin.is_some() {
+                let verb = if id == "edit.copy" { "copying" } else { "cutting" };
+                Err(format!("{verb} bins is not supported yet"))
+            } else {
+                let result = app.session.execute(command, json!({})).map_err(|e| e.to_string());
+                if result.is_ok() {
+                    put_project_names_on_system_clipboard(app, ctx);
+                }
+                result
+            }
+        }
+        _ => {
+            app.ui.project_panel.rename = None;
+            let Some(params) = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin) else {
+                return Some(report_project_command(app, Err("select an item or bin in the Project panel".into())));
+            };
+            let result = app.session.execute("project.delete", params).map_err(|e| e.to_string());
+            // what was deleted is gone; a later Clear must not send its id again
+            if result.is_ok() {
+                app.ui.project_panel.selected_bin = None;
+            }
+            result
+        }
+    };
+    Some(report_project_command(app, result))
+}
+
+/// Put a focused Project command's error where the user can see it while preserving the error for callers that
+/// also report command failures.
+fn report_project_command(app: &mut FilmcraftApp, result: Result<Value, String>) -> Result<Value, String> {
+    if let Err(error) = &result {
+        app.status(error.clone());
+    }
+    result
+}
+
+/// Put harmless text on the OS clipboard so platforms that suppress an empty clipboard's Paste event still
+/// deliver Ctrl/Cmd+V after Project-panel Copy.
+fn put_project_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
+    let names: Vec<&str> = app.session.state.project_clipboard.iter().map(|entry| entry.item.name.as_str()).collect();
+    if names.is_empty() {
+        return;
+    }
+    let text = names.join("\n");
+    ctx.copy_text(if text.trim().is_empty() { format!("{} project items", names.len()) } else { text });
 }
 
 /// Copied clips live in the session, but on Windows and Linux Ctrl+V only reaches the app when the
@@ -1668,6 +1763,122 @@ pub(crate) fn menu_divider(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Edit commands follow panel focus even on macOS, where the native menu receives their key
+    /// equivalents before the Project panel can see a key press.
+    #[test]
+    fn edit_commands_target_the_focused_project_panel() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.state.selection.clear();
+        session.state.project_selection.clear();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = PanelKind::Project;
+        let ctx = egui::Context::default();
+
+        let source = *app.session.project.items.keys().next().unwrap();
+        app.session.state.project_selection = vec![source];
+        for command in ["edit.copy", "edit.cut", "edit.paste", "edit.clear"] {
+            assert!(state_of(&app, command).0, "{command} must be enabled for Project focus");
+        }
+
+        let before = app.session.project.items.len();
+        invoke(&mut app, &ctx, "edit.copy", json!({})).unwrap();
+        invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+        assert_eq!(app.session.project.items.len(), before + 1);
+        let pasted = app.session.state.project_selection[0];
+        assert_ne!(pasted, source);
+        assert!(app.session.state.selection.is_empty(), "Paste must not put a clip on the Timeline");
+
+        app.ui.project_panel.selected_bin = None;
+        invoke(&mut app, &ctx, "edit.clear", json!({})).unwrap();
+        assert!(app.session.project.item(pasted).is_none());
+        assert!(app.session.project.item(source).is_some());
+    }
+
+    /// Clear with nothing selected in the Project panel says so in the status bar instead of failing silently.
+    #[test]
+    fn project_clear_with_nothing_selected_reports_in_the_status_bar() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.state.project_selection.clear();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = PanelKind::Project;
+        app.ui.project_panel.selected_bin = None;
+        let items = app.session.project.items.len();
+
+        assert!(invoke(&mut app, &egui::Context::default(), "edit.clear", json!({})).is_err());
+        assert_eq!(app.ui.status, "select an item or bin in the Project panel");
+        assert_eq!(app.session.project.items.len(), items, "nothing is deleted");
+    }
+
+    /// Clearing a selected bin leaves no stale bin selection behind, so the next Clear cannot send its id again.
+    #[test]
+    fn project_clear_forgets_the_deleted_bin() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.state.project_selection.clear();
+        let bin = session.execute("file.newBin", json!({"name": "Scratch"})).unwrap()["bin"].as_u64().unwrap();
+        session.state.project_selection.clear();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = PanelKind::Project;
+        app.ui.project_panel.selected_bin = Some(bin);
+
+        invoke(&mut app, &egui::Context::default(), "edit.clear", json!({})).unwrap();
+        assert!(app.session.project.root.find_bin(filmcraft_project::BinId(bin)).is_none());
+        assert_eq!(app.ui.project_panel.selected_bin, None);
+    }
+
+    #[test]
+    fn project_cut_does_not_cut_timeline_clips() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let project_item = session
+            .active_sequence()
+            .unwrap()
+            .all_tracks()
+            .flat_map(|track| &track.items)
+            .find_map(|clip| session.project.item(clip.item).and_then(filmcraft_project::ProjectItem::as_media).map(|_| clip.item))
+            .unwrap();
+        let timeline_selection = session.state.selection.clone();
+        session.state.project_selection = vec![project_item];
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = PanelKind::Project;
+
+        invoke(&mut app, &egui::Context::default(), "edit.cut", json!({})).unwrap();
+        let retained = app.session.project.item(project_item).and_then(filmcraft_project::ProjectItem::as_media).unwrap();
+        assert!(!retained.offline, "Cut must keep referenced Timeline media online");
+        assert!(app.session.project.root.parent_of(project_item).is_none(), "the cut item must leave its Project bin");
+        assert_eq!(app.session.state.selection, timeline_selection, "the Timeline selection must not be cut");
+        assert_eq!(app.session.state.project_clipboard.len(), 1);
+    }
+
+    #[test]
+    fn explicit_timeline_targets_override_project_focus() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let project_item = session.active_sequence().unwrap().video_tracks[0].items[0].item;
+        session.state.project_selection = vec![project_item];
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = PanelKind::Project;
+
+        invoke(&mut app, &egui::Context::default(), "edit.clear", json!({"clips": [clip.0]})).unwrap();
+
+        assert!(app.session.project.item(project_item).is_some(), "an explicit Timeline clear must not delete the Project selection");
+        assert!(
+            app.session.active_sequence().unwrap().video_tracks.iter().flat_map(|track| &track.items).all(|item| item.id != clip),
+            "the explicitly targeted Timeline clip is cleared"
+        );
+    }
+
+    #[test]
+    fn focused_project_command_errors_are_visible_in_the_status_bar() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.ui.focused = PanelKind::Project;
+        let error = invoke(&mut app, &egui::Context::default(), "edit.copy", json!({})).unwrap_err();
+        assert_eq!(app.ui.status, error);
+    }
 
     /// An image whose RGBA size exceeds the 128 MiB cap is rejected before any RGBA copy is allocated.
     #[test]
