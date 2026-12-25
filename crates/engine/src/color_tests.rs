@@ -2,7 +2,7 @@ use serde_json::json;
 
 use crate::{Services, Session};
 use filmcraft_color::{Lut, Lut3d};
-use filmcraft_project::{ClipId, ParamValue};
+use filmcraft_project::{ClipId, ParamKind, ParamValue, effect_defs};
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -328,6 +328,25 @@ fn lumetri_presets_list_apply_and_thumbnails() {
     let n = r["presets"].as_array().unwrap().len();
     assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(3 * 68 + 4), Some((n.div_ceil(3) * 40 + 4) as u64)));
     assert!(std::fs::read(&path).unwrap().starts_with(b"\x89PNG"));
+}
+
+/// Hue Range is the width of the whole key around Hue Center, so at its widest it takes in every hue. That is how a key
+/// goes by saturation or lightness alone.
+#[test]
+fn the_widest_hue_range_keys_the_opposite_hue() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 36, "fps": 24})).unwrap();
+    let cyan = s.execute("file.newColorMatte", json!({"color": "#00ffff", "width": 64, "height": 36, "seconds": 1})).unwrap()["item"].clone();
+    s.execute("timeline.place", json!({"item": cyan, "track": "V1", "seconds": 0})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let secondary = effect_defs().iter().find(|d| d.param("hsl_hue_range").is_some()).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip], "effect": secondary.id})).unwrap();
+    let ParamKind::Float { max: widest, .. } = secondary.param("hsl_hue_range").unwrap().kind else { panic!("a number") };
+    for (param, value) in [("hsl_on", json!(true)), ("hsl_hue", json!(0)), ("hsl_hue_range", json!(widest)), ("hsl_show_mask", json!("White/Black"))] {
+        s.execute("effects.setParam", json!({"clip": clip, "effect": secondary.id, "param": param, "value": value})).unwrap();
+    }
+    let mask = s.render_program(1.0).unwrap().px[0];
+    assert!(mask > 0.99, "cyan is out of the widest key around red: {mask}");
 }
 
 #[test]
