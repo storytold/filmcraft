@@ -2472,6 +2472,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-scopes"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=52b9746cbc2f5e2952f63bedda247643cd0614fa#52b9746cbc2f5e2952f63bedda247643cd0614fa"
+dependencies = [
+ "bytemuck",
+ "craft-color",
+ "serde",
+ "wgpu",
+]
+
+[[package]]
 name = "craft-settings"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=52b9746cbc2f5e2952f63bedda247643cd0614fa#52b9746cbc2f5e2952f63bedda247643cd0614fa"
@@ -4546,6 +4557,7 @@ dependencies = [
  "craft-asr",
  "craft-behavior",
  "craft-preview-policy",
+ "craft-scopes",
  "craft-ui",
  "display-info",
  "eframe",
