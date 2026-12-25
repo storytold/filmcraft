@@ -297,7 +297,7 @@ pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt
     if e.effect == "turbulent_displace" && param == "cycle_revs" {
         return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
     }
-    uniform_scale_ignores(it, e, param, mt)
+    e.param_inactive(param) || uniform_scale_ignores(it, e, param, mt)
 }
 
 /// Whether Scale Width is ignored, using the same Uniform Scale value as the renderer.

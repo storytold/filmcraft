@@ -1006,6 +1006,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_unflagged_glows(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
@@ -1025,6 +1026,48 @@ fn export_shared(
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
     result.map_err(convert_error)
+}
+
+/// The sequences an export of `root` writes: `root` and the sequences reachable from it through
+/// clips and subclips, each once. The XML writers write a nested child at any depth, so the visited
+/// set is the only limit. A sequence nothing reaches is not among them. (Kept separate from the
+/// identical walks in #6488 and #6507 until one of them merges.)
+fn glow_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::from([root]);
+    let mut level = vec![root];
+    let mut out = Vec::new();
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            let Some(item) = project.items.get(&id) else { continue };
+            match &item.kind {
+                film::ItemKind::Sequence(seq) => {
+                    out.push(id);
+                    next.extend(seq.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)).filter(|c| seen.insert(*c)));
+                }
+                film::ItemKind::Subclip { parent, .. } if seen.insert(*parent) => next.push(*parent),
+                _ => {}
+            }
+        }
+        level = next;
+    }
+    out
+}
+
+/// FCP7 XML and FCPXML carry declared parameters only, so the values of a glow saved before
+/// `film::effect::REFERENCE_GLOW` cannot be converted to the look it has now. Say so once when a
+/// written sequence holds one; OTIO keeps the instance whole and does not come through here.
+fn warn_unflagged_glows(project: &film::Project, root: film::ItemId, report: &mut crate::Report) {
+    let found = glow_export_sequences(project, root).into_iter().filter_map(|id| project.items.get(&id)).any(|item| match &item.kind {
+        film::ItemKind::Sequence(seq) => seq.all_tracks().flat_map(|t| &t.items).flat_map(|c| &c.effects).any(|e| {
+            film::effect::takes_reference_glow(&e.effect)
+                && !matches!(e.params.get(film::effect::REFERENCE_GLOW).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+        }),
+        _ => false,
+    });
+    if found {
+        report.warn("A glow or glint saved in an earlier version of FilmCraft looks different once written to this format. Use a FilmCraft project or OTIO to keep how it looks.");
+    }
 }
 
 /// FCP7 XML and FCPXML hold the reference's directions (`film::effect::REFERENCE_SIGN`), as files
@@ -1068,6 +1111,9 @@ fn read_reference_signs(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if film::effect::takes_reference_glow(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_GLOW.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
                 // the reference keeps the channels of a Convolution Reverb apart (#6503)
                 if e.effect == "convolution_reverb" {
