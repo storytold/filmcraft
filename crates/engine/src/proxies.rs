@@ -1008,6 +1008,40 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
     Ok(json!({"copied": copied, "job": job}))
 }
 
+/// What an import says about the image `sequences` it did not hand to [`ingest`], which copies and
+/// transcodes single files only: their names, what did not happen to them, and that the project
+/// uses the original pictures. `None` when ingest is off or owed them nothing.
+pub(crate) fn sequences_left_out(s: &Session, sequences: &[ItemId]) -> Option<String> {
+    let ing = &s.project.settings.ingest;
+    if !ing.enabled {
+        return None;
+    }
+    // Copy leaves alone what is in the destination already, found as `ingest` finds it.
+    let destination = crate::project_tools::trusted_scratch(ing.destination.as_deref(), s.path.as_deref(), &s.prefs.auto_save.scratch_folders);
+    let copied = |path: &str| ing.action == IngestAction::Copy && destination.as_deref().is_some_and(|d| Path::new(path).parent() == Some(d));
+    let mut names: Vec<String> =
+        sequences.iter().filter_map(|&i| media_path(&s.project, i)).filter(|(_, path, _)| !copied(path)).map(|(_, _, name)| name).collect();
+    let one = names.len() == 1;
+    let last = match names.len() {
+        0 => return None,
+        1 => None,
+        2 | 3 => names.pop(),
+        n => {
+            names.truncate(3);
+            Some(format!("{} more", n - 3))
+        }
+    };
+    let names = names.join(", ") + &last.map(|l| format!(" and {l}")).unwrap_or_default();
+    let was = if one { "was" } else { "were" };
+    let left = match ing.action {
+        IngestAction::Copy => format!("{was} not copied"),
+        IngestAction::Transcode => format!("{was} not transcoded"),
+        IngestAction::CreateProxies => "got no proxy".to_string(),
+        IngestAction::CopyAndCreateProxies => format!("{was} not copied and got no proxy"),
+    };
+    Some(format!("ingest: {names} {left}, because ingest leaves image sequences out. Keep the original pictures: the project uses them where they are."))
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
