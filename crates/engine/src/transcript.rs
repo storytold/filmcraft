@@ -1311,8 +1311,7 @@ pub(crate) fn auto_transcribe_sequence_clips(s: &mut Session, before: &Project) 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("transcript.set", "`item` is required"))?;
     let item = media_item(s, item).ok_or_else(|| bad("transcript.set", "no such media item"))?;
-    let v = p.get("transcript").cloned().ok_or_else(|| bad("transcript.set", "`transcript` is required"))?;
-    let mut t: Transcript = serde_json::from_value(v).map_err(|e| bad("transcript.set", e.to_string()))?;
+    let mut t = transcript_param(s, p)?;
     if t.source.is_empty() {
         t.source = "imported".into();
     }
@@ -1325,6 +1324,24 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(json!({"item": item.0, "words": n}))
 }
+
+/// The transcript `transcript.set` was given: inline as `transcript`, or read from the JSON file at `path`.
+fn transcript_param(s: &Session, p: &Value) -> Result<Transcript> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    match (given("transcript"), given("path")) {
+        (Some(_), Some(_)) => Err(bad("transcript.set", "give `transcript` or `path`, not both")),
+        (Some(v), None) => serde_json::from_value(v.clone()).map_err(|e| bad("transcript.set", e.to_string())),
+        (None, Some(path)) => {
+            let path = path.as_str().ok_or_else(|| bad("transcript.set", "`path` must be a string"))?;
+            let bytes = s.services.read_file_bounded(path, MAX_TRANSCRIPT_FILE_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+            serde_json::from_slice(&bytes).map_err(|e| bad("transcript.set", format!("{path}: {e}")))
+        }
+        (None, None) => Err(bad("transcript.set", "`transcript` or `path` is required")),
+    }
+}
+
+/// The largest transcript file `transcript.set` reads: hours of words, as the media cache allows.
+const MAX_TRANSCRIPT_FILE_BYTES: u64 = crate::transcript_cache::MAX_ENTRY_BYTES;
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     // only a call that names no item deletes every transcript: one that names them unreadably is refused
@@ -1788,7 +1805,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.set",
             "Import Transcript",
             &[],
-            r#"{"item":id,"transcript":{"language":str,"speakers":[{"name":str}],"words":[{"text":str,"start":tick,"end":tick,"speaker":n?}]}}"#,
+            r#"{"item":id,"transcript":{"language":str,"speakers":[{"name":str}],"words":[{"text":str,"start":tick,"end":tick,"speaker":n?}]}?,"path":str? (a JSON file holding that transcript object, instead of transcript)}"#,
             always,
             set,
             true,

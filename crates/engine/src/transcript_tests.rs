@@ -190,6 +190,45 @@ fn set_delete_and_models() {
     assert!(m["models"].as_array().unwrap().iter().any(|x| x["id"] == "whisper-base"));
 }
 
+/// #1545: a transcript too long for one MCP argument is read from a JSON file, the same object `transcript` takes
+/// inline, as one undo step; a missing, oversized, unreadable or doubled source is refused and stores nothing.
+#[test]
+fn set_reads_a_transcript_file() {
+    let (mut s, item, _) = session();
+    let dir = tempfile::tempdir().unwrap();
+    let words: Vec<_> = (0..5_000).map(|i| json!({"text": format!("w{i}"), "start": i * 2_000, "end": i * 2_000 + 1_000})).collect();
+    let file = dir.path().join("lyrics.json");
+    std::fs::write(&file, json!({"language": "fr", "words": words}).to_string()).unwrap();
+    let undo = s.history.undo.len();
+    let r = s.execute("transcript.set", json!({"item": item.0, "path": file.to_string_lossy()})).unwrap();
+    assert_eq!(r["words"], 5_000);
+    let tr = &s.project.transcripts[&item];
+    assert_eq!((tr.language.as_str(), tr.words.len(), tr.source.as_str()), ("fr", 5_000, "imported"));
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+
+    s.execute("transcript.delete", json!({"items": [item.0]})).unwrap();
+    let bad_json = dir.path().join("bad.json");
+    std::fs::write(&bad_json, "{\"words\": 3}").unwrap();
+    let huge = dir.path().join("huge.json");
+    std::fs::File::create(&huge).unwrap().set_len(crate::transcript_cache::MAX_ENTRY_BYTES + 1).unwrap();
+    let t = json!({"words": [{"text": "a", "start": 0, "end": 1}]});
+    for p in [
+        json!({"item": item.0, "path": huge.to_string_lossy()}),
+        json!({"item": item.0, "path": dir.path().join("missing.json").to_string_lossy()}),
+        json!({"item": item.0, "path": dir.path().to_string_lossy()}),
+        json!({"item": item.0, "path": bad_json.to_string_lossy()}),
+        json!({"item": item.0, "path": 3}),
+        json!({"item": item.0, "path": file.to_string_lossy(), "transcript": t}),
+        json!({"item": item.0}),
+    ] {
+        let e = s.execute("transcript.set", p.clone()).unwrap_err();
+        assert!(!e.to_string().contains("internal error"), "{p}: refused, not a panic: {e}");
+        assert!(s.project.transcripts.is_empty(), "{p}: a refused call stores nothing");
+    }
+    let r = s.execute("transcript.set", json!({"item": item.0, "path": file.to_string_lossy(), "transcript": null})).unwrap();
+    assert_eq!(r["words"], 5_000, "a null transcript is no transcript");
+}
+
 #[test]
 fn generate_without_a_transcriber() {
     let (mut s, item, _) = session();
