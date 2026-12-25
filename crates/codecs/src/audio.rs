@@ -657,7 +657,13 @@ impl AudioFileSource {
             if pkt.track_id() != track.id {
                 continue;
             }
-            let Ok(channels) = dec.decode(&pkt)? else { continue };
+            let channels = match dec.decode(&pkt)? {
+                Ok(channels) => channels,
+                Err(e) => {
+                    log::debug!("skipping undecodable packet: {e:?}");
+                    continue;
+                }
+            };
             if samples.is_empty() {
                 samples = vec![Vec::new(); channels.len()];
             }
@@ -736,6 +742,30 @@ pub(crate) fn cache_packet<P: PacketBytes>(packets: &mut HashMap<usize, Arc<P>>,
     }
 }
 
+struct RestorePending(bool);
+
+impl Drop for RestorePending {
+    fn drop(&mut self) {
+        if self.0 {
+            filmcraft_media::pending::mark();
+        }
+    }
+}
+
+/// Read a decoder pre-roll packet, separating deferred web reads from ordinary I/O errors:
+/// deferred reads propagate `Err` to stop the request at once, while ordinary I/O errors return
+/// `Ok(None)` so the target packet can still be concealed without caching.
+pub(crate) fn read_preroll<T>(read: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    let _restore = RestorePending(filmcraft_media::pending::take());
+    let result = read();
+    let deferred = filmcraft_media::pending::is_set();
+    match result {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if deferred => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Most samples (all channels together) a standalone ADTS file decodes into memory: 4 GiB of f32,
 /// about three hours of 48 kHz stereo. Longer files are refused rather than allocated.
 const MAX_ADTS_SAMPLES: usize = 1 << 30;
@@ -787,7 +817,18 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
         if cfg != asc {
             continue;
         }
-        let decoded = dec.decode(payload, 0).ok().filter(|c| out.is_empty() || c.len() == out.len());
+        let decoded = match dec.decode(payload, 0) {
+            Ok(c) if out.is_empty() || c.len() == out.len() => Some(c),
+            Ok(_) => None,
+            Err(e) => {
+                if out.is_empty() {
+                    log::debug!("skipped undecodable frame, no samples emitted: {e:?}");
+                } else {
+                    log::debug!("replaced undecodable frame with per-channel silence to preserve timing: {e:?}");
+                }
+                None
+            }
+        };
         match decoded {
             Some(c) if out.is_empty() => {
                 last = c.first().map_or(0, Vec::len);
