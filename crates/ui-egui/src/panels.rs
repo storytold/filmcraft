@@ -195,8 +195,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
         PanelKind::AudioMeters => meters::show(app, ui),
         PanelKind::LumetriColor => lumetri::show(app, ui, rect),
         PanelKind::Properties if graphics::graphic_selected(app) => graphics::properties(app, ui, rect),
-        PanelKind::Properties if text::caption_selected(app) => text::caption_properties(app, ui, rect),
-        PanelKind::Properties => effect_controls::properties_panel(app, ui, rect),
+        PanelKind::Properties => {
+            graphics::clear_layer_selection_cache(ui);
+            if text::caption_selected(app) {
+                text::caption_properties(app, ui, rect);
+            } else {
+                effect_controls::properties_panel(app, ui, rect);
+            }
+        }
         PanelKind::EssentialGraphics => graphics_templates::essential_graphics(app, ui, rect),
         PanelKind::History => misc::history(app, ui, rect),
         PanelKind::Markers => misc::markers(app, ui, rect),
