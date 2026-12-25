@@ -382,7 +382,19 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 num("dissolve_position", "Dissolve Position", 50.0, 100.0, "%"),
             ],
         ),
-        tr("motion_tween", "Motion Tween", SMART, m, vec![range("scale", "Scale Match", 15.0, 0.0, 100.0, "%")]),
+        tr(
+            "motion_tween",
+            "Motion Tween",
+            SMART,
+            m,
+            vec![
+                range("scale", "Scale Match", 15.0, 0.0, 100.0, "%"),
+                // A move shared by both shots, at its full size mid-transition and none at the ends (#6201).
+                range("move_x", "Move X", 0.0, -32768.0, 32767.0, "px"),
+                range("move_y", "Move Y", 0.0, -32768.0, 32767.0, "px"),
+                angle("angle", "Angle", 0.0),
+            ],
+        ),
         tr(
             "shape_dissolve",
             "Shape Dissolve",
