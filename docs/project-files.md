@@ -732,9 +732,9 @@ from the project alone. Anything short of that proof is **stale**:
   written over too, as the watcher already treats it.
 - **An unknown identity** on either side proves nothing: an interchange import whose identity was
   still loading, a file that won't open as media, an item that records no identity at all. The
-  identity is taken at the next whole read of the file (a change the watcher reads, a relink, the
-  project opened with a proxy on the item); the browser keeps no stamps, so there a file read
-  before its bytes have loaded keeps its identity unknown until a relink reads it again.
+  identity is taken at the next whole read of the file: a change the watcher reads, a relink, the
+  project opened with a proxy on the item, or the item next opened (a monitor showing it, Create
+  Proxies) once the file's bytes have loaded.
 
 So a copy of the original is the file the proxy was made from only when it kept the original's
 time, as a Finder copy, `cp -p` and a folder moved whole do: a moved project, a link to such a copy
@@ -775,8 +775,9 @@ out of date again rather than current for a file FilmCraft hasn't read. A read a
 the copy opens counts as asked after it, even if the copy opened the very file that read is for: to
 be safe, the job then says the clip changed, and its proxy stays on disk, not attached. A read anew
 that can't read the file (in the
-browser, its bytes still loading) tells no more than the stat, so the path still awaits a read, and
-such a copy made once the file opens lands as it. Other items keep their records, at no read: what a
+browser, its bytes still loading) tells no more than the stat, so the path still awaits a read:
+such a copy made once the file opens lands as it, and so does the read made when the item is next
+opened and its bytes have loaded. Other items keep their records, at no read: what a
 project saved of each file is the last read of it where the item's path still reaches that file, or
 no file, and the watcher's first look compares the file with it, so a file changed since the save,
 or replaced after the project opens, is read then. At a new path (a moved project) the first look
@@ -799,7 +800,7 @@ watcher saw, its identity unknown, so its proxy is stale, and the pool lets go o
 opened from the file before: the item shows the file as it is, the offline slate, rather than the
 old file through a source still holding it open. The watcher tries such a file again only once its
 stamp changes again: one that becomes readable without a new size or modification time is read
-again by a relink, or, for an item with a proxy, an import that finds it or the project opened
+again by a relink, by the first opening of an item on it since that change, or, for an item with a proxy, an import that finds it or the project opened
 again. A missing original that comes back unreadable is recorded the same way: by the watcher if it
 has a read or a stamp of the file from before it went missing, else by an import that finds it, a
 relink or the project opened again; until then its proxy stands in for it. What was read of a file

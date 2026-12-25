@@ -27,10 +27,11 @@
 //! the change. A path with no read yet is only remembered at its first look. A file that can't be
 //! opened (still being written, or not media FilmCraft reads) keeps its new stamp, and is tried
 //! again only once its stamp changes again, not on every look: a file that becomes readable
-//! without a new size or modification time is read again only by a relink, or, for an item with a
-//! proxy, by the project opened again. Meanwhile each item on it records the stamp it was seen with
-//! and no identity, so a proxy made from the file before is stale, and the pool lets go of the
-//! source opened from the file before, so the item shows the slate rather than the old file.
+//! without a new size or modification time is read again only by a relink, by the first opening of
+//! an item on it since (below), or, for an item with a proxy, by the project opened again.
+//! Meanwhile each item on it records the stamp it was seen with and no identity, so a proxy made
+//! from the file before is stale, and the pool lets go of the source opened from the file before,
+//! so the item shows the slate rather than the old file.
 //!
 //! Every read of a file is also kept by the path its items name ([`Seen::read`]), as the latest
 //! read there. Every item naming the path takes a read of the watcher's at once, a read anew of a
@@ -38,6 +39,11 @@
 //! [`Session::land_reads`]: the newest read asked for there, or a proxy job's own copy of the same
 //! file made since), and any read at a history change ([`Session::take_latest_reads`]); an item
 //! whose record changes so lets go of the source opened under the old one.
+//!
+//! A read whose identity couldn't be taken (in the browser, its bytes still loading: an
+//! interchange import, or a project opened) leaves the item's record without one. When the pool
+//! next opens the item, or serves the source it holds for it, it tries that read again, and once
+//! the identity reads, the item's whole record is that read ([`Session::land_late_reads`]).
 //!
 //! The file of media made offline is not looked at, but it keeps the stamp it was last seen with
 //! for as long as an item uses it, and a change found while only made-offline media uses the file
@@ -53,10 +59,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project};
+use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
 use serde_json::{Value, json};
 
-use crate::media_pool::{Identify, OfflineChange};
+use crate::media_pool::{Identify, LateRead, OfflineChange};
 use crate::{MediaPool, Result, Services, Session};
 
 /// A file's size and modification time.
@@ -576,6 +582,50 @@ impl Session {
             })
             .collect();
         self.take_records(newer);
+        self.bump_view();
+    }
+
+    /// Land the reads the pool made as it opened items whose records had no identity
+    /// ([`MediaPool::take_late_reads`]): the read made last at a path is the whole record of every
+    /// item on it without an identity then, and the latest read there ([`Self::note_reads`]). Not an
+    /// edit, as the other reads of a file aren't. Where a read anew is still on its way to the path,
+    /// that one comes first, and these wait for it. An item keeps its record where:
+    /// - its file has another stamp than the record's: the watcher reads it, with its new details;
+    /// - the latest read at the path (an import's of the same path) tells of another file: which
+    ///   of the two is the newer isn't known, and an unknown identity leaves a proxy stale.
+    ///
+    /// Called before proxy jobs' results are taken ([`crate::proxies::poll`]) and before each
+    /// command (headless sessions).
+    pub(crate) fn land_late_reads(&mut self) {
+        let unknown = |m: &MediaClip| !m.offline && m.last_read.as_ref().is_some_and(|read| read.identity.is_none());
+        // a session on another's pool (Script Help's) leaves the reads of items it doesn't have
+        let wanted = |late: &LateRead| self.project.item(late.item).and_then(|it| it.as_media()).is_some_and(unknown) && !self.pending_reads.awaits(&late.path);
+        let mut reads: HashMap<String, FileRecord> = self.media.take_late_reads(wanted).into_iter().map(|late| (late.path, late.read)).collect();
+        reads.retain(|path, read| {
+            let latest = self.media_stamps.get(path).and_then(|seen| seen.read.as_ref());
+            latest.is_none_or(|latest| latest.identity.is_none() || latest.describes(read))
+        });
+        if reads.is_empty() {
+            return;
+        }
+        let mut newer = Vec::new();
+        for it in self.project.items.values() {
+            let Some(m) = it.as_media().filter(|m| unknown(m)) else { continue };
+            let (MediaRef::File { path }, Some(record)) = (&m.media, &m.last_read) else { continue };
+            let Some(read) = reads.get(path) else { continue };
+            if record.file == read.file && matches!((record.stamp, read.stamp), (Some(then), Some(now)) if then != now) {
+                continue;
+            }
+            // the path has its read: a proxy job's copy, which may be older, no longer stands in for one
+            self.pending_reads.awaited.remove(path);
+            newer.push((it.id, read.clone()));
+        }
+        if newer.is_empty() {
+            return;
+        }
+        let items: Vec<ItemId> = newer.iter().map(|(id, _)| *id).collect();
+        self.take_records(newer);
+        self.note_reads(&items);
         self.bump_view();
     }
 
