@@ -1643,39 +1643,6 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
-/// The left gutter of a menu row that can carry a checkmark or a label swatch: the label is pushed
-/// right by these spaces and the mark is painted in the room they leave, centred 10 points from the
-/// row's left edge. The two agree at the default font and size; one constant keeps every gutter
-/// (menu bar, right-click menus) the same width.
-// Kept for readers not yet migrated: the menu gutter of menus::checked_entry; remove when they migrate
-const GUTTER: &str = "      ";
-
-/// A checkmark in the left gutter of the menu row `row`.
-// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
-fn paint_check(ui: &egui::Ui, row: egui::Rect) {
-    let c = row.left_center() + egui::vec2(10.0, 0.0);
-    let st = egui::Stroke::new(1.5, ui.visuals().text_color());
-    ui.painter().line_segment([c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.0)], st);
-    ui.painter().line_segment([c + egui::vec2(-1.0, 3.0), c + egui::vec2(4.5, -3.5)], st);
-}
-
-/// A row of a right-click menu with the menu bar's checkmark gutter, so it lines up with the
-/// checkable rows around it. `checked` is as in [`MenuItem::checked`]: `None` is a command,
-/// reported to accessibility as a plain button; `Some` is a checkable row, reported with its state
-/// and showing the checkmark when true.
-// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
-pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Option<bool>) -> egui::Response {
-    let r = ui.add_enabled(enabled, egui::Button::new(format!("{GUTTER}{label}")));
-    r.widget_info(|| match checked {
-        Some(checked) => egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label),
-        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
-    });
-    if checked == Some(true) {
-        paint_check(ui, r.rect);
-    }
-    r
-}
-
 /// A menu tree entry for display / `ui.menu.list`.
 // Kept for readers not yet migrated: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when they migrate
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -1688,6 +1655,14 @@ pub struct MenuItem {
     /// Checkmark state of toggle / radio items (None = not checkable).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
+}
+
+/// A divider occupies the same six points as the other gaps in these compact menus.
+pub(crate) fn menu_divider(ui: &mut egui::Ui) {
+    use craft::ui::contract::{Props as _, Show as _};
+    let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let (id, rect) = ui.allocate_space(egui::vec2(width, 6.0));
+    craft::ui::display::Divider::horizontal().id(id).show_at(ui, rect);
 }
 
 #[cfg(test)]
