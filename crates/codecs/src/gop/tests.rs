@@ -742,6 +742,120 @@ fn starting_over_after_lost_hardware_can_be_cancelled_and_carries_on() {
     assert_eq!(counts(), (2, LOST_AT + 121));
 }
 
+/// A request with a decoder of its own stops when nobody wants the frame any more, as one of the
+/// cache does: at first, and while it starts over.
+#[test]
+fn a_private_decode_can_be_cancelled() {
+    for (at, resets) in [(30, 1), (LOST_AT + 30, 2)] {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s = LostSamples { s: samples(300, 250, 0, false), cancel: Some((at, flag.clone())) };
+        let c = GopCache::new(None);
+        let r = filmcraft_media::cancel::with_cancel(&flag, || c.private_decode(&s, 120, 120_000, 300));
+        assert!(matches!(r, Err(CodecError::Cancelled)), "{:?}", r.map(|_| ()));
+        assert_eq!((s.s.resets.load(Ordering::Relaxed), s.s.decodes.load(Ordering::Relaxed)), (resets, at + 1));
+    }
+}
+
+/// Hardware that fails at its first sample, on a machine without a decoder in software.
+struct NoSoftware {
+    failed: bool,
+}
+
+impl VideoDecoder for NoSoftware {
+    fn decode(&mut self, _: &[u8], _: i64) -> crate::Result<Vec<DecodedFrame>> {
+        let why = if self.failed { "no decoder" } else { "device lost; no software decoder" };
+        self.failed = true;
+        Err(CodecError::Decode(why.into()))
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        Vec::new()
+    }
+    fn reset(&mut self) {}
+    fn name(&self) -> &str {
+        "no software"
+    }
+    fn replaced_hardware(&self) -> bool {
+        self.failed
+    }
+}
+
+/// Samples decoded by what `make` gives.
+struct MadeSamples<F>(Samples, F);
+
+impl<F: Fn() -> Box<dyn VideoDecoder> + Send + Sync> VideoSamples for MadeSamples<F> {
+    fn count(&self) -> usize {
+        self.0.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.0.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.0.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.0.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.0.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok((self.1)())
+    }
+}
+
+#[test]
+fn a_start_over_that_fails_too_tells_why_the_hardware_was_lost() {
+    let s = MadeSamples(samples(300, 250, 0, false), || Box::new(NoSoftware { failed: false }) as Box<dyn VideoDecoder>);
+    let c = GopCache::new(None);
+    let shared = c.frame(&s, 5000).map(|_| ());
+    let private = c.private_decode(&s, 5, 5000, 300).map(|_| ());
+    for r in [shared, private] {
+        assert!(matches!(&r, Err(CodecError::Decode(e)) if e.contains("device lost")), "{r:?}");
+    }
+}
+
+/// Counts how many of the pictures it gave out are still held.
+struct Counting {
+    d: Box<dyn VideoDecoder>,
+    given: Vec<std::sync::Weak<Vec<u8>>>,
+    most: Arc<AtomicUsize>,
+}
+
+impl VideoDecoder for Counting {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        self.given.retain(|w| w.strong_count() > 0);
+        self.most.fetch_max(self.given.len(), Ordering::Relaxed);
+        let out = self.d.decode(sample, pts)?;
+        for p in &out {
+            if let filmcraft_frame::PixelData::Rgba8(d) = &p.frame.data {
+                self.given.push(Arc::downgrade(d));
+            }
+        }
+        Ok(out)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.d.flush()
+    }
+    fn reset(&mut self) {
+        self.d.reset();
+    }
+    fn name(&self) -> &str {
+        "counting"
+    }
+}
+
+/// The pictures on the way to the wanted one are let go: a keyframe can be minutes away.
+#[test]
+fn a_private_decode_holds_one_picture() {
+    let most = Arc::new(AtomicUsize::new(0));
+    let inner = samples(300, 250, 0, false);
+    let d = samples(300, 250, 0, false);
+    let s = MadeSamples(inner, || Box::new(Counting { d: d.make_decoder().expect("decoder"), given: Vec::new(), most: most.clone() }) as Box<dyn VideoDecoder>);
+    let (taken, _) = GopCache::new(None).private_decode(&s, 200, 200_000, 300).expect("frame");
+    assert_eq!(index_of(&taken.frame), 200);
+    assert_eq!(most.load(Ordering::Relaxed), 1);
+}
+
 #[test]
 fn idle_caches_give_up_their_decoders_beyond_the_cap() {
     let pool = Arc::new(Pool::new(2, Duration::ZERO, FRAME_BUDGET));
