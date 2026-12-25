@@ -76,6 +76,18 @@ fn engine_edge(edge: ClipEdge) -> filmcraft_edit::Edge {
     }
 }
 
+/// The delta the release of a ripple trim of `clip`'s `edge` by `delta` applies, and why the release refuses it (a ripple
+/// that would break sync): a refused ripple leaves the edge where it is. A caption is no clip of the sequence and keeps
+/// the delta asked.
+fn released_ripple(app: &FilmcraftApp, clip: ClipId, edge: ClipEdge, delta: Tick, linked: bool) -> (Tick, Option<String>) {
+    let mode = filmcraft_edit::TrimMode::Ripple;
+    match filmcraft_engine::commands::trim_delta_linked(&app.session, clip, engine_edge(edge), mode, delta, linked) {
+        Ok(applied) => (applied, None),
+        Err(e) if app.session.active_sequence().is_some_and(|seq| seq.find_item(clip).is_some()) => (Tick::ZERO, Some(e.to_string())),
+        Err(_) => (delta, None),
+    }
+}
+
 impl Preview {
     /// Keeps the preview only while `sequence` (the active one) is the sequence it was made on: a switch to
     /// another sequence ends what the gesture showed, the Slip Monitor's frames and the tip included.
@@ -261,8 +273,16 @@ impl ClipGesture {
                 }
                 g.deltas.push((*clip, *delta));
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
+                // a ripple shows what its release does: a ripple the release refuses leaves every edge where it is,
+                // and the tip says why
+                let (applied, refused) = match kind {
+                    TrimKind::Ripple => released_ripple(app, *clip, *edge, *delta, *linked),
+                    _ => (*delta, None),
+                };
+                let delta = &applied;
+                g.tip = refused;
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
                         g.edge_moved(it, engine_edge(*edge), *delta);
@@ -414,6 +434,27 @@ mod tests {
             }
             assert_eq!(p.delta(music.id), Some(delta));
         }
+    }
+
+    /// A ripple the release refuses (the demo's sync-locked music bed is in the way of a shorter first clip) is drawn as
+    /// the release leaves it, the clip and its linked sound unchanged, and its tip gives the reason the release gives.
+    #[test]
+    fn a_ripple_the_release_refuses_is_drawn_unchanged_with_its_reason() {
+        let (mut app, seq) = demo();
+        let first = seq.video_tracks[0].items[0].clone();
+        let delta = Tick(-12 * seq.settings.frame_rate.frame_duration().0);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(first.id), edge: ClipEdge::Out, kind: TrimKind::Ripple, delta, linked: true });
+        let params = serde_json::json!({"clip": first.id.0, "edge": "out", "mode": "ripple", "delta": delta.0, "linked": true});
+        let refused = app.session.execute("timeline.trim", params).expect_err("premise: the release refuses the ripple");
+        let partners = filmcraft_engine::commands::with_links(&app.session, &[first.id]);
+        assert!(partners.len() > 1, "premise: the clip has linked sound");
+        for c in partners {
+            let was = seq.find_item(c).unwrap().1;
+            let shown = p.span(c).map(|(start, duration, _)| (start, duration));
+            assert!(shown.is_none_or(|shown| shown == (was.start, was.duration)), "{} is drawn where the release leaves it", was.name);
+        }
+        assert_eq!(p.tip(), Some(refused.to_string()), "the tip says why the release refuses it");
+        assert_eq!(p.delta(first.id), Some(Tick::ZERO), "the running delta is the one the release applies");
     }
 
     #[test]
