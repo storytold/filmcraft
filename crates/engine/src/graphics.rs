@@ -912,21 +912,24 @@ fn menu_commands() -> Vec<CommandSpec> {
                 if crate::project_import::is_project_file(&path) {
                     return Err(bad("graphics.newFromFile", format!("{path}: choose an image or video file")));
                 }
-                let r = s.execute("file.import", json!({"paths": [path]}))?;
-                let item = r["items"].as_array().and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId).ok_or_else(|| {
-                    bad(
-                        "graphics.newFromFile",
-                        r["errors"].as_array().and_then(|e| e.first()).and_then(Value::as_str).unwrap_or("nothing imported").to_string(),
-                    )
-                })?;
-                let pi = s.project.item(item).ok_or_else(|| bad("graphics.newFromFile", "no such item"))?;
-                if matches!(&pi.kind, ItemKind::Media(m) if m.info.video.is_none()) {
-                    return Err(bad("graphics.newFromFile", "the file has no picture"));
-                }
-                let (name, dur) = (pi.name.clone(), pi.duration());
-                let clip = place_video_clip(s, "graphics.newFromFile", &name, p, "New Layer from File", Vec::new(), move |_, _| (item, dur))?;
-                s.state.graphic_layers.clear();
-                Ok(json!({"clip": clip.0, "item": item.0}))
+                // the import and the clip are one step, and neither stays when the other fails
+                s.one_undo_step_or_none("New Layer from File", |s| {
+                    let r = s.execute("file.import", json!({"paths": [path]}))?;
+                    let item = r["items"].as_array().and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId).ok_or_else(|| {
+                        bad(
+                            "graphics.newFromFile",
+                            r["errors"].as_array().and_then(|e| e.first()).and_then(Value::as_str).unwrap_or("nothing imported").to_string(),
+                        )
+                    })?;
+                    let pi = s.project.item(item).ok_or_else(|| bad("graphics.newFromFile", "no such item"))?;
+                    if matches!(&pi.kind, ItemKind::Media(m) if m.info.video.is_none()) {
+                        return Err(bad("graphics.newFromFile", "the file has no picture"));
+                    }
+                    let (name, dur) = (pi.name.clone(), pi.duration());
+                    let clip = place_video_clip(s, "graphics.newFromFile", &name, p, "New Layer from File", Vec::new(), move |_, _| (item, dur))?;
+                    s.state.graphic_layers.clear();
+                    Ok(json!({"clip": clip.0, "item": item.0}))
+                })
             },
         ),
         align_cmd!("graphics.alignFrame.left", "Left", F, "left", AlignTo::Frame, has_graphic_or_clip),
