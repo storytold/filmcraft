@@ -67,11 +67,25 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
     report(app, r);
 }
 
+/// If `command` is an import that went through, puts what it still has to say (its `errors`: a file it
+/// could not read, an image sequence that ingest left out) on the status line.
+pub(crate) fn show_import_errors(app: &mut FilmcraftApp, command: &str, result: &Result<Value, String>) {
+    let Ok(result) = result else { return };
+    if !matches!(command, "file.import" | "file.importImageSequence" | "file.importFromMediaBrowser" | "mediaBrowser.import") {
+        return;
+    }
+    let errors: Vec<&str> = result["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !errors.is_empty() {
+        app.ui.status = errors.join("; ");
+    }
+}
+
 /// Runs `command` with the first picked path as `path`, sending an error to the status line.
 fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str, mut params: Value) {
     let Some(path) = picked_paths(picked).into_iter().next() else { return };
     params["path"] = json!(path);
     let r = app.session.execute(command, params).map_err(|e| e.to_string());
+    show_import_errors(app, command, &r);
     report(app, r);
 }
 
