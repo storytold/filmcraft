@@ -333,11 +333,13 @@ that names the sequence, clip and parameter, the older file stays, and the proje
 unsaved. A save of a project folder checks the records it writes in the same way.
 
 Auto-save and the recovery journal then keep the copies they have and write the project as it is to
-`<name> (cannot be opened <session>).fcproj` in the auto-save folder. Each running FilmCraft has one
-such file for a project name and writes over it each time, unless the file was changed since, as by a
-repair: then it stays, and the next name (`<session>-2`) is used. When there are more than five for a
-name, the oldest are deleted, but none of the last day and none that opens. They are no auto-save versions: they aren't listed, and no
-version is deleted for them. FilmCraft says so once, until a copy that opens has been made again. When
+`<name> (cannot be opened <session>).fcproj` in the auto-save folder. With automatic saves off, the
+recovery journal's copy goes to `<data dir>/Auto-Save/` instead. Each opened project has one such file
+and writes over it each time. The next name (`<session>-2`, up to `-11`) is used when another project
+of that name was opened in the same session, or when the file was changed since, as by a repair: then
+the file stays. When there are more than five for a name, the oldest are deleted, but none of the last
+day and none that opens. They are no auto-save versions: they aren't listed, and no version is deleted
+for them. FilmCraft says so once, until a copy that opens has been made again. When
 the file can't be written either, it says that and tries again later.
 
 ## Saving is atomic
