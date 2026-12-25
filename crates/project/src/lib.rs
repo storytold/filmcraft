@@ -135,6 +135,15 @@ pub struct Project {
     /// that don't know it ignore it, which costs only the fallback.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+    /// Never saved: where the files that were missing when a document was opened were last known
+    /// to be, by the path the loaded project has for them (a media item's or a proxy's). Writing
+    /// the project saves that place again while the file is still missing, instead of the path it
+    /// was looked for at. `None` when that path is itself the last known one, or when two items
+    /// disagree: no other place may be saved for it. An item linked to another file has another
+    /// path, so its entry no longer counts, and does again on undo; linking or importing the file
+    /// at the path itself ends the entry.
+    #[serde(skip)]
+    pub missing_media: BTreeMap<String, Option<String>>,
 }
 
 /// The absolute paths a project file keeps beside a media item's relative ones
@@ -175,7 +184,43 @@ impl Project {
             narrations: BTreeMap::new(),
             notes: String::new(),
             saved_media_paths: BTreeMap::new(),
+            missing_media: BTreeMap::new(),
         }
+    }
+
+    /// Remember that the file at `path` was missing and last known to be at `last_known`
+    /// ([`Self::missing_media`]).
+    pub fn note_missing_media(&mut self, path: String, last_known: Option<String>) {
+        match self.missing_media.entry(path) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(last_known);
+            }
+            std::collections::btree_map::Entry::Occupied(mut e) if *e.get() != last_known => {
+                e.insert(None);
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {}
+        }
+    }
+
+    /// Take over the entries of `from`, a project whose items are about to be added to this one
+    /// ([`Self::missing_media`]). An item here that has the same path without an entry was never
+    /// at the place `from` knows, and a file `from` found is no longer missing.
+    pub fn merge_missing_media(&mut self, from: &Project) {
+        for path in from.media_file_paths().filter(|p| !from.missing_media.contains_key(*p)) {
+            self.missing_media.remove(path);
+        }
+        for (path, last_known) in &from.missing_media {
+            let known = self.missing_media.contains_key(path) || !self.media_file_paths().any(|p| p == path);
+            self.note_missing_media(path.clone(), if known { last_known.clone() } else { None });
+        }
+    }
+
+    /// The path of every media item's file and proxy.
+    fn media_file_paths(&self) -> impl Iterator<Item = &String> {
+        self.items.values().filter_map(|i| i.as_media()).flat_map(|m| [Some(&m.media), m.proxy.as_ref()]).filter_map(|r| match r {
+            Some(MediaRef::File { path }) => Some(path),
+            _ => None,
+        })
     }
 
     pub fn alloc_id(&mut self) -> u64 {
