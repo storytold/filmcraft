@@ -163,6 +163,17 @@ fn choice(ui: &mut egui::Ui, actions: &Actions, key: &str, value: u32, entries: 
     edits(actions, key, out.events, 1.0);
 }
 
+/// One edit event of the setting `key` of `clips`.
+fn edit(app: &mut FilmcraftApp, clips: &[u64], key: &str, event: &EditEvent<Value>, value: Value) -> Result<Value, String> {
+    let mut params = json!({"key": key, "clips": clips, "value": value});
+    // essentialSound.set merges changes of one setting unless told a new step begins: a click
+    // (a Set) is a step of its own, as a drag is.
+    if matches!(event, EditEvent::Set { .. }) {
+        params["begin"] = json!(true);
+    }
+    crate::value_edit::run(app, event, "essentialSound.set", params, &format!("essentialSound:{clips:?}:{key}"))
+}
+
 /// Shows the Essential Sound panel for the selected audio clips.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let ids = filmcraft_engine::essential_sound::targets(&app.session, &Value::Null);
@@ -256,15 +267,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
                 app.session.execute(name, params).map_err(|e| e.to_string())
             }
-            Action::Edit(key, event, value) => {
-                let mut params = json!({"key": key, "clips": clips, "value": value});
-                // essentialSound.set merges changes of one setting unless told a new step begins: a click
-                // (a Set) is a step of its own, as a drag is.
-                if matches!(event, EditEvent::Set { .. }) {
-                    params["begin"] = json!(true);
-                }
-                crate::value_edit::run(app, &event, "essentialSound.set", params, &format!("essentialSound:{key}"))
-            }
+            Action::Edit(key, event, value) => edit(app, &clips, &key, &event, value),
             Action::Notice(message) => Err(message),
         };
         if let Err(error) = result {
@@ -560,4 +563,33 @@ fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
         edits(actions, "volume.levelDb", track.events, 1.0);
         switch(ui, actions, tl!("Mute"), "mute", st.mute, true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::behavior::GestureId;
+
+    use super::*;
+
+    /// The selection can move on while a control is held (Selection Follows Playhead, in playback): letting go of it
+    /// writes nothing to the clips selected by then.
+    #[test]
+    fn letting_go_of_a_control_does_not_reach_the_clips_selected_since() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let track = &session.active_sequence().unwrap().audio_tracks[0];
+        let (held, next) = (track.items[0].id, track.items[1].id);
+        session.execute("essentialSound.setType", json!({"clips": [held.0, next.0], "type": "dialogue"})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let sound = |app: &FilmcraftApp, clip| app.session.active_sequence().unwrap().find_item(clip).unwrap().1.essential.clone();
+        let (before, steps) = (sound(&app, next), app.session.history.undo.len());
+        let id = GestureId::new(1);
+        edit(&mut app, &[held.0], "volume.levelDb", &EditEvent::begin(id, Mixed::Same(json!(0.0)), "Volume".into(), None), json!(0.0)).unwrap();
+        edit(&mut app, &[held.0], "volume.levelDb", &EditEvent::update(id, json!(-6.0)), json!(-6.0)).unwrap();
+        assert_ne!(sound(&app, held), before, "the setting took nothing");
+        edit(&mut app, &[next.0], "volume.levelDb", &EditEvent::commit(id, Mixed::Same(json!(0.0)), json!(-6.0)), json!(-6.0)).unwrap();
+        assert_eq!(sound(&app, next), before);
+        assert_eq!(app.session.history.undo.len(), steps + 1);
+        assert!(app.edit_marks.is_empty());
+    }
 }

@@ -289,6 +289,43 @@ fn text_committed_by_an_input_method_is_typed_on_the_monitor() {
     assert_eq!(layer_texts(&mut d, clip), vec!["A".to_owned()]);
 }
 
+/// A click that ends the edit after an undo writes nothing, so Redo still brings the typing back.
+#[test]
+fn ending_a_text_edit_after_an_undo_keeps_the_redo_step() {
+    let mut d = Driver::new();
+    let clip = new_text_layer(&mut d, None, "AB", 500.0);
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 1, "anchor": 1}}));
+    d.frames(3);
+    d.ok("ui.type", json!({"text": "x"}));
+    d.frames(2);
+    assert_eq!(layer_texts(&mut d, clip), vec!["AxB".to_owned()]);
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert_eq!(layer_texts(&mut d, clip), vec!["AB".to_owned()]);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.95, "y": pic[1] + pic[3] * 0.95}));
+    d.frames(3);
+    assert!(d.harness.state().ui.gfx_edit.as_ref().is_none_or(|e| e.clip != clip || e.layer != 0), "the click ended the edit");
+    d.exec("edit.redo", json!({}));
+    d.frames(2);
+    assert_eq!(layer_texts(&mut d, clip), vec!["AxB".to_owned()]);
+}
+
+/// Letting go of a handle where the drag left it changes nothing more: an animated Position gets no keyframe from it.
+#[test]
+fn releasing_a_handle_runs_no_further_edit() {
+    let mut d = Driver::new();
+    let (_, pre) = d.point_text();
+    let h = d.handle(&pre, 2);
+    d.ok("ui.click", json!({"x": h.0, "y": h.1, "hold": true}));
+    d.ok("ui.move", json!({"x": h.0, "y": h.1 + 40.0}));
+    d.frames(3);
+    let held = d.exec("project.inspect", json!({}))["revision"].clone();
+    d.ok("ui.release", json!({"x": h.0, "y": h.1 + 40.0}));
+    d.frames(3);
+    assert_eq!(d.exec("project.inspect", json!({}))["revision"], held);
+}
+
 /// Moving to another panel while a syllable is still marked keeps it in the layer, as one undo step with the rest of
 /// the session's typing.
 #[test]
