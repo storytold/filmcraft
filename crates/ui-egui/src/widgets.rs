@@ -145,7 +145,9 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
 /// Up/Down in a hot number's text field step the typed value as Premiere does: by 1, or by the last
 /// shown digit when the range is narrow (Exposure steps 0.01); Shift is x10 and Command x0.1, the
 /// drag multipliers. The new value replaces the text, stays selected (typing still replaces it) and
-/// is returned to be applied. The keys are consumed so the `TextEdit` does not move its caret.
+/// is returned to be applied. A step that leaves an applied number where it was (at the limit)
+/// applies nothing, also when the value only rounds to it. The keys are consumed so the `TextEdit`
+/// does not move its caret.
 /// The stepped text is recorded as applied here, not after the `TextEdit`: that can replace it with
 /// text typed in the same frame, which is a new edit.
 /// Call before drawing the `TextEdit` of the hot number `id` that holds `buf`.
@@ -195,18 +197,41 @@ fn step_typed_value(ui: &Ui, id: egui::Id, buf: &mut String, value: f64, range: 
     // the step is a power of ten; up to seven digits, so Command keeps a tenth of a sixth digit
     let step_digits = (-step.log10()).round().clamp(0.0, 7.0) as usize;
     let decimals = shown.max(step_digits);
+    let applied = ui.data(|d| d.get_temp::<String>(id.with("applied"))).is_some_and(|a| a == *buf);
     let text = format!("{:.decimals$}", (current + direction * step).clamp(range.0, range.1));
     let new = text.parse::<f64>().ok()?;
-    let len = text.chars().count();
     // also at the edge of the range, where the text can change (more digits) and the value does not
-    ui.data_mut(|d| d.insert_temp(id.with("applied"), text.clone()));
+    record_applied(ui, id, &text);
     *buf = text;
+    // at the edge of the range the number does not change: nothing to apply
+    let pinned = applied && (new - current).abs() <= f64::EPSILON;
+    (!pinned && (new - value).abs() > f64::EPSILON).then_some(new)
+}
+
+/// Record `text` as what the hot number `id` has applied, and select all of it in the text field.
+fn record_applied(ui: &Ui, id: egui::Id, text: &str) {
+    ui.data_mut(|d| d.insert_temp(id.with("applied"), text.to_owned()));
     let edit_id = id.with("edit");
     let mut st = egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
-    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(len))));
+    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
     st.store(ui.ctx(), edit_id);
-    // at the edge of the range the value does not change: nothing to apply
-    ((new - value).abs() > f64::EPSILON).then_some(new)
+}
+
+/// For a caller that limits what the hot number `id` reported (a wheel axis scaled back onto its
+/// disc): a text field still open on the applied number shows `value` instead, with at least
+/// `decimals` digits, so the next step starts from it. Text entered since is left alone.
+pub(crate) fn show_applied(ui: &Ui, id: egui::Id, value: f64, decimals: usize) {
+    let Some(text) = ui.data(|d| d.get_temp::<String>(id.with("editing"))) else { return };
+    if ui.data(|d| d.get_temp::<String>(id.with("applied"))).is_none_or(|a| a != text) {
+        return;
+    }
+    let digits = text.split_once('.').map_or(0, |(_, f)| f.len()).max(decimals);
+    let shown = format!("{value:.digits$}");
+    if shown != text {
+        record_applied(ui, id, &shown);
+        ui.data_mut(|d| d.insert_temp(id.with("editing"), shown));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Whether a field has keyboard focus, also while the window is in the background: `has_focus` is

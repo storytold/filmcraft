@@ -255,6 +255,32 @@ fn effect_controls_wheel_rows_edit_x_and_y() {
     let diag = shadows(&mut d);
     let h = std::f64::consts::FRAC_1_SQRT_2;
     assert!(near(diag, (h, h)), "{diag:?}");
+    let set_shadows = |d: &mut Driver, (x, y): (f64, f64)| {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": idx, "param": "wheel_shadows", "value": [x, y]}));
+        d.frames(2);
+    };
+    let step_x_up = |d: &mut Driver| {
+        d.ok("ui.key", json!({"key": "Up"}));
+        d.frames(2);
+    };
+    // Up to X's limit scales the pair onto the disc: the open field follows, so the next Up is a
+    // step from what is stored, not the limit asked for again
+    set_shadows(&mut d, (0.99, 0.5));
+    d.click("effectControls.lumetri.wheel_shadows.x");
+    step_x_up(&mut d);
+    let first = shadows(&mut d);
+    step_x_up(&mut d);
+    let second = shadows(&mut d);
+    assert!(second.0 > first.0 && second.0 - first.0 < 0.01 && second.1 < first.1, "{first:?} {second:?}");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    assert_eq!(shadows(&mut d), second, "leaving the field applies nothing again");
+    // an X that already reads 1.00 has no step up left, though the stored value only rounds to it
+    set_shadows(&mut d, (0.996, 0.089));
+    d.click("effectControls.lumetri.wheel_shadows.x");
+    step_x_up(&mut d);
+    assert_eq!(shadows(&mut d), (0.996, 0.089));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    set_shadows(&mut d, diag);
     // the Color Grading panel's wheel shows that offset and leaves it as it is
     d.ok("ui.set", json!({"workspace": "Color"}));
     d.frames(3);

@@ -842,7 +842,15 @@ fn param_value_widget(
                 app.auto.add(&format!("effectControls.{}.{}.y", e.effect, pkey), shown, &format!("{label} Y"));
             }
             if nx.is_some() || ny.is_some() {
-                set = Some(json!(wheel_offset(nx.unwrap_or(p.x), ny.unwrap_or(p.y))));
+                let [x, y] = wheel_offset(nx.unwrap_or(p.x), ny.unwrap_or(p.y));
+                // a field still open after an arrow step shows what is written, not what it asked for
+                if nx.is_some() {
+                    crate::widgets::show_applied(vui, id.with("x"), x, 2);
+                }
+                if ny.is_some() {
+                    crate::widgets::show_applied(vui, id.with("y"), y, 2);
+                }
+                set = Some(json!([x, y]));
             }
         }
         (ParamKind::Bool, ParamValue::Bool(b)) => {
