@@ -140,6 +140,41 @@ fn caption_commands_need_tracks_and_navigate() {
 }
 
 #[test]
+fn captions_import_and_set_style_report_the_selected_missing_family_fallback() {
+    let dir = std::env::temp_dir().join(format!("fc-cap-font-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = demo();
+    let vtt = dir.join("talk.vtt");
+    std::fs::write(&vtt, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n").unwrap();
+    let imported = s.execute("captions.import", json!({"path": vtt, "font": "FilmCraft Missing Family Test"})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].style.font, "FilmCraft Missing Family Test");
+    assert_eq!(imported["warnings"][0], "caption font family `FilmCraft Missing Family Test` is unavailable; using `Inter`");
+
+    let ordinary_path = dir.join("ordinary.vtt");
+    std::fs::write(&ordinary_path, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n").unwrap();
+    let ordinary = s.execute("captions.import", json!({"path": ordinary_path, "font": "Inter"})).unwrap();
+    assert!(ordinary["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].style.font, "Inter", "an explicit bundled default is stored");
+
+    let (mut timed, _) = timecoded_sequence(29.97, 107_892, 2.0);
+    let scc = b"Scenarist_SCC V1.0\n\n00:00:01;19\t9420 9420 94ae 94ae 9476 9476 97a1 97a1 c8e5 ecec ef80 942f 942f\n\n00:00:05;00\t942c 942c\n\n";
+    let scc_path = dir.join("zero.scc");
+    std::fs::write(&scc_path, scc).unwrap();
+    let combined = timed.execute("captions.import", json!({"path": scc_path, "font": "FilmCraft Missing Family Test"})).unwrap();
+    assert!(combined["warnings"][0].as_str().unwrap().contains("start before the sequence's start timecode"));
+    assert_eq!(combined["warnings"][1], "caption font family `FilmCraft Missing Family Test` is unavailable; using `Inter`");
+
+    s.execute("captions.newTrack", json!({})).unwrap();
+    let warned = s.execute("captions.setStyle", json!({"track": "C1", "font": "FilmCraft Missing Family Test", "fontStyle": "Medium"})).unwrap();
+    assert_eq!(warned["warnings"][0], "caption font family `FilmCraft Missing Family Test` is unavailable; using `Inter`");
+    let unchanged = s.execute("captions.setStyle", json!({"track": "C1", "size": 24})).unwrap();
+    assert!(unchanged.is_null(), "ordinary style edits retain their prior null response");
+    let built_in = s.execute("captions.setStyle", json!({"track": "C1", "font": "Inter"})).unwrap();
+    assert!(built_in.is_null());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn caption_list_track_filter_never_falls_back_to_every_track() {
     let mut s = demo();
     s.execute("captions.newTrack", json!({})).unwrap();
