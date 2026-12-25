@@ -193,7 +193,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
             "audio" => "audio",
             "image" => "image",
             "caption" => "captions",
-            "project" => "file",
+            "project" | "effectcraft" => "file",
             _ => "film",
         };
         let ready = {
@@ -232,6 +232,8 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
             if entry.is_dir {
                 super::exec(app, &ctx, "mediaBrowser.navigate", serde_json::json!({"path": path}));
                 super::refresh(&ctx);
+            } else if entry.kind == "effectcraft" {
+                super::exec(app, &ctx, "effectcraft.openProject", serde_json::json!({"path": path}));
             } else if matches!(entry.kind, "project" | "caption") {
                 super::exec(app, &ctx, "mediaBrowser.import", serde_json::json!({"paths": [path]}));
             } else {
@@ -342,6 +344,8 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &
                     if entry.is_dir {
                         super::exec(app, &ctx, "mediaBrowser.navigate", serde_json::json!({"path": path}));
                         super::refresh(&ctx);
+                    } else if entry.kind == "effectcraft" {
+                        super::exec(app, &ctx, "effectcraft.openProject", serde_json::json!({"path": path}));
                     } else if matches!(entry.kind, "project" | "caption") {
                         super::exec(app, &ctx, "mediaBrowser.import", serde_json::json!({"paths": [path]}));
                     } else {

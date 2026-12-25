@@ -28,6 +28,51 @@ pub enum Which {
 }
 
 /// A monitor's transient runtime state in `UiState::monitors`: Source is slot 0, Program slot 1.
+/// What the overlays on a clip being rendered by EffectCraft say (the timeline's and the monitors').
+pub(crate) fn effectcraft_overlay_text(fraction: f32, frames_flow: bool) -> String {
+    if frames_flow {
+        tlf!("EffectCraft: rendering {pct}%", pct = (fraction.clamp(0.0, 1.0) * 100.0).round() as u32)
+    } else {
+        tl!("EffectCraft: preparing…").to_string()
+    }
+}
+
+/// The render of the clip the monitor shows, while EffectCraft renders it: the topmost clip under
+/// the Program playhead, or the Source monitor's clip. (progress 0..1, frames flowing yet)
+fn effectcraft_on_screen(app: &FilmcraftApp, which: Which) -> Option<(f32, bool)> {
+    match which {
+        Which::Program => {
+            let time = app.session.playhead();
+            app.session.active_sequence().and_then(|q| {
+                // the last video track is the topmost: only its clip is on screen, so only its render shows
+                q.video_tracks.iter().rev().find_map(|tr| tr.item_at(time)).and_then(|it| app.session.effectcraft_clip_overlay(it.id, it.item))
+            })
+        }
+        Which::Source => app.session.state.source_item.and_then(|item| app.session.effectcraft_clip_overlay(filmcraft_project::ClipId(u64::MAX), item)),
+    }
+}
+
+/// A dim layer over the picture with what EffectCraft is doing and a wide progress bar: on a short
+/// clip the mark on the timeline is easy to miss.
+fn draw_effectcraft_progress(ui: &egui::Ui, pic: Rect, (fraction, frames_flow): (f32, bool)) {
+    use egui::Color32;
+    if pic.width() < 40.0 || pic.height() < 24.0 {
+        return;
+    }
+    let text = effectcraft_overlay_text(fraction, frames_flow);
+    let accent = ui.visuals().selection.bg_fill;
+    let p = ui.painter().with_clip_rect(pic.intersect(ui.clip_rect()));
+    p.rect_filled(pic, 0.0, Color32::from_black_alpha(150));
+    let bar_w = (pic.width() * 0.6).clamp(60.0, 560.0).min(pic.width() - 16.0);
+    let bar = Rect::from_center_size(pic.center() + vec2(0.0, 14.0), vec2(bar_w, 8.0));
+    // a solid panel, so the text reads over whatever is under it (the offline slate, a frame)
+    let panel = Rect::from_center_size(pic.center() + vec2(0.0, -2.0), vec2(bar_w + 48.0, 62.0)).intersect(pic);
+    p.rect_filled(panel, 8.0, Color32::from_black_alpha(232));
+    p.rect_filled(bar, 4.0, Color32::from_white_alpha(40));
+    p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * fraction.clamp(0.0, 1.0), bar.max.y)), 4.0, accent);
+    p.text(pos2(pic.center().x, bar.min.y - 8.0), egui::Align2::CENTER_BOTTOM, text, egui::FontId::proportional(14.0), Color32::WHITE);
+}
+
 pub(crate) fn runtime(app: &FilmcraftApp, which: Which) -> &crate::state::MonitorRuntime {
     &app.ui.monitors[match which {
         Which::Source => 0,
@@ -226,6 +271,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     if !craft::ui::runtime::measure::effect(&ctx, "monitor canvas") {
         return;
     }
+    let effectcraft = if reference || cinema { None } else { effectcraft_on_screen(app, which) };
     let prefix = if which == Which::Program { "program" } else { "source" };
     let canvas_id = ui.make_persistent_id((prefix, if reference { "reference-canvas" } else { "picture-canvas" }));
     // The document is in square pixels (the frame's width times its pixel aspect), as the canvas
@@ -389,6 +435,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             if mv.center_grid && !reference && !cinema {
                 let rect = picture_rect.unwrap_or(body.rect);
                 crate::panels::monitor_view::center_grid(ui.painter(), rect, mv.center_grid_pattern);
+            }
+            if let Some(state) = effectcraft {
+                draw_effectcraft_progress(ui, picture_rect.unwrap_or(body.rect), state);
             }
             if !reference && !cinema && mv.display != DisplayMode::Composite && mv.display != DisplayMode::Comparison {
                 let label = match mv.display {

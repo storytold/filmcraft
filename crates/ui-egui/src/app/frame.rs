@@ -19,6 +19,7 @@ impl FilmcraftApp {
     /// ([`filmcraft_engine::media_watch`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn tick_media_refresh(&mut self, ctx: &egui::Context, now: f64) {
+        self.tick_effectcraft(ctx);
         if let Some(r) = self.session.poll_media_scan() {
             match r {
                 Ok(r) => {
@@ -58,6 +59,46 @@ impl FilmcraftApp {
             return crate::os_window::name().into();
         }
         if self.session.is_dirty() { tlf!("{name} - Edited", name = self.session.project.name) } else { self.session.project.name.clone() }
+    }
+
+    /// EffectCraft compositions saved in EffectCraft are rendered again and the clips switch to the
+    /// new movies; replacements and imported projects finish rendering in the background. Their
+    /// outcomes are toasts, their progress the status line.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn tick_effectcraft(&mut self, ctx: &egui::Context) {
+        use crate::menus::effectcraft_toast;
+        match self.session.poll_effectcraft_sync() {
+            Some(Ok(n)) if n > 0 => effectcraft_toast(ctx, format!("Rendered {n} EffectCraft composition(s)"), false),
+            Some(Err(e)) => effectcraft_toast(ctx, e, true),
+            _ => {}
+        }
+        for r in self.session.poll_effectcraft_jobs() {
+            match r {
+                Ok(v) => {
+                    let done = if v["imported"].is_null() {
+                        tl!("Replaced the clip with the EffectCraft composition")
+                    } else {
+                        tl!("Imported the EffectCraft composition")
+                    };
+                    let open_error = v["openError"].as_str();
+                    effectcraft_toast(ctx, open_error.map_or_else(|| done.to_string(), str::to_string), open_error.is_some());
+                    // the new movie and project are in the Media Browser's folder now
+                    panels::media_browser::refresh(ctx);
+                }
+                Err(e) => {
+                    self.ui.status = e.clone();
+                    effectcraft_toast(ctx, e, true);
+                }
+            }
+        }
+        if let Some(text) = self.session.effectcraft_progress() {
+            self.ui.status = text;
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if !self.session.ec_links.is_empty() {
+            self.session.start_effectcraft_sync();
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
     }
 
     /// Top-level UI pass: honor the injected panic test hook, then lay out the window on one
@@ -161,6 +202,8 @@ impl FilmcraftApp {
         crate::notices::ends(self, &ctx, &notices.ends);
         panels::shortcuts::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::menus::show_effectcraft_prompt(self, &ctx);
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
         updates_ui::show(self, ui);

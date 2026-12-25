@@ -428,6 +428,9 @@ pub struct FilmcraftApp {
     /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
     /// [`panels::shortcuts`]), with how many of the pending keys it names.
     pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
+    /// The Overwrite / Keep Old question of Replace With EffectCraft Composition: the command's
+    /// parameters and the files that already exist ([`menus::show_effectcraft_prompt`]).
+    pub ec_prompt: Option<(serde_json::Value, Vec<String>)>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
