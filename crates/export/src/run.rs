@@ -121,8 +121,8 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
 /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
 ///
 /// A single file on disk is rendered next to its destination and takes the destination's name only
-/// once it is complete, so a failed or cancelled export leaves any earlier file at that path as it
-/// was (#2793).
+/// once it is complete (a file with more than one name is overwritten in place instead), so a failed
+/// or cancelled export leaves any earlier file at that path as it was (#2793).
 pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     let Some((staged, file, destination)) = reserve_staging(settings)? else { return export_pooled(project, seq, settings, sources, progress) };
     // declared before `staging`, so the reserved file is closed before the guard removes it
@@ -136,10 +136,10 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
     // the reserved file is closed before it is renamed or removed (Windows can't rename it open)
     drop(staging);
     let mut report = result?;
-    let renamed = std::fs::rename(&staged, &destination);
-    // a failed rename keeps the finished file the error points to
+    let published = publish(&staged, &destination);
+    // a failed rename or copy keeps the finished file the error points to
     guard.armed = false;
-    if let Err(e) = renamed {
+    if let Err(e) = published {
         return Err(ExportError::Io(format!("{}: {e} (the finished export is in {staged})", settings.path)));
     }
     report.path = settings.path.clone();
@@ -147,6 +147,40 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
         progress.finish_staged(report.seconds);
     }
     Ok(report)
+}
+
+/// Gives the finished export at `staged` the destination's place. A destination with more than one
+/// name (hard links) is overwritten in place, so every name sees the new export: a rename would give
+/// it to this name alone and leave the others on the earlier file. Only a finished render gets here,
+/// so a cancel or a failure leaves the earlier export under every name. Any other destination is
+/// renamed over, so no name ever leads to half an export.
+fn publish(staged: &str, destination: &std::path::Path) -> std::io::Result<()> {
+    if !has_other_names(destination) {
+        return std::fs::rename(staged, destination);
+    }
+    let mut from = std::fs::File::open(staged)?;
+    // not truncated first: the earlier export stays whole until the copy over it starts
+    let mut to = std::fs::OpenOptions::new().write(true).open(destination)?;
+    let len = std::io::copy(&mut from, &mut to)?;
+    to.set_len(len)?;
+    to.sync_all()?;
+    drop(from);
+    // the export is in place; a staging file that can't be removed is only left over
+    let _ = std::fs::remove_file(staged);
+    Ok(())
+}
+
+/// Whether the file at `path` has another name too. Windows has no stable way to tell in `std`, so
+/// there a destination is always renamed over.
+#[cfg(unix)]
+fn has_other_names(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|m| m.nlink() > 1)
+}
+
+#[cfg(not(unix))]
+fn has_other_names(_: &std::path::Path) -> bool {
+    false
 }
 
 /// Cleans up a staged export that didn't reach its rename, on an error or a panic alike: the
@@ -177,7 +211,8 @@ impl Drop for StagingGuard<'_> {
 /// writing, without truncating it: a read-only or locked file refuses the export before anything is
 /// rendered, as opening it in place did. A destination that is a link is replaced where it leads,
 /// as writing through the link did, so the link stays a link; a link that leads nowhere yet is
-/// written through in place.
+/// written through in place. A destination with more than one name is overwritten in place once
+/// the render is finished ([`publish`]).
 fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs::File, std::path::PathBuf)>> {
     if cfg!(target_arch = "wasm32")
         || settings.sink.is_some()

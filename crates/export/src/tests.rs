@@ -203,6 +203,52 @@ fn an_export_to_a_link_replaces_the_file_it_leads_to() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A destination with two names (hard links) keeps the earlier export under both when the export
+/// is cancelled while rendering, and shows the new one under both once it is finished: renaming
+/// over one name would leave the other on the earlier file (#2793).
+#[cfg(unix)]
+#[test]
+fn an_export_to_a_file_with_two_names_updates_both_or_neither() {
+    use std::os::unix::fs::MetadataExt;
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("hard-link-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.mov");
+    let other = dir.join("also.mov");
+    std::fs::write(&path, b"earlier export").unwrap();
+    std::fs::hard_link(&path, &other).unwrap();
+    let mut s = ExportSettings { format: Format::Mjpeg, path: path.to_string_lossy().to_string(), scale: 0.25, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(48)));
+    let files = || {
+        let mut names = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+
+    // cancelled while rendering, as soon as the export has opened its staging file
+    let cancelled = Progress::default();
+    let cancel_once_writing = |item| {
+        if files() != ["also.mov", "out.mov"] {
+            cancelled.cancel.store(true, Ordering::Relaxed);
+        }
+        m.source(item)
+    };
+    assert!(matches!(export(&p, seq, &s, &cancel_once_writing, &cancelled), Err(ExportError::Cancelled)));
+    assert!(std::fs::read(&path).unwrap() == b"earlier export", "the cancelled export changed the earlier file");
+    assert!(std::fs::read(&other).unwrap() == b"earlier export", "the cancelled export changed the other name");
+    assert_eq!(files(), ["also.mov", "out.mov"]);
+
+    let r = export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len() as u64, r.bytes);
+    assert!(bytes != b"earlier export", "the finished export did not replace the earlier file");
+    assert!(std::fs::read(&other).unwrap() == bytes, "the other name still leads to the earlier export");
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), std::fs::metadata(&other).unwrap().ino(), "the names lead to different files");
+    assert_eq!(files(), ["also.mov", "out.mov"], "the export left its staging file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A red picture and a -6 dB tone that both start at 0.5 s on the timeline (black and silence
 /// before), for checking where an export puts the picture relative to the sound.
 fn project_starting_at_half_a_second() -> (Arc<Project>, ItemId, SourceMap) {
