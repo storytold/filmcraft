@@ -182,3 +182,53 @@ fn shift_wheel_is_scoped_to_the_native_timeline_window() {
     assert_eq!(d.app().ui.timeline.video_track_h, before + 12.);
     assert_eq!(d.view(), view);
 }
+
+/// The x range of each 45° line of the last frame, with the clip it was drawn under.
+fn hatch_lines(d: &Driver) -> Vec<(egui::Rangef, egui::Rect)> {
+    let slanted = |shape: &egui::Shape| match shape {
+        egui::Shape::LineSegment { points: [a, b], .. } if b.x > a.x && (b.x - a.x - (a.y - b.y)).abs() < 0.01 => Some(egui::Rangef::new(a.x, b.x)),
+        _ => None,
+    };
+    d.harness.output().shapes.iter().filter_map(|c| Some((slanted(&c.shape)?, c.clip_rect))).collect()
+}
+
+/// A nest that runs on past its sequence's contents is hatched there. Zoomed in, that part is far wider than the view:
+/// only the lines in view are drawn, wherever the view stands, and they cover all of it that shows.
+#[test]
+fn a_long_empty_end_of_a_nest_draws_only_the_hatch_lines_in_view() {
+    use filmcraft_project::{SequenceSettings, TrackKind};
+    use filmcraft_time::{Tick, TimeRange};
+    let zoom = craft::timeline::TimeView::MAX_ZOOM;
+    // The nest is all empty, so its hatch starts where it does. The short one comes first: were lines drawn all along
+    // it, that shows as a count, while along three hours of it they would not end.
+    for seconds in [20.0, 3.0 * 3600.0] {
+        let mut session = demo_session();
+        let nest = {
+            let active = session.state.active_sequence.unwrap();
+            let project = std::sync::Arc::make_mut(&mut session.project);
+            let inner = project.new_sequence("Inner", SequenceSettings::default(), 1, 1, None);
+            let rate = project.sequence(active).unwrap().settings.frame_rate;
+            let source = TimeRange::new(Tick::ZERO, Tick::from_seconds_f64(seconds));
+            let nest = project.make_track_item(inner, TrackKind::Video, Tick::ZERO, source, rate).unwrap();
+            assert_eq!(project.nest_overhang(&nest), Some(nest.range()));
+            let track = &mut project.sequence_mut(active).unwrap().video_tracks[0];
+            track.transitions.clear();
+            track.items = vec![nest.clone()];
+            nest.id.0
+        };
+        let (harness, tx) = launch(session, builder());
+        let mut d = start(Driver { harness, tx });
+        for start in [0.0, seconds / 2.0, seconds - 0.03] {
+            d.set_view(start, zoom);
+            let [x, _, width, _] = d.rect(&format!("timeline.clip.{nest}"));
+            let lines = hatch_lines(&d);
+            assert!(!lines.is_empty(), "{seconds} s nest at {start} s: no hatch");
+            let past = lines.iter().filter(|(line, clip)| !line.intersects(clip.x_range())).count();
+            assert!(past <= 2, "{seconds} s nest at {start} s: {past} of {} lines are out of view", lines.len());
+            let step = lines[1].0.min - lines[0].0.min;
+            assert!(step > 0.0 && lines.windows(2).all(|w| (w[1].0.min - w[0].0.min - step).abs() < 0.01), "{seconds} s nest at {start} s: uneven lines");
+            let (first, last) = (lines[0].0, lines[lines.len() - 1].0);
+            assert!(first.min <= x && last.max >= x + width - step, "{seconds} s nest at {start} s: {first:?} to {last:?} leaves a part of {x} + {width} bare");
+        }
+    }
+}
