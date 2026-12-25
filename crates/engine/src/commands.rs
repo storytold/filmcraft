@@ -1469,6 +1469,81 @@ pub(crate) fn ensure_audio_tracks(p: &mut Project, seq_id: ItemId, first: usize,
     Ok(p.sequence(seq_id).map(|q| q.audio_tracks.iter().map(|t| t.id).collect()).unwrap_or_default())
 }
 
+/// The timecode of a media item's first frame (a subclip's: its parent media's), in frames at the
+/// item's rate (0 when the file carries none), and whether the media counts it drop-frame.
+fn media_start_frames(s: &Session, item: ItemId, rate: FrameRate) -> (i64, bool) {
+    s.project
+        .resolve_media(item)
+        .map(|(_, m, _)| (m.info.start_timecode.unwrap_or(0), m.info.drop_frame_timecode && rate.supports_drop_frame()))
+        .unwrap_or((0, false))
+}
+
+/// `timeline.place`'s `sourceIn`, in media ticks: ticks or a time object, as [`tick_or_time_p`]
+/// reads it (its `timecode` counts from the clip's first frame, like the Source monitor's time),
+/// or `{"sourceTimecode": "…"}`, the timecode on the clip, read against the media's start
+/// timecode in the media's own count (drop-frame when the file's timecode is). Also whether it was
+/// a `sourceTimecode`.
+fn place_source_in_p(s: &Session, p: &Value, item: ItemId, rate: FrameRate, drop_frame: bool) -> Result<(Option<Tick>, bool)> {
+    let Some(tc) = p.get("sourceIn").and_then(|v| v.get("sourceTimecode")) else {
+        return Ok((tick_or_time_p(p, "sourceIn", rate, drop_frame, "timeline.place")?, false));
+    };
+    let tc = tc.as_str().ok_or_else(|| bad("timeline.place", "`sourceIn.sourceTimecode` must be a timecode like \"01:00:02:00\""))?;
+    let (start, df) = media_start_frames(s, item, rate);
+    let frame = parse_timecode(tc, rate, df, 0).map_err(|e| bad("timeline.place", format!("`sourceIn.sourceTimecode`: {e}")))?;
+    Ok((Some(rate.tick_of(frame.saturating_sub(start))), true))
+}
+
+/// A `sourceIn` given to `timeline.place` must be a frame of the item: one before its first frame,
+/// or at or after its end, is refused (stills and graphics have no end; an item with no frames
+/// takes none). `source_tc`: it was a `sourceTimecode`, so the error speaks in the clip's timecode,
+/// in the media's own count.
+///
+/// The check is on ticks, and the item's bounds need not be on frame boundaries, so the error
+/// lists frames only where frames decide it exactly: a `sourceIn` that starts a frame (as every
+/// frame and timecode input does) on an item some frame starts in. Then it is accepted exactly when
+/// its frame is in the list. Anything else is said in ticks, so the message never names a refused
+/// position as a frame it also lists as accepted.
+fn check_place_source_in(s: &Session, item: ItemId, sin: Tick, rate: FrameRate, source_tc: bool) -> Result<()> {
+    let first = crate::media_start(&s.project, item);
+    let end = crate::media_duration(&s.project, &s.media, item);
+    let past_end = end.is_some_and(|e| sin >= e);
+    if sin >= first && !past_end {
+        return Ok(());
+    }
+    let (start, media_df) = media_start_frames(s, item, rate);
+    // `on_clip`: the timecode on the clip, from its start and in the media's count; otherwise
+    // counted from the clip's first frame
+    let tc = |frame: i64, on_clip: bool| {
+        let (origin, df) = if on_clip { (start, media_df) } else { (0, false) };
+        filmcraft_time::format_timecode_frames(frame.saturating_add(origin), rate, df)
+    };
+    // the frames whose start the check accepts: the first that starts at or after `first`, and
+    // the one holding the last tick before `end`
+    let first_frame = rate.frame_at(first - Tick(1)).saturating_add(1);
+    let last_frame = |e: Tick| rate.frame_at(e - Tick(1));
+    let on_frame = rate.tick_of(rate.frame_at(sin)) == sin;
+    // some frame starts in the item: then its first frame is one a `sourceTimecode` can name
+    let has_frame = end.is_none_or(|e| last_frame(e) >= first_frame);
+    let at = tc(rate.frame_at(sin), source_tc);
+    let mut msg = match end {
+        Some(e) if e <= first => return Err(bad("timeline.place", "`sourceIn` is outside the clip, which has no frames")),
+        Some(e) if on_frame && has_frame => {
+            format!("`sourceIn` {at} is outside the clip, whose frames run {} to {}", tc(first_frame, source_tc), tc(last_frame(e), source_tc))
+        }
+        None if on_frame => format!("`sourceIn` {at} is outside the clip, whose frames run from {}", tc(first_frame, source_tc)),
+        Some(e) => format!("`sourceIn` {} ticks is outside the clip, which takes {} to {} ticks, end excluded", sin.0, first.0, e.0),
+        None => format!("`sourceIn` {} ticks is before the clip's first tick, {}", sin.0, first.0),
+    };
+    // the hint names the clip's first frame, so it goes wherever one starts in the clip, in ticks too
+    if start != 0 && !source_tc && has_frame {
+        msg.push_str(&format!(
+            "; this counts from the clip's first frame, so for the timecode on the clip (it starts at {}) pass {{\"sourceTimecode\": \"…\"}}",
+            tc(first_frame, true)
+        ));
+    }
+    Err(bad("timeline.place", msg))
+}
+
 /// `timeline.place` for one item (`item`).
 fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item").ok_or_else(|| bad("timeline.place", "need `item`"))?;
@@ -1485,7 +1560,11 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         Some(t) if t < Tick::ZERO => Err(bad("timeline.place", format!("`{key}` must not be negative"))),
         t => Ok(t),
     };
-    let sin_param = not_negative(tick_or_time_p(p, "sourceIn", src_rate, src_df, "timeline.place")?, "sourceIn")?;
+    let (sin_param, source_tc) = place_source_in_p(s, p, item, src_rate, src_df)?;
+    if let Some(sin) = sin_param {
+        check_place_source_in(s, item, sin, src_rate, source_tc)?;
+    }
+    let sin_param = not_negative(sin_param, "sourceIn")?;
     let dur_param = not_negative(tick_or_time_p(p, "duration", seq_rate, seq_df, "timeline.place")?, "duration")?;
     let stream_flag = |key: &str| match p.get(key) {
         None => Ok(true),
@@ -3503,15 +3582,23 @@ fn build() -> Vec<CommandSpec> {
             "Place Clip",
             [],
             None,
-            r#"{"item":id|"items":[id] (back to back, one undo step),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time":ticks|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode"}?,"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
+            r#"{"item":id|"items":[id] (back to back, one undo step),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time":ticks|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode" (from the clip's first frame)|"sourceTimecode" (the timecode on the clip)}? (a frame of the clip),"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
             has_seq,
             |s, p| {
                 let first = item_p(p, "item").or_else(|| p.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId));
                 let label = if p.get("items").is_some() { "Place Clips" } else { "Place Clip" };
-                edit_matching_sequence(s, p, first, label, |s| match p.get("items") {
-                    Some(items) => place_items(s, p, items),
-                    None => place_one(s, p),
-                })
+                let place = |s: &mut Session| {
+                    edit_matching_sequence(s, p, first, label, |s| match p.get("items") {
+                        Some(items) => place_items(s, p, items),
+                        None => place_one(s, p),
+                    })
+                };
+                // the sequence settings change before the placement, and a group that fails is rolled
+                // back but still moves the revision: a placement that would fail is refused first
+                if bool_p(p, "matchSequence") == Some(true) {
+                    s.dry_run(place)?;
+                }
+                place(s)
             }
         ),
         cmd!(

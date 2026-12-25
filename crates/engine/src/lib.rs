@@ -1475,6 +1475,19 @@ impl Session {
         })
     }
 
+    /// Whether `f` would succeed: runs it and takes its edits back either way. Unlike a group that is
+    /// rolled back, nothing shows that it ran: the project, the editor state, the history and the
+    /// revision are the ones from before, and no event tells of a change. `f` may only edit the
+    /// project and the editor state (no files, jobs or [`Session::execute`]).
+    pub(crate) fn dry_run<R>(&mut self, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<()> {
+        let (project, state, history) = (self.project.clone(), self.state.clone(), self.history.clone());
+        let (revision, events) = (self.revision, self.events.len());
+        let r = f(self);
+        (self.project, self.state, self.history, self.revision) = (project, state, history, revision);
+        self.events.truncate(events);
+        r.map(drop)
+    }
+
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
     }

@@ -95,6 +95,125 @@ fn place_source_range_in_frames_and_timecode_equals_ticks() {
     assert_eq!(place(json!(sin.0), json!({"timecode": "00:00:02:00"})), by_ticks, "48 frames at 24 fps");
 }
 
+/// A 40 s, 25 fps offline file whose timecode starts at 14:30:42:00, in a 25 fps sequence.
+fn timecoded_session() -> (Session, ItemId) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Timecode test","fps":25})).unwrap();
+    let p = json!({"name":"A001","audio":false,"fps":25,"seconds":40,"timecode":"14:30:42:00"});
+    let item = s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap();
+    (s, ItemId(item))
+}
+
+/// `{"sourceTimecode": …}` is the timecode on the clip, read against its start timecode (a
+/// subclip's against its parent's); `{"timecode": …}` still counts from the clip's first frame.
+#[test]
+fn place_source_in_by_source_timecode_reads_the_clip_start_timecode() {
+    let (mut s, item) = timecoded_session();
+    let sub = s.execute("clip.makeSubclip", json!({"item":item.0,"startFrame":25,"endFrame":100})).unwrap()["item"].as_u64().unwrap();
+    let want = s.project.item(item).unwrap().frame_rate().tick_of(50);
+    for (i, (it, source_in)) in
+        [(item.0, json!({"sourceTimecode":"14:30:44:00"})), (item.0, json!({"timecode":"00:00:02:00"})), (sub, json!({"sourceTimecode":"14:30:44:00"}))]
+            .into_iter()
+            .enumerate()
+    {
+        s.execute("timeline.place", json!({"item":it,"track":"V1","seconds":i * 10,"sourceIn":source_in,"duration":{"seconds":1}})).unwrap();
+    }
+    let items = &s.active_sequence().unwrap().video_tracks[0].items;
+    assert_eq!(items.iter().map(|c| c.source_in).collect::<Vec<_>>(), [want; 3]);
+}
+
+/// A source timecode counts the way the clip's own timecode does: drop-frame when the file's is,
+/// whether typed with `;` or `:`. 01:00:00;00 at 29.97 is frame 107892, so 2 s later is 60 frames in.
+#[test]
+fn place_source_in_by_drop_frame_source_timecode() {
+    for later in ["01:00:02;00", "01:00:02:00"] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name":"Drop-frame test","fps":29.97})).unwrap();
+        let p = json!({"name":"B001","audio":false,"fps":29.97,"seconds":40,"timecode":"01:00:00;00"});
+        let item = s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item":item,"track":"V1","time":0,"sourceIn":{"sourceTimecode":later}})).unwrap();
+        let rate = s.project.item(ItemId(item)).unwrap().frame_rate();
+        assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].source_in, rate.tick_of(60), "{later}");
+    }
+}
+
+/// A `sourceIn` outside the clip is refused and changes nothing (#3955): the timecode on the clip
+/// passed as `timecode` (52 244 s into a 40 s clip), source timecodes before its first frame and
+/// past its last, and malformed source timecodes. The first and last frames are accepted.
+#[test]
+fn place_source_in_outside_the_clip_is_refused() {
+    let (mut s, item) = timecoded_session();
+    let before = s.project.to_json();
+    for source_in in [
+        json!({"timecode":"14:30:44:00"}),
+        json!({"seconds":40.0}),
+        json!({"sourceTimecode":"14:30:41:24"}),
+        json!({"sourceTimecode":"14:31:22:00"}),
+        json!({"sourceTimecode":"nope"}),
+        json!({"sourceTimecode":5}),
+    ] {
+        let e = s.execute("timeline.place", json!({"item":item.0,"track":"V1","time":0,"sourceIn":source_in})).unwrap_err();
+        assert!(matches!(&e, EngineError::BadParams { cmd, .. } if cmd == "timeline.place"), "{source_in}: {e:?}");
+        assert_eq!(s.project.to_json(), before, "{source_in}");
+    }
+    let e = s.execute("timeline.place", json!({"item":item.0,"track":"V1","time":0,"sourceIn":{"timecode":"14:30:44:00"}})).unwrap_err().to_string();
+    assert!(e.contains("00:00:39:24") && e.contains("14:30:42:00") && e.contains("sourceTimecode"), "{e}");
+    for source_in in [json!({"sourceTimecode":"14:30:42:00"}), json!({"sourceTimecode":"14:31:21:24"}), json!({"timecode":"00:00:39:24"}), json!({"frame":0})] {
+        s.execute("timeline.place", json!({"item":item.0,"track":"V1","time":0,"sourceIn":source_in,"duration":{"frame":1}})).unwrap();
+    }
+}
+
+/// The error names the frames the check accepts when the item's bounds fall between frame
+/// boundaries: a subclip from 10.5 to 25.5 frames takes frames 11 to 25, not 10 to 24.
+#[test]
+fn place_source_in_error_names_the_frames_it_accepts() {
+    let (mut s, item) = timecoded_session();
+    let fd = s.project.item(item).unwrap().frame_rate().frame_duration().0;
+    let p = json!({"item":item.0,"start":fd * 10 + fd / 2,"end":fd * 25 + fd / 2});
+    let sub = s.execute("clip.makeSubclip", p).unwrap()["item"].as_u64().unwrap();
+    for frame in [11, 25] {
+        s.execute("timeline.place", json!({"item":sub,"track":"V1","time":0,"sourceIn":{"frame":frame},"duration":{"frame":1}})).unwrap();
+    }
+    for frame in [10, 26] {
+        let e = s.execute("timeline.place", json!({"item":sub,"track":"V1","time":0,"sourceIn":{"frame":frame}})).unwrap_err().to_string();
+        assert!(e.contains("whose frames run 00:00:00:11 to 00:00:01:00"), "frame {frame}: {e}");
+    }
+}
+
+/// A `sourceIn` between frame starts (only ticks or seconds give one), or one on a clip that no
+/// frame starts in, is reported in ticks: as a frame it would read as frame 25 of a clip whose
+/// frames run to 25, or as a clip with no frames that still takes some ticks.
+#[test]
+fn place_source_in_between_frames_is_reported_in_ticks() {
+    let (mut s, item) = timecoded_session();
+    let fd = s.project.item(item).unwrap().frame_rate().frame_duration().0;
+    let (first, end) = (fd * 10 + fd / 2, fd * 25 + fd / 2);
+    let sub = s.execute("clip.makeSubclip", json!({"item":item.0,"start":first,"end":end})).unwrap()["item"].as_u64().unwrap();
+    for sin in [fd * 25 + fd * 3 / 4, end, fd * 10 + fd / 4] {
+        let e = s.execute("timeline.place", json!({"item":sub,"track":"V1","time":0,"sourceIn":sin})).unwrap_err().to_string();
+        assert!(e.contains(&format!("`sourceIn` {sin} ticks is outside the clip, which takes {first} to {end} ticks")), "{e}");
+        // the clip has a start timecode: the hint names its first frame there, in ticks too
+        assert!(e.contains("it starts at 14:30:42:11") && e.contains("sourceTimecode"), "{e}");
+    }
+    let tiny = json!({"item":item.0,"start":fd * 10 + fd / 4,"end":fd * 10 + fd * 3 / 4});
+    let tiny = s.execute("clip.makeSubclip", tiny).unwrap()["item"].as_u64().unwrap();
+    let e = s.execute("timeline.place", json!({"item":tiny,"track":"V1","time":0,"sourceIn":{"frame":10}})).unwrap_err().to_string();
+    assert!(e.contains("ticks is outside the clip, which takes") && !e.contains("frame") && !e.contains("sourceTimecode"), "{e}");
+    s.execute("timeline.place", json!({"item":tiny,"track":"V1","time":0,"sourceIn":fd * 10 + fd / 2,"duration":{"frame":1}})).unwrap();
+}
+
+/// An item with no frames (an empty sequence) takes no `sourceIn`: frame 0 is already its end.
+#[test]
+fn place_source_in_on_an_item_with_no_frames_is_refused() {
+    let mut s = Session::default();
+    let empty = s.execute("file.newSequence", json!({"name":"Empty"})).unwrap()["sequence"].as_u64().unwrap();
+    s.execute("file.newSequence", json!({"name":"Main"})).unwrap();
+    let before = s.project.to_json();
+    let e = s.execute("timeline.place", json!({"item":empty,"track":"V1","time":0,"sourceIn":{"frame":0}})).unwrap_err();
+    assert!(matches!(&e, EngineError::BadParams { cmd, msg } if cmd == "timeline.place" && msg.contains("no frames")), "{e:?}");
+    assert_eq!(s.project.to_json(), before);
+}
+
 /// A `sourceIn` or `duration` that is neither ticks nor a time object (or is negative) is refused
 /// before anything changes, also when `track` or `audioTrack` is `"new"`: no new track, the same
 /// revision, and the redo history intact.
@@ -429,4 +548,190 @@ fn placement_lanes_are_the_tracks_a_placement_fills() {
     s.execute("timeline.place", json!({"item":demo.0,"track":"V1","audioTrack":"A1","time":0})).unwrap();
     assert_eq!(lanes, filled_tracks(&s));
     assert_eq!(lanes, (1, 1));
+}
+
+/// A timecode on the clip counts the way the media's own timecode does, wherever it is typed: a
+/// `sourceTimecode`, Frame Hold Options' source timecode and Modify ▸ Timecode all read 2 s after
+/// a 29.97 start as 60 frames on, drop-frame on a drop-frame file and non-drop on a non-drop one.
+#[test]
+fn media_timecodes_count_as_the_media_timecode_does_wherever_typed() {
+    // (the file's start timecode, a timecode 2 s later)
+    for (start, later) in [("01:00:00;00", "01:00:02;00"), ("01:00:00;00", "01:00:02:00"), ("01:00:00:00", "01:00:02:00")] {
+        let why = format!("{later} on a clip from {start}");
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name":"Drop-frame test","fps":29.97})).unwrap();
+        let p = json!({"name":"B001","audio":false,"fps":29.97,"seconds":40,"timecode":start});
+        let item = s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap();
+        let it = s.project.item(ItemId(item)).unwrap();
+        let first = it.as_media().unwrap().info.start_timecode.unwrap();
+        let two_s = it.frame_rate().tick_of(60);
+        let r = s.execute("timeline.place", json!({"item":item,"track":"V1","time":0,"sourceIn":{"sourceTimecode":later}})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].source_in, two_s, "{why}: sourceTimecode");
+        s.execute("clip.frameHoldOptions", json!({"clips":[r["clips"][0]],"holdOn":"sourceTimecode","timecode":later})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].frame_hold, Some(two_s), "{why}: Frame Hold Options");
+        s.execute("clip.modifyTimecode", json!({"item":item,"timecode":later})).unwrap();
+        let moved = s.project.item(ItemId(item)).unwrap().as_media().unwrap().info.start_timecode;
+        assert_eq!(moved, Some(first + 60), "{why}: Modify Timecode");
+    }
+}
+
+/// With `matchSequence` the sequence takes the clip's settings in the same undo step as the
+/// placement. A placement its parameters refuse is refused before that, so the project, its
+/// revision and its history stay as they were (a rolled-back group still moves the revision on).
+#[test]
+fn place_with_match_sequence_refuses_before_changing_the_sequence() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Match test","fps":24})).unwrap();
+    // a 25 fps clip with no sound, 40 s from 14:30:42:00
+    let p = json!({"name":"A001","audio":false,"fps":25,"seconds":40,"timecode":"14:30:42:00"});
+    let item = s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap();
+    // a subclip that no frame starts in: it has no usable frames
+    let fd = s.project.item(ItemId(item)).unwrap().frame_rate().frame_duration().0;
+    let tiny = json!({"item":item,"start":fd * 10 + fd / 4,"end":fd * 10 + fd * 3 / 4});
+    let tiny = s.execute("clip.makeSubclip", tiny).unwrap()["item"].as_u64().unwrap();
+    let (undo, redo) = (s.history.undo.len(), s.history.redo.len());
+    let before = s.project.to_json();
+    let revision = s.revision;
+    for (params, why) in [
+        (json!({"item":item,"sourceIn":{"sourceTimecode":"14:30:41:00"}}), "a source timecode before the clip"),
+        (json!({"item":item,"sourceIn":{"frame":5000}}), "a sourceIn past the clip's end"),
+        (json!({"item":tiny,"sourceIn":{"frame":10}}), "a sourceIn on a clip with no usable frames"),
+        (json!({"item":item,"track":"A1"}), "an audio track for a clip with no sound"),
+        (json!({"item":item,"video":"yes"}), "a stream flag that is not a boolean"),
+        (json!({"items":[item],"sourceIn":0}), "sourceIn with items"),
+        (json!({"items":[item, 999_999]}), "an item that does not exist"),
+    ] {
+        let mut p = params;
+        p["matchSequence"] = json!(true);
+        p["time"] = json!(0);
+        if p.get("track").is_none() {
+            p["track"] = json!("V1");
+        }
+        assert!(s.execute("timeline.place", p).is_err(), "{why}");
+        assert_eq!(s.project.to_json(), before, "{why}: project");
+        assert_eq!(s.revision, revision, "{why}: revision");
+        assert_eq!((s.history.undo.len(), s.history.redo.len()), (undo, redo), "{why}: history");
+    }
+    // a placement that is right still takes the clip's rate, in one undo step
+    s.execute("timeline.place", json!({"item":item,"track":"V1","time":0,"matchSequence":true})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().settings.frame_rate, s.project.item(ItemId(item)).unwrap().frame_rate());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), before);
+}
+
+/// A new 29.97 drop-frame or 24 fps sequence with V2 and A2 locked.
+fn match_session(drop_frame: bool) -> Session {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Match test","fps":if drop_frame { 29.97 } else { 24.0 }})).unwrap();
+    if drop_frame {
+        s.execute("sequence.settings", json!({"dropFrame":true})).unwrap();
+    }
+    for track in ["V2", "A2"] {
+        s.execute("timeline.setTrack", json!({"track":track,"locked":true})).unwrap();
+    }
+    s
+}
+
+fn offline(s: &mut Session, fps: f64, audio: bool) -> u64 {
+    let p = json!({"name":"C001","audio":audio,"fps":fps,"seconds":100});
+    s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap()
+}
+
+/// With `matchSequence`, whatever the placement refuses is refused before the sequence takes the
+/// clip's settings: a new track the item has nothing for, a locked or missing destination, the track
+/// limit, a sequence inside itself, a timecode that is none at the clip's rate. The project, its
+/// revision and the undo and redo history stay as they were, and no event tells of a change.
+#[test]
+fn place_with_match_sequence_refuses_whatever_the_placement_refuses() {
+    let mut wrong = Vec::new();
+    // (what is refused, a drop-frame sequence, the clip's rate, with sound, parameters)
+    for (why, drop_frame, fps, audio, params) in [
+        ("a new video track with the picture off", false, 25.0, true, json!({"track":"new","video":false})),
+        ("a new audio track for a clip with no sound", false, 25.0, false, json!({"track":"V1","audioTrack":"new"})),
+        ("a new video track over the limit", false, 25.0, true, json!({"track":"new"})),
+        ("a new video track and a locked audio track", false, 25.0, true, json!({"track":"new","audioTrack":"A2"})),
+        ("a new video track and a video track for the sound", false, 25.0, true, json!({"track":"new","audioTrack":"V1"})),
+        ("a new audio track and an audio track for the picture", false, 25.0, true, json!({"track":"A1","audioTrack":"new"})),
+        ("a locked track", false, 25.0, true, json!({"track":"V2"})),
+        ("no stream left to place", false, 25.0, false, json!({"track":"V1","video":false})),
+        ("a list with the sequence itself", false, 25.0, true, json!({"items":"itself","track":"V1"})),
+        ("a list whose second clip has nothing for the new track", false, 25.0, false, json!({"items":"twice","track":"new","audioTrack":"new"})),
+        ("a duration that is no timecode at the clip's rate", true, 59.94, true, json!({"track":"V1","duration":{"timecode":"00:01:00:02"}})),
+    ] {
+        let mut s = match_session(drop_frame);
+        let item = offline(&mut s, fps, audio);
+        if why.contains("limit") {
+            s.edit_sequence("Limit fixture", |q, ctx, _| {
+                while q.video_tracks.len() < crate::sequence_tools::MAX_TRACKS {
+                    q.video_tracks.push(filmcraft_project::Track::new(TrackId(ctx.alloc()), filmcraft_project::TrackKind::Video, "Limit".into()));
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        s.execute("file.newBin", json!({"name":"Undone"})).unwrap();
+        s.undo();
+        let mut p = params;
+        match p["items"].as_str() {
+            Some("itself") => p["items"] = json!([item, s.state.active_sequence.unwrap().0]),
+            Some(_) => p["items"] = json!([item, item]),
+            None => p["item"] = json!(item),
+        }
+        p["time"] = json!(0);
+        p["matchSequence"] = json!(true);
+        s.events.clear();
+        let (project, revision, history) = (s.project.clone(), s.revision, (s.history.undo.len(), s.history.redo.len()));
+        assert_eq!(history.1, 1, "{why}: a step to redo");
+        if let Ok(r) = s.execute("timeline.place", p) {
+            wrong.push(format!("{why}: placed {r}"));
+        }
+        if *s.project != *project {
+            wrong.push(format!("{why}: the project changed"));
+        }
+        if s.revision != revision || s.events.iter().any(|e| matches!(e, Event::ProjectChanged { .. })) {
+            wrong.push(format!("{why}: revision {revision} -> {}", s.revision));
+        }
+        if (s.history.undo.len(), s.history.redo.len()) != history {
+            wrong.push(format!("{why}: the undo or redo history changed"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The check does not refuse more than the placement: `"new"` adds a track for the first item of a
+/// list that needs one and the rest follow, and times are read at the rate the sequence takes. The
+/// settings, the tracks and the clips are one undo step.
+#[test]
+fn place_with_match_sequence_takes_what_the_placement_takes() {
+    // a drop-frame sequence, the clip's rate, parameters, how many clips land
+    for (drop_frame, fps, list, params, clips) in [
+        (false, 25.0, false, json!({"track":"new","audioTrack":"new"}), 2),
+        // the second item has no sound: it needs no new audio track, as the first one already added it
+        (false, 25.0, true, json!({"track":"V1","audioTrack":"new"}), 3),
+        // no drop-frame timecode, and right at the 25 fps the sequence takes
+        (true, 25.0, false, json!({"track":"V1","duration":{"timecode":"00:01:00:00"}}), 2),
+    ] {
+        let mut s = match_session(drop_frame);
+        let (item, silent) = (offline(&mut s, fps, true), offline(&mut s, fps, false));
+        let mut p = params;
+        if list {
+            p["items"] = json!([item, silent]);
+        } else {
+            p["item"] = json!(item);
+        }
+        p["time"] = json!(0);
+        p["matchSequence"] = json!(true);
+        let (before, undo) = (s.project.clone(), s.history.undo.len());
+        let r = s.execute("timeline.place", p.clone()).unwrap_or_else(|e| panic!("{p}: {e}"));
+        assert_eq!(r["clips"].as_array().unwrap().len(), clips, "{p}");
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.settings.frame_rate, s.project.item(ItemId(item)).unwrap().frame_rate(), "{p}");
+        assert_eq!(q.all_tracks().map(|t| t.items.len()).sum::<usize>(), clips, "{p}");
+        if drop_frame {
+            assert_eq!(q.video_tracks[0].items[0].duration, q.settings.frame_rate.tick_of(1500), "{p}");
+        }
+        assert_eq!(s.history.undo.len(), undo + 1, "{p}: one undo step");
+        s.undo();
+        assert_eq!(*s.project, *before, "{p}");
+    }
 }
