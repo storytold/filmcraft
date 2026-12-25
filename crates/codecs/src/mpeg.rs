@@ -21,6 +21,7 @@ use filmcraft_time::{FrameRate, Tick};
 
 use crate::CodecError;
 use crate::gop::{GopCache, VideoSamples};
+use crate::parameter_sets::ParameterSets;
 use crate::video::{H264Decoder, HevcDecoder, Mpeg2Decoder, VideoDecoder};
 
 /// An MPEG-1/2 video elementary stream starts with a sequence header.
@@ -53,6 +54,8 @@ struct VideoTrack {
     order: Vec<usize>,
     /// MPEG-2 sequence header for priming decoders.
     header: Vec<u8>,
+    /// H.264 / HEVC: the parameter sets for decoding from a picture that does not carry them.
+    sets: ParameterSets,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -245,6 +248,7 @@ impl MpegSource {
                         pts,
                         order,
                         header: Vec::new(),
+                        sets: ParameterSets::new(kind == VKind::Hevc),
                     };
                     src.file = Some(file);
                     src.video = Some(track);
@@ -316,6 +320,7 @@ impl MpegSource {
             pts,
             order,
             header: Vec::new(),
+            sets: ParameterSets::new(false),
         };
         let mut src = MpegSource {
             info: MediaInfo {
@@ -393,6 +398,39 @@ impl MpegSource {
         }
         let file = self.file.as_ref().ok_or_else(|| CodecError::Container("no stream file".into()))?;
         file.read_unit(&self.bytes, v.stream, u).map_err(|e| CodecError::Container(e.to_string()))
+    }
+
+    /// The first `max` bytes of sample `i` of the video track `v` (all of a shorter one). The
+    /// demuxer reads whole units, so it is given a table with this one, cut short.
+    fn read_unit_head(&self, v: &VideoTrack, i: usize, max: usize) -> crate::Result<Vec<u8>> {
+        let unit = || {
+            let file = self.file.as_ref()?;
+            let st = file.streams.get(v.stream)?;
+            Some((file.format, st, *st.units.get(*v.units.get(i)?)?))
+        };
+        let Some((format, st, mut unit)) = unit().filter(|(.., u)| u.size as usize > max) else {
+            return self.read_unit(v, i);
+        };
+        unit.size = u32::try_from(max).unwrap_or(unit.size);
+        let head = File {
+            format,
+            streams: vec![craft_media::mpegts::Stream {
+                id: st.id,
+                stream_type: st.stream_type,
+                codec: st.codec.clone(),
+                language: None,
+                units: vec![unit],
+                lpcm: None,
+                opus: None,
+                av1c: None,
+                pes_packets: 0,
+                skipped_bytes: 0,
+            }],
+            program: None,
+            pcr_range: None,
+            warnings: Vec::new(),
+        };
+        head.read_unit(&self.bytes, 0, 0).map_err(|e| CodecError::Container(e.to_string()))
     }
 
     /// Fill in the video stream info from the first picture.
@@ -817,6 +855,14 @@ impl VideoSamples for MpegVideo<'_> {
     }
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
         self.src.read_unit(self.v, i)
+    }
+    fn read_start(&self, i: usize) -> crate::Result<Vec<u8>> {
+        let data = self.read(i)?;
+        if self.v.kind == VKind::Mpeg2 {
+            return Ok(data);
+        }
+        let key_before = |i: usize| self.v.keys.get(..i).and_then(|k| k.iter().rposition(|&k| k));
+        self.v.sets.start(i, data, key_before, |k, max| self.src.read_unit_head(self.v, k, max))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
         if let Some(why) = &self.src.unsupported_video {
