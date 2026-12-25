@@ -483,63 +483,16 @@ fn lerp_col(a: Color32, b: Color32, f: f32) -> Color32 {
 
 /// Edits the engine's normalised points in the graph's whole-level coordinates.
 fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, curve: (&str, &str, bool), target: (ClipId, usize)) {
-    use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurvePlot, CurveSampler};
-    use craft::imaging::ui::histogram::ChannelColor;
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    use craft::ui::style::DataChannel;
-
-    const LEVELS: f32 = 1000.0;
     let (id, label, hue_family) = curve;
     let (clip, idx) = target;
-    let mut points = e.param(id).and_then(|p| p.value.as_curve()).unwrap_or_default().to_vec();
-    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    // The graph works in whole levels; each stored point keeps its own coordinates while the graph leaves it alone.
-    let shown: Vec<([f32; 2], [f32; 2])> = points.into_iter().map(|p| ([(p[0] * LEVELS).round(), (p[1] * LEVELS).round()], p)).collect();
-    let curve = Curve::smooth(shown.iter().map(|(level, _)| *level).collect());
-    let domain = if id.starts_with("hue_vs_") {
-        CurveDomain::Hue
-    } else if hue_family {
-        CurveDomain::Free
-    } else {
-        CurveDomain::Tone
-    };
-    let color = ChannelColor::Channel(match id {
-        "curve_red" => DataChannel::Red,
-        "curve_green" => DataChannel::Green,
-        "curve_blue" => DataChannel::Blue,
-        _ => DataChannel::Luma,
-    });
-    let channels = [CurveChannel::new(label.to_string(), color)];
-    let mut graph = CurveGraph::new(label.to_string(), Bind::given(curve.clone()))
-        .channels(&channels)
-        .levels(1000)
-        .domain(domain)
-        .plot(CurvePlot::Bare)
-        .fill_width()
-        .automation_key(format!("lumetri.curve.{id}"));
-    if hue_family {
-        let periodic = domain == CurveDomain::Hue;
-        graph = graph.sampler(CurveSampler::new(move |points| {
-            let points: Vec<_> = points.iter().map(|p| [p[0] / LEVELS, p[1] / LEVELS]).collect();
-            let values = if periodic { filmcraft_render::effects::hue_lut(&points, 1001) } else { filmcraft_render::effects::vs_sat_lut(&points, 1001) };
-            values.unwrap_or_else(|| vec![0.5; 1001]).into_iter().map(|v| v * LEVELS).collect()
-        }));
-    }
-    // As wide as the panel, and as tall up to its size role's cap (`size.plot.grown`).
-    let output = graph.show(ui);
-    for event in &output.edit.events {
-        let value = event.value().unwrap_or(&curve);
-        let points: Vec<_> = value
-            .points()
-            .unwrap_or_default()
-            .iter()
-            .map(|p| shown.iter().find(|(level, _)| level == p).map_or([p[0] / LEVELS, p[1] / LEVELS], |(_, stored)| *stored))
-            .collect();
+    let points = e.param(id).and_then(|p| p.value.as_curve()).unwrap_or_default();
+    super::curve_editor::show(ui, points, (id, label, hue_family), format!("lumetri.curve.{id}"), |event| {
+        let points = event.value().cloned().unwrap_or_else(|| points.to_vec());
         let key = format!("param:{}:{idx}:{id}", clip.0);
-        if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": points}), &key) {
+        if let Err(err) = crate::value_edit::run(app, &event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": points}), &key) {
             app.ui.status = err;
         }
-    }
+    });
 }
 
 /// Balance offset and lightness for one tonal range.
