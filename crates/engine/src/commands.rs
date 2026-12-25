@@ -1095,12 +1095,23 @@ fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, labe
 
 /// Import bytes as a media item (engine-level; the UI reads files through services).
 pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
+    import_bytes_with(s, path, bytes, bin, |_, id| Ok(id))
+}
+
+/// Apply a placement in the import edit, before the item owns a slot in the shared media pool.
+pub(crate) fn import_bytes_with<T>(
+    s: &mut Session,
+    path: &str,
+    bytes: std::sync::Arc<[u8]>,
+    bin: Option<filmcraft_project::BinId>,
+    place: impl FnOnce(&mut Project, ItemId) -> Result<T>,
+) -> Result<T> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     // bytes handed over, not a file opened: they have no stamp
     let record =
         filmcraft_project::FileRecord { file: crate::doc_path::spelled_out(path), stamp: None, identity: Some(crate::relink::identity_of_bytes(&bytes)) };
     let src = s.media.open_bytes(&name, bytes)?;
-    import_source(s, path, name, src, record, bin)
+    import_source(s, path, name, src, record, bin, place)
 }
 
 /// Import a media file through the host's random-access reader ([`crate::Services::reader`]):
@@ -1108,7 +1119,7 @@ pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bi
 pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     let (src, record) = s.media.open_file_recorded(path, &*s.services, crate::media_pool::Identify::Required)?;
-    import_source(s, path, name, src, record, bin)
+    import_source(s, path, name, src, record, bin, |_, id| Ok(id))
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
@@ -1135,7 +1146,7 @@ fn import_image_sequence_at_rate(
     // its frames are read as they are shown: what is recorded is the first, the file the item names
     let record =
         crate::media_pool::read_record(path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let id = import_source(s, path, name, src, record, bin)?;
+    let id = import_source(s, path, name, src, record, bin, |_, id| Ok(id))?;
     Ok((id, frames.len(), missing))
 }
 
@@ -1144,14 +1155,15 @@ fn detect_image_sequence(s: &Session, path: &str) -> bool {
     filmcraft_media::sequence::Numbered::parse(path).is_some() && crate::media_pool::image_sequence_frames(path, &*s.services).is_ok_and(|f| f.len() > 1)
 }
 
-fn import_source(
+fn import_source<T>(
     s: &mut Session,
     path: &str,
     name: String,
     src: filmcraft_media::SharedSource,
     record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
-) -> Result<ItemId> {
+    place: impl FnOnce(&mut Project, ItemId) -> Result<T>,
+) -> Result<T> {
     // A file whose picture FilmCraft can't show is not brought in to show only the slate.
     let src = crate::dolby_vision::showable(src)?;
     let mut info = src.info().clone();
@@ -1167,7 +1179,7 @@ fn import_source(
     }
     let path_s = path.to_string();
     s.media.allow(path);
-    let id = s.edit(&format!("Import {name}"), |p, _| {
+    let (id, result) = s.edit(&format!("Import {name}"), |p, _| {
         let id = p.add_item(
             &name,
             label,
@@ -1189,11 +1201,11 @@ fn import_source(
         if let (Some(reel), Some(it)) = (reel, p.item_mut(id)) {
             it.metadata.insert("Tape Name".into(), reel);
         }
-        Ok(id)
+        Ok((id, place(p, id)?))
     })?;
     s.note_reads(&[id]);
     s.media.insert_file(id, path, src);
-    Ok(id)
+    Ok(result)
 }
 
 /// The undo step of an import of `paths`.
