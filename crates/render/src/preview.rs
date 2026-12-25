@@ -255,6 +255,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     }
     // submixes (routing, inserts, automation) affect every segment
     global.json(&seq.submix_tracks);
+    let silent = crate::mixer::silent_tracks(seq);
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
@@ -265,8 +266,8 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
         let mut h = Fnv128(global.0);
         h.json(&(b - a));
         let mut heard = false;
-        for (ti, tr) in seq.audio_tracks.iter().enumerate() {
-            if tr.muted || (any_solo && !tr.solo) {
+        for ((ti, tr), silent) in seq.audio_tracks.iter().enumerate().zip(&silent) {
+            if *silent {
                 continue;
             }
             if let Some(x) = tr.transitions.iter().find(|x| x.range().contains(t)) {
