@@ -2,8 +2,8 @@ use super::HexColor;
 use super::label::Label;
 use super::sequence::bounded_time_range;
 use super::{
-    ClipId, Deserialize, EffectInstance, EssentialSound, GraphicMeta, ItemId, MarkerId, MixerStrip, MulticamSel, ParamValue, Serialize, Tick, TimeRange,
-    TrackId, TransitionId, graphic, mask,
+    ClipEffects, ClipId, Deserialize, EffectInstance, EssentialSound, GraphicMeta, ItemId, MarkerId, MixerStrip, MulticamSel, ParamValue, Serialize, Tick,
+    TimeRange, TrackId, TransitionId, graphic, mask,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +84,7 @@ pub struct TrackItem {
     pub link: Option<u64>,
     #[serde(default)]
     pub group: Option<u64>,
-    pub effects: Vec<EffectInstance>,
+    pub effects: ClipEffects,
     #[serde(default)]
     pub markers: Vec<Marker>,
     /// Clip gain in dB (Audio Gain dialog), separate from the Volume effect.

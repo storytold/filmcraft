@@ -47,7 +47,7 @@ fn clip(id: u64, start: f64, dur: f64, src_in: f64) -> TrackItem {
         enabled: true,
         link: None,
         group: None,
-        effects: vec![],
+        effects: Default::default(),
         markers: vec![],
         gain_db: 0.0,
         frame_hold: None,
