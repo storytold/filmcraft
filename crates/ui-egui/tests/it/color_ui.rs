@@ -413,6 +413,36 @@ fn interpret_footage_from_the_item_menu_takes_the_whole_selection() {
     assert_eq!(over(&mut d, c), json!("slog3-sgamut3cine"));
     assert_eq!(over(&mut d, a), before[0]);
 }
+/// The dialog opens for the footage that the command takes: the media of a subclip, and the selected timeline clip when
+/// nothing selected in the Project panel has footage. Confirmed as it opens, it changes nothing.
+#[test]
+fn the_interpret_footage_dialog_shows_the_footage_the_command_takes() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let media = seq["video"][0]["items"].as_array().unwrap().iter().find(|i| i["clip"] == clip).unwrap()["item"].clone();
+    let space = |d: &mut Driver| d.exec("media.colorInfo", json!({"item": media}))["override"].clone();
+    d.exec("clip.interpretFootage", json!({"items": [media], "colorSpace": "slog3-sgamut3cine"}));
+    let sub = d.exec("clip.makeSubclip", json!({"item": media, "startFrame": 2, "endFrame": 10}))["item"].clone();
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    for selected in [sub, json!(sequence)] {
+        d.exec("project.select", json!({"items": [selected]}));
+        d.exec("timeline.select", json!({"clips": [clip]}));
+        d.ok("ui.menu.invoke", json!({"id": "clip.interpretFootage"}));
+        d.frames(3);
+        d.click("colorDialog.ok");
+        assert_eq!(space(&mut d), "slog3-sgamut3cine", "confirmed as it is, for {selected}");
+        d.ok("ui.menu.invoke", json!({"id": "clip.interpretFootage"}));
+        d.frames(3);
+        d.click("colorDialog.space.rec709");
+        d.click("colorDialog.ok");
+        assert_eq!(space(&mut d), "rec709", "set for {selected}");
+        d.exec("edit.undo", json!({}));
+    }
+}
+
 /// #2682: a curve point dragged in Color Grading is one undo step: Cmd+Z puts the curve back, and
 /// Cmd+Shift+Z brings the edit back.
 #[test]
@@ -608,6 +638,25 @@ fn sequence_color_form_closes_when_the_active_sequence_changes() {
     d.exec("sequence.open", json!({"item": first}));
     let st = d.exec("sequence.colorSettings", json!({}));
     assert_eq!(st["workingSpace"], before, "{st}");
+}
+
+/// The form writes to the footage it opened for, or not at all: a sequence has none, and another project has other footage
+/// under the same id.
+#[test]
+fn the_interpret_footage_form_keeps_to_its_footage() {
+    let mut d = Driver::demo();
+    d.frames(3);
+    let sequence = d.app().session.state.active_sequence.unwrap().0;
+    select_first_clip(&mut d);
+    let refused = d.call("ui.menu.invoke", json!({"id": "clip.interpretFootage", "params": {"items": [sequence]}}));
+    d.frames(3);
+    assert!(refused["ok"] == json!(false) && !d.has("colorDialog.ok"), "{refused}");
+    d.ok("ui.menu.invoke", json!({"id": "clip.interpretFootage"}));
+    d.frames(3);
+    assert!(d.has("colorDialog.ok"));
+    d.exec("file.openDemoProject", json!({"force": true}));
+    d.frames(3);
+    assert!(!d.has("colorDialog.ok"), "the form closed with its project");
 }
 
 #[test]

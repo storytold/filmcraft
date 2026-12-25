@@ -11,16 +11,20 @@ use crate::FilmcraftApp;
 const KEY: &str = "colorDialog";
 
 enum ColorForm {
-    Interpret(Vec<u64>),
+    /// The document epoch the form opened on and the footage it shows: another project has other footage under these ids.
+    Interpret(u64, Vec<u64>),
     /// The sequence the form shows, as the document epoch and active sequence it opened on: `sequence.colorSettings`
     /// writes to the active sequence, so the form closes when that changes rather than write its values to another.
     Sequence(u64, Option<filmcraft_engine::project::ItemId>),
 }
 
 impl ColorForm {
-    /// A sequence form whose sequence is no longer the one `sequence.colorSettings` would write to.
+    /// A form whose footage or sequence is no longer the one its command would write to.
     fn stale(&self, app: &FilmcraftApp) -> bool {
-        matches!(self, Self::Sequence(epoch, seq) if *epoch != app.session.document_epoch || *seq != app.session.state.active_sequence)
+        match self {
+            Self::Interpret(epoch, _) => *epoch != app.session.document_epoch,
+            Self::Sequence(epoch, seq) => *epoch != app.session.document_epoch || *seq != app.session.state.active_sequence,
+        }
     }
 }
 
@@ -35,7 +39,7 @@ impl FormOwner for ColorForm {
         }
         let fields = &result.fields;
         let (command, params) = match self {
-            Self::Interpret(items) => ("clip.interpretFootage", json!({"items": items, "colorSpace": fields.text("space").unwrap_or("auto")})),
+            Self::Interpret(_, items) => ("clip.interpretFootage", json!({"items": items, "colorSpace": fields.text("space").unwrap_or("auto")})),
             Self::Sequence(..) => (
                 "sequence.colorSettings",
                 json!({
@@ -55,20 +59,11 @@ impl FormOwner for ColorForm {
 
 /// Opens colour interpretation for the requested or selected items.
 pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
-    let items: Vec<u64> = match params.get("items").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_u64).collect(),
-        None => {
-            let s = &app.session;
-            let mut v: Vec<u64> = s.state.project_selection.iter().map(|i| i.0).collect();
-            if v.is_empty()
-                && let Some(q) = s.active_sequence()
-            {
-                v = s.state.selection.iter().filter_map(|c| q.find_item(*c).map(|(_, it)| it.item.0)).collect();
-                v.dedup();
-            }
-            v
-        }
-    };
+    // the footage `clip.interpretFootage` takes, so that the form shows and changes the same
+    let items: Vec<u64> = filmcraft_engine::color::footage_targets(&app.session, params).iter().map(|i| i.0).collect();
+    if items.is_empty() {
+        return Err("no footage selected".into());
+    }
     let info = items.first().and_then(|i| app.session.execute("media.colorInfo", json!({"item": i})).ok());
     let current = info.as_ref().and_then(|v| v["override"].as_str()).unwrap_or("auto").to_owned();
     let detected = info.as_ref().and_then(|v| v["detectedLabel"].as_str()).unwrap_or("—");
@@ -86,7 +81,8 @@ pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Valu
     let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
         ParamDialog::command(KEY, tl!("Interpret Footage"), rows.clone()).values(Bind::bound(fields))
     });
-    command_forms::open(app, ctx, form, Box::new(ColorForm::Interpret(items)))?;
+    let owner = ColorForm::Interpret(app.session.document_epoch, items);
+    command_forms::open(app, ctx, form, Box::new(owner))?;
     Ok(json!({"dialog": "interpretFootage"}))
 }
 

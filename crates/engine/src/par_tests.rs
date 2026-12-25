@@ -251,4 +251,11 @@ fn interpret_footage_on_a_subclip_interprets_its_master_clip() {
     // the subclip and its master named together interpret the master once
     s.execute("clip.interpretFootage", json!({"items": [sub.0, item.0], "pixelAspect": "file"})).unwrap();
     assert_eq!(s.project.item(item).unwrap().as_media().unwrap().interpret.par, None);
+    // and so does a timeline clip made from the subclip, when nothing is selected in the Project panel
+    let clip = overwrite_into_square_hd(&mut s, sub);
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    s.state.project_selection.clear();
+    assert!(s.is_enabled("clip.interpretFootage"), "a selected timeline clip of a subclip has footage to interpret");
+    s.execute("clip.interpretFootage", json!({"pixelAspect": [2, 1]})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().interpret.par, Some((2, 1)));
 }
