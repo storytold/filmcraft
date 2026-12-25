@@ -602,7 +602,9 @@ are recorded as this build reads their files.
   message count only the `missing` ones.
 - **Make Offline** (`media.makeOffline {items?, deleteFiles?}`) sets `MediaClip::offline`. The clip
   then shows "MEDIA SET OFFLINE" even though the file exists, until it is linked again. Files are
-  deleted only with `deleteFiles: true`.
+  deleted only with `deleteFiles: true`, and never the pictures of an image sequence among the items:
+  only its first picture is recorded, so the others can't be checked. `errors` says which
+  pictures were kept for that; a file kept for another reason is only missing from `deleted`.
 - The media pool caches sources per item **and** per reference (path, offline flag). So relinking,
   Make Offline and undoing either take effect on the next frame.
 - **Stored paths.** Media and proxy paths read from a document (the project file, a project
