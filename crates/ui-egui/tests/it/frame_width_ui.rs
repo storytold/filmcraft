@@ -520,7 +520,7 @@ fn a_source_cue_beside_a_widened_frame_leaves_it_widened() {
 /// keeps the focused panel: the next key acts on it, not on the Timeline the clip is in.
 #[test]
 fn a_panel_asked_for_with_a_clip_in_focus_keeps_the_focus() {
-    let reveal_key = |d: &mut Driver| {
+    let open_search_key = |d: &mut Driver| {
         d.ok("ui.key", json!({"key": "Cmd+Shift+F"}));
     };
     let show = |d: &mut Driver| {
@@ -528,7 +528,7 @@ fn a_panel_asked_for_with_a_clip_in_focus_keeps_the_focus() {
         let ctx = d.harness.ctx.clone();
         filmcraft_ui_egui::menus::invoke(d.app(), &ctx, "window.panel.Project", json!({})).unwrap();
     };
-    for (way, ask) in [("the Reveal in Project key", &reveal_key as &dyn Fn(&mut Driver)), ("the Window menu row", &show)] {
+    for (way, ask) in [("the Open Search key", &open_search_key as &dyn Fn(&mut Driver)), ("the Window menu row", &show)] {
         let mut d = Driver::demo();
         let first = d.first_clip();
         d.click(&format!("timeline.clip.{first}"));
