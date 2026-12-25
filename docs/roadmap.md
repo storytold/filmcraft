@@ -26,7 +26,7 @@ In order. Each item links to its gap entry, which says what "done" means.
 2. **Open `.prproj`** ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)): the beta blocker. 60–120 h.
 3. **Interlaced and 4:4:4 camera media in software** ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)): H.264 High 10 / 4:2:2 (storytold/craft-libs#7041, #5761) and HEVC Main 4:2:2 10 are done; interlaced H.264 (field pictures, MBAFF), H.264 and HEVC 4:4:4 and the other range extension tools are not. Not estimated yet.
 4. **Fidelity harness against Premiere** ([G1](gaps.md#g1-nothing-compares-our-output-with-premieres)) and **`cargo xtask parity`** ([G7](gaps.md#g7-no-measured-parity-tool-in-ci)): turns estimates into measurements. 50–90 h.
-5. **Real-world media corpus and workflow tests** ([G6](gaps.md#g6-no-real-world-media-corpus-or-workflow-acceptance-tests)). 40–70 h.
+5. **Real-world media corpus and workflow tests** ([G6](gaps.md#g6-workflow-tests-lack-a-pinned-real-world-media-corpus)). 40–70 h.
 6. **Hardware acceleration, continued** (#30, [G5](gaps.md#g5-hardware-acceleration-is-partial)): zero-copy upload, Color Grading curves / wheels / HSL and keys on the GPU, VideoToolbox Main 10, Quick Sync / AMF encoders. 120–200 h.
 7. **UI fidelity issues** ([G8](gaps.md#g8-ui-fidelity-monitor-handles-effect-controls-docking)): Program monitor transform handles, Effect Controls, docking. 120–200 h.
 
