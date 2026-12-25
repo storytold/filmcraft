@@ -11,8 +11,14 @@ pub(crate) fn is_project_file(path: &str) -> bool {
 }
 
 pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_format::Loaded> {
+    Ok(read_with_bytes(services, path)?.0)
+}
+
+/// [`read`], and the bytes of the file.
+pub(crate) fn read_with_bytes(services: &dyn Services, path: &str) -> Result<(filmcraft_format::Loaded, Vec<u8>)> {
     let bytes = services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    let loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok((loaded, bytes))
 }
 
 pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<Value> {

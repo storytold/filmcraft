@@ -5883,6 +5883,13 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
+    let mut kept = None;
+    // the open project's path when `path` is that file, in whichever spelling. In the browser no
+    // other window reaches the file.
+    let own =
+        s.path.clone().filter(|own| !cfg!(target_arch = "wasm32") && (own == path || crate::doc_path::spelled_out(own) == crate::doc_path::spelled_out(path)));
+    let disk_copy = s.disk_copy.clone();
+    let mut known = disk_copy.lock();
     let written = (|| -> Result<()> {
         if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
             let b = schema_backup_path(path, s.loaded_schema);
@@ -5893,7 +5900,34 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
                 backup = Some(b);
             }
         }
-        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+        // another window or program saved this project meanwhile: its version is kept, not replaced
+        if let Some(own) = &own {
+            let read = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES);
+            let strange = known.strange(own, read).map_err(|e| {
+                EngineError::Other(if bytes.len() as u64 > filmcraft_format::MAX_PROJECT_BYTES {
+                    format!(
+                        "the project is too large: FilmCraft can't open a file of more than {} MB. Nothing was saved",
+                        filmcraft_format::MAX_PROJECT_BYTES >> 20
+                    )
+                } else {
+                    format!("{path} can't be read to see whether another window or program saved it: {e}. Nothing was saved; use Save As")
+                })
+            })?;
+            if let Some(now) = strange {
+                let copy = crate::disk_copy::keep_other_version(&*s.services, own, &now)?;
+                // told now: a save that fails from here on does not keep it a second time
+                known.recall(own, Some(crate::disk_copy::hash(&now)));
+                s.log.push(crate::panels::Level::Info, "app", format!("{path} was changed since it was opened here. The version it held is kept as {copy}"));
+                s.events.push(crate::Event::OtherVersionKept(copy.clone()));
+                kept = Some(copy);
+            }
+        }
+        s.services.write_file(path, &bytes).map_err(|e| {
+            EngineError::Other(match &kept {
+                Some(kept) => format!("{path}: {e}. The version another window or program saved there is kept as {kept}"),
+                None => format!("{path}: {e}"),
+            })
+        })
     })();
     if let Err(e) = written {
         // nothing was saved: the project keeps its name
@@ -5904,18 +5938,23 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         }
         return Err(e);
     }
+    if let Some(own) = &own {
+        known.note(own, &bytes, s.revision);
+    }
     if adopt {
         #[cfg(not(target_arch = "wasm32"))]
         {
             s.folder = None;
         }
         s.path = Some(path.to_string());
+        known.note(path, &bytes, s.revision);
         s.previews_follow_path();
         s.note_recent_project();
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+    drop(known);
+    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup, "keptVersion": kept}))
 }
 
 /// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
@@ -5950,18 +5989,24 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
+    let mut written = None;
     if let Some(path) = &path {
         // The folder can be gone by now: it isn't made again.
-        s.services.write_file_new_in_folder(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
+        let bytes = filmcraft_format::encode(&project, false);
+        s.services.write_file_new_in_folder(path, &bytes).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => taken(path),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => no_folder(path),
             _ => EngineError::Other(format!("{path}: {e}")),
         })?;
+        written = Some(bytes);
     }
     crate::masks::discard_jobs(s);
     if path.is_some() {
         // as opening the file does
         install_project(s, project, path.clone(), true);
+        if let (Some(path), Some(bytes)) = (&path, &written) {
+            s.disk_copy.lock().note(path, bytes, s.revision);
+        }
         s.note_recent_project();
     } else {
         s.project = std::sync::Arc::new(project);
@@ -6051,8 +6096,10 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
         s.attach_folder(folder, baseline);
         return Ok(result);
     }
-    let loaded = crate::project_import::read(&*s.services, path)?;
-    install_loaded(s, path, discard, loaded, |_| {})
+    let (loaded, bytes) = crate::project_import::read_with_bytes(&*s.services, path)?;
+    let r = install_loaded(s, path, discard, loaded, |_| {})?;
+    s.disk_copy.lock().note(path, &bytes, s.revision);
+    Ok(r)
 }
 
 fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_format::Loaded, before_change: impl FnOnce(&Project)) -> Result<Value> {
@@ -6091,6 +6138,9 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    if let Some(path) = &s.path {
+        s.disk_copy.lock().recall(path, c.meta.disk_hash);
+    }
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {

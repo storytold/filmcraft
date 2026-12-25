@@ -802,3 +802,204 @@ fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
     s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+fn bin_names(path: &str) -> Vec<String> {
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    s.project.root.children.iter().filter_map(|c| if let filmcraft_project::BinEntry::Bin(b) = c { Some(b.name.clone()) } else { None }).collect()
+}
+
+/// Two windows with one project: the second to save must not take away what the first one saved.
+#[test]
+fn a_save_keeps_the_version_another_window_saved() {
+    let d = temp_dir("two-windows");
+    let path = d.join("film.fcproj").to_string_lossy().into_owned();
+    let mut a = demo();
+    a.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut b = Session::default();
+    b.execute("file.open", json!({"path": path})).unwrap();
+    for work in ["Interviews", "Music"] {
+        b.execute("file.newBin", json!({"name": work})).unwrap();
+        let r = b.execute("file.save", json!({})).unwrap();
+        assert!(r["keptVersion"].is_null(), "saving again over one's own save keeps nothing: {r}");
+    }
+    let theirs = std::fs::read(&path).unwrap();
+    a.execute("file.newBin", json!({"name": "Titles"})).unwrap();
+    a.events.clear();
+    let r = a.execute("file.save", json!({})).unwrap();
+    let kept = d.join("film (saved elsewhere).fcproj");
+    assert_eq!(r["keptVersion"].as_str(), kept.to_str(), "{r}");
+    assert_eq!(std::fs::read(&kept).unwrap(), theirs);
+    assert!(bin_names(&path).contains(&"Titles".to_string()));
+    assert!(a.events.iter().any(|e| matches!(e, Event::OtherVersionKept(path) if path.as_str() == kept.to_str().unwrap())), "{:?}", a.events);
+    assert!(!a.is_dirty());
+    a.execute("file.newBin", json!({"name": "Sound"})).unwrap();
+    assert!(a.execute("file.save", json!({})).unwrap()["keptVersion"].is_null());
+    // and the other way round: the first copy is not replaced either
+    b.execute("file.newBin", json!({"name": "Grading"})).unwrap();
+    let r = b.execute("file.save", json!({})).unwrap();
+    assert_eq!(r["keptVersion"].as_str(), d.join("film (saved elsewhere 2).fcproj").to_str(), "{r}");
+    assert_eq!(std::fs::read(&kept).unwrap(), theirs);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The disk, where no new file can be made.
+struct NoNewFiles;
+
+impl Services for NoNewFiles {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, data)
+    }
+}
+
+#[test]
+fn another_windows_version_that_cannot_be_kept_is_not_replaced() {
+    let d = temp_dir("two-windows-full");
+    let path = d.join("film.fcproj").to_string_lossy().into_owned();
+    let mut a = demo();
+    a.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut b = Session::default();
+    b.execute("file.open", json!({"path": path})).unwrap();
+    b.execute("file.newBin", json!({"name": "Interviews"})).unwrap();
+    b.execute("file.save", json!({})).unwrap();
+    let theirs = std::fs::read(&path).unwrap();
+    a.services = std::sync::Arc::new(NoNewFiles);
+    a.execute("file.newBin", json!({"name": "Titles"})).unwrap();
+    let e = a.execute("file.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("Save As"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    assert!(a.is_dirty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A project two sessions have open, `film.fcproj` in `d`, after the second saved work into it: the
+/// first session, with unsaved work, and what the file holds.
+fn overtaken(d: &std::path::Path) -> (Session, String, Vec<u8>) {
+    let path = d.join("film.fcproj").to_string_lossy().into_owned();
+    let mut a = demo();
+    a.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut b = Session::default();
+    b.execute("file.open", json!({"path": path})).unwrap();
+    b.execute("file.newBin", json!({"name": "Interviews"})).unwrap();
+    b.execute("file.save", json!({})).unwrap();
+    a.execute("file.newBin", json!({"name": "Titles"})).unwrap();
+    let theirs = std::fs::read(&path).unwrap();
+    (a, path, theirs)
+}
+
+/// A project file that is there but can't be read may hold another window's work.
+#[test]
+fn a_save_does_not_replace_a_project_file_it_cannot_read() {
+    struct Unreadable;
+    impl Services for Unreadable {
+        fn read_file(&self, _: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+        fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            FsServices.write_file(path, data)
+        }
+    }
+    let d = temp_dir("two-windows-unreadable");
+    let (mut a, path, theirs) = overtaken(&d);
+    a.services = std::sync::Arc::new(Unreadable);
+    let e = a.execute("file.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("Save As"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    // too large to read
+    a.services = std::sync::Arc::new(FsServices);
+    let size = filmcraft_format::MAX_PROJECT_BYTES + 1;
+    std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+    assert!(a.execute("file.save", json!({})).is_err());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+    assert!(a.is_dirty());
+    // a file that is gone has nothing to lose
+    std::fs::remove_file(&path).unwrap();
+    assert!(a.execute("file.save", json!({})).unwrap()["keptVersion"].is_null());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Save a Copy can be pointed at the project's own file.
+#[test]
+fn a_copy_saved_over_the_project_keeps_the_version_another_window_saved() {
+    let d = temp_dir("two-windows-copy");
+    let (mut a, path, theirs) = overtaken(&d);
+    let r = a.execute("file.saveCopy", json!({"path": path})).unwrap();
+    assert_eq!(std::fs::read(r["keptVersion"].as_str().unwrap_or_else(|| panic!("not kept: {r}"))).unwrap(), theirs);
+    let r = a.execute("file.save", json!({})).unwrap();
+    assert!(r["keptVersion"].is_null(), "the copy was this session's own: {r}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The project's file under another spelling of its path is the same file.
+#[test]
+fn a_save_under_another_spelling_keeps_the_version_another_window_saved() {
+    let mut spellings: Vec<fn(&str) -> String> = vec![|p| p.replace("film.fcproj", "sub/../film.fcproj")];
+    if cfg!(windows) {
+        spellings.extend([(|p| p.replace("film.fcproj", "FILM.FCPROJ")) as fn(&str) -> String, |p| p.replace('\\', "/"), |p| format!(r"\\?\{p}")]);
+    }
+    for spelling in spellings {
+        for command in ["file.save", "file.saveAs"] {
+            let d = temp_dir("two-windows-spelling");
+            std::fs::create_dir_all(d.join("sub")).unwrap();
+            let (mut a, path, theirs) = overtaken(&d);
+            let other = spelling(&path);
+            let r = a.execute(command, json!({"path": other})).unwrap();
+            let kept = r["keptVersion"].as_str().unwrap_or_else(|| panic!("{command} {other}: not kept: {r}"));
+            // beside the file as the project has it: another spelling can be a link in another folder
+            assert_eq!(Some(kept), d.join("film (saved elsewhere).fcproj").to_str());
+            assert_eq!(std::fs::read(kept).unwrap(), theirs);
+            a.execute("file.newBin", json!({"name": "Sound"})).unwrap();
+            assert!(a.execute("file.save", json!({})).unwrap()["keptVersion"].is_null(), "{other}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_version_is_private_even_beside_a_shared_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp_dir("two-windows-private");
+    let (mut a, path, _) = overtaken(&d);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let r = a.execute("file.save", json!({})).unwrap();
+    let kept = r["keptVersion"].as_str().unwrap_or_else(|| panic!("not kept: {r}"));
+    for (file, mode) in [(kept, 0o600), (&path, 0o640)] {
+        assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, mode, "{file}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A save that keeps another window's version and then fails tells where it kept it.
+#[test]
+fn a_save_that_fails_after_keeping_a_version_names_it() {
+    /// A disk with no room left for the project itself.
+    struct FullForProjects;
+    impl Services for FullForProjects {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            FsServices.read_file(path)
+        }
+        fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::StorageFull.into())
+        }
+        fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+            FsServices.write_file_new(path, data)
+        }
+    }
+    let d = temp_dir("two-windows-kept-then-full");
+    let (mut a, path, theirs) = overtaken(&d);
+    let kept = d.join("film (saved elsewhere).fcproj");
+    a.services = std::sync::Arc::new(FullForProjects);
+    a.events.clear();
+    let e = a.execute("file.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains(kept.to_str().unwrap()), "{e}");
+    assert!(a.events.iter().any(|e| matches!(e, Event::OtherVersionKept(p) if p.as_str() == kept.to_str().unwrap())), "{:?}", a.events);
+    assert_eq!([std::fs::read(&path).unwrap(), std::fs::read(&kept).unwrap()], [theirs.clone(), theirs]);
+    a.services = std::sync::Arc::new(FsServices);
+    a.execute("file.save", json!({})).unwrap();
+    assert!(!d.join("film (saved elsewhere 2).fcproj").exists(), "kept once");
+    let _ = std::fs::remove_dir_all(&d);
+}

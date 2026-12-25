@@ -78,6 +78,7 @@ impl FilmcraftApp {
             color_panel_slot: None,
             hosted_color_panel: Default::default(),
             save_prompt: None,
+            kept_version: None,
             history_prompt: None,
             forms: Default::default(),
             mask_pen: None,
@@ -430,6 +431,7 @@ impl FilmcraftApp {
                 }
                 filmcraft_engine::Event::RevealInProject(item) => self.reveal_in_project(item),
                 filmcraft_engine::Event::Toast { message, .. } => self.status(message),
+                filmcraft_engine::Event::OtherVersionKept(path) => self.kept_version = Some(path),
                 filmcraft_engine::Event::ProjectChanged { .. } => {}
             }
         }
