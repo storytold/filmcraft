@@ -220,6 +220,27 @@ fn param_id(k: &str) -> &str {
     }
 }
 
+/// The clips listed in `clips`, each once.
+fn listed_clips_p(s: &Session, p: &Value, command: &'static str) -> Result<Vec<ClipId>> {
+    let mut clips = crate::commands::target_clips_p(s, p, command)?.unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    clips.retain(|c| seen.insert(*c));
+    Ok(clips)
+}
+
+/// The graphic clips a command changes together: those listed in `clips` (#4625), else the one `clip` names.
+fn graphic_clips_p(s: &Session, p: &Value, command: &'static str) -> Result<Vec<ClipId>> {
+    if p.get("clips").is_none() {
+        return Ok(vec![target_clip(s, p).ok_or_else(|| bad(command, "no graphic clip"))?]);
+    }
+    let clips = listed_clips_p(s, p, command)?;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    if let Some(c) = clips.iter().find(|c| !is_graphic(s, seq, **c)) {
+        return Err(bad(command, format!("clip {} is not a graphic clip", c.0)));
+    }
+    Ok(clips)
+}
+
 /// JSON value for a property, accepting names for choices ("center", "small caps", "ellipse"…).
 pub(crate) fn to_param(template: &ParamValue, id: &str, v: &Value) -> Option<ParamValue> {
     if let (ParamValue::Choice(_), Value::String(name)) = (template, v) {
@@ -248,6 +269,16 @@ fn param_entry<'a>(e: &'a mut EffectInstance, id: &str) -> Option<&'a mut Param>
     e.params.get_mut(id)
 }
 
+/// `v` with each `null` coordinate of a point replaced by the one in `old`, so `[null, 80]` changes only Y (#7088).
+fn with_kept_coordinates(v: &Value, old: &ParamValue) -> Value {
+    match (v, old) {
+        (Value::Array(xy), ParamValue::Vec2(old)) => {
+            xy.iter().zip([old.x, old.y]).map(|(new, old)| if new.is_null() { json!(old) } else { new.clone() }).collect()
+        }
+        _ => v.clone(),
+    }
+}
+
 /// Set properties `props` on layer `e` (keyframe-aware at media time `mt`). Changing the text
 /// keeps per-character styles on their characters.
 ///
@@ -266,8 +297,8 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
             return Err(bad("graphics.set", format!("`{k}` cannot be animated")));
         }
         let prm = param_entry(e, id).ok_or_else(|| bad("graphics.set", format!("no property `{k}`")))?;
-        let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         let old = prm.value_at(mt);
+        let pv = to_param(&prm.value, id, &with_kept_coordinates(v, &old)).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         if keyframe {
             prm.put_keyframe(mt, pv.clone());
             counts.push((k.clone(), prm.keyframes.len()));
@@ -525,44 +556,54 @@ fn layers_p(s: &Session, clip: ClipId, p: &Value) -> Result<Vec<usize>> {
     Ok(vec![l])
 }
 
-pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: Vec<(usize, Vec2)>, label: &str) -> Result<()> {
+/// New positions of one clip's layers: (effect index, position).
+type LayerMoves = Vec<(usize, Vec2)>;
+
+pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: LayerMoves, label: &str) -> Result<()> {
+    move_layers_of_clips(s, &[(clip, moves)], label)
+}
+
+/// Moves layers of several clips as one undo step.
+fn move_layers_of_clips(s: &mut Session, clips: &[(ClipId, LayerMoves)], label: &str) -> Result<()> {
     let tl = s.playhead();
-    s.edit_sequence(label, |q, _, _| {
-        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
-        // how far each moving layer goes, by uid, before anything changes
-        let deltas: Vec<(u64, f64, f64)> = moves
-            .iter()
-            .filter_map(|(ei, pos)| {
-                let e = it.effects.get(*ei)?;
-                let uid = e.layer.as_ref().map(|x| x.uid).filter(|&u| u != 0)?;
-                let old = e.params.get("position")?.value_at(mt).as_vec2()?;
-                Some((uid, pos.x - old.x, pos.y - old.y))
-            })
-            .collect();
-        for (ei, pos) in &moves {
-            let Some(e) = it.effects.get_mut(*ei) else { continue };
-            let Some(prm) = e.params.get_mut("position") else { continue };
-            let old = prm.value_at(mt).as_vec2().unwrap_or(*pos);
-            prm.set_at(mt, ParamValue::Vec2(*pos));
-            // a pinned layer keeps following its target from its new place: its offsets change
-            // by how much further it moved than its target (when both move, by
-            // the same delta (a drag) nothing changes; by different ones (Align, Distribute),
-            // the difference)
-            if let Some(pin) = e.layer.as_mut().and_then(|x| x.pin.as_mut()) {
-                let (tx, ty) = match pin.to {
-                    filmcraft_project::graphic_design::PinTarget::Layer(u) => deltas.iter().find(|d| d.0 == u).map_or((0.0, 0.0), |d| (d.1, d.2)),
-                    filmcraft_project::graphic_design::PinTarget::Frame => (0.0, 0.0),
-                };
-                let (dx, dy) = (pos.x - old.x - tx, pos.y - old.y - ty);
-                pin.offsets[0] += dx;
-                pin.offsets[2] += dx;
-                pin.offsets[1] += dy;
-                pin.offsets[3] += dy;
-            }
+    s.edit_sequence(label, |q, _, _| clips.iter().try_for_each(|(clip, moves)| move_layers_in(q, *clip, moves, tl)))
+}
+
+fn move_layers_in(q: &mut Sequence, clip: ClipId, moves: &[(usize, Vec2)], tl: Tick) -> Result<()> {
+    let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+    let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+    // how far each moving layer goes, by uid, before anything changes
+    let deltas: Vec<(u64, f64, f64)> = moves
+        .iter()
+        .filter_map(|(ei, pos)| {
+            let e = it.effects.get(*ei)?;
+            let uid = e.layer.as_ref().map(|x| x.uid).filter(|&u| u != 0)?;
+            let old = e.params.get("position")?.value_at(mt).as_vec2()?;
+            Some((uid, pos.x - old.x, pos.y - old.y))
+        })
+        .collect();
+    for (ei, pos) in moves {
+        let Some(e) = it.effects.get_mut(*ei) else { continue };
+        let Some(prm) = e.params.get_mut("position") else { continue };
+        let old = prm.value_at(mt).as_vec2().unwrap_or(*pos);
+        prm.set_at(mt, ParamValue::Vec2(*pos));
+        // a pinned layer keeps following its target from its new place: its offsets change
+        // by how much further it moved than its target (when both move, by
+        // the same delta (a drag) nothing changes; by different ones (Align, Distribute),
+        // the difference)
+        if let Some(pin) = e.layer.as_mut().and_then(|x| x.pin.as_mut()) {
+            let (tx, ty) = match pin.to {
+                filmcraft_project::graphic_design::PinTarget::Layer(u) => deltas.iter().find(|d| d.0 == u).map_or((0.0, 0.0), |d| (d.1, d.2)),
+                filmcraft_project::graphic_design::PinTarget::Frame => (0.0, 0.0),
+            };
+            let (dx, dy) = (pos.x - old.x - tx, pos.y - old.y - ty);
+            pin.offsets[0] += dx;
+            pin.offsets[2] += dx;
+            pin.offsets[1] += dy;
+            pin.offsets[3] += dy;
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -591,21 +632,23 @@ fn union_box(boxes: &[(usize, Vec2, [f64; 4])]) -> [f64; 4] {
     boxes.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |a, b| [a[0].min(b.2[0]), a[1].min(b.2[1]), a[2].max(b.2[2]), a[3].max(b.2[3])])
 }
 
-/// Video clips (not graphics) the align commands move by their Motion ▸ Position (#1081): `clip`,
+/// Video clips (not graphics) the align commands move by their Motion ▸ Position (#1081): the `named` ones,
 /// else the selected ones. Empty when a graphic clip is named or selected: its layers align.
-fn align_target_clips(s: &Session, p: &Value) -> Vec<ClipId> {
+fn align_target_clips(s: &Session, named: &[ClipId]) -> Vec<ClipId> {
     let Some(seq) = s.active_sequence() else { return Vec::new() };
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video)) && !is_graphic(s, seq, *c);
-    match u64_p(p, "clip").map(ClipId) {
-        Some(c) => [c].into_iter().filter(video).collect(),
-        None if s.state.selection.iter().any(|c| is_graphic(s, seq, *c)) => Vec::new(),
-        None => s.state.selection.iter().copied().filter(video).collect(),
+    if !named.is_empty() {
+        return if named.iter().all(video) { named.to_vec() } else { Vec::new() };
     }
+    if s.state.selection.iter().any(|c| is_graphic(s, seq, *c)) {
+        return Vec::new();
+    }
+    s.state.selection.iter().copied().filter(video).collect()
 }
 
 fn has_graphic_or_clip(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
-    if align_target_clips(s, &Value::Null).is_empty() { has_graphic(s).map_err(|_| "select a graphic or video clip".into()) } else { Ok(()) }
+    if align_target_clips(s, &[]).is_empty() { has_graphic(s).map_err(|_| "select a graphic or video clip".into()) } else { Ok(()) }
 }
 
 /// Align video clips to the frame (each, as a group, or to their union) by moving Motion ▸
@@ -660,13 +703,24 @@ fn align_clips(s: &mut Session, clips: &[ClipId], how: &str, mode: AlignTo) -> R
 /// Graphics ▸ Align to Video Frame / Align to Video Frame as Group / Align to Selection. With video
 /// clips selected instead of a graphic, the clips align (#1081).
 fn align_layers(s: &mut Session, p: &Value, how: &str, mode: AlignTo) -> Result<Value> {
-    let clips = align_target_clips(s, p);
-    if !clips.is_empty() {
-        return align_clips(s, &clips, how, mode);
+    let named = if p.get("clips").is_some() { listed_clips_p(s, p, "graphics.align")? } else { crate::commands::clips_in_params(p) };
+    let video_clips = align_target_clips(s, &named);
+    if !video_clips.is_empty() {
+        return align_clips(s, &video_clips, how, mode);
     }
-    let clip = target_clip(s, p).ok_or_else(|| bad("graphics.align", "no graphic clip"))?;
-    let layers = layers_p(s, clip, p)?;
-    let (boxes, size) = layer_boxes(s, clip, &layers)?;
+    let clips = graphic_clips_p(s, p, "graphics.align")?;
+    let layers = layers_p(s, clips[0], p)?;
+    let moves = clips.iter().map(|&clip| Ok((clip, aligned_layers(s, clip, &layers, how, mode)?))).collect::<Result<Vec<_>>>()?;
+    move_layers_of_clips(s, &moves, "Align Layers")?;
+    match clips[..] {
+        [clip] => Ok(json!({"clip": clip.0, "layers": layers})),
+        _ => Ok(json!({"clips": clips.iter().map(|c| c.0).collect::<Vec<_>>(), "layers": layers})),
+    }
+}
+
+/// Where aligning `layers` of `clip` puts each of them.
+fn aligned_layers(s: &Session, clip: ClipId, layers: &[usize], how: &str, mode: AlignTo) -> Result<LayerMoves> {
+    let (boxes, size) = layer_boxes(s, clip, layers)?;
     let frame = [0.0, 0.0, size.0 as f64, size.1 as f64];
     let mode = if mode == AlignTo::Selection && boxes.len() < 2 { AlignTo::Frame } else { mode };
     let union = union_box(&boxes);
@@ -680,8 +734,7 @@ fn align_layers(s: &mut Session, p: &Value, how: &str, mode: AlignTo) -> Result<
         };
         moves.push((*ei, Vec2::new(pos.x + dx, pos.y + dy)));
     }
-    move_layers(s, clip, moves, "Align Layers")?;
-    Ok(json!({"clip": clip.0, "layers": layers}))
+    Ok(moves)
 }
 
 /// Graphics ▸ Distribute: equal centre spacing, or (`space`) equal gaps between the layers.
@@ -822,7 +875,9 @@ fn has_graphics_in_seq(s: &Session) -> std::result::Result<(), String> {
     if s.active_sequence().is_some_and(|q| graphic_positions(s, q).next().is_some()) { Ok(()) } else { Err("the sequence has no graphics".into()) }
 }
 
-const ALIGN_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers; selected video clips move by Motion Position)}"#;
+const ALIGN_PARAMS: &str = r#"{"clip":id?,"clips":[id]? (instead of `clip`: all graphic or all video clips, aligned as one undo step),"layers":[n]? (default: the selected layers; selected video clips move by Motion Position)}"#;
+
+const DISTRIBUTE_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers)}"#;
 
 macro_rules! align_cmd {
     ($id:literal, $label:literal, $menu:expr, $how:literal, $mode:expr, $en:expr) => {
@@ -947,14 +1002,16 @@ fn menu_commands() -> Vec<CommandSpec> {
         align_cmd!("graphics.alignSelection.top", "Top", S, "top", AlignTo::Selection, has_two_layers),
         align_cmd!("graphics.alignSelection.vcenter", "Center Vertically", S, "vcenter", AlignTo::Selection, has_two_layers),
         align_cmd!("graphics.alignSelection.bottom", "Bottom", S, "bottom", AlignTo::Selection, has_two_layers),
-        spec("graphics.distributeVertically", "Distribute Vertically", D, None, ALIGN_PARAMS, has_three_layers, |s, p| distribute_layers(s, p, true, false)),
-        spec("graphics.distributeSpaceVertically", "Distribute Space Vertically", D, None, ALIGN_PARAMS, has_three_layers, |s, p| {
+        spec("graphics.distributeVertically", "Distribute Vertically", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
+            distribute_layers(s, p, true, false)
+        }),
+        spec("graphics.distributeSpaceVertically", "Distribute Space Vertically", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
             distribute_layers(s, p, true, true)
         }),
-        spec("graphics.distributeHorizontally", "Distribute Horizontally", D, None, ALIGN_PARAMS, has_three_layers, |s, p| {
+        spec("graphics.distributeHorizontally", "Distribute Horizontally", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
             distribute_layers(s, p, false, false)
         }),
-        spec("graphics.distributeSpaceHorizontally", "Distribute Space Horizontally", D, None, ALIGN_PARAMS, has_three_layers, |s, p| {
+        spec("graphics.distributeSpaceHorizontally", "Distribute Space Horizontally", D, None, DISTRIBUTE_PARAMS, has_three_layers, |s, p| {
             distribute_layers(s, p, false, true)
         }),
         arrange_cmd!("graphics.bringToFront", "Bring to Front", "Cmd+Shift+]", "front"),
@@ -1128,22 +1185,10 @@ pub fn commands() -> Vec<CommandSpec> {
             "Set Graphic Properties",
             &[],
             None,
-            r##"{"clip":id?,"clips":[id]? (instead of `clip`: the same props on that layer of each listed graphic clip, as one undo step),"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y],"scale":100,"rotation":0,"opacity":100,…},"time":ticks? (timeline time, default the playhead: a property that is already animated gets or changes a keyframe there, any other changes its fixed value),"keyframe":bool? (true: every property in `props` gets a keyframe at `time` and becomes animated; the result lists each one's keyframe count),"merge":bool?,"begin":bool?}"##,
+            r##"{"clip":id?,"clips":[id]? (instead of `clip`: the same props on that layer of each listed graphic clip, as one undo step),"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y] (null keeps that coordinate),"scale":100,"rotation":0,"opacity":100,…},"time":ticks? (timeline time, default the playhead: a property that is already animated gets or changes a keyframe there, any other changes its fixed value),"keyframe":bool? (true: every property in `props` gets a keyframe at `time` and becomes animated; the result lists each one's keyframe count),"merge":bool?,"begin":bool?}"##,
             has_graphic,
             |s, p| {
-                // `clips`: several selected text clips take a property change together (#4625)
-                let clips = if p.get("clips").is_some() {
-                    let mut clips = crate::commands::target_clips_p(s, p, "graphics.set")?.unwrap_or_default();
-                    let mut seen = std::collections::HashSet::new();
-                    clips.retain(|c| seen.insert(*c));
-                    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-                    if let Some(c) = clips.iter().find(|c| !is_graphic(s, seq, **c)) {
-                        return Err(bad("graphics.set", format!("clip {} is not a graphic clip", c.0)));
-                    }
-                    clips
-                } else {
-                    vec![target_clip(s, p).ok_or_else(|| bad("graphics.set", "no graphic clip"))?]
-                };
+                let clips = graphic_clips_p(s, p, "graphics.set")?;
                 let targets = clips.iter().map(|&c| layer_effect_index(s, c, p).map(|(_, ei)| (c, ei))).collect::<Result<Vec<_>>>()?;
                 let props = p.get("props").and_then(Value::as_object).ok_or_else(|| bad("graphics.set", "need `props`"))?.clone();
                 let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
@@ -1231,7 +1276,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Align Layers",
             &[],
             None,
-            r#"{"clip":id?,"layers":[n]?,"align":"left|hcenter|right|top|vcenter|bottom","to":"frame|group|selection"="frame" (frame: each layer; group: the layers' union; one layer always aligns to the frame)}"#,
+            r#"{"clip":id?,"clips":[id]? (instead of `clip`: those layers of each listed graphic clip, as one undo step),"layers":[n]?,"align":"left|hcenter|right|top|vcenter|bottom","to":"frame|group|selection"="frame" (frame: each layer; group: the layers' union; one layer always aligns to the frame)}"#,
             has_graphic,
             |s, p| {
                 let how = str_p(p, "align").ok_or_else(|| bad("graphics.align", "need `align`"))?.to_string();

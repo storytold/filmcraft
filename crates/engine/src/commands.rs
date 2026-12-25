@@ -448,6 +448,12 @@ pub(crate) fn clip_p(p: &Value, k: &str) -> Option<ClipId> {
     u64_p(p, k).map(ClipId)
 }
 
+/// The clips a command's params name in `clip` or `clips`.
+pub(crate) fn clips_in_params(p: &Value) -> Vec<ClipId> {
+    let listed = p.get("clips").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(ClipId);
+    clip_p(p, "clip").into_iter().chain(listed).collect()
+}
+
 fn resolve_effect_alias(name: &str) -> Option<&'static str> {
     let lower = name.trim().to_ascii_lowercase();
     match lower.as_str() {
