@@ -277,6 +277,22 @@ mod arrow_step {
     }
 
     #[test]
+    fn typing_the_rounded_text_the_field_shows_applies_it() {
+        // 12.54 shows as 12.5: leaving that text alone keeps the value, typing 12.5 over it sets 12.5
+        for (typed, expected) in [(None, vec![]), (Some("12.5"), vec![12.5])] {
+            let mut h = editing(12.54, "12.5", (-36000.0, 36000.0), 1);
+            // what a click on the number records as shown
+            h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("hot").with("applied"), "12.5".to_owned()));
+            if let Some(text) = typed {
+                h.input_mut().events.push(Event::Text(text.into()));
+                h.step();
+            }
+            press(&mut h, Key::Enter, Modifiers::NONE);
+            assert_eq!(h.state().changes, expected, "typed {typed:?}");
+        }
+    }
+
+    #[test]
     fn text_typed_in_the_same_frame_as_a_step_is_still_applied() {
         let mut h = editing(12.5, "12.5", (-36000.0, 36000.0), 1);
         // both events reach the field in one frame: the step selects its text, and "3" replaces it

@@ -96,6 +96,10 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
     let stepped = step_typed_value(ui, id, buf, value, range, suffix);
     let r = accessible_name(ui.add(egui::TextEdit::singleline(buf).id(edit_id).desired_width(56.0).font(Tokens::ui(12.0))), label);
     let mut out = stepped;
+    if r.changed() {
+        // text entered by hand is a new edit, even when it reads the same as what was shown
+        ui.data_mut(|d| d.remove::<String>(applied_id));
+    }
     if r.lost_focus() {
         // text that is still what the field showed or last applied is not a new edit: committing it
         // again would round the value, or re-limit it against a partner value that has moved on
