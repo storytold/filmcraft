@@ -229,21 +229,36 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let selected_entry = selected.as_ref().and_then(|id| library.iter().find(|entry| entry.template.id == *id));
     let user = selected_entry.is_some_and(|entry| entry.path.is_some());
     let mut remove = false;
+    let mut style = false;
+    let has_title = graphic_templates::has_title(&app.session).is_ok();
     Row::new().show(ui, |ui, _| {
         if Button::new(tl!("Apply").to_string()).enabled(selected.is_some()).automation_key("gfxTemplates.apply").show(ui).clicked() {
             apply = selected.clone();
         }
+        style = Button::new(tl!("Apply Style").to_string())
+            .enabled(selected.is_some() && has_title)
+            .tooltip(tl!("Give the selected titles this template's text style and keep their words").to_string())
+            .automation_key("gfxTemplates.applyStyle")
+            .show(ui)
+            .clicked();
         remove = Button::new(tl!("Remove").to_string()).enabled(user).automation_key("gfxTemplates.remove").show(ui).clicked();
-        if let Some(entry) = selected_entry {
-            Text::new(tlf!("{n} editable properties", n = entry.template.controls.len())).shade(Shade::Faint).show(ui);
-        }
     });
+    // under the buttons, so their names stay whole in a narrow panel
+    if let Some(entry) = selected_entry {
+        Text::new(tlf!("{n} editable properties", n = entry.template.controls.len())).shade(Shade::Faint).show(ui);
+    }
     if install && let Some(Err(error)) = route(app, ui.ctx(), "graphics.template.install", &json!({})) {
         app.ui.status = error;
     }
     if remove
         && let Some(id) = &selected
         && let Err(error) = app.session.execute("graphics.template.remove", json!({"template": id}))
+    {
+        app.ui.status = error.to_string();
+    }
+    if style
+        && let Some(id) = &selected
+        && let Err(error) = app.session.execute("graphics.template.applyStyle", json!({"template": id}))
     {
         app.ui.status = error.to_string();
     }
