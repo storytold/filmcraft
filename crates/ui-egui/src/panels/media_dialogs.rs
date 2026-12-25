@@ -1059,6 +1059,24 @@ pub fn locate_answered(ctx: &egui::Context, mut params: Value, path: String) -> 
     Ok(())
 }
 
+/// Builds the deferred retry request for `item`. A retry that moves to another item drops the
+/// primary's `confirmScriptSameFootage` and `force`, so a sibling is held to the same checks as an
+/// immediately readable one; a retry of the primary item keeps both.
+fn sibling_retry_params(params: &Value, item: u64) -> Value {
+    let mut retry = params.clone();
+    if params.get("item").and_then(Value::as_u64) != Some(item)
+        && let Some(object) = retry.as_object_mut()
+    {
+        object.remove("confirmScriptSameFootage");
+        object.remove("force");
+    }
+    retry["item"] = json!(item);
+    retry["relinkOthers"] = json!(false);
+    retry["othersItems"] = json!([]);
+    retry["onlyIfMissing"] = json!(true);
+    retry
+}
+
 /// Relinks `params["item"]` to `path`, retrying once a required read still loading has arrived.
 /// The retry stops if the Link Media dialog that started it closes, and its result only updates
 /// that same dialog instance; the engine mutation and status still stand.
@@ -1068,16 +1086,7 @@ fn schedule_pending_relinks(app: &mut FilmcraftApp, ctx: &egui::Context, params:
     }
     for row in rows {
         if let (Some(item), Some(path)) = (row["item"].as_u64(), row["path"].as_str()) {
-            let mut retry = params.clone();
-            if params.get("item").and_then(Value::as_u64) != Some(item)
-                && let Some(object) = retry.as_object_mut()
-            {
-                object.remove("confirmScriptSameFootage");
-            }
-            retry["item"] = json!(item);
-            retry["relinkOthers"] = json!(false);
-            retry["othersItems"] = json!([]);
-            retry["onlyIfMissing"] = json!(true);
+            let mut retry = sibling_retry_params(params, item);
             if let Some(alternatives) = row.get("alternatives") {
                 retry["alternatives"] = alternatives.clone();
             } else if let Some(object) = retry.as_object_mut() {
@@ -1197,4 +1206,22 @@ fn answered_review(
         Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
     };
     Update { answered: Some(prompt), ..update }
+}
+
+#[cfg(test)]
+mod sibling_retry_tests {
+    use super::*;
+
+    #[test]
+    fn sibling_retry_drops_force_but_primary_retry_keeps_it() {
+        let params = json!({"item": 1, "force": true, "confirmScriptSameFootage": true, "relinkOthers": true});
+        let sibling = sibling_retry_params(&params, 2);
+        assert_eq!(sibling["item"], json!(2));
+        assert!(sibling.get("force").is_none());
+        assert!(sibling.get("confirmScriptSameFootage").is_none());
+        let same = sibling_retry_params(&params, 1);
+        assert_eq!(same["force"], json!(true));
+        assert_eq!(same["confirmScriptSameFootage"], json!(true));
+        assert_eq!(same["relinkOthers"], json!(false));
+    }
 }
