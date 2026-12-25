@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-11 · **Change:** minor (G5: VP8 hardware decode on Windows listed; G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; G10: the export image overlay applies its EXIF Orientation; previously minor: G14: Hindi catalog; NVENC H.265 encode on Linux) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-17 · **Change:** minor (G14: Tamil catalog; previously minor: G5: VP8 hardware decode on Windows listed; G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; G10: the export image overlay applies its EXIF Orientation) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -303,8 +303,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 - **Have:** Spanish, Japanese, Simplified Chinese, French (#498, #804), Portuguese (Brazil) (#859,
   #866), Indonesian (#867, #878), Korean (#508), Italian, German (#630), Russian, Czech, Polish,
-  Swedish, Turkish, Bosnian and Hindi catalogs cover the whole interface (about 99–100% of the cataloged
-  strings); Ukrainian is menus only (~10%).
+  Swedish, Turkish, Bosnian, Hindi and Tamil catalogs cover the whole interface (about 99–100% of the
+  cataloged strings; Tamil needs a craft-fonts Tamil face, not yet in the pinned craft-fonts); Ukrainian
+  is menus only (~10%).
 - **Missing:** Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
   fallback fonts and shows captions in reading order, but other names and fields keep egui's
   left-to-right run order; Arabic titles reported broken, #395),
@@ -329,6 +330,11 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Done:** Turkish: `tr.tsv` has every entry of the Spanish catalog (~100%), in Edit ▸ Language,
   Settings ▸ General and the native macOS menu; System Language picks it for `tr-*` locales.
   Native-speaker review welcome.
+- **Done:** Tamil: `ta.tsv` has every entry of the Swedish catalog (~100%), in Edit ▸ Language,
+  Settings ▸ General and the native macOS menu; System Language picks it for `ta-*` locales. It needs
+  a craft-fonts `Taml` face (craft-fonts c1db6d1 or later; CI pins an older revision without one). An
+  installed Tamil font alone is not enough, and without the face the interface stays in English.
+  Native-speaker review welcome for the newest entries.
 - **Estimate:** 150–230 h. Doc: [localization-parity.md](localization-parity.md).
 
 ## G15. Interchange never validated in Avid / Pro Tools
@@ -411,6 +417,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-17 | minor | G14: Tamil catalog covers the whole interface with a craft-fonts Tamil face (not yet in the pinned craft-fonts) |
 | 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
 | 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |

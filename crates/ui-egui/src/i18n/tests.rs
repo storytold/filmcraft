@@ -801,6 +801,7 @@ fn system_language_preference_uses_the_host_languages() {
         "ru" => "ru-RU",
         "uk" => "uk-UA",
         "hi" => "hi_IN.UTF-8",
+        "ta" => "ta_IN.UTF-8",
         "ja" => "ja-JP",
         "zh-cn" => "zh_CN.UTF-8",
         "zh-tw" => "zh_TW.UTF-8",
@@ -949,6 +950,35 @@ fn failed_hindi_preference_write_keeps_its_status() {
     let saved_prefix = t(template).split("{e}").next().unwrap_or_default();
     assert_ne!(t(template), template, "the failed-save status has a Hindi translation");
     assert!(app.ui.status.starts_with(saved_prefix), "{}", app.ui.status);
+}
+
+/// Tamil is refused, and the interface stays English, while no face draws Tamil; where a craft-fonts
+/// `Taml` face or an installed one draws it, Edit ▸ Language ▸ தமிழ் switches to its catalog and a
+/// restart keeps it.
+#[test]
+fn tamil_requires_a_tamil_font_and_switches_to_its_catalog() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = installed(&source);
+    let mut app = App::new(english_session(), &ctx).with_font_source(source);
+    let result = crate::menus::invoke(&mut app, &ctx, "app.language.tamil", serde_json::json!({}));
+    assert!(result.unwrap_err().contains("no Tamil font is installed"));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert_eq!(app.session.prefs.general.interface_language, "en");
+
+    let ctx = with_build_fonts();
+    if !crate::appearance::covers_language(&ctx, "ta") {
+        eprintln!("skipped the switch: no craft or system face draws Tamil here");
+        return;
+    }
+    let mut app = App::new(english_session(), &ctx);
+    assert_eq!(switch(&mut app, &ctx, "app.language.tamil"), serde_json::json!("ta"));
+    assert_eq!((app.ui.language.as_str(), lang()), ("ta", code_lang("ta").unwrap()));
+    assert_eq!(app.session.prefs.general.interface_language, "ta");
+    assert_ne!(t("Video Scopes"), "Video Scopes", "the interface draws from the Tamil catalog");
+    assert!(menu_labels(&crate::menu_model::build(&app)).iter().any(|label| label == "தமிழ்"));
+    assert_restart_keeps(&app, "ta");
+    switch(&mut app, &ctx, "app.language.english");
 }
 
 /// Japanese is refused, and the interface stays English, while no installed face draws it (no

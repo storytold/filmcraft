@@ -9,7 +9,7 @@
 
 > **Last reviewed:** 2026-11-15 · **Last updated:** 2026-11-29 · **Change:** minor (FilmCraft v0.20.0 and v0.20.1 (Flatpak updater fix); ProRes decode and encode, MP3 decode and encode, VP8 and MJPEG decode, Ogg audio, containers, exact time formats and EDL reading and writing now come from craft-libs; export names the encoder that ran and when hardware encoding fell back to software (#3952); NVENC H.265 export on 64-bit Linux, APV 4:4:4 exports carry full-resolution chroma (#4656) and resampled audio no longer depends on where a read starts (#4710); narration ships natural voices in official packages (#2318, #3773); the scrub playhead no longer waits for the audio device (#2633); graphics start tries each mode in a child process and falls back to the integrated GPU when the chosen adapter cannot draw to the window (#2553, #2581, #2634); Project panel Reveal in Project scrolls to the source clip and restores a sideways-scrolled list (#4760); update prompts open release notes through the desktop host and the updater reports installing, ready, installed and failed; project files are capped at 256 MiB on every read; interchange, still and animated decode, audio buffers, mixer graphs, AV1/HEVC/MPEG-2 decoding, pin chains and CFB storages take bounded work; screenshots, session logs and voice-over takes use private temp folders; CI runs a nightly release dry run, clippy and tests for Windows-only crates, and Harden-Runner on every job; readiness estimates unchanged) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-09 · **Change:** minor (language table: Hindi catalog; previously minor: ProRes alpha final-run conformance and native macOS validation; language table: Czech, #1156) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-17 · **Change:** minor (also shipped: Tamil, reviewed by native speakers in the running app; previously minor: language table: Hindi catalog; ProRes alpha final-run conformance and native macOS validation; language table: Czech, #1156) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-09 · **Change:** minor (HLG → SDR conversion matches phones; no readiness estimate changed) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
@@ -101,7 +101,7 @@ Premiere ships 10 interface languages. Measured from our catalogs (3,593 strings
 | German | partial (whole interface; menus native-reviewed, the rest welcome) | ~100% |
 | Vietnamese | none | 0% |
 
-Also shipped: Swedish (whole interface; native review welcome, ~100%), Ukrainian (menus only, 10%) and Polish (whole interface; AI-drafted, native review welcome). Detail: [docs/localization-parity.md](docs/localization-parity.md).
+Also shipped: Swedish (whole interface; native review welcome, ~100%), Ukrainian (menus only, 10%), Polish (whole interface; AI-drafted, native review welcome) and Tamil (whole interface with a craft-fonts Tamil face, not yet in the pinned craft-fonts; reviewed by native speakers). Detail: [docs/localization-parity.md](docs/localization-parity.md).
 
 ## Upcoming
 
@@ -190,6 +190,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-17 | minor | Also shipped: Tamil (whole interface with a craft-fonts Tamil face, not yet in the pinned craft-fonts; reviewed by native speakers) |
 | 2026-12-09 | minor | Item 3 (G3): H.264 High 10 / 4:2:2 decodes in software (storytold/craft-libs#7041, #5761); the item is now interlaced and 4:4:4 camera media, not estimated yet (the ~500–850 h total is not re-summed) |
 | 2026-12-09 | minor | Language table: Hindi catalog (#5745), whole interface, native review welcome |
 | 2026-12-07 | minor | Item 3 (G3): HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); only H.264 High 10 / 4:2:2 is left, 15–25 h (the ~500–850 h total is not re-summed) |

@@ -239,7 +239,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("system", "System Language"),
                     ("en", "English"),
                     // Alphabetical by the language's own name after English; Cyrillic, then
-                    // Devanagari, then CJK names follow the Latin ones. Edit ▸ Language lists them the same way.
+                    // Devanagari, Tamil, then CJK names follow the Latin ones. Edit ▸ Language lists them the same way.
                     ("id", "Bahasa Indonesia"),
                     ("bs", "Bosanski"),
                     ("cs", "Čeština"),
@@ -254,6 +254,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("ru", "Русский"),
                     ("uk", "Українська"),
                     ("hi", "हिन्दी"),
+                    ("ta", "தமிழ்"),
                     ("ja", "日本語"),
                     ("zh-cn", "简体中文"),
                     #[cfg(not(target_arch = "wasm32"))]

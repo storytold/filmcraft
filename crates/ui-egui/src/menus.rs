@@ -43,7 +43,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.restoreWorkspace", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English. Settings ▸ General ▸ Interface
-    // Language lists them in the same order (Latin, Cyrillic, Devanagari, then CJK).
+    // Language lists them in the same order (Latin, Cyrillic, Devanagari, Tamil, then CJK).
     uic!("app.language.indonesian", "Bahasa Indonesia", ["Edit", "Language"], None),
     uic!("app.language.bosnian", "Bosanski", ["Edit", "Language"], None),
     uic!("app.language.czech", "Čeština", ["Edit", "Language"], None),
@@ -58,6 +58,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.russian", "Русский", ["Edit", "Language"], None),
     uic!("app.language.ukrainian", "Українська", ["Edit", "Language"], None),
     uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
+    uic!("app.language.tamil", "தமிழ்", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
     #[cfg(not(target_arch = "wasm32"))]
@@ -246,6 +247,7 @@ pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.bosnian", "bs"),
     ("app.language.korean", "ko"),
     ("app.language.hindi", "hi"),
+    ("app.language.tamil", "ta"),
     ("app.language.czech", "cs"),
     ("app.language.polish", "pl"),
     ("app.language.swedish", "sv"),
@@ -590,6 +592,10 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
         if code == "hi" {
             let message =
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
+            return Err(message.into());
+        }
+        if code == "ta" {
+            let message = tl!("no Tamil font is installed on this system (for example Nirmala UI or Noto Sans Tamil); the interface language is unchanged");
             return Err(message.into());
         }
         return Err(format!("no installed font covers the language `{code}`; the interface stays in English"));
