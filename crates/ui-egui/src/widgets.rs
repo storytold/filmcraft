@@ -94,10 +94,14 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
     arrows_start_from_the_end(ui, edit_id, buf);
     // Up/Down step the typed value and commit it, leaving it selected (before the `TextEdit` sees the key)
     let stepped = step_typed_value(ui, id, buf, value, range, suffix);
+    let before = buf.clone();
+    let typed_input = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))));
     let r = accessible_name(ui.add(egui::TextEdit::singleline(buf).id(edit_id).desired_width(56.0).font(Tokens::ui(12.0))), label);
     let mut out = stepped;
-    if r.changed() {
-        // text entered by hand is a new edit, even when it reads the same as what was shown
+    // text entered by hand is a new edit, even when it reads the same as what was shown. The
+    // `TextEdit` also reports a change for a key that edits nothing (Delete at the end of the
+    // text, Backspace at its start): that leaves the applied marker alone
+    if r.changed() && (*buf != before || typed_input) {
         ui.data_mut(|d| d.remove::<String>(applied_id));
     }
     if r.lost_focus() {

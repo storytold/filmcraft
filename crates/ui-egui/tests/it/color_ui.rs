@@ -210,12 +210,15 @@ fn effect_controls_wheel_rows_edit_x_and_y() {
         if d.element(&name).is_some() {
             break;
         }
+        // a row scrolled out of view offers no axis to click
+        let hidden = d.ids("effectControls.lumetri.wheel_shadows.");
+        assert!(!hidden.iter().any(|i| i.ends_with(".x") || i.ends_with(".y")), "{hidden:?}");
         d.ok("ui.scroll", json!({"x": x, "y": y, "dy": -120.0}));
         d.frames(2);
     }
     assert!(d.element(&name).is_some(), "the Shadows row is in view");
     let ids = d.ids("effectControls.lumetri.wheel_");
-    for id in ["effectControls.lumetri.wheel_shadows.x", "effectControls.lumetri.wheel_shadows.y", "effectControls.lumetri.wheel_midtones.x"] {
+    for id in ["effectControls.lumetri.wheel_shadows.x", "effectControls.lumetri.wheel_shadows.y"] {
         assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
     }
     let shadows = |d: &mut Driver| {

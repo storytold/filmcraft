@@ -831,9 +831,16 @@ fn param_value_widget(
         (ParamKind::Wheel, ParamValue::Vec2(p)) => {
             let label = crate::i18n::t(pd.label);
             let (rx, nx) = crate::widgets::hot_number(vui, &format!("{label} X"), id.with("x"), p.x, HotNumberOptions::new(0.005, (-1.0, 1.0), 2, "", &t));
-            app.auto.add(&format!("effectControls.{}.{}.x", e.effect, pkey), rx.rect, &format!("{label} X"));
+            // only the visible part of an axis scrolled out of the list is a click target
+            let shown = rx.rect.intersect(vui.clip_rect());
+            if shown.is_positive() {
+                app.auto.add(&format!("effectControls.{}.{}.x", e.effect, pkey), shown, &format!("{label} X"));
+            }
             let (ry, ny) = crate::widgets::hot_number(vui, &format!("{label} Y"), id.with("y"), p.y, HotNumberOptions::new(0.005, (-1.0, 1.0), 2, "", &t));
-            app.auto.add(&format!("effectControls.{}.{}.y", e.effect, pkey), ry.rect, &format!("{label} Y"));
+            let shown = ry.rect.intersect(vui.clip_rect());
+            if shown.is_positive() {
+                app.auto.add(&format!("effectControls.{}.{}.y", e.effect, pkey), shown, &format!("{label} Y"));
+            }
             if nx.is_some() || ny.is_some() {
                 set = Some(json!(wheel_offset(nx.unwrap_or(p.x), ny.unwrap_or(p.y))));
             }

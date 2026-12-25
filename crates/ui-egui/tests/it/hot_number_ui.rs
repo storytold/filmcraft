@@ -277,6 +277,17 @@ mod arrow_step {
     }
 
     #[test]
+    fn a_key_that_edits_nothing_keeps_the_step_applied() {
+        let mut h = editing(12.5, "12.5", (-36000.0, 36000.0), 1);
+        press(&mut h, Key::ArrowUp, Modifiers::NONE);
+        // Right puts the caret at the end, where Delete removes nothing
+        press(&mut h, Key::ArrowRight, Modifiers::NONE);
+        press(&mut h, Key::Delete, Modifiers::NONE);
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().changes, [13.5], "Delete at the end of the text is not a new edit");
+    }
+
+    #[test]
     fn typing_the_rounded_text_the_field_shows_applies_it() {
         // 12.54 shows as 12.5: leaving that text alone keeps the value, typing 12.5 over it sets 12.5
         for (typed, expected) in [(None, vec![]), (Some("12.5"), vec![12.5])] {
