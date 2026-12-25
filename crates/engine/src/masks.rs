@@ -10,7 +10,7 @@
 //! key folds a continuous drag into one step).
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{ClipId, EffectInstance, Mask, MaskMode, MaskPath, MaskVertex, ParamValue, TrackKind, TrackMethod};
+use filmcraft_project::{ClipId, EffectInstance, Mask, MaskMode, MaskPath, MaskVertex, ParamDef, ParamValue, TrackKind, TrackMethod};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -634,6 +634,14 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"masks": out}))
+}
+
+/// The definition of the parameter [`target_param`] addresses, with the range its numbers have.
+pub(crate) fn target_def(e: &EffectInstance, p: &Value, pid: &str) -> Option<&'static ParamDef> {
+    match u64_p(p, "mask") {
+        Some(_) => filmcraft_project::mask::mask_param_defs().iter().find(|d| d.id == pid),
+        None => e.def()?.param(pid),
+    }
 }
 
 /// The parameter a keyframe / setParam command addresses: a mask parameter when `mask` is given.
