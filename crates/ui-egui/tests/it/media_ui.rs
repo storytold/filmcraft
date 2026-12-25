@@ -342,9 +342,17 @@ fn link_media_dialog_relinks_moved_media() {
     let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
     d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": folder}));
     d.click("linkMedia.search");
-    // a candidate row has parts of its own (`.icon`): count the rows
-    let candidates: Vec<String> =
-        d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).collect();
+    // the folder is walked on another thread (#3937) and the dialog keeps drawing meanwhile: its candidates show once
+    // the walk is over. A candidate row has parts of its own (`.icon`): count the rows
+    let mut candidates: Vec<String> = Vec::new();
+    for _ in 0..400 {
+        candidates = d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).collect();
+        if !candidates.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        d.frames(1);
+    }
     assert_eq!(candidates.len(), 1, "{candidates:?}");
     d.frames(4);
     d.snapshot("media-link-search");

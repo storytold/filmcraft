@@ -14,6 +14,7 @@
 //!   `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::browse::thumbs::{DecodeRequest, DecodedThumb, FileThumbSource, ThumbDecoder, ThumbError};
@@ -24,10 +25,11 @@ use craft::browse::ui::relink::{
 use craft::host::queue::Cancel;
 use craft::host::{PickRequest, Picked};
 use craft::theme::variant::Tone;
-use craft::ui::contract::Bind;
+use craft::ui::contract::{Bind, Politeness, announce};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use filmcraft_engine::relink::{FolderIndex, SEARCH_LIMIT, index_folder_until, search_index};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -355,16 +357,67 @@ const LINK_ROWS: u16 = 6;
 /// [`poll_link_media`] takes it.
 type Located = Arc<Mutex<Option<(Value, String)>>>;
 
-/// FilmCraft's Link Media: the relink dialog, the items left offline in it, and the Locate and review in flight.
+/// A Link Media search under way (#3937). Walking the chosen folder (up to [`SEARCH_LIMIT`] files) is the slow part, a
+/// long wait on a network volume, so it runs on another thread while the window keeps drawing. The files it lists are
+/// checked as candidates on the UI thread, as `media.search` checks them. Dropping the search (the dialog closed, or
+/// another search replaced it) stops the walk.
+struct FolderWalk {
+    /// The folder walked, as the dialog gave it.
+    folder: String,
+    /// The files found, once the walk is over.
+    done: Arc<Mutex<Option<FolderIndex>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl FolderWalk {
+    fn start(ctx: &egui::Context, folder: String) -> std::io::Result<Self> {
+        let walk = Self { folder: folder.clone(), done: Arc::default(), stop: Arc::default() };
+        let (done, stop, ctx) = (Arc::clone(&walk.done), Arc::clone(&walk.stop), ctx.clone());
+        let run = move || {
+            if let Some(index) = index_folder_until(&PathBuf::from(folder), SEARCH_LIMIT, &stop) {
+                *done.lock().unwrap_or_else(PoisonError::into_inner) = Some(index);
+                ctx.request_repaint();
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::Builder::new().name("filmcraft-link-search".into()).spawn(run)?;
+        #[cfg(target_arch = "wasm32")]
+        run();
+        Ok(walk)
+    }
+}
+
+impl Drop for FolderWalk {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// FilmCraft's Link Media: the relink dialog, the items left offline in it, and the search, Locate and review in flight.
 pub(crate) struct LinkMedia {
     dialog: RelinkDialog<u64>,
     /// Items the user left offline in this dialog; their rows are not listed.
     skipped: Vec<u64>,
     located: Located,
+    /// The folder a search is walking.
+    walk: Option<FolderWalk>,
     /// The open Script-marks question.
     review: Option<DialogId>,
-    /// The row count the dialog's message was last written for.
-    counted: usize,
+    /// The last search was stopped before its walk ended, so its folder wasn't searched.
+    stopped: bool,
+    /// What the dialog's words were last written for: the row count, and where the last search stands.
+    worded: (usize, Walk),
+}
+
+/// Where the last search stands, for the words of an empty candidate list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Walk {
+    /// None yet, or its walk is over: the dialog's own words fit.
+    Over,
+    /// It is walking its folder.
+    Under,
+    /// It was stopped before the walk ended: nothing was looked for, so nothing is missing.
+    Stopped,
 }
 
 /// The dialog never reads a file: the engine checks the candidates it is given.
@@ -408,14 +461,24 @@ impl ThumbDecoder for FramePreview {
     }
 }
 
-/// FilmCraft's words for the dialog: its message counts the clips left.
-fn link_words(rows: usize) -> RelinkWords {
+/// FilmCraft's words for the dialog: its message counts the clips left, and while a search walks its folder the empty
+/// candidate list says so, whether or not the row changed since it began. After a search that was stopped, the list asks
+/// for a search again; "No candidates found" would be about a folder that wasn't searched.
+fn link_words(rows: usize, walk: Walk) -> RelinkWords {
     let mut words = RelinkWords::default();
     words.message = Label::from(tlf!("{n} clip(s) can't find their media. Locate them, search a folder, or leave them offline.", n = rows));
     words.match_heading = Label::from(tl!("Match file properties:"));
     words.no_candidates = Label::from(tl!("No candidates yet — Search a folder or Locate the file."));
     words.offline = Label::from(tl!("Offline"));
     words.offline_all = Label::from(tl!("Offline All"));
+    match walk {
+        Walk::Over => {}
+        Walk::Under => {
+            words.no_candidates = Label::from(tl!("Searching…"));
+            words.not_found = Label::from(tl!("Searching…"));
+        }
+        Walk::Stopped => words.not_found = words.no_candidates.clone(),
+    }
     words
 }
 
@@ -437,9 +500,9 @@ impl LinkMedia {
             // Production's preview box was 192 by 108 points.
             .preview_size(192, 108);
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
-        let counted = rows.len();
-        let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
-        LinkMedia { dialog, skipped, located: Located::default(), review: None, counted }
+        let worded = (rows.len(), Walk::Over);
+        let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(worded.0, worded.1)).preview(preview);
+        LinkMedia { dialog, skipped, located: Located::default(), walk: None, review: None, stopped: false, worded }
     }
 
     /// The match properties and options the search and the relink take.
@@ -456,19 +519,67 @@ impl LinkMedia {
         })
     }
 
+    /// Writes the dialog's words again when the rows left or the search changed.
+    fn reword(&mut self) {
+        let walk = match self.walk {
+            Some(_) => Walk::Under,
+            None if self.stopped => Walk::Stopped,
+            None => Walk::Over,
+        };
+        let now = (self.dialog.rows().len(), walk);
+        if self.worded != now {
+            self.worded = now;
+            self.dialog.set_words(link_words(now.0, now.1));
+        }
+    }
+
+    /// Stops a search whose folder is no longer the one in the dialog: its files would be shown as the new folder's.
+    fn drop_stale_walk(&mut self) {
+        let folder = self.dialog.folder().trim();
+        self.stopped |= self.walk.take_if(|walk| walk.folder != folder).is_some();
+    }
+
+    /// The files a search found, once its walk is over, with the `media.search` params that check them for the row
+    /// selected now: the walk lists the folder whatever row it was started for.
+    fn take_found(&mut self) -> Option<(Value, FolderIndex)> {
+        let index = self.walk.as_ref()?.done.lock().unwrap_or_else(PoisonError::into_inner).take()?;
+        self.walk = None;
+        self.reword();
+        let row = self.dialog.rows().get(self.dialog.selected_row()?)?;
+        let item = row.link.key;
+        let mut params = self.params();
+        params["item"] = json!(item);
+        params["exactName"] = json!(self.dialog.options().exact_names);
+        Some((params, index))
+    }
+
     fn apply(&mut self, update: Update) {
+        let found = update.found.is_some();
         if update.clear {
             self.dialog.set_candidates(Vec::new(), None);
         }
         if let Some((candidates, selected)) = update.found {
             self.dialog.set_candidates(candidates, selected);
         }
-        if let Some(message) = update.message {
+        // A search clears the message when it begins, so one shown when it ends is newer (a file located meanwhile): it
+        // stays.
+        if let Some(message) = update.message
+            && (!found || self.dialog.message().is_empty())
+        {
             self.dialog.set_message(message);
         }
         if let Some(item) = update.skip {
             self.skipped.push(item);
         }
+        if update.stop_walk {
+            self.walk = None;
+            self.stopped = true;
+        }
+        if let Some(walk) = update.walk {
+            self.walk = Some(walk);
+            self.stopped = false;
+        }
+        self.reword();
     }
 }
 
@@ -578,6 +689,10 @@ struct Update {
     found: Option<(Vec<Candidate>, Option<usize>)>,
     message: Option<String>,
     skip: Option<u64>,
+    /// A search that began: the walk of its folder.
+    walk: Option<FolderWalk>,
+    /// A search that couldn't begin still ends the one before it.
+    stop_walk: bool,
     /// A relink the engine wants reviewed: its params.
     review: Option<Value>,
     /// The Script-marks question was answered.
@@ -667,20 +782,28 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     let work = host.with(|h| {
         let link = h.get_mut::<LinkMedia>()?;
-        if link.counted != rows.len() {
-            link.counted = rows.len();
-            link.dialog.set_words(link_words(rows.len()));
-        }
         link.dialog.set_rows(rows);
+        link.drop_stale_walk();
+        link.reword();
         let located = link.located.lock().unwrap_or_else(PoisonError::into_inner).take();
-        Some((link.dialog.take_request(), located, link.params(), Arc::clone(&link.located), link.review))
+        Some((link.dialog.take_request(), located, link.params(), Arc::clone(&link.located), link.review, link.take_found()))
     });
-    let Some((request, located, params, slot, review)) = work else { return };
+    let Some((request, located, params, slot, review, found)) = work else { return };
     let mut updates = Vec::new();
     if let Some(id) = review
         && let Some(answer) = host.with(|h| h.take_by_id::<StandardPrompt>(id))
     {
         updates.push(answered_review(app, answer));
+    }
+    if let Some((params, index)) = found {
+        let update = searched(search_index(&app.session, &params, &index));
+        if let Some((candidates, _)) = &update.found {
+            // The dialog announced "Searching…" when the search began; the end is announced here.
+            let words = link_words(0, Walk::Over);
+            let end = if candidates.is_empty() { words.not_found } else { words.search_done };
+            announce(ctx, end.as_str(), Politeness::Polite);
+        }
+        updates.push(update);
     }
     if let Some((params, path)) = located {
         updates.push(relink_to(app, params, path));
@@ -694,7 +817,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
             app.session.offline.prompt = false;
             return;
         }
-        updates.push(run_link_request(app, request, params, slot));
+        updates.push(run_link_request(app, ctx, request, params, slot));
     }
     for update in updates {
         finish(&host, update);
@@ -719,14 +842,9 @@ fn finish(host: &craft::ui::shell::WindowDialogs, mut update: Update) {
     });
 }
 
-fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located) -> Update {
+fn run_link_request(app: &mut FilmcraftApp, ctx: &egui::Context, request: RelinkRequest<u64>, mut params: Value, slot: Located) -> Update {
     match request {
-        RelinkRequest::Search { key, folder, exact_names, .. } => {
-            params["folder"] = json!(folder);
-            params["item"] = json!(key);
-            params["exactName"] = json!(exact_names);
-            search(app, params)
-        }
+        RelinkRequest::Search { folder, .. } => search(ctx, folder),
         RelinkRequest::Locate { key, .. } => {
             params["item"] = json!(key);
             locate(app, params, slot);
@@ -745,8 +863,23 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
     }
 }
 
-fn search(app: &mut FilmcraftApp, params: Value) -> Update {
-    match app.session.execute("media.search", params) {
+/// Begins a search: the folder is walked on another thread, and `take_found` hands its files over when it is done.
+fn search(ctx: &egui::Context, folder: String) -> Update {
+    began(FolderWalk::start(ctx, folder))
+}
+
+/// What a search leaves in the dialog when it begins, or when its thread can't start. Either way the search before it
+/// is over; one that can't start leaves the candidates an earlier search found.
+fn began(walk: std::io::Result<FolderWalk>) -> Update {
+    match walk {
+        Ok(walk) => Update { clear: true, message: Some(String::new()), walk: Some(walk), ..Update::default() },
+        Err(e) => Update { message: Some(e.to_string()), stop_walk: true, ..Update::default() },
+    }
+}
+
+/// The candidates of a search, or why there are none.
+fn searched(result: filmcraft_engine::Result<Value>) -> Update {
+    match result {
         Ok(v) => {
             let candidates: Vec<Candidate> = v["results"][0]["candidates"]
                 .as_array()
@@ -768,8 +901,8 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
                 })
                 .unwrap_or_default();
             let selected = candidates.iter().position(|c| c.ok);
-            let message = if candidates.is_empty() { tl!("Nothing found with that name.").into() } else { String::new() };
-            Update { found: Some((candidates, selected)), message: Some(message), ..Update::default() }
+            let message = candidates.is_empty().then(|| tl!("Nothing found with that name.").into());
+            Update { found: Some((candidates, selected)), message, ..Update::default() }
         }
         Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
     }
@@ -866,4 +999,106 @@ fn answered_review(app: &mut FilmcraftApp, answer: DialogResult<craft::ui::dialo
         Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
     };
     Update { answered: true, ..update }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dialog() -> LinkMedia {
+        let rows = [(1, "/old/Day.mov"), (2, "/old/Night.mov")]
+            .map(|(item, path)| {
+                let link = Link { key: item, name: format!("{item}.mov"), stored: path.to_owned(), identity: None, page: None, embedded: false };
+                RelinkRow::new(link, format!("clip {item}"), "Missing")
+            })
+            .into_iter()
+            .collect();
+        LinkMedia::new(rows, Vec::new(), &FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default()))
+    }
+
+    /// A search whose walk is over, and its stop flag.
+    fn walked() -> (FolderWalk, Arc<AtomicBool>) {
+        let index = FolderIndex::from([("night.mov".to_owned(), vec![PathBuf::from("/media/Night.mov")])]);
+        let stop = Arc::<AtomicBool>::default();
+        (FolderWalk { folder: "/media".into(), done: Arc::new(Mutex::new(Some(index))), stop: Arc::clone(&stop) }, stop)
+    }
+
+    /// The files are checked for the row selected when the walk ends, not the one it was started for (#3937).
+    #[test]
+    fn a_finished_walk_is_checked_for_the_row_selected_now() {
+        let mut link = dialog();
+        link.apply(Update { walk: Some(walked().0), ..Update::default() });
+        assert_eq!(link.worded, (2, Walk::Under), "the dialog says it is searching");
+        assert!(link.dialog.select_row(1));
+        let (params, index) = link.take_found().expect("the walk is over");
+        assert_eq!(params["item"], json!(2));
+        assert_eq!(index.len(), 1);
+        assert_eq!(link.worded, (2, Walk::Over), "and stops saying so");
+        assert!(link.walk.is_none() && link.take_found().is_none(), "a finished walk is read once");
+    }
+
+    /// Search only begins the walk: it answers with no candidates, and the window goes on drawing.
+    #[test]
+    fn a_search_leaves_its_candidates_for_when_the_walk_ends() {
+        let update = search(&egui::Context::default(), "/nowhere".into());
+        assert!(update.walk.is_some() && update.found.is_none() && update.clear);
+    }
+
+    /// Choosing another folder before the walk ends drops it: its files aren't the new folder's.
+    #[test]
+    fn choosing_another_folder_stops_the_walk() {
+        let mut link = dialog();
+        let (walk, stop) = walked();
+        link.dialog.set_folder(" /media ");
+        link.apply(Update { walk: Some(walk), ..Update::default() });
+        link.drop_stale_walk();
+        assert!(link.walk.is_some(), "the folder is the one searched, spaces around it aside");
+        link.dialog.set_folder("/other");
+        link.drop_stale_walk();
+        link.reword();
+        assert!(stop.load(Ordering::Relaxed) && link.take_found().is_none());
+        assert_eq!(link.worded, (2, Walk::Stopped), "the dialog no longer says it is searching");
+        link.apply(Update { walk: Some(walked().0), ..Update::default() });
+        assert_eq!(link.worded, (2, Walk::Under), "until the next search");
+    }
+
+    /// An empty list after a search that was stopped asks for a search; it doesn't say the new folder has no candidates.
+    #[test]
+    fn a_stopped_search_doesnt_say_nothing_was_found() {
+        let words = |walk| {
+            let words = link_words(2, walk);
+            (words.no_candidates.as_str().to_owned(), words.not_found.as_str().to_owned())
+        };
+        let ((ask, nothing), stopped) = (words(Walk::Over), words(Walk::Stopped));
+        assert_ne!(ask, nothing);
+        assert_eq!(stopped, (ask.clone(), ask));
+    }
+
+    /// A search whose thread can't start says so, and the one before it doesn't bring its files later.
+    #[test]
+    fn a_search_that_cant_start_ends_the_one_before_it() {
+        let mut link = dialog();
+        let (walk, stop) = walked();
+        link.apply(Update { walk: Some(walk), ..Update::default() });
+        link.apply(began(Err(std::io::Error::other("no threads left"))));
+        assert!(stop.load(Ordering::Relaxed) && link.take_found().is_none());
+        assert_eq!((link.dialog.message(), link.worded), ("no threads left", (2, Walk::Stopped)));
+        // What an earlier search found stays.
+        let found = Candidate { path: "/media/Day.mov".into(), ok: true, same_file: None, problems: Vec::new(), identity: None, score: 0 };
+        link.apply(Update { found: Some((vec![found], Some(0))), ..Update::default() });
+        link.apply(began(Err(std::io::Error::other("no threads left"))));
+        assert_eq!(link.dialog.candidates().len(), 1);
+    }
+
+    #[test]
+    fn a_new_search_and_closing_the_dialog_stop_the_walk() {
+        let mut link = dialog();
+        let ((first, first_stop), (second, second_stop)) = (walked(), walked());
+        link.apply(Update { walk: Some(first), ..Update::default() });
+        assert!(!first_stop.load(Ordering::Relaxed));
+        link.apply(Update { walk: Some(second), ..Update::default() });
+        assert!(first_stop.load(Ordering::Relaxed) && !second_stop.load(Ordering::Relaxed));
+        drop(link);
+        assert!(second_stop.load(Ordering::Relaxed));
+    }
 }
