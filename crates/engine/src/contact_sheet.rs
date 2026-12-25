@@ -1,5 +1,6 @@
 //! `file.exportContactSheet`: many frames of a sequence or a clip in one PNG, each with its
-//! timecode under it. Every cell holds the picture `file.exportFrame` writes, made smaller.
+//! timecode under it. Every cell holds the picture `file.exportFrame` writes, made smaller and over
+//! black, as the monitor shows it.
 
 use std::ops::RangeInclusive;
 

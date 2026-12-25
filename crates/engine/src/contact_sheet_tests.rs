@@ -337,3 +337,15 @@ fn what_does_not_fit_is_refused_and_nothing_is_written() {
     assert!(c.error(json!({"times": [0], "path": " "})).contains("path must be"));
     assert!(!Path::new(&path).exists());
 }
+
+#[test]
+fn an_empty_frame_is_black_and_opaque() {
+    let mut cut = cut();
+    let (frame, sheet) = (cut.file("frame.png"), cut.file("sheet.png"));
+    let gap = cut.ticks(100);
+    cut.s.execute("file.exportFrame", json!({"time": gap, "path": frame})).unwrap();
+    assert_eq!(read(&frame).get_pixel(0, 0).0, [0, 0, 0, 0], "the frame itself is transparent");
+    let out = cut.s.execute(SHEET, json!({"times": [gap], "width": W, "path": sheet})).unwrap();
+    let cell = picture(&read(&sheet), &out, &out["frames"][0]);
+    assert!(cell.pixels().all(|p| p.0 == [0, 0, 0, 255]));
+}
