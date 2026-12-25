@@ -1169,3 +1169,58 @@ fn convolution_reverb_deep_in_a_nested_chain_warns() {
         }
     }
 }
+
+/// #6509: a Stereo Expander read from FCP7 XML pans with the reference's law, so it carries the
+/// `reference_pan` flag whether or not the one written had it. Exporting one saved without the flag
+/// says the file cannot keep its pan, in the exported sequence or any nested one the file writes,
+/// but only away from pan 0, where both laws sound the same. A sequence no clip reaches is not
+/// written and adds nothing; a flagged expander never warns.
+#[test]
+fn stereo_expander_reference_pan_warns_for_saved_instances() {
+    let note = "earlier Center Channel Pan law";
+    let expander = |flagged: bool, pan: f64| {
+        let mut fx = filmcraft_project::find_effect("stereo_expander").unwrap().instance();
+        if !flagged {
+            fx.params.remove("reference_pan");
+        }
+        fx.param_mut("center_pan").unwrap().value = ParamValue::Float(pan);
+        fx
+    };
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+    p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(expander(false, -50.0));
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let after: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|i| &i.effects).filter(|e| e.effect == "stereo_expander").collect();
+    assert_eq!(after.len(), 1, "{text}");
+    assert_eq!(after[0].param("reference_pan").and_then(|p| p.value.as_bool()), Some(true));
+    // (flagged, pan, only an unused sequence carries the expander) -> warns
+    for (flagged, pan, unused_only, expect) in
+        [(false, -50.0, false, true), (true, -50.0, false, false), (false, 0.0, false, false), (false, -50.0, true, false)]
+    {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = filmcraft_project::Project::new("P");
+            let a = media(&mut p, "/m/a.mov", false, true, r);
+            let child = sequence(&mut p, "Child", r, false);
+            let target = if unused_only { sequence(&mut p, "Unused", r, false) } else { child };
+            let c = clip(&mut p, target, TrackKind::Audio, 0, a, 0..48, 0);
+            p.sequence_mut(target).unwrap().find_item_mut(c).unwrap().1.effects.push(expander(flagged, pan));
+            if unused_only {
+                clip(&mut p, child, TrackKind::Audio, 0, a, 0..48, 0);
+            }
+            let s = sequence(&mut p, "Parent", r, false);
+            let parent = clip(&mut p, s, TrackKind::Audio, 0, child, 0..48, 0);
+            let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+            if expect {
+                let effects = &mut p.sequence_mut(s).unwrap().find_item_mut(parent).unwrap().1.effects;
+                effects.extend([expander(false, pan), expander(false, pan)]);
+                let (_, both) = export(&p, s, format, &ExportOptions::default()).expect("export");
+                let counts: Vec<_> = both.warnings().filter(|w| w.message.contains(note)).map(|w| w.count).collect();
+                assert_eq!(counts, [2], "{format:?}: {both}");
+            }
+            let n = rep.to_string().matches(note).count();
+            assert_eq!(n, usize::from(expect), "{format:?} flagged {flagged} pan {pan} unused {unused_only}: {rep}");
+        }
+    }
+}

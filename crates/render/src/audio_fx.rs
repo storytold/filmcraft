@@ -218,6 +218,15 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, filmcraft_project::effect::FFT_LINEAR_HZ, if e.uses_linear_fft_hz() { 1.0 } else { 0.0 });
             },
         },
+        "stereo_expander" => Mapping {
+            dsp: "stereo_expander",
+            preroll: |e, _| direct_preroll(&e.effect),
+            apply: |d, e, t| {
+                direct(d, e, t);
+                // a new instance pans with the reference's law (#6509); one saved before keeps the old one
+                set_if_changed(d, "reference_mode", if reference_pan(e) { 1.0 } else { 0.0 });
+            },
+        },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
         }
@@ -264,6 +273,12 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("convolution_reverb", "convolution_reverb", 0.0),
     ("surround_reverb", "surround_reverb", 0.0),
 ];
+
+/// Whether a Stereo Expander instance carries the hidden `reference_pan` flag (#6509). Saved and new
+/// instances share one DSP, so the processor caches hash it too: a chain is never reused across it.
+pub(crate) fn reference_pan(e: &EffectInstance) -> bool {
+    matches!(e.param(filmcraft_project::effect::REFERENCE_PAN).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)))
+}
 
 /// Pre-roll of a direct mapping: its own tail, and at least long enough for the DSP's
 /// parameter smoothing (≤ 100 ms) to settle from the defaults to the clip's settings.
@@ -370,6 +385,7 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        reference_pan(e).hash(&mut h);
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
         }
@@ -510,6 +526,34 @@ mod tests {
         plain.set_param("mix", 30.0);
         let (mut pl, mut pr) = (left.clone(), vec![0.0f32; left.len()]);
         plain.process(&mut [&mut pl, &mut pr]);
+        assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
+    }
+
+    /// #6509: a new Stereo Expander panned left also pans its side signal right, away from the left
+    /// channel; one saved without the `reference_pan` flag renders exactly as the DSP's own default
+    /// law, which leaves the side signal alone.
+    #[test]
+    fn stereo_expander_reference_pan_only_for_new_instances() {
+        let mut new = filmcraft_project::find_effect("stereo_expander").unwrap().instance();
+        assert!(new.param(filmcraft_project::effect::REFERENCE_PAN).is_some(), "a new instance has no flag");
+        new.param_mut("center_pan").unwrap().value = filmcraft_project::ParamValue::Float(-50.0);
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_PAN);
+        // an antiphase source is all side signal
+        let left: Vec<f32> = (0..9_600).map(|i| ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.5).collect();
+        let right: Vec<f32> = left.iter().map(|v| -v).collect();
+        let run = |fx: &mut dyn AudioEffect| {
+            let (mut l, mut r) = (left.clone(), right.clone());
+            fx.process(&mut [&mut l, &mut r]);
+            (l, r)
+        };
+        let energy = |x: &[f32]| x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+        let (nl, _) = run(configured(&new, Tick::ZERO, 48000).unwrap().as_mut());
+        let (sl, sr) = run(configured(&saved, Tick::ZERO, 48000).unwrap().as_mut());
+        assert!(energy(&nl) < energy(&sl) * 0.9, "the new instance left the side signal in place");
+        let mut plain = filmcraft_audio_dsp::create_effect("stereo_expander", 48000.0, 2).unwrap();
+        plain.set_param("center_pan", -50.0);
+        let (pl, pr) = run(plain.as_mut());
         assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
     }
 
