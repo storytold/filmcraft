@@ -633,6 +633,115 @@ fn cancelled_request_stops_decoding_and_keeps_state() {
     assert_eq!(s.resets.load(Ordering::Relaxed), 1);
 }
 
+/// Samples whose hardware decoder fails at sample [`LOST_AT`], too late for software to catch up.
+struct LostSamples {
+    s: Samples,
+    /// Cancels the request once this many samples are decoded.
+    cancel: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
+}
+
+const LOST_AT: usize = 100;
+
+/// Goes on in software after the failure and, as in HEVC, gives wrong pictures without an error
+/// until it is started at a keyframe.
+struct LostDec {
+    d: Box<dyn VideoDecoder>,
+    /// samples the hardware still takes; `None` once it failed
+    hardware: Option<usize>,
+    lacks_references: bool,
+}
+
+impl VideoDecoder for LostDec {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        match &mut self.hardware {
+            Some(0) => {
+                self.hardware = None;
+                self.lacks_references = true;
+                return Err(CodecError::Decode("session lost (test)".into()));
+            }
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        let out = self.d.decode(sample, pts)?;
+        Ok(if self.lacks_references { out.into_iter().map(|p| DecodedFrame { pts: p.pts, ..picture((4_095_000, false)) }).collect() } else { out })
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.d.flush()
+    }
+    fn reset(&mut self) {
+        self.lacks_references = false;
+        self.d.reset();
+    }
+    fn name(&self) -> &str {
+        "lost hardware"
+    }
+    fn replaced_hardware(&self) -> bool {
+        self.hardware.is_none()
+    }
+}
+
+impl VideoSamples for LostSamples {
+    fn count(&self) -> usize {
+        self.s.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.s.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.s.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.s.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        if let Some((at, flag)) = &self.cancel
+            && self.s.decodes.load(Ordering::Relaxed) == *at
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.s.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(LostDec { d: self.s.make_decoder()?, hardware: Some(LOST_AT), lacks_references: false }))
+    }
+}
+
+#[test]
+fn a_decode_that_lost_its_hardware_starts_over_once() {
+    let s = LostSamples { s: samples(300, 250, 0, false), cancel: None };
+    let counts = || (s.s.resets.load(Ordering::Relaxed), s.s.decodes.load(Ordering::Relaxed));
+    let c = GopCache::new(None);
+    for i in 0..=150 {
+        assert_eq!(index_of(&c.frame(&s, i * 1000).expect("frame")), i as usize);
+    }
+    // up to the failure, and from the keyframe again
+    assert_eq!(counts(), (2, LOST_AT + 151));
+}
+
+/// A request that must not lock the cache decodes with its own decoder, which starts over too.
+#[test]
+fn a_private_decode_that_lost_its_hardware_starts_over_once() {
+    let s = LostSamples { s: samples(300, 250, 0, false), cancel: None };
+    let c = GopCache::new(None);
+    let (taken, _) = c.private_decode(&s, 120, 120_000, 300).expect("frame");
+    assert_eq!(index_of(&taken.frame), 120);
+    assert_eq!((s.s.resets.load(Ordering::Relaxed), s.s.decodes.load(Ordering::Relaxed)), (2, LOST_AT + 121));
+}
+
+#[test]
+fn starting_over_after_lost_hardware_can_be_cancelled_and_carries_on() {
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let s = LostSamples { s: samples(300, 250, 0, false), cancel: Some((LOST_AT + 30, flag.clone())) };
+    let counts = || (s.s.resets.load(Ordering::Relaxed), s.s.decodes.load(Ordering::Relaxed));
+    let c = GopCache::new(None);
+    let r = filmcraft_media::cancel::with_cancel(&flag, || c.frame(&s, 120_000));
+    assert!(matches!(r, Err(CodecError::Cancelled)));
+    assert_eq!(counts(), (2, LOST_AT + 31));
+    // the next request goes on from there
+    assert_eq!(index_of(&c.frame(&s, 120_000).expect("frame")), 120);
+    assert_eq!(counts(), (2, LOST_AT + 121));
+}
+
 #[test]
 fn idle_caches_give_up_their_decoders_beyond_the_cap() {
     let pool = Arc::new(Pool::new(2, Duration::ZERO, FRAME_BUDGET));
