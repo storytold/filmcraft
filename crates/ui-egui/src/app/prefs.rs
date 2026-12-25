@@ -131,8 +131,12 @@ impl FilmcraftApp {
             // nothing is remembered this session: the default layout must not replace it.
             if let Some(w) = dock::find(&self.workspaces, &self.workspaces.current) {
                 self.workspace_restored = true;
+                // The focus a launch asked for (the Timeline, for the clip it opened) is for the layout coming in:
+                // showing the workspace drops the requests of the layout that went, and here none went.
+                let focus = self.dock_focus.take();
                 self.set_workspace(&w);
                 self.restore_remembered_layout(&w);
+                self.dock_focus = focus;
             } else if self.unrestored_layout.is_none() {
                 self.workspace_restored = true;
             }

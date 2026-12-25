@@ -802,3 +802,44 @@ fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
     s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `filmcraft clip.wav` into an empty project: the clip is on a sequence of its own, open in the
+/// Timeline with the playhead at its start, and the project is still clean. Into the demo project,
+/// which has sequences, the clip only lands in the Project panel; and a file that makes no clip item
+/// (a caption file) makes no sequence either.
+#[test]
+fn a_clip_opened_into_an_empty_project_goes_onto_a_sequence() {
+    let d = temp_dir("startup-sequence");
+    let wav = silent_wav(&d);
+    let mut s = Session::default();
+    assert!(s.project.sequences().next().is_none());
+    let r = s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    let seq = ItemId(r["sequence"].as_u64().expect("the answer names the sequence"));
+    assert_eq!(s.state.active_sequence, Some(seq));
+    assert!(s.state.open_sequences.contains(&seq), "open in the Timeline");
+    assert!(s.events.iter().any(|e| matches!(e, crate::Event::OpenSequence(id) if *id == seq)));
+    let q = s.active_sequence().unwrap();
+    assert!(q.duration() > Tick::ZERO, "the clip is placed on it");
+    assert_eq!(s.playhead(), Tick::ZERO);
+    assert!(!s.is_dirty(), "opening a file just to look at it is still not an edit");
+    // a second file opened later joins the Project panel; the sequence stays as it is
+    let before = s.active_sequence().unwrap().duration();
+    let r = s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    assert!(r.get("sequence").is_none());
+    assert_eq!(s.project.sequences().count(), 1);
+    assert_eq!(s.active_sequence().unwrap().duration(), before);
+    // the demo project already has sequences: nothing is made or changed
+    let mut s = demo();
+    let sequences = s.project.sequences().count();
+    let r = s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    assert!(r.get("sequence").is_none());
+    assert_eq!(s.project.sequences().count(), sequences);
+    // a caption file is no clip: it makes the one sequence its captions need, and no other
+    let srt = d.join("words.srt");
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
+    let mut s = Session::default();
+    let r = s.import_startup_media(&[srt.to_string_lossy().to_string()]).unwrap();
+    assert!(r.get("sequence").is_none(), "{r}");
+    assert_eq!(s.project.sequences().count(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}

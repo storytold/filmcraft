@@ -673,8 +673,11 @@ fn app_creator(
         // Home with no project open, when nothing else was asked for (a recovered project below shows instead).
         let mut show_home = start == args::Startup::Home;
         // what came with a project that can't be opened isn't for another one
+        let mut opened_sequence = false;
         if !media.is_empty() && open_error.is_none() {
-            open_error = startup_error(session.import_startup_media(&media));
+            let imported = session.import_startup_media(&media);
+            opened_sequence = imported.as_ref().is_ok_and(|r| r.get("sequence").is_some());
+            open_error = startup_error(imported);
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
@@ -699,6 +702,11 @@ fn app_creator(
         } else if app.ui.mode == filmcraft_ui_egui::state::Mode::Home {
             // A project opened at launch shows in the editor, whatever page the last session left.
             app.ui.mode = filmcraft_ui_egui::state::Mode::Edit;
+        }
+        // The clip a launch put on a sequence of its own is there to look at: the Timeline takes the keys, so the
+        // step keys reach it before anything is clicked.
+        if opened_sequence {
+            app.focus_panel(filmcraft_ui_egui::dock::PanelKind::Timeline);
         }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {

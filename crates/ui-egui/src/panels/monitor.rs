@@ -205,6 +205,31 @@ struct PicturePass<'a> {
     name: &'a str,
 }
 
+/// An arrow pressed with the picture focused (a click on it, or the Source monitor opened for a clip puts the focus
+/// there): the canvas takes the plain and Shift arrows as nudges of its content, so the app's keys never saw them.
+/// The one no control or tool on the picture used runs what the keymap binds that arrow to in this monitor's panel,
+/// a frame step by default, as the key would anywhere else; it is fired as a key press, so the key rules apply.
+fn arrow_key_as_command(app: &mut FilmcraftApp, ctx: &egui::Context, space: &craft::ui::canvas::CanvasSpace, which: Which) {
+    use craft::keymap::{Active, Chord, CommandRef, Key, Lookup};
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+    let Some((direction, mods)) = space.take_nudge(ctx) else { return };
+    let key = if direction.x < 0.0 {
+        Key::Left
+    } else if direction.x > 0.0 {
+        Key::Right
+    } else if direction.y < 0.0 {
+        Key::Up
+    } else if direction.y > 0.0 {
+        Key::Down
+    } else {
+        return;
+    };
+    let panel = if which == Which::Source { "Source" } else { "Program" };
+    if let Lookup::Run(command) = app.session.shortcuts.keymap().lookup(&Chord { mods, key }, false, &Active::panel(panel)) {
+        app.fired.push(Fired::new(CommandRef::new(&command.id), FireSource::Key, FirePhase::Press, 0.0));
+    }
+}
+
 fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePass<'_>) {
     let PicturePass { area, which, mv, frame, texture, reference, cinema, name } = picture;
     use craft::behavior::{
@@ -354,6 +379,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     } else if let Some(tool) = crate::panels::graphics::active_tool(app, pass.id) {
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
                     }
+                }
+                // after the controls and the tool, which take the arrows they act on
+                if let Some(space) = canvas_space(&body.env) {
+                    arrow_key_as_command(app, &ctx, &space, which);
                 }
             }
             // the motion path's keyframe squares, registered for automation once the picture is painted

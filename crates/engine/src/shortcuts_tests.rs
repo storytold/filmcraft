@@ -53,6 +53,27 @@ fn resolving_a_plain_press_ignores_a_panel_double_press() {
 }
 
 #[test]
+fn the_step_keys_are_bound_in_the_monitor_and_timeline_panels_as_well_as_application_wide() {
+    // A focused transport button or clip leaves a move key to a command bound in a scope around it, and to no
+    // application-wide one, so the step keys need Left and Right in the Program, Source and Timeline scopes too.
+    let s = Session::default();
+    let p = Platform::current();
+    for (command, keys) in
+        [("playhead.stepBack", "Left"), ("playhead.stepForward", "Right"), ("playhead.stepBack5", "Shift+Left"), ("playhead.stepForward5", "Shift+Right")]
+    {
+        let bound = s.shortcuts.for_command(command);
+        assert!(bound.contains(&(norm(keys), None)), "{command} lost its application-wide {keys}: {bound:?}");
+        assert_eq!(runs(&s.shortcuts, keys, None, p).as_deref(), Some(command));
+        for panel in ["Timeline", "Program", "Source"] {
+            assert!(bound.contains(&(norm(keys), Some(panel.into()))), "{command} has no {panel}-scoped {keys}: {bound:?}");
+            assert_eq!(runs(&s.shortcuts, keys, Some(panel), p).as_deref(), Some(command));
+        }
+    }
+    // the panels whose arrows are their own keep them: History's undo and redo, the Text panel's words
+    assert_eq!(runs(&s.shortcuts, "Left", Some("History"), p).as_deref(), Some("edit.undo"));
+}
+
+#[test]
 fn clear_close_sequence_also_clears_file_close() {
     // #773: File ▸ Close (`file.close`, Cmd+W) aliases Close Sequence (`sequence.close`).
     // The editor's Clear sends panel Application against `sequence.close`, which had only a

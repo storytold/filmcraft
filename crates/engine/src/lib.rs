@@ -1112,19 +1112,38 @@ impl Session {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }
 
-    /// Import the files a launch was asked to open (`filmcraft clip.mp4`). Opening a file just to look at
-    /// it is not an edit: a fresh project (the demo or an empty one, with no file of its own) that was
-    /// clean stays clean, so closing the window right away does not ask to save. A project opened from a
-    /// file, or one with unsaved changes, stays modified: the import is not on disk.
+    /// Import the files a launch was asked to open (`filmcraft clip.mp4`); into a project with no sequence
+    /// yet, the clips go onto one ([`open_on_sequence`](Self::open_on_sequence), named in the answer as
+    /// `sequence`). Opening a file just to look at it is not an edit: a fresh project (the demo or an
+    /// empty one, with no file of its own) that was clean stays clean, so closing the window right away
+    /// does not ask to save. A project opened from a file, or one with unsaved changes, stays modified:
+    /// the import is not on disk.
     pub fn import_startup_media(&mut self, paths: &[String]) -> Result<Value> {
         let clean = !self.is_dirty() && self.path.is_none();
-        let r = self.execute("file.import", serde_json::json!({ "paths": paths }))?;
+        let mut r = self.execute("file.import", serde_json::json!({ "paths": paths }))?;
+        let items: Vec<ItemId> = r["items"].as_array().map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect()).unwrap_or_default();
+        if let Some(seq) = self.open_on_sequence(&items)? {
+            r["sequence"] = serde_json::json!(seq.0);
+        }
         if clean {
             self.saved_revision = self.revision;
             // the import told the auto-save worker the project changed: tell it the project is clean again
             self.sync_persistence();
         }
         Ok(r)
+    }
+
+    /// Clips opened into a project that has no sequence yet (`filmcraft clip.mp4`, Open With from the file
+    /// manager) go onto a sequence of their own, so the picture is up and the playhead ready to step
+    /// through it. `items` are the items just imported; a project that already has a sequence keeps them
+    /// in the Project panel, as an import does. Answers the sequence made, if any.
+    pub fn open_on_sequence(&mut self, items: &[ItemId]) -> Result<Option<ItemId>> {
+        let clips: Vec<u64> = items.iter().filter(|i| clip_ops::is_clip_item(&self.project, **i)).map(|i| i.0).collect();
+        if clips.is_empty() || self.project.sequences().next().is_some() {
+            return Ok(None);
+        }
+        let r = self.execute("file.newSequenceFromClip", serde_json::json!({ "items": clips }))?;
+        Ok(r["sequence"].as_u64().map(ItemId))
     }
 
     pub fn is_dirty(&self) -> bool {
