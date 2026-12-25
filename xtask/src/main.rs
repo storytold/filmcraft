@@ -329,6 +329,7 @@ fn web(args: &[String]) -> Result<(), String> {
         }
     }
     web_fonts::stage(&root(), &dist)?;
+    web_fonts::stage_chinese(&root(), &dist)?;
     let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let total = dir_size(&dist);
     println!("web: {} ({:.1} MB wasm, {:.1} MB total)", dist.display(), size(&bg) as f64 / 1e6, total as f64 / 1e6);
