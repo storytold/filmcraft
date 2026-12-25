@@ -2605,7 +2605,7 @@ fn build() -> Vec<CommandSpec> {
                     None => None,
                 };
                 let sel = with_links(s, &clips_p(s, p));
-                s.edit_sequence("Speed/Duration", |q, ctx, _| {
+                s.edit_sequence("Speed/Duration", |q, ctx, st| {
                     // a clip and its linked partners on other tracks change as one edit, so a ripple
                     // moves the later clips once
                     let place = |q: &filmcraft_project::Sequence, c: ClipId| q.find_item(c).map(|(t, i)| (t, i.link));
@@ -2622,13 +2622,21 @@ fn build() -> Vec<CommandSpec> {
                             None => groups.push(vec![*c]),
                         }
                     }
+                    let mut ripples = Vec::new();
                     for group in &groups {
                         let unlocked: Vec<ClipId> =
                             group.iter().copied().filter(|c| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked))).collect();
                         if unlocked.is_empty() {
                             return Err(edit::EditError::Locked.into());
                         }
-                        edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                        if let Some(r) = edit::set_speed_group_in(q, &unlocked, &sel, speed, reverse, ripple, ctx)? {
+                            ripples.push(r);
+                        }
+                    }
+                    // groups on separate tracks ripple separately, so the markers move once, after
+                    // every group, as far as the later clips
+                    if ripple && st.ripple_sequence_markers {
+                        crate::sequence_tools::ripple_markers_by_track(&mut q.markers, &ripples);
                     }
                     for c in &sel {
                         // a linked partner on a locked track keeps its speed (above) and how its sound
