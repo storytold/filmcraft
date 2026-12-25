@@ -124,15 +124,19 @@ pub struct Output {
     /// An image sequence's stills, `<stem><index>.<ext>`: the digits the index is padded to and the
     /// last index written (from 0). `None` for a single file, or a sequence that writes no stills.
     pub stills: Option<(usize, u64)>,
+    /// The caption sidecar the export was asked to write, as the start's reply names it. A cancel removes only this
+    /// file: a `.srt` or `.vtt` that merely shares the stem is not the export's.
+    pub sidecar: Option<String>,
 }
 
 /// What a started `file.exportMedia` writes, from its result: for an image sequence the name in
 /// `basePath`, numbered like its last still (`lastPath`), else the file in `path`.
 fn partial_output(start: &Value) -> Output {
     let text = |key: &str| start.get(key).and_then(Value::as_str);
+    let sidecar = start.get("captionSidecar").and_then(|c| c.get("path")).and_then(Value::as_str).map(str::to_string);
     match (text("basePath"), text("lastPath")) {
-        (Some(base), Some(last)) => Output { path: base.to_string(), stills: still_numbering(base, last) },
-        _ => Output { path: text("path").unwrap_or_default().to_string(), stills: None },
+        (Some(base), Some(last)) => Output { path: base.to_string(), stills: still_numbering(base, last), sidecar },
+        _ => Output { path: text("path").unwrap_or_default().to_string(), stills: None, sidecar },
     }
 }
 
@@ -182,9 +186,13 @@ fn is_export_output(name: &str, out: &Output) -> bool {
     if name == file {
         return out.stills.is_none() && !is_sequence_extension(ext);
     }
+    if out.sidecar.as_deref().and_then(|s| Path::new(s).file_name()).and_then(OsStr::to_str) == Some(name) {
+        return true;
+    }
     let Some(rest) = name.strip_prefix(stem) else { return false };
-    if let Some(sidecar) = rest.strip_prefix('.') {
-        return sidecar.eq_ignore_ascii_case("srt") || sidecar.eq_ignore_ascii_case("vtt");
+    if rest.starts_with('.') {
+        // another caption file, or any file that shares the stem: not written by this export
+        return false;
     }
     // a still: an index it wrote, with exactly its digits, then the output's own extension (an
     // export to `a1.jpeg` writes `a1000.jpeg`, which is not a still of a short export to `a.jpeg`)
@@ -207,7 +215,7 @@ mod tests {
 
     /// The output of an export to `name` in `dir`.
     fn output(dir: &Path, name: &str, stills: Option<(usize, u64)>) -> Output {
-        Output { path: dir.join(name).to_string_lossy().to_string(), stills }
+        Output { path: dir.join(name).to_string_lossy().to_string(), stills, sidecar: None }
     }
 
     #[test]
@@ -216,15 +224,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let started = SystemTime::now();
-        let ours = ["trailer000.png", "trailer123.png", "trailer.srt", "trailer.vtt"];
+        let ours = ["trailer000.png", "trailer123.png", "trailer.srt"];
         // same stem, written during the export, but not the export's (a PNG sequence never writes
         // its unnumbered base name, nor a still past its last)
-        let theirs =
-            ["trailer.png", "trailer124.png", "trailer.aep", "trailer2.psd", "trailer.docx", "trailer000.jpg", "trailers.png", "trailer.png.bak", "other.png"];
+        let theirs = [
+            "trailer.vtt",
+            "trailer.png",
+            "trailer124.png",
+            "trailer.aep",
+            "trailer2.psd",
+            "trailer.docx",
+            "trailer000.jpg",
+            "trailers.png",
+            "trailer.png.bak",
+            "other.png",
+        ];
         for f in ours.iter().chain(theirs.iter()) {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
-        remove_partial(&output(&dir, "trailer.png", Some((3, 123))), started);
+        let mut out = output(&dir, "trailer.png", Some((3, 123)));
+        out.sidecar = Some(dir.join("trailer.srt").to_string_lossy().to_string());
+        remove_partial(&out, started);
         for f in ours {
             assert!(!dir.join(f).exists(), "{f} should be removed");
         }
@@ -241,8 +261,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let started = SystemTime::now();
         // a movie export writes one file: `clip1.mp4` and `clip002.mp4` are other exports
-        let ours = ["clip.mp4", "clip.srt"];
-        let theirs = ["clip1.mp4", "clip002.mp4", "clip2.mov"];
+        let ours = ["clip.mp4"];
+        // a caption file beside the movie that the export was not asked to write is not the export's
+        let theirs = ["clip1.mp4", "clip002.mp4", "clip2.mov", "clip.srt", "clip.vtt"];
         for f in ours.iter().chain(theirs.iter()) {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
@@ -296,7 +317,7 @@ mod tests {
             ("a121.png", "a.png", Some("a120.png"), false, "a still past the last"),
             ("a0001.png", "a.png", Some("a120.png"), false, "more digits than the sequence's"),
             ("a1000.jpeg", "a.jpeg", Some("a120.jpeg"), false, "the first still of an export to a1.jpeg"),
-            ("a.srt", "a.png", Some("a120.png"), true, "a sequence's caption sidecar"),
+            ("a.srt", "a.png", Some("a120.png"), false, "a caption file the export was not asked to write"),
             ("a.mp4", "a.mp4", None, true, "a movie"),
             ("a001.mp4", "a.mp4", None, false, "a numbered file beside a movie"),
             ("a000.jpg", "a.png", Some("a120.png"), false, "a still of another format"),
@@ -323,11 +344,16 @@ mod tests {
         s.execute("file.openDemoProject", json!({})).unwrap();
         let path = dir.join("a.png").to_string_lossy().to_string();
         let p = json!({"path": path, "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "scale": 0.125, "wait": true});
-        let start = s.execute("file.exportMedia", p).unwrap();
+        let mut start = s.execute("file.exportMedia", p).unwrap();
+        // the reply of an export that was asked for a caption file names it
+        start["captionSidecar"] = json!({"path": dir.join("a.srt").to_string_lossy()});
         assert!(start["path"].as_str().is_some_and(|f| f.ends_with("a000.png")), "{start}");
         let mut ours: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert!(ours.len() >= 3, "{ours:?}");
-        ours.push("a.srt".into());
+        if !ours.iter().any(|f| f == "a.srt") {
+            ours.push("a.srt".into());
+        }
+
         // a still past the last one, and the first of an export to `a1.png`
         let next = format!("a{:03}.png", ours.len() - 1);
         let theirs = ["b000.png", "a2.png", "a.mp4", "a.png.bak", "a1000.png", next.as_str()];
