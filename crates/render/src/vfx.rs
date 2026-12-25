@@ -53,6 +53,10 @@ pub trait FxEnv: Sync {
     fn layer_to_output(&self) -> Affine;
     /// Clip duration on the timeline, in seconds.
     fn clip_seconds(&self) -> f64;
+    /// Animation span for clip-length transforms, in seconds relative to the clip start.
+    fn motion_range(&self) -> std::ops::Range<f64> {
+        0.0..self.clip_seconds()
+    }
     /// Seconds from the clip's start to now.
     fn clip_offset(&self) -> f64;
     fn frame_rate(&self) -> f64;
@@ -108,6 +112,11 @@ pub fn is_temporal(id: &str) -> bool {
     matches!(id, "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe")
 }
 
+/// Effects whose animation runs from the first to the last edge of the visible clip.
+pub(crate) fn uses_clip_progress(id: &str) -> bool {
+    matches!(id, "grow" | "shrink" | "move" | "spin")
+}
+
 /// Whether `item` has an enabled Auto Reframe on the sequence's aspect, with no mask. Rendering with
 /// effects then scales the picture to cover the frame ([`crate::reframe_cover`]), so the effect only
 /// picks the window. A masked one works inside the layer as before: a mask can't take back a zoom
@@ -141,7 +150,8 @@ impl FxEnv for ItemEnv<'_> {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                let env = uses_clip_progress(&e.effect).then_some(self as &dyn FxEnv);
+                crate::mask::apply_effect(&mut img, e, &FxCtx { env, ..cx });
             }
         }
         Some(img)
@@ -162,6 +172,15 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn clip_seconds(&self) -> f64 {
         self.item.duration.seconds()
+    }
+    fn motion_range(&self) -> std::ops::Range<f64> {
+        let range = self
+            .seq
+            .video_tracks
+            .iter()
+            .find(|track| track.item_at(self.item.start).is_some_and(|it| it.id == self.item.id))
+            .map_or_else(|| self.item.range(), |track| track.visible_item_range(self.item));
+        (range.start - self.item.start).seconds()..(range.end() - self.item.start).seconds()
     }
     fn clip_offset(&self) -> f64 {
         (self.t - self.item.start).seconds()
@@ -519,16 +538,15 @@ pub(crate) fn ease(kind: u32, t: f64) -> f64 {
     }
 }
 
-/// Progress through the clip (0 at its first frame, 1 at its last) when an environment is
-/// available, else 0.
-pub(crate) fn clip_progress(cx: &FxCtx) -> f64 {
-    match cx.env {
-        Some(env) => {
-            let d = env.clip_seconds();
-            if d <= 1e-9 { 0.0 } else { (cx.seconds / d).clamp(0.0, 1.0) }
-        }
-        None => 0.0,
+/// Progress across the visible clip and the fraction of that motion covered by one sequence frame.
+fn motion_progress(cx: &FxCtx) -> (f64, f64) {
+    let Some(env) = cx.env else { return (0.0, 0.0) };
+    let range = env.motion_range();
+    let duration = range.end - range.start;
+    if duration <= 1e-9 {
+        return (0.0, 0.0);
     }
+    (((cx.seconds - range.start) / duration).clamp(0.0, 1.0), 1.0 / (env.frame_rate() * duration).max(1.0))
 }
 
 // ------------------------------------------------------------------ dispatch
