@@ -126,7 +126,7 @@ fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> 
     match &item.kind {
         filmcraft_project::ItemKind::Media(media) => match &media.info.video {
             Some(video) if (video.width, video.height) != (0, 0) => {
-                filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))
+                filmcraft_project::validate_media_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))
             }
             _ => Ok(()),
         },
