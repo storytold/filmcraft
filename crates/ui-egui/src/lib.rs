@@ -103,6 +103,7 @@ mod app;
 mod audio;
 mod gpu;
 mod hooks;
+mod window_geometry;
 
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
@@ -388,6 +389,8 @@ pub struct FilmcraftApp {
     pub(crate) engine_call: bool,
     /// Backend focus of the root window, as the raw input of the frame reported it.
     pub(crate) native_window_focused: Option<bool>,
+    /// The main window's normal geometry, so a change to it is saved soon (#1994).
+    window_geometry: window_geometry::Tracker,
     /// This frame's UI pass got control (injected) input: what it clicks or types is an agent's or a
     /// script's, not the person's (Settings › AI Integrations refuses to save it).
     pub(crate) synthetic_pass: bool,
