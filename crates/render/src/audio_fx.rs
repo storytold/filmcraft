@@ -343,6 +343,12 @@ struct Chain {
 #[derive(Clone)]
 struct SourceIdentity(Weak<dyn MediaSource>);
 
+impl SourceIdentity {
+    fn is_closed(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
 impl PartialEq for SourceIdentity {
     fn eq(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.0, &other.0)
@@ -362,6 +368,11 @@ type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
 fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     static C: OnceLock<Mutex<HashMap<Key, Vec<Chain>>>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// Drops the chains of sources that no longer exist, which no read can continue.
+fn drop_closed(chains: &mut HashMap<Key, Vec<Chain>>) {
+    chains.retain(|(.., source), _| !source.as_ref().is_some_and(SourceIdentity::is_closed));
 }
 
 fn structure_hash(item: &TrackItem) -> u64 {
@@ -452,6 +463,9 @@ pub(crate) fn process_for_source(
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    if !c.contains_key(&key) {
+        drop_closed(&mut c);
+    }
     let v = c.entry(key).or_default();
     v.push(chain);
     if v.len() > 4 {
@@ -482,6 +496,28 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+    }
+
+    /// The chains of a closed source go once another one is read; those of an open source stay.
+    #[test]
+    fn a_closed_source_leaves_no_chains() {
+        const CLIP: u64 = 71_570_001;
+        let delay = filmcraft_project::find_effect("delay").unwrap().instance();
+        let clip: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": CLIP, "item": 2, "name": "m", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(1.0).0, "source_in": 0,
+            "speed": 1.0, "enabled": true, "effects": [delay]
+        }))
+        .unwrap();
+        let open = || -> SharedSource { Arc::new(filmcraft_media::still::StillSource::from_rgba("m", 1, 1, vec![0; 4], false, 1)) };
+        let play = |source: &SharedSource| process_for_source(&clip, 0, BLOCK, 48_000, &|_, len| vec![vec![0.0; len]; 2], Some(source));
+        let cached = || cache().lock().unwrap().keys().filter(|key| key.0 == CLIP).count();
+        let (first, second) = (open(), open());
+        play(&first);
+        play(&second);
+        assert_eq!(cached(), 2);
+        drop(first);
+        play(&open());
+        assert_eq!(cached(), 2, "the second source and the last one");
     }
 
     /// #6503: a new Convolution Reverb keeps a left-only source out of the right channel; one
