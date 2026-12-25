@@ -205,6 +205,100 @@ fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     assert!((playhead - duration / 2.0).abs() < duration * 0.01, "playhead {playhead} for full range");
 }
 
+/// Turns the wheel over the middle of `id` by `points` (40 a notch, positive away from the user).
+fn wheel(d: &mut Driver, id: &str, points: f32, modifiers: egui::Modifiers) {
+    let [x, y, w, h] = d.rect(id);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32)));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, points),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    });
+    d.frames(5);
+}
+
+/// #6531: the wheel over a monitor's ruler and timecode steps that monitor by frames, and over its zoom bar zooms.
+#[test]
+fn the_wheel_steps_and_zooms_the_monitor_under_the_pointer() {
+    use egui::Modifiers;
+    let mut d = Driver::demo();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id).expect("a video clip in the demo");
+    d.exec("playhead.set", json!({"seconds": 2}));
+    let times = |d: &mut Driver| {
+        let app = d.app();
+        [app.session.playhead(), app.session.state.source_playhead]
+    };
+    for (at, monitor) in ["program", "source"].into_iter().enumerate() {
+        if monitor == "source" {
+            d.exec("source.open", json!({"item": item.0}));
+            d.exec("source.setPlayhead", json!({"frame": 20}));
+            d.frames(3);
+        }
+        let app = d.app();
+        let rate = if at == 0 { app.session.sequence_rate() } else { filmcraft_engine::clip_ops::source_view(&app.session, item).unwrap().rate };
+        let many = app.session.prefs.playback.step_many_frames as i64;
+        let zoom = |d: &mut Driver| d.ok("ui.inspect", json!({}))["ui"][monitor]["time_zoom"].clone();
+        for part in ["scrubBar", "timecode"] {
+            let id = format!("{monitor}.{part}");
+            let (start, shown) = (times(&mut d), zoom(&mut d));
+            let frame = rate.frame_at(start[at]);
+            let now = |d: &mut Driver| rate.frame_at(times(d)[at]) - frame;
+            wheel(&mut d, &id, -40.0, Modifiers::NONE);
+            assert_eq!(now(&mut d), 1, "{id}: a notch is a frame");
+            wheel(&mut d, &id, -20.0, Modifiers::NONE);
+            assert_eq!(now(&mut d), 1, "{id}: half a notch waits");
+            wheel(&mut d, &id, -20.0, Modifiers::NONE);
+            assert_eq!(now(&mut d), 2, "{id}: for its other half");
+            wheel(&mut d, &id, -40.0, Modifiers::SHIFT);
+            assert_eq!(now(&mut d), 2 + many, "{id}: Shift steps many frames");
+            wheel(&mut d, &id, 80.0, Modifiers::NONE);
+            assert_eq!(now(&mut d), many, "{id}: and back");
+            assert_eq!(times(&mut d)[1 - at], start[1 - at], "{id}: the other monitor stays");
+            assert_eq!(zoom(&mut d), shown, "{id}: the strip keeps its zoom");
+        }
+        let (bar, before) = (format!("{monitor}.zoomBar.track"), times(&mut d));
+        wheel(&mut d, &bar, 4000.0, Modifiers::NONE);
+        let shown = zoom(&mut d);
+        assert!(num(&shown[1]) - num(&shown[0]) < 0.9, "{bar}: zoomed in: {shown}");
+        wheel(&mut d, &bar, -4000.0, Modifiers::NONE);
+        assert!(zoom(&mut d).is_null(), "{bar}: back out to the whole strip");
+        wheel(&mut d, &bar, 4000.0, Modifiers::SHIFT);
+        assert_eq!(zoom(&mut d), shown, "{bar}: Shift+wheel zooms as far as the plain wheel");
+        wheel(&mut d, &bar, -4000.0, Modifiers::SHIFT);
+        assert!(zoom(&mut d).is_null(), "{bar}: Shift+wheel back out to the whole strip");
+        assert_eq!(times(&mut d), before, "{bar}: the playheads stay");
+    }
+}
+
+/// #6531: the gap between the ruler and the zoom bar steps like the ruler, as in Premiere: only the painted track zooms.
+#[test]
+fn wheel_in_the_gap_between_ruler_and_zoom_bar_steps_the_playhead() {
+    let mut d = Driver::demo();
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.frames(3);
+    let bar = d.rect("program.zoomBar.track");
+    let ruler = d.rect("program.scrubBar");
+    let before = d.app().session.playhead();
+    let zoom_before = d.ok("ui.inspect", json!({}))["ui"]["program"]["time_zoom"].clone();
+    let gap = egui::pos2((bar[0] + bar[2] / 2.0) as f32, (((ruler[1] + ruler[3]) + bar[1]) / 2.0) as f32);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(gap));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -80.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    d.frames(5);
+    let rate = d.app().session.sequence_rate();
+    assert_eq!(rate.frame_at(d.app().session.playhead()) - rate.frame_at(before), 2, "the gap steps like the ruler");
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["program"]["time_zoom"], zoom_before, "the gap does not zoom");
+}
+
 #[test]
 fn snap_in_program_monitor_and_graphics_menu() {
     let mut d = Driver::demo();
