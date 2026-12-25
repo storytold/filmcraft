@@ -4516,6 +4516,7 @@ fn build() -> Vec<CommandSpec> {
             ))
         }),
         query!("project.inspect", "Inspect Project", "{}", |s, _| Ok(crate::commands::inspect_project(s))),
+        query!("project.state", "Project State", "{}", |s, _| Ok(json!({"state": s.state()}))),
         query!("sequence.inspect", "Inspect Sequence", r#"{"item":id?,"from":ticks|time?,"to":ticks|time?}"#, |s, p| {
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
             let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
@@ -5769,6 +5770,7 @@ pub fn inspect_project(s: &Session) -> Value {
         "path": s.path,
         "dirty": s.is_dirty(),
         "revision": s.revision,
+        "state": s.state(),
         "root": bin(&p.root, p),
         "activeSequence": s.state.active_sequence.map(|i| i.0),
         "sourceItem": s.state.source_item.map(|i| i.0),
