@@ -127,7 +127,11 @@ fn analysis(s: &Session, item: ItemId, source_in: Tick, dur: Tick) -> Result<Arc
 fn make_plan(s: &Session, c: ClipId, target: Tick, segments: f64, variations: f64) -> Result<(Tick, Remix, Arc<Analysis>)> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let sr = seq.settings.sample_rate.max(1) as i64;
-    let (_, it) = seq.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
+    let (tid, it) = seq.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
+    // `apply` refuses it too, but only after the clip's sound was read and analysed
+    if seq.track(tid).is_some_and(|t| t.locked) {
+        return Err(filmcraft_edit::EditError::Locked.into());
+    }
     let old = filmcraft_render::remix::Remix::of(it);
     let original = old.as_ref().map(|r| r.original).unwrap_or(it.duration);
     let a = analysis(s, it.item, it.source_in, original)?;
@@ -138,12 +142,15 @@ fn make_plan(s: &Session, c: ClipId, target: Tick, segments: f64, variations: f6
     Ok((Tick::from_units(plan.len(), sr), rm, a))
 }
 
-/// Apply `rm` to clip `c` with duration `dur` (one undo step); refuses overlaps.
+/// Apply `rm` to clip `c` with duration `dur` (one undo step); refuses overlaps and locked tracks.
 fn apply(s: &mut Session, label: &str, c: ClipId, dur: Tick, rm: Option<Remix>) -> Result<()> {
     s.edit_sequence(label, move |q, _, _| {
         let (tid, it) = q.find_item(c).ok_or_else(|| EngineError::Other("no such clip".into()))?;
         let start = it.start;
         let tr = q.track(tid).ok_or_else(|| EngineError::Other("no such track".into()))?;
+        if tr.locked {
+            return Err(filmcraft_edit::EditError::Locked.into());
+        }
         if let Some(next) = tr.items.iter().filter(|i| i.id != c && i.start >= start).map(|i| i.start).min()
             && start + dur > next
         {
