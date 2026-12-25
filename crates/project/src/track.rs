@@ -239,13 +239,17 @@ impl TrackItem {
         self.effects.iter().filter(|e| graphic::is_layer(e))
     }
     pub fn has_modified_intrinsics(&self) -> bool {
-        self.effects.iter().any(|e| {
-            e.def().is_some_and(|d| d.intrinsic)
-                && (e.is_animated()
-                    || !e.masks.is_empty()
-                    || e.def().is_some_and(|d| d.params.iter().any(|p| e.params.get(p.id).is_some_and(|v| !param_eq_default(&v.value, &p.default)))))
-        })
+        self.effects.iter().any(is_modified_intrinsic)
     }
+}
+
+/// Whether `e` is an intrinsic effect (Motion, Opacity, Volume…) that is not as a new clip has it. Points do not
+/// count: where they start depends on the clip's sequence and picture.
+pub fn is_modified_intrinsic(e: &EffectInstance) -> bool {
+    e.def().is_some_and(|d| {
+        d.intrinsic
+            && (e.is_animated() || !e.masks.is_empty() || d.params.iter().any(|p| e.params.get(p.id).is_some_and(|v| !param_eq_default(&v.value, &p.default))))
+    })
 }
 
 fn param_eq_default(v: &ParamValue, d: &ParamValue) -> bool {

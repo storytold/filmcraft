@@ -6,9 +6,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, MulticamSel, Sequence, Track, TrackId, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, ItemId, Mask, MulticamSel, Project, Sequence, Track, TrackId, TrackItem, TrackKind, is_modified_intrinsic};
 use filmcraft_time::{Tick, TimeRange};
 
+use crate::unnest::unnest_motion;
 use crate::{EditCtx, EditError, Result, remove_orphan_transitions, split_track_at, split_track_item};
 
 /// Whether `it` is a multi-camera clip (enabled or not).
@@ -214,11 +215,18 @@ pub fn record(seq: &mut Sequence, tracks: &[TrackId], source: ItemId, cuts: &[Cu
     points
 }
 
-/// The clips a multi-camera (or any nested) clip shows, as track items of the outer sequence:
-/// the parts of `source_track`'s items inside the clip's source range, moved to timeline time.
+/// The clips `outer`, a multi-camera (or any nested) clip of `seq`, shows, as track items of `seq`:
+/// the parts of the items of `source_track`, a track of the sequence `nested` it plays, inside the
+/// clip's source range, moved to timeline time.
 /// Inner links are remapped through `links` (so a flattened video/audio pair stays linked).
 /// Fails for clips with a speed change, reverse or frame hold (no exact flattening).
-pub fn flatten_items(outer: &TrackItem, source_track: &Track, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Result<Vec<TrackItem>> {
+pub fn flatten_items(
+    project: &Project,
+    (seq, outer): (&Sequence, &TrackItem),
+    (nested, source_track): (&Sequence, &Track),
+    ctx: &mut EditCtx,
+    links: &mut HashMap<u64, u64>,
+) -> Result<Vec<TrackItem>> {
     if (outer.speed - 1.0).abs() > 1e-9 || outer.reverse || outer.frame_hold.is_some() {
         return Err(EditError::Other("can't flatten a clip with a speed change, reverse or frame hold".into()));
     }
@@ -242,15 +250,24 @@ pub fn flatten_items(outer: &TrackItem, source_track: &Track, ctx: &mut EditCtx,
         it.id = ClipId(ctx.alloc());
         it.link = it.link.map(|l| *links.entry(l).or_insert_with(|| ctx.alloc()));
         it.group = None;
-        // the outer clip's look carries over: its standard effects follow the inner ones, and its
-        // Motion/Opacity/Volume replace the inner ones when only the outer clip changed them
-        let take_intrinsics = outer.has_modified_intrinsics() && !it.has_modified_intrinsics();
+        // the outer clip's look carries over: its standard effects follow the inner ones, its Motion goes into theirs, and
+        // of Opacity, Volume and the like it replaces those that only it has changed
         for e in &outer.effects {
-            let intrinsic = e.def().is_some_and(|d| d.intrinsic);
-            if !intrinsic {
-                it.effects.push(e.clone());
-            } else if take_intrinsics && let Some(slot) = it.effects.iter_mut().find(|x| x.effect == e.effect) {
-                *slot = e.clone();
+            // keyed in the time of `nested`, the inner clip's effects in that of its media
+            let mut e = e.clone();
+            for p in e.params.values_mut().chain(e.masks.iter_mut().flat_map(Mask::params_mut)) {
+                p.keyframes.iter_mut().for_each(|k| k.time = ni.moving_source_time_at(k.time));
+                p.keyframes.sort_by_key(|k| k.time);
+            }
+            if !e.def().is_some_and(|d| d.intrinsic) {
+                it.effects.push(e);
+            } else if e.effect == "motion" {
+                unnest_motion(project, (seq, outer), nested, &mut it, e);
+            } else if is_modified_intrinsic(&e)
+                && let Some(slot) = it.effects.iter_mut().find(|x| x.effect == e.effect)
+                && !is_modified_intrinsic(slot)
+            {
+                *slot = e;
             }
         }
         out.push(it);
