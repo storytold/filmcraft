@@ -2039,7 +2039,7 @@ fn import_paths(
     }
     if acc.ids.is_empty() && acc.sequences.is_empty() && acc.reports.is_empty() && !acc.errors.is_empty() && earlier_ingest.is_null() {
         if let Some(owner_id) = owner.as_deref()
-            && (any_deferred || snapshot.is_some())
+            && (any_deferred || snapshot.is_some() || bool_p(p, "replace").unwrap_or(false))
         {
             s.import_progress.insert(
                 owner_id.to_owned(),
@@ -7185,6 +7185,23 @@ mod import_resume_tests {
         assert_eq!(s.project.name, "Edited");
         s.execute("file.import", args("y")).unwrap();
         assert_ne!(s.document_epoch, epoch, "a fresh importId must still replace");
+    }
+
+    #[test]
+    fn a_failed_replace_import_without_a_snapshot_can_be_retried() {
+        use serde_json::json;
+
+        let root = tempfile::tempdir().unwrap();
+        let wav = root.path().join("voice.wav");
+        let path = wav.to_string_lossy().into_owned();
+        let args = json!({"paths": [path], "replace": true, "force": true, "importId": "x"});
+        let mut s = Session::default();
+        s.execute("file.import", args.clone()).unwrap_err();
+        let epoch = s.document_epoch;
+        std::fs::write(&wav, filmcraft_media::wav::write_wav16(&[0.1; 4800], 1, 48_000)).unwrap();
+        let out = s.execute("file.import", args).unwrap();
+        assert_eq!(out["items"].as_array().map(Vec::len), Some(1), "the retry must import the file: {out}");
+        assert_eq!(s.document_epoch, epoch, "the retry replaced the project again");
     }
 
     #[test]
