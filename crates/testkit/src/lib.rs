@@ -7,6 +7,7 @@
 //!   collision-free temporary names for concurrent generators.
 //! - [`golden`]: RGBA8 images, PNG I/O, image-difference metrics and golden-file checks
 //!   (`FILMCRAFT_BLESS=1` regenerates references).
+//! - [`memory`]: the peak memory of one test, run alone in a process of its own.
 //!
 //! ffmpeg/ffprobe are external test oracles and fixture generators only; they are never linked
 //! or shipped (standards/clean-room.md).
@@ -15,6 +16,7 @@ pub mod cuts;
 pub mod deadline;
 pub mod fixtures;
 pub mod golden;
+pub mod memory;
 pub mod oracle;
 pub mod wav;
 
