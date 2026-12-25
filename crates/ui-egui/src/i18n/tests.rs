@@ -1270,9 +1270,11 @@ fn mongolian_find_matches_display_and_original_values() {
     assert!(found["items"].as_array().unwrap().iter().all(|id| !excluded["items"].as_array().unwrap().contains(id)));
     assert!(s.execute("edit.find", json!({"column":"Frame Rate","text":"КАДР/С","caseSensitive":true})).is_err());
     assert!(s.execute("edit.find", json!({"column":"Name","text":"кадр/с"})).is_err());
-    set_lang(&ctx, Lang::EN);
-    let reopened = s.execute("project.searchBinItems", json!({"bin":bin["bin"]})).unwrap();
-    assert_eq!(reopened["items"], found["items"]);
+    for reader in ["en", "fr"] {
+        set_lang(&ctx, code_lang(reader).unwrap());
+        let reopened = s.execute("project.searchBinItems", json!({"bin":bin["bin"]})).unwrap();
+        assert_eq!(reopened["items"], found["items"]);
+    }
 }
 
 #[test]
@@ -1286,4 +1288,27 @@ fn autosave_path_with_colons_is_preserved() {
     set_lang(&egui::Context::default(), code_lang("mn").unwrap());
     let shown = auto_save_error(&failure);
     assert!(shown.starts_with(path) && shown.ends_with(error), "{shown}");
+}
+
+#[test]
+fn saved_search_bin_survives_interface_language_changes() {
+    use serde_json::json;
+    let _turn = English::hold();
+    let ctx = egui::Context::default();
+    let mut s = english_session();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let mut app = App::new(s, &ctx);
+    let s = &mut app.session;
+    let expected = s.execute("edit.find", json!({"column":"Media Type","operator":"matches","text":"Sequence"})).unwrap();
+    for (source, text) in [("mn", "Эвлүүлэг"), ("fr", "Séquence")] {
+        set_lang(&ctx, code_lang(source).unwrap());
+        let bin = s.execute("file.newSearchBin", json!({"column":"Media Type","operator":"matches","text":text})).unwrap();
+        assert_eq!(bin["items"], expected["items"]);
+        for reader in ["en", "fr", "mn", "de"] {
+            set_lang(&ctx, code_lang(reader).unwrap());
+            let result = s.execute("project.searchBinItems", json!({"bin":bin["bin"]})).unwrap();
+            assert_eq!(result["items"], expected["items"], "{source} → {reader}");
+            assert_eq!(result["query"], bin["query"]);
+        }
+    }
 }

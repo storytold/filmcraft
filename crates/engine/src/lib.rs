@@ -765,8 +765,6 @@ pub struct Session {
     pub transcriber: Option<Arc<dyn craft_asr::transcribe::Transcriber>>,
     /// Physical memory currently available for long-recording planning, when the host can report it.
     pub memory_probe: Option<fn() -> Option<u64>>,
-    /// Display aliases for project Find and search bins, provided by the frontend.
-    pub find_column_alias: Option<filmcraft_project::find::ColumnAlias>,
     /// The Events panel log: failed commands, job results, auto-save errors, messages.
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
@@ -934,7 +932,6 @@ impl Session {
             stepped: Vec::new(),
             transcriber: None,
             memory_probe: None,
-            find_column_alias: None,
             log: Default::default(),
             browser: Default::default(),
             exec_depth: 0,

@@ -21,7 +21,7 @@ use serde_json::json;
 use super::{labels, panel_state::InspectorSource};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
-use crate::i18n::{I18N, code_lang, lang};
+use crate::i18n::{I18N, lang};
 
 /// Remember the selection source even when both item inspectors are hidden.
 pub(crate) fn follow_selection(app: &mut FilmcraftApp, _ctx: &egui::Context) {
@@ -58,14 +58,6 @@ fn display_value(language: craft::i18n::Lang, column: &str, original: &str) -> O
         "Frame Rate" | "Audio Info" => Some(I18N.message(language, original)),
         _ => None,
     }
-}
-
-/// The original English value is always indexed. Keep Mongolian searches and
-/// saved bins working when the editor switches back to English.
-pub(crate) fn search_alias(column: &str, original: &str) -> Option<String> {
-    let language = lang();
-    let alternate = if language == craft::i18n::Lang::EN { code_lang("mn")? } else { language };
-    display_value(alternate, column, original)
 }
 
 /// Shows the selected item's metadata and commits edits as commands.

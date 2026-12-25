@@ -450,15 +450,8 @@ pub fn query_p(p: &Value, cmd: &str) -> Result<FindQuery> {
     Ok(FindQuery { rows, match_all: bool_p(p, "matchAll").unwrap_or(true), case_sensitive: bool_p(p, "caseSensitive").unwrap_or(false) })
 }
 
-impl Session {
-    /// Apply the same column spellings to Find, Find Next and live search bins.
-    pub fn find_items(&self, query: &FindQuery) -> Vec<ItemId> {
-        query.find_with(&self.project, self.find_column_alias)
-    }
-}
-
 fn search_bin_json(s: &Session, b: &SearchBin) -> Value {
-    json!({"bin": b.id.0, "name": b.name, "query": b.query, "items": s.find_items(&b.query).iter().map(|i| i.0).collect::<Vec<_>>()})
+    json!({"bin": b.id.0, "name": b.name, "query": b.query, "items": b.query.find(&s.project).iter().map(|i| i.0).collect::<Vec<_>>()})
 }
 
 fn new_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
@@ -617,7 +610,7 @@ fn show_result(s: &mut Session, f: &FindState) -> Result<Value> {
         out["index"] = json!(f.index % hits.len().max(1));
         return Ok(out);
     }
-    let items = s.find_items(&f.query);
+    let items = f.query.find(&s.project);
     let Some(id) = items.get(f.index % items.len().max(1)).copied() else { return Err(EngineError::Other("no matches".into())) };
     s.state.project_selection = vec![id];
     Ok(json!({"item": id.0, "matches": items.len(), "index": f.index % items.len().max(1), "items": items.iter().map(|i| i.0).collect::<Vec<_>>()}))

@@ -49,7 +49,7 @@ impl<'a> FilmBins<'a> {
     /// The items `search` matches, found on the first ask of this pass.
     fn search_matches(&self, search: &SearchBin) -> Rc<[ItemId]> {
         let mut results = self.search_results.borrow_mut();
-        Rc::clone(results.entry(search.id).or_insert_with(|| self.app.session.find_items(&search.query).into()))
+        Rc::clone(results.entry(search.id).or_insert_with(|| search.query.find(&self.app.session.project).into()))
     }
 }
 

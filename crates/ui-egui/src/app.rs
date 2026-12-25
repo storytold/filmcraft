@@ -25,7 +25,6 @@ impl FilmcraftApp {
 
     /// The app around `frames`, a frame server it shares: Help's private Source monitor shares the window's.
     pub(crate) fn with_frames(mut session: Session, frames: Arc<FrameServer>, ctx: &egui::Context) -> Self {
-        session.find_column_alias = Some(panels::metadata::search_alias);
         session.shortcuts.register_external(menus::external_commands());
         session.shortcuts.register_fixed(crate::framework::fixed_overrides());
         let offer_recovery = !session.recovery_candidates().is_empty();

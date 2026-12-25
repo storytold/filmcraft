@@ -126,9 +126,8 @@ pub fn metadata_id(key: &str) -> String {
     format!("metadata:{key}")
 }
 
-/// A frontend can supply a second spelling of a generated column, without
-/// changing the stored query or interpreting the user's own metadata.
-pub type ColumnAlias = fn(&str, &str) -> Option<String>;
+// Only generated values have aliases. Never translate names, paths or user metadata.
+include!(concat!(env!("OUT_DIR"), "/find_aliases.rs"));
 
 /// The Metadata panel shows the codec on a separate row.
 pub fn audio_info(a: &filmcraft_media::AudioStreamInfo) -> String {
@@ -186,7 +185,7 @@ impl FindQuery {
         self.active_rows().next().is_none()
     }
 
-    fn row_matches(&self, p: &Project, it: &ProjectItem, r: &FindRow, alias: Option<ColumnAlias>) -> bool {
+    fn row_matches(&self, p: &Project, it: &ProjectItem, r: &FindRow) -> bool {
         let hits = |text: &str| {
             if self.case_sensitive { r.op.positive_match(text, &r.text) } else { r.op.positive_match(&text.to_lowercase(), &r.text.to_lowercase()) }
         };
@@ -195,23 +194,23 @@ impl FindQuery {
             if hits(&original) {
                 return true;
             }
-            let Some(alias) = alias else { return false };
-            let other = if column.eq_ignore_ascii_case("Audio Info") {
-                // Find also indexes the codec. The panel displays just the rate and channels.
+            if column.eq_ignore_ascii_case("Media Type") || column.eq_ignore_ascii_case("type") {
+                return aliases(&original).iter().any(|label| hits(label));
+            }
+            if column.eq_ignore_ascii_case("Frame Rate")
+                && let Some(rate) = original.strip_suffix(" fps")
+            {
+                return aliases("{rate} fps").iter().any(|template| hits(&template.replace("{rate}", rate)));
+            }
+            if column.eq_ignore_ascii_case("Audio Info") {
+                // The panel displays the codec separately. Also match its short summary.
                 let Some(audio) = p.resolve_media(it.id).and_then(|(_, m, _)| m.info.audio()) else { return false };
-                let summary = audio_info(audio);
-                if hits(&summary) {
-                    return true;
-                }
-                alias("Audio Info", &summary)
-            } else if column.eq_ignore_ascii_case("Media Type") || column.eq_ignore_ascii_case("type") {
-                alias("Media Type", &original)
-            } else if column.eq_ignore_ascii_case("Frame Rate") && !original.is_empty() {
-                alias("Frame Rate", &original)
-            } else {
-                None
-            };
-            other.as_deref().is_some_and(hits)
+                return hits(&audio_info(audio))
+                    || aliases("{rate} Hz - {channels} ch")
+                        .iter()
+                        .any(|template| hits(&template.replace("{rate}", &audio.sample_rate.to_string()).replace("{channels}", &audio.channels.to_string())));
+            }
+            false
         };
         let found = if r.column.is_empty() || r.column.eq_ignore_ascii_case("all") {
             COLUMNS[1..].iter().any(|c| column_hits(c)) || it.metadata.values().any(|t| hits(t))
@@ -223,25 +222,16 @@ impl FindQuery {
 
     /// Does the item match? Graphic sources (not shown in the Project panel) never match.
     pub fn matches(&self, p: &Project, it: &ProjectItem) -> bool {
-        self.matches_with(p, it, None)
-    }
-
-    fn matches_with(&self, p: &Project, it: &ProjectItem, alias: Option<ColumnAlias>) -> bool {
         if matches!(it.kind, ItemKind::Graphic { .. }) || self.is_empty() {
             return false;
         }
         let mut rows = self.active_rows();
-        if self.match_all { rows.all(|r| self.row_matches(p, it, r, alias)) } else { rows.any(|r| self.row_matches(p, it, r, alias)) }
+        if self.match_all { rows.all(|r| self.row_matches(p, it, r)) } else { rows.any(|r| self.row_matches(p, it, r)) }
     }
 
     /// Matching items in Project panel order (bins depth-first, then items not in any bin).
     pub fn find(&self, p: &Project) -> Vec<ItemId> {
-        self.find_with(p, None)
-    }
-
-    /// Find against the original column text and its optional display value.
-    pub fn find_with(&self, p: &Project, alias: Option<ColumnAlias>) -> Vec<ItemId> {
-        panel_order(p).into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches_with(p, it, alias))).collect()
+        panel_order(p).into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches(p, it))).collect()
     }
 }
 
@@ -261,6 +251,19 @@ mod tests {
     use crate::tests::add_generator_clip;
     use crate::{FrameRate, Generator, Label, Project, Tick, TimeRange};
     use filmcraft_media::generators::GeneratorSource;
+
+    #[test]
+    fn saved_predicate_is_live_without_a_language_provider() {
+        let mut p = Project::new("Sequence search");
+        let saved = r#"{"rows":[{"column":"Media Type","op":"matches","text":"Эвлүүлэг"}]}"#;
+        let query: FindQuery = serde_json::from_str(saved).unwrap();
+        assert!(query.find(&p).is_empty());
+        let id = p.new_sequence("New", Default::default(), 1, 1, None);
+        assert_eq!(query.find(&p), vec![id]);
+        assert_eq!(FindQuery::simple("Media Type", FindOp::Matches, "Séquence").find(&p), vec![id]);
+        assert!(FindQuery::simple("Media Type", FindOp::DoesNotContain, "Эвлүүлэг").find(&p).is_empty());
+        assert!(FindQuery::simple("Name", FindOp::Matches, "Эвлүүлэг").find(&p).is_empty());
+    }
 
     /// A subclip of a subclip shows its media's values in the columns: the streams from the media,
     /// frame rate and duration at the media's rate, as every panel reads them.

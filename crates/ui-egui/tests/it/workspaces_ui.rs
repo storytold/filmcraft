@@ -679,3 +679,52 @@ fn workspace_dialog_accepts_a_saved_id_after_rename() {
     drop(d);
     let _ = std::fs::remove_dir_all(data);
 }
+
+#[test]
+fn workspace_dialog_targets_ids_when_translated_titles_collide() {
+    let data = data_dir("translated-collision");
+    let mut d = Driver::launch(&data);
+    d.ok("ui.panel.close", json!({"panel":"Metadata"}));
+    d.menu("window.workspace.saveChanges", json!({}));
+    // This name is free in English but also the title of Editing in Mongolian.
+    d.menu("window.workspace.saveAs", json!({"name":"Эвлүүлэг"}));
+    d.menu("app.language.mongolian", json!({}));
+    d.frames(3);
+    d.menu("window.workspace.edit", json!({}));
+    d.frames(3);
+    let dialogs = d.ok("ui.inspect", json!({}));
+    let entries = dialogs["dialogs"].as_array().unwrap().last().unwrap()["fields"]["entries"].as_array().unwrap();
+    let index = |id: &str| entries.iter().position(|e| e["id"] == id && e["name"] == "Эвлүүлэг").unwrap();
+    let built_in = index("editing");
+    let saved = index("эвлүүлэг");
+    let select = |d: &mut Driver, id: &str| {
+        d.ok("ui.dialog.set", json!({"dialog":"top","field":"name","value":id}));
+        d.frames(3);
+    };
+    let can_rename = |d: &mut Driver| d.find_element("workspaces.edit.rename").unwrap()["enabled"] == true;
+    select(&mut d, "editing");
+    assert!(!can_rename(&mut d), "a built-in cannot be renamed");
+    select(&mut d, "эвлүүлэг");
+    assert!(can_rename(&mut d));
+    select(&mut d, "Editing");
+    assert!(!can_rename(&mut d));
+    select(&mut d, "Эвлүүлэг");
+    assert!(can_rename(&mut d), "canonical names take precedence over translated titles");
+    d.click(&format!("workspaces.edit.row.{built_in}"));
+    assert!(!can_rename(&mut d));
+    d.click(&format!("workspaces.edit.row.{saved}"));
+    assert!(can_rename(&mut d));
+
+    // The shared action button must restore only the selected built-in.
+    select(&mut d, "editing");
+    d.click("workspaces.edit.delete");
+    let file = saved_file(&data);
+    let saved = file["saved"].as_array().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["name"], "Эвлүүлэг");
+    select(&mut d, "эвлүүлэг");
+    d.click("workspaces.edit.delete");
+    assert_eq!(saved_file(&data)["saved"], json!([]));
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}

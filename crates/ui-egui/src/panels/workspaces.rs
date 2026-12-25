@@ -194,25 +194,24 @@ fn replaces_unseen(app: &FilmcraftApp, ctx: &egui::Context, name: &str) -> bool 
 const SAVED: u32 = 1;
 const OVERRIDDEN: u32 = 2;
 
-/// The generic list manager matches the text in its name box. Automation may also
-/// address a row by its persistent ID or by the unlocalized workspace name.
+/// A translated built-in and a saved workspace can share a title after a language
+/// change. Resolve automation input once and keep selection keyed by persistent ID.
 struct EditWorkspaces {
     list: HostedListManager,
-    titles: std::collections::HashMap<String, String>,
+    ids: std::collections::HashMap<String, String>,
 }
 
 impl EditWorkspaces {
     fn refresh(&mut self, app: &FilmcraftApp) {
-        self.titles.clear();
-        let entries = app
-            .workspaces
-            .listed()
+        let listed = app.workspaces.listed();
+        // Resolve explicit IDs first, then canonical names, then display titles.
+        self.ids.clear();
+        self.ids.extend(listed.iter().map(|w| (w.title().to_owned(), w.id.clone())));
+        self.ids.extend(listed.iter().map(|w| (w.name.clone(), w.id.clone())));
+        self.ids.extend(listed.iter().map(|w| (w.id.clone(), w.id.clone())));
+        let entries = listed
             .into_iter()
             .map(|w| {
-                for key in [&w.name, w.title()] {
-                    self.titles.entry(key.to_owned()).or_insert_with(|| w.title().to_owned());
-                }
-                self.titles.insert(w.id.clone(), w.title().to_owned());
                 let row = ListManagerEntry::new(w.id.clone(), w.title().to_owned());
                 if app.workspaces.saved.iter().any(|saved| saved.id == w.id) {
                     row.kind(SAVED)
@@ -245,8 +244,8 @@ impl StackDialog for EditWorkspaces {
         if field == "name"
             && let Some(name) = value.as_str()
         {
-            let title = self.titles.get(name).ok_or_else(|| format!("unknown workspace `{name}`"))?;
-            self.list.set_name(title.clone());
+            let id = self.ids.get(name).ok_or_else(|| format!("unknown workspace `{name}`"))?;
+            self.list.select(id.clone());
             return Ok(());
         }
         self.list.set_json_field(ctx, field, value)
@@ -260,10 +259,11 @@ fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, Strin
     let delete = ListManagerAction::delete(&words).kind(SAVED);
     let restore = ListManagerAction::new("restoreOriginal", tl!("Restore Original"), ActionEnabled::on_entry_of_kind(OVERRIDDEN)).keeps_open();
     let list = HostedListManager::new(EDIT_KEY, tl!("Edit Workspaces"), tl!("Name"), vec![rename, delete.or(restore)])
+        .independent_selection()
         .automation_key("workspaces.edit")
         .cancel_label(tl!("Close"))
         .layout(ListManagerLayout::Stacked);
-    let mut dialog = EditWorkspaces { list, titles: Default::default() };
+    let mut dialog = EditWorkspaces { list, ids: Default::default() };
     dialog.refresh(app);
     let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
