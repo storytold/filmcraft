@@ -168,6 +168,33 @@ fn a_consolidated_copy_is_named_for_what_it_holds() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Names that differ only in case are one file on many volumes: the second file would be written over the first.
+#[test]
+fn files_whose_names_differ_only_in_case_are_both_copied() {
+    let root = tmp_dir("pm-case");
+    let [a, b] = [("A", "Take.mov", DemoScene::Aurora), ("B", "take.mov", DemoScene::Dunes)].map(|(dir, name, scene)| {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        let path = root.join(dir).join(name);
+        make_movie(&path, scene, 160, 90, 12);
+        path
+    });
+    let (mut s, _, _) = session_with(&[&a, &b]);
+    let play = |s: &mut Session| [6, 18].map(|f| frame_rgba(s, f, 1.0).2);
+    let before = play(&mut s);
+    for mode in ["collect", "consolidate"] {
+        let dest = root.join(mode).to_string_lossy().into_owned();
+        let r = s.execute("file.projectManager", json!({"destination": dest, "mode": mode, "projectName": "Copy", "wait": true})).unwrap();
+        let names: std::collections::BTreeSet<String> = r["files"].as_array().unwrap().iter().map(|f| f["to"].as_str().unwrap().to_lowercase()).collect();
+        assert_eq!(names.len(), 2, "{mode}: {r}");
+        let after = play(&mut opened(r["project"].as_str().unwrap()));
+        for (before, after) in before.iter().zip(&after) {
+            assert!(psnr(before, after) > 30.0, "{mode}: {} dB", psnr(before, after));
+        }
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn nested_subclip_keeps_its_whole_parent_chain_used() {
     use filmcraft_project::{ItemKind, Label};

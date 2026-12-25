@@ -10,7 +10,7 @@
 //! Both can exclude unused clips. A dry run reports the disk space before and after. The copy
 //! runs as a background job; the project file is written last, with the outputs' fingerprints.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -176,7 +176,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // ---- work list and estimate
     let mut work = Vec::new();
-    let mut taken: Vec<String> = Vec::new();
+    let mut given = HashSet::new();
     let mut original_bytes = 0u64;
     let mut result_bytes = 0u64;
     let fd_handles = |rate: filmcraft_time::FrameRate| Tick(rate.frame_duration().0 * handles);
@@ -201,14 +201,13 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             // named for what the transcode writes, which follows the file as it opens
             let opened = s.media.full_res_source(&s.project, id, &*s.services);
             let (_, ext) = crate::proxies::output_format(opened.as_ref().map_or(&m.info, |src| src.info()), pr);
-            let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
+            let out = unique_path(&dest_dir, &stem, "", ext, &mut given).to_string_lossy().into_owned();
             result_bytes += estimate_bytes(&m, b - a, pr);
             (out, Some(TimeRange::from_bounds(a, b)))
         } else {
             result_bytes += size;
-            (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
+            (unique_path(&dest_dir, &stem, "", &ext, &mut given).to_string_lossy().into_owned(), None)
         };
-        taken.push(out.clone());
         // Only a proxy the job can take along is listed and counted: with an original copied
         // whole, one made from the original as it is on disk now, whatever the project last read
         // of it. The job checks again as it copies, since the file can change after this read.
@@ -219,8 +218,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
                         let pf = Path::new(&resolved_proxy);
                         let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
-                        taken.push(o.clone());
+                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &mut given).to_string_lossy().into_owned();
                         let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
                         original_bytes += b;
                         result_bytes += b;
@@ -574,7 +572,7 @@ mod dangling_link_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("elsewhere.mov");
         std::os::unix::fs::symlink(&victim, dir.join("clip.mov")).unwrap();
-        let p = crate::proxies::unique_path(&dir, "clip", "", "mov", &[]);
+        let p = crate::proxies::unique_path(&dir, "clip", "", "mov", &mut Default::default());
         assert_eq!(p, dir.join("clip 2.mov"), "the name behind a dangling link is not free");
         assert!(!victim.exists());
         let _ = std::fs::remove_dir_all(&dir);
