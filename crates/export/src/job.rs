@@ -709,8 +709,24 @@ impl Exporter {
                 None => {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
-                    // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    // The muxer relocates data in bounded chunks and adjusts every sample offset. That
+                    // rewrites the whole file, minutes for a big one on a slow drive: the status says
+                    // how far it is, and a cancel ends it between chunks.
+                    let w = if self.brand == Brand::Mp4 {
+                        let quiet = self.settings.part_of_batch;
+                        let mut shown = None;
+                        mux.finish_faststart_with_progress(|moved, total| {
+                            let percent = moved.saturating_mul(100) / total.max(1);
+                            if !quiet && shown.replace(percent) != Some(percent) {
+                                progress.set_status(format!("Finishing the file ({percent} %)"));
+                            }
+                            !progress.cancel.load(Ordering::Relaxed)
+                        })
+                        .map_err(|e| ExportError::Io(e.to_string()))?
+                        .ok_or(ExportError::Cancelled)?
+                    } else {
+                        mux.finish().map_err(|e| ExportError::Io(e.to_string()))?
+                    };
                     (w.finish(&self.settings)?, Vec::new())
                 }
             },
@@ -1126,6 +1142,55 @@ mod tests {
         fn hardware(&self) -> Option<&'static str> {
             self.0
         }
+    }
+
+    /// Moving the MP4 index in front of the media rewrites the whole file, which takes minutes for
+    /// a big one on a slow drive: the job says so meanwhile, and a cancel then still ends it.
+    #[test]
+    fn a_cancel_while_the_file_is_being_finished_ends_the_export() {
+        /// Raises the job's cancel flag once the last frame is in.
+        struct CancelledAtTheEnd(Arc<Progress>);
+
+        impl VideoEncoder for CancelledAtTheEnd {
+            fn sample_entry(&self) -> SampleEntry {
+                Dummy(None).sample_entry()
+            }
+            fn timescale(&self) -> u32 {
+                24
+            }
+            fn encode(&mut self, _frame: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+                Ok(vec![EncodedPacket { data: vec![0; 64], duration: 1, composition_offset: 0, key: true }])
+            }
+            fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+                self.0.cancel.store(true, Ordering::Relaxed);
+                Ok(Vec::new())
+            }
+        }
+
+        let (project, seq, sources) = crate::tests::project();
+        let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = delivered.clone();
+        let sink = crate::OutputSink(Arc::new(move |_, _| {
+            seen.store(true, Ordering::Relaxed);
+            Ok(())
+        }));
+        let settings =
+            ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Off, sink: Some(sink), ..Default::default() };
+        let progress = Arc::new(Progress::default());
+        let mut job = Exporter::new(project, seq, &settings, &progress).unwrap();
+        job.venc = Box::new(CancelledAtTheEnd(progress.clone()));
+        let end = loop {
+            match job.step(&sources, &progress) {
+                Ok(Step::Done(_)) => break Ok(()),
+                Ok(_) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        assert_eq!(progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed), "every frame was in");
+        assert!(matches!(end, Err(ExportError::Cancelled)), "{end:?}");
+        assert!(!progress.finished.load(Ordering::Relaxed) && !delivered.load(Ordering::Relaxed));
+        let status = progress.status.lock().unwrap().clone();
+        assert!(status.starts_with("Finishing the file"), "{status}");
     }
 
     /// The encoder a walk took, and the decline it reported.
