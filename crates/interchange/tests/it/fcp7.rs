@@ -646,6 +646,89 @@ fn rotate_3d_tilt_survives_xml_round_trips() {
     }
 }
 
+/// A clip of `rich_project` with three Compound Blurs: one saved before #6378 (no
+/// `reference_layer_none` flag) with Blur Layer None, a new one, and a saved one blurred by a track.
+fn compound_blurs() -> (Project, filmcraft_project::ItemId) {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let new = filmcraft_project::find_effect("compound_blur").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.remove("reference_layer_none");
+    let mut by_track = saved.clone();
+    by_track.params.insert("layer".into(), Param::new(ParamValue::Choice(1)));
+    it.effects.extend([saved, new, by_track]);
+    (p, s)
+}
+
+/// #6378: FCP7 XML and FCPXML hold the reference's Compound Blur, which leaves the clip unblurred
+/// with the Blur Layer None, so every Compound Blur read from them carries the flag that renders it
+/// so, the one saved before the change included.
+#[test]
+fn compound_blur_from_xml_leaves_layer_none_unblurred() {
+    let (p, s) = compound_blurs();
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "compound_blur").collect();
+        assert_eq!(after.len(), 3, "{format:?}: {text}");
+        for e in &after {
+            assert_eq!(e.param("reference_layer_none").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: {e:?}");
+        }
+        // FCP7 XML keeps the track that blurs; FCPXML filters hold floats only (see the warning test)
+        if format == Format::Fcp7Xml {
+            assert_eq!(after[2].param("layer").map(|p| &p.value), Some(&ParamValue::Choice(1)), "{format:?}: {text}");
+        }
+    }
+}
+
+/// #6378: exporting a Compound Blur saved before the change with the Blur Layer None warns that it
+/// will come back unblurred; a new one, or one blurred by a track, comes back as it is.
+#[test]
+fn export_warns_for_a_saved_compound_blur_with_layer_none() {
+    let (p, s) = compound_blurs();
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        let warned: u32 = rep.warnings().filter(|w| w.message.contains("older project")).map(|w| w.count).sum();
+        assert_eq!(warned, 1, "{format:?}: {rep}");
+    }
+}
+
+/// #6378: FCPXML can't keep a Compound Blur's Blur Layer, so exporting one blurred by a track warns
+/// (it would come back as None, unblurred); FCP7 XML keeps it and does not warn.
+#[test]
+fn fcpxml_export_warns_for_a_compound_blur_layer() {
+    let (p, s) = compound_blurs();
+    for (format, expected) in [(Format::Fcp7Xml, 0), (Format::Fcpxml, 1)] {
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        let warned: u32 = rep.warnings().filter(|w| w.message.contains("FCPXML can't keep")).map(|w| w.count).sum();
+        assert_eq!(warned, expected, "{format:?}: {rep}");
+    }
+}
+
+#[test]
+fn compound_blur_warnings_follow_the_exported_sequences_once() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, child) = compound_blurs();
+    let mut by_track = filmcraft_project::find_effect("compound_blur").unwrap().instance();
+    by_track.params.insert("layer".into(), Param::new(ParamValue::Choice(1)));
+    p.sequence_mut(child).unwrap().video_tracks[0].items[0].effects.push(by_track);
+    let parent = sequence(&mut p, "Parent", r, true);
+    clip(&mut p, parent, TrackKind::Video, 0, child, 0..60, 0);
+    clip(&mut p, parent, TrackKind::Video, 0, child, 60..120, 0);
+    let other = sequence(&mut p, "Unrelated", r, true);
+    let src = media(&mut p, "/m/c.mov", true, false, r);
+    clip(&mut p, other, TrackKind::Video, 0, src, 0..60, 0);
+    for (root, used) in [(child, 1), (parent, 1), (other, 0)] {
+        for (format, layers) in [(Format::Fcp7Xml, 0), (Format::Fcpxml, 2)] {
+            let (_, rep) = export(&p, root, format, &ExportOptions::default()).unwrap();
+            let count = |text: &str| rep.warnings().filter(|w| w.message.contains(text)).map(|w| w.count).sum::<u32>();
+            assert_eq!(count("FCPXML can't keep"), layers * used, "{format:?} {root:?}: {rep}");
+            assert_eq!(count("older project"), used, "{format:?} {root:?}: {rep}");
+        }
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();
