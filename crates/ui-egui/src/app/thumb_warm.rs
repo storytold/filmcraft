@@ -9,6 +9,7 @@
 //! queue and byte budgets ([`FrameServer::request_warm`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use filmcraft_project::{ItemId, ItemKind};
@@ -37,6 +38,11 @@ pub(crate) struct ThumbWarm {
     epoch: u64,
     revision: u64,
     side: u32,
+    /// Actual thumbnail side most recently requested by bin cards (`0` until painted),
+    /// because `TileGrid` stretches cards to fill columns rather than using `icon_size` raw.
+    observed_side: AtomicU32,
+    /// Last `icon_size.to_bits()` seen so a bin zoom change resets `observed_side`.
+    icon_size_bits: u32,
     warmed: HashSet<(ItemId, u64, u32)>,
     /// Strips enqueued but not yet known complete, keyed like `warmed`, valued by their
     /// last sample's key: when that frame is cached the strip has run to the end. A strip
@@ -65,6 +71,14 @@ fn warm_times(duration: Tick, poster: Tick, grid: bool) -> Vec<Tick> {
 }
 
 impl ThumbWarm {
+    /// Record the thumbnail side a bin card actually asked for, so warm-up targets the exact
+    /// size `TileGrid` paints rather than guessing from `icon_size`.
+    pub(crate) fn observe_side(&self, side: u32) {
+        if (16..=512).contains(&side) {
+            self.observed_side.store(side, Ordering::Relaxed);
+        }
+    }
+
     fn fresh_for(&mut self, epoch: u64) {
         if epoch != self.epoch {
             self.epoch = epoch;
@@ -96,8 +110,17 @@ impl FilmcraftApp {
         self.thumb_warm.fresh_for(epoch);
         let revision = self.session.revision;
         // A bin zoom change re-asks every card at a new side, so it re-warms too, even
-        // though it need not move the session revision.
-        let side0 = ThumbRequest::for_cell(self.session.prefs.project_panel.view.icon_size, pixels_per_point).side;
+        // though it need not move the session revision. Prefer the actual drawn card side
+        // observed from `FilmThumbs` over `icon_size`, since `TileGrid` stretches cells to
+        // fit columns.
+        let icon_bits = self.session.prefs.project_panel.view.icon_size.to_bits();
+        if icon_bits != self.thumb_warm.icon_size_bits {
+            self.thumb_warm.icon_size_bits = icon_bits;
+            self.thumb_warm.observed_side.store(0, Ordering::Relaxed);
+        }
+        let observed = self.thumb_warm.observed_side.load(Ordering::Relaxed);
+        let fallback = ThumbRequest::for_cell(self.session.prefs.project_panel.view.icon_size, pixels_per_point).side;
+        let side0 = if observed > 0 { observed } else { fallback };
         let changed = revision != self.thumb_warm.revision || side0 != self.thumb_warm.side || resumed;
         let retry = self.thumb_warm.refused_at.is_some_and(|t| t.elapsed() >= REFUSED_RETRY);
         if !changed && !retry {
@@ -116,7 +139,7 @@ impl FilmcraftApp {
         // Strips whose last sample landed are complete: promote them out of pending.
         let pending_keys: Vec<((ItemId, u64, u32), FrameKey)> = self.thumb_warm.pending.iter().map(|(k, v)| (*k, *v)).collect();
         for (wkey, last) in pending_keys {
-            if self.frames.contains(&last) {
+            if self.frames.has_thumb_match(last) {
                 self.thumb_warm.warmed.insert(wkey);
                 self.thumb_warm.pending.remove(&wkey);
             }
@@ -151,7 +174,7 @@ impl FilmcraftApp {
                 let frame = rate.frame_at(crate::panels::project::quantize(t));
                 let key = FrameKey { target: Target::Item(id), frame, size: side, revision: rev, draft: false };
                 last_key = Some(key);
-                if !self.frames.contains(&key) {
+                if !self.frames.has_thumb_match(key) {
                     samples.push((key, rate.tick_of(frame), scale));
                 }
             }
@@ -177,7 +200,7 @@ impl FilmcraftApp {
                         .filter_map(|t| {
                             let frame = rate.frame_at(*t);
                             let key = FrameKey { target: Target::Item(id), frame, size: side, revision: rev, draft: false };
-                            (!self.frames.contains(&key)).then_some((key, rate.tick_of(frame), scale))
+                            (!self.frames.has_thumb_match(key)).then_some((key, rate.tick_of(frame), scale))
                         })
                         .collect();
                     if !ksamples.is_empty() {

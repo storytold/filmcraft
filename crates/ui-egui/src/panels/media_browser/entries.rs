@@ -69,14 +69,15 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
     let rev = if proj.item(id).is_some() && id.0 < PREVIEW_BASE { app.item_revision(id) } else { 0 };
     let key = FrameKey { target: Target::Item(id), frame, size: width, revision: rev, draft: false };
     let name = format!("mbthumb-{}-{}", id.0, width);
-    let tex = if let Some(img) = app.frames.get(&key) {
-        app.frames.drop_queued_scrub_thumbs(key.target, key.size, crate::frames::SCRUB_VIEW_MEDIA_BROWSER, Some(key));
-        let tid = app.texture_for(ctx, &name, key, &img);
+    let tex = if let Some((matched, img)) = app.frames.get_thumb_match(key) {
+        app.frames.drop_queued_scrub_thumbs(key.target, key.size, crate::frames::SCRUB_VIEW_MEDIA_BROWSER, Some(matched));
+        let tid = app.texture_for(ctx, &name, matched, &img);
         Some((tid, vec2(img.w as f32, img.h as f32)))
     } else {
         let time = rate.tick_of(frame);
         let scale = width as f32 / src_w.max(1) as f32;
         if scrubbing {
+            app.frames.focus_warm(key.target);
             app.frames.request_scrub_thumb(key, time, scale, &proj, crate::frames::SCRUB_VIEW_MEDIA_BROWSER);
         } else {
             app.frames.drop_queued_scrub_thumbs(key.target, key.size, crate::frames::SCRUB_VIEW_MEDIA_BROWSER, Some(key));

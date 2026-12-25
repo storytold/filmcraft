@@ -385,13 +385,17 @@ impl FilmThumbs<'_> {
         Some((key, rate.tick_of(frame), side as f32 / source_width.max(1) as f32, hovered.is_some()))
     }
 
-    /// The exact frame if cached, else queues its decode and returns the nearest cached frame for
-    /// the same item and revision.
+    /// The exact frame if cached (or a matching cached thumbnail already at least as wide),
+    /// else queues its decode and returns the nearest cached frame for the same item and revision.
     fn resolve(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, std::sync::Arc<crate::frames::Rgba>)> {
         let (wanted, time, scale, scrubbing) = self.frame(key, side)?;
-        if let Some(image) = self.app.frames.get(&wanted) {
-            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size, crate::frames::SCRUB_VIEW_PROJECT, Some(wanted));
-            return Some((wanted, image));
+        self.app.thumb_warm.observe_side(side);
+        if scrubbing {
+            self.app.frames.focus_warm(wanted.target);
+        }
+        if let Some((matched, image)) = self.app.frames.get_thumb_match(wanted) {
+            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size, crate::frames::SCRUB_VIEW_PROJECT, Some(matched));
+            return Some((matched, image));
         }
         if scrubbing {
             self.app.frames.request_scrub_thumb(wanted, time, scale, &self.app.session.project, crate::frames::SCRUB_VIEW_PROJECT);
