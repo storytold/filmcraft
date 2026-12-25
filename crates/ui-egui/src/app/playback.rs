@@ -39,7 +39,7 @@ impl FilmcraftApp {
         // (not while a voice-over take starts: it was put exactly where the take must begin, e.g. on empty timeline past the end)
         if speed > 0.0
             && self.session.prefs.timeline.return_to_beginning
-            && !self.session.voiceover.recording()
+            && !self.session.voiceover.capturing()
             && self.session.playhead() >= dur - self.session.sequence_rate().frame_duration()
         {
             self.session.set_playhead(Tick::ZERO);
@@ -126,10 +126,16 @@ impl FilmcraftApp {
             || self.playback.preroll.is_some()
             || self.session.mixrec.active()
             || self.session.mcrec.active()
-            || self.session.voiceover.recording()
+            || self.session.voiceover.capturing()
     }
 
     pub fn stop(&mut self) {
+        self.stop_except_voiceover();
+        panels::voiceover::on_stop(self);
+    }
+
+    /// [`stop`](Self::stop) for the record button, which ends the voice-over take itself to answer how it ended.
+    pub(crate) fn stop_except_voiceover(&mut self) {
         self.playback.playing = false;
         self.playback.tts_preview = false;
         self.playback.stop_at = None;
@@ -153,7 +159,6 @@ impl FilmcraftApp {
             }
         }
         panels::multicam::on_stop(self);
-        panels::voiceover::on_stop(self);
     }
 
     /// [`stop`](Self::stop) where playback ends by itself (its end or a stop point) rather than at a
@@ -391,7 +396,7 @@ impl FilmcraftApp {
             self.session.set_playhead(rest.unwrap_or(end));
             self.playback.stop_end = rest.is_none().then_some(end);
             self.stop_by_itself(ctx);
-        } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
+        } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.capturing()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
             if looping {
                 self.session.set_playhead(lo);
@@ -544,6 +549,49 @@ mod voiceover_playback_tests {
         assert!(app.session.playhead() > from, "{:?} <= {from:?}", app.session.playhead());
         app.session.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
         app.stop();
+    }
+
+    /// A stopped take that could not be saved is no recording to playback: it plays, ends and stops
+    /// as without a take, and only the record button saves the take.
+    #[test]
+    fn playback_leaves_a_take_that_waits_to_be_saved_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let (takes, blocker) = (root.path().join("takes"), root.path().join("blocker"));
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.execute("file.projectSettings.scratchDisks", json!({"captured": takes.to_string_lossy()})).unwrap();
+        session.prefs.timeline.return_to_beginning = true;
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        app.audio = None;
+        app.session.execute("audio.voiceover.start", json!({"time": 0, "preroll": 0})).unwrap();
+        assert!(app.transport_running());
+        app.session.execute("audio.voiceover.stop", json!({"seconds": 1, "dir": blocker.to_string_lossy()})).unwrap_err();
+        assert!(app.session.voiceover.recording(), "the take is kept");
+
+        assert!(!app.transport_running(), "a press that moves the playhead has nothing to stop");
+        assert!(panels::voiceover::cues(&app.session, 48_000).0.is_empty(), "no countdown beeps");
+        let end = app.session.active_sequence().map(|q| q.duration()).unwrap();
+        app.session.set_playhead(end);
+        app.play(1.0);
+        assert_eq!(app.session.playhead(), Tick::ZERO, "played again from the end, it starts over");
+        app.end_preroll(0.0);
+        app.session.voiceover.rec.as_mut().unwrap().punch_out = Some(Tick::ZERO);
+        app.session.set_playhead(end - Tick::from_seconds_f64(0.5));
+        panels::voiceover::step(&mut app);
+        assert!(app.playback.playing, "the take's Out point does not stop it");
+        app.set_now_for_test(end.seconds() + 1.0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.advance_playback(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(!app.playback.playing, "it stops at the end of the sequence");
+        assert!(app.session.voiceover.recording() && !takes.exists(), "no stop of playback saves the take");
+
+        app.session.voiceover.rec.as_mut().unwrap().punch_out = None;
+        app.play(1.0);
+        panels::voiceover::toggle(&mut app, None).unwrap();
+        assert!(!app.playback.playing && !app.session.voiceover.recording(), "{}", app.ui.status);
+        assert_eq!(std::fs::read_dir(&takes).unwrap().count(), 1, "the record button saves it");
     }
 }
 
