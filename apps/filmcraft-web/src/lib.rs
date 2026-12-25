@@ -285,15 +285,19 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
                 fonts::install_document_font_hook(ctx.clone());
                 let mut session = Session::new(Arc::new(fs::WebServices));
                 let mut toast = None;
+                // a recovered project whose open waits for media still loading, opened once it has
+                let mut recover_later = None;
                 if let Some((name, bytes)) = recovered {
                     let path = format!("/recovered/{name}");
                     fs::put(&path, bytes);
+                    let _ = filmcraft_media::pending::take();
                     match session.execute("file.open", json!({"path": path})) {
                         Ok(_) => {
                             // the recovered changes are unsaved
                             session.saved_revision = 0;
                             toast = Some(format!("Recovered unsaved changes to {name}"));
                         }
+                        Err(_) if filmcraft_media::pending::take() => recover_later = Some((path, name)),
                         Err(e) => log::warn!("recovery failed: {e}"),
                     }
                 } else if demo {
@@ -309,6 +313,18 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
                 app = app.with_intake(sender).with_control(rx);
                 if let Some(t) = toast {
                     app.status(t);
+                }
+                if let Some((path, name)) = recover_later {
+                    wasm_bindgen_futures::spawn_local(async move {
+                        match import::open_project_path(path).await {
+                            Ok(_) => crate::post(move |w, _| {
+                                // the recovered changes are unsaved
+                                w.app.session.saved_revision = 0;
+                                w.app.status(format!("Recovered unsaved changes to {name}"));
+                            }),
+                            Err(e) => log::warn!("recovery failed: {e}"),
+                        }
+                    });
                 }
                 let backend = cc.wgpu_render_state.as_ref().map(|rs| rs.adapter.get_info().backend);
                 set_info("backend", json!(backend.map(|b| format!("{b:?}"))));

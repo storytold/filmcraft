@@ -105,6 +105,17 @@ pub(crate) enum Identify {
     IfReadable,
 }
 
+/// What [`MediaPool::mxf_lead_in`] found of one item.
+pub(crate) enum LeadInProbe {
+    /// Nothing to migrate: not an item the floor applies to, or its file doesn't open.
+    Skip,
+    /// Its file's bytes are still on their way.
+    Pending,
+    /// Its file opened: the source, and the identity of the bytes it read (`None` when that read
+    /// couldn't take one).
+    Opened { source: SharedSource, identity: Option<filmcraft_project::MediaIdentity> },
+}
+
 impl Input {
     pub(crate) fn open(path: &str, services: &dyn Services) -> Result<Self, MediaError> {
         let file = crate::doc_path::spelled_out(path);
@@ -849,6 +860,39 @@ impl MediaPool {
                     filmcraft_media::still::probe_geometry(&file_name(&file), &bytes)
                 }
             }
+        }
+    }
+
+    /// The source the file behind MXF media `item` opens as now, for the load-time lead-in
+    /// migration ([`filmcraft_media::MediaSource::dropped_lead_in`]), and the identity of the bytes
+    /// that open read. The original file is opened anew as the pool opens it (never a proxy, under
+    /// the same path policy) and the source is not kept. [`LeadInProbe::Skip`], with nothing read,
+    /// when the item is not file media of an MXF movie in a coding the first-key floor applies to
+    /// (MPEG-1 and MPEG-2 video, long-GOP AVC), or was made offline; `Skip` too when its file does not open.
+    /// [`LeadInProbe::Pending`] when the open met bytes still on their way (a web Blob read through
+    /// its chunk cache): asked again once they are there, it gives the answer a ready file does.
+    pub(crate) fn mxf_lead_in(&self, p: &Project, item: ItemId, services: &dyn Services) -> LeadInProbe {
+        let Some((root, m, _)) = p.resolve_media(item) else { return LeadInProbe::Skip };
+        if root != item || m.offline || m.info.kind != filmcraft_media::MediaKind::Movie || !m.info.container.starts_with("MXF") {
+            return LeadInProbe::Skip;
+        }
+        let Some(codec) = m.info.video.as_ref().map(|v| v.codec.as_str()) else { return LeadInProbe::Skip };
+        if !(codec.starts_with("MPEG-1") || codec.starts_with("MPEG-2") || codec == "H.264") {
+            return LeadInProbe::Skip;
+        }
+        let MediaRef::File { path } = &m.media else { return LeadInProbe::Skip };
+        let Ok(file) = self.follow_media(path) else { return LeadInProbe::Skip };
+        // a deferral from before this open is not this open's
+        let earlier = filmcraft_media::pending::take();
+        let opened = self.open_recorded(m, &file, &file_name(&file), services, Identify::IfReadable);
+        let deferred = filmcraft_media::pending::is_set();
+        if earlier {
+            filmcraft_media::pending::mark();
+        }
+        match opened {
+            Ok((source, record)) => LeadInProbe::Opened { source, identity: record.identity },
+            Err(_) if deferred => LeadInProbe::Pending,
+            Err(_) => LeadInProbe::Skip,
         }
     }
 

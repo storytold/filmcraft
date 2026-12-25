@@ -170,12 +170,32 @@ pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
 /// Open a `.fcproj` handed over as bytes (a host's `filmcraft:open`) at a virtual `/projects/`
 /// path, like a picked or dropped project: into the file table, then `file.open`. Both wait for the
 /// UI thread, which hands over what was saved before first: that may be at the same path.
+///
+/// An open that met media bytes still on their way (a load-time migration reads the project's MXF
+/// files) changed nothing and is retried once they are there, as an import is.
 pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, String> {
-    on_ui(move |w, _| {
-        fs::put(&path, bytes);
-        w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())
-    })
-    .await
+    let put = path.clone();
+    on_ui(move |_, _| fs::put(&put, bytes)).await;
+    open_project_path(path).await
+}
+
+/// `file.open` the project at `path`, retried while media it reads on open are loading.
+pub async fn open_project_path(path: String) -> Result<Value, String> {
+    for _ in 0..2000 {
+        let p = path.clone();
+        let (r, pending) = on_ui(move |w, _| {
+            let _ = filmcraft_media::pending::take();
+            let r = w.app.session.execute("file.open", json!({ "path": p })).map_err(|e| e.to_string());
+            (r, filmcraft_media::pending::take())
+        })
+        .await;
+        if r.is_err() && pending {
+            fs::idle().await;
+            continue;
+        }
+        return r;
+    }
+    Err(format!("{path}: timed out loading its media"))
 }
 
 /// Import a file handed over by a host (`filmcraft:open`): registered like a dropped file (a
