@@ -20,10 +20,17 @@ impl Driver {
     }
 
     fn demo_with_step_dt(step_dt: Option<f32>) -> Self {
+        Self::demo_with_builder(builder(), step_dt)
+    }
+
+    fn demo_at_size(size: egui::Vec2) -> Self {
+        Self::demo_with_builder(builder().with_size(size), None)
+    }
+
+    fn demo_with_builder(mut b: egui_kittest::HarnessBuilder<FilmcraftApp>, step_dt: Option<f32>) -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
-        let mut b = builder();
         if let Some(dt) = step_dt {
             b = b.with_step_dt(dt);
         }
@@ -57,6 +64,45 @@ impl Driver {
         self.frames(2);
     }
 
+    fn rack_rect(&mut self, id: &str) -> Option<egui::Rect> {
+        let element = self.find_element(id)?;
+        let r = element["rect"].as_array()?;
+        Some(crate::support::egui_rect([r.first()?.as_f64()?, r.get(1)?.as_f64()?, r.get(2)?.as_f64()?, r.get(3)?.as_f64()?]))
+    }
+
+    fn rack_contains(&mut self, rack: &str, id: &str) -> bool {
+        let Some(viewport) = self.rack_rect(rack) else { return false };
+        self.rack_rect(id).is_some_and(|target| viewport.is_positive() && target.is_positive() && viewport.expand(0.5).contains_rect(target))
+    }
+
+    /// Scroll in small steps until the whole slot is inside the actual rack viewport.
+    fn scroll_rack_to(&mut self, rack: &str, id: &str) -> usize {
+        let first = format!("{}.fx.0", rack.trim_end_matches(".slotRack"));
+        let initial = (self.rack_rect(rack), self.rack_rect(id), self.rack_rect(&first));
+        for step in 0..40 {
+            if self.rack_contains(rack, id) {
+                return step;
+            }
+            let r = self.rack_rect(rack).expect("visible rack");
+            let dy = self.rack_rect(id).map_or(-20.0, |target| {
+                if target.top() < r.top() {
+                    (r.top() - target.top()).min(20.0)
+                } else if target.bottom() > r.bottom() {
+                    -(target.bottom() - r.bottom()).min(20.0)
+                } else {
+                    0.0
+                }
+            });
+            if dy.abs() < f32::EPSILON {
+                panic!("{id} is horizontally outside {rack}: {:?}, {:?}", r, self.rack_rect(id));
+            }
+            self.ok("ui.scroll", json!({"x": r.center().x, "y": r.center().y, "dy": dy}));
+            self.frames(3);
+        }
+        let final_bounds = (self.rack_rect(rack), self.rack_rect(id), self.rack_rect(&first));
+        panic!("{id} did not become available in {rack}: (viewport, target, first effect) {initial:?} -> {final_bounds:?}");
+    }
+
     fn undo_len(&mut self) -> usize {
         self.exec("history.list", json!({}))["undo"].as_array().unwrap().len()
     }
@@ -65,6 +111,335 @@ impl Driver {
         let m = self.exec("mixer.inspect", json!({}));
         m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == r).cloned().unwrap_or(Value::Null)
     }
+}
+
+/// The rack keeps the fader available and exposes the next actions even in a short workspace.
+#[test]
+fn effects_and_sends_rack_is_named_and_scrolls_without_hiding_the_fader() {
+    for size in [egui::vec2(1600.0, 1100.0), egui::vec2(1120.0, 800.0)] {
+        let mut d = Driver::demo_at_size(size);
+        d.ok("ui.set", json!({"workspace": "Audio"}));
+        d.frames(3);
+        let toggle = d.find_element("mixer.showEffects").expect("named disclosure");
+        assert_eq!(toggle["label"], "Effects & Sends");
+        let widget = toggle["widgetId"].clone();
+        d.ok("ui.focus", json!({"id": widget}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        let first = d.find_element("mixer.A1.fx.0").expect("first effect slot");
+        assert_eq!(first["label"], "Add Effect");
+        let fader = d.element("mixer.A1.fader").expect("fader remains available");
+        let meter = d.element("mixer.A1.meter").expect("meter remains available");
+        assert!(fader[3] > 0.0 && meter[3] > 0.0);
+        let before = d.strip("A1")["volumeDb"].as_f64().unwrap();
+        d.drag_frames("mixer.A1.fader", 30.0, 4, |_, _| {});
+        assert!(d.strip("A1")["volumeDb"].as_f64().unwrap() < before, "visible fader accepts a pointer drag");
+        let fader_rect = d.rack_rect("mixer.A1.fader").expect("thumb bounds after drag");
+        let gain = d.strip("A1")["volumeDb"].as_f64().unwrap();
+        let steps = d.scroll_rack_to("mixer.A1.slotRack", "mixer.A1.send.0");
+        if size == egui::vec2(1120.0, 800.0) {
+            assert!(steps > 0, "wheel reveals the send in the short panel");
+            let after = d.rack_rect("mixer.A1.fader").expect("fader bounds after scrolling");
+            assert!(
+                after.is_positive() && after.min.distance(fader_rect.min) < 1.0 && after.max.distance(fader_rect.max) < 1.0,
+                "fader stays in place after scrolling: {fader_rect:?} -> {after:?}"
+            );
+            let panel = d.rack_rect("panel.AudioTrackMixer").expect("visible mixer panel");
+            assert!(panel.contains(after.center()), "the fader hit point is inside the mixer panel");
+            let before = d.strip("A1")["volumeDb"].as_f64().unwrap();
+            assert!((before - gain).abs() < 0.000001, "rack scrolling leaves gain unchanged");
+            // Drag the visible thumb back toward its original gain after scrolling.
+            d.drag_frames("mixer.A1.fader", -30.0, 4, |_, _| {});
+            assert!(d.strip("A1")["volumeDb"].as_f64().unwrap() > before, "the visible fader still accepts a pointer drag after scrolling");
+        }
+        assert_eq!(d.find_element("mixer.A1.send.0").expect("first send slot")["label"], "Add Send");
+        assert!(d.elements("mixer.Mix.send.").is_empty(), "Mix has no sends");
+        assert!(d.element("mixer.A1.fader").is_some(), "scrolling the rack leaves the fader in place");
+    }
+}
+
+/// Tracks with different occupancy share rack coordinates when either rack is scrolled.
+#[test]
+fn effects_and_sends_stay_aligned_when_either_track_scrolls() {
+    let mut d = Driver::demo_at_size(egui::vec2(1600.0, 850.0));
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "amplify"}));
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"}));
+    d.exec("mixer.addInsert", json!({"strip": "A2", "effect": "amplify"}));
+    d.exec("mixer.addSubmix", json!({"name": "First"}));
+    d.exec("mixer.addSubmix", json!({"name": "Second"}));
+    d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1"}));
+    d.exec("mixer.addSend", json!({"strip": "A2", "target": "S1"}));
+    d.exec("mixer.addSend", json!({"strip": "A2", "target": "S2"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    let aligned = |d: &mut Driver, slot: &str| {
+        let a = d.element(&format!("mixer.A1.{slot}")).expect("A1 visible");
+        let b = d.element(&format!("mixer.A2.{slot}")).expect("A2 visible");
+        assert!(a[0] + a[2] < b[0] && (a[1] - b[1]).abs() < 1.0, "distinct visible tracks at the same row: {a:?}, {b:?}");
+        a
+    };
+    let first = aligned(&mut d, "fx.0");
+    aligned(&mut d, "fx.1");
+    assert!(d.scroll_rack_to("mixer.A2.slotRack", "mixer.A2.send.0") > 0, "wheel moves the second rack");
+    d.frames(3);
+    let send = aligned(&mut d, "send.0");
+    aligned(&mut d, "send.1");
+    // The Mix strip has no sends and must not pull the shared position back.
+    assert!(d.element("mixer.Mix.fader").is_some(), "Mix is visible too");
+    d.frames(10);
+    let settled = aligned(&mut d, "send.0");
+    assert!((settled[1] - send[1]).abs() < 1.0, "Mix cannot reset the shared rack");
+    d.ok("ui.scroll", json!({"x": send[0] + send[2] / 2.0, "y": send[1] + send[3] / 2.0, "dy": 2000.0}));
+    d.frames(5);
+    let restored = aligned(&mut d, "fx.0");
+    assert!((restored[1] - first[1]).abs() < 1.0, "scrolling A1 restores both racks");
+    assert!(d.find_element("mixer.A2.fx.2").is_none(), "unavailable slots have no controls");
+
+    let row_y = |d: &Driver, key: &str| d.harness.query_by(|node| node.author_id() == Some(key)).expect("visible effect row").rect().top();
+    let hovered = d.rack_rect("mixer.A1.slotRack").unwrap().center();
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(hovered));
+    d.frames(3);
+    let before_wheel = row_y(&d, "mixer.A1.fx.1");
+    d.harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -12.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    d.frames(1);
+    let a = row_y(&d, "mixer.A1.fx.1");
+    let b = row_y(&d, "mixer.A2.fx.1");
+    assert!((a - b).abs() < 1.0, "racks stay aligned in the wheel frame: {a} and {b}");
+    d.frames(4);
+    let a = row_y(&d, "mixer.A1.fx.1");
+    let b = row_y(&d, "mixer.A2.fx.1");
+    assert!(a < before_wheel - 1.0 && (a - b).abs() < 1.0, "both rows follow the wheel together: {before_wheel} to {a} and {b}");
+}
+
+/// Keyboard focus moves the shared rack in either direction from either track.
+#[test]
+fn keyboard_focus_reveals_a_clipped_rack_slot() {
+    let mut d = Driver::demo_at_size(egui::vec2(1120.0, 800.0));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+
+    for (track, other) in [("A1", "A2"), ("A2", "A1")] {
+        let rack = format!("mixer.{track}.slotRack");
+        let first = format!("mixer.{track}.fx.0");
+        let send = format!("mixer.{track}.send.0");
+        let other_first = format!("mixer.{other}.fx.0");
+        let other_send = format!("mixer.{other}.send.0");
+        assert!(d.rack_contains(&rack, &first), "{track}: first effect starts visible");
+        assert!(!d.rack_contains(&rack, &send), "{track}: send starts outside the short rack");
+        let first_widget = d.find_element(&first).expect("first effect action");
+        d.ok("ui.focus", json!({"id": first_widget["widgetId"]}));
+        d.frames(2);
+
+        let [send_id, first_id] = [("Tab", &send, &other_send), ("Shift+Tab", &first, &other_first)].map(|(key, target, peer)| {
+            d.ok("ui.key", json!({"key": key}));
+            d.frames(4);
+            let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+            assert_eq!(focus["elementIds"], json!([target]), "{track}: {key} reaches the expected slot: {focus}");
+            let bounds = d.rack_rect(target).expect("focused slot bounds");
+            let peer_bounds = d.rack_rect(peer).expect("corresponding slot bounds");
+            assert!(d.rack_contains(&rack, target), "{track}: focused slot is inside the rack: {bounds:?} vs {:?}", d.rack_rect(&rack));
+            assert!((bounds.top() - peer_bounds.top()).abs() < 1.0, "keyboard reveal keeps both racks aligned: {bounds:?} and {peer_bounds:?}");
+            d.harness.ctx.memory(|memory| memory.focused()).expect("focused slot")
+        });
+        assert!(!d.rack_contains(&rack, &send), "{track}: returning to the first effect scrolls the send back out");
+
+        // Directional navigation can assign focus at the end of an egui pass.
+        // Set it between draws to exercise the same focus timing deterministically.
+        d.harness.ctx.memory_mut(|memory| memory.request_focus(send_id));
+        d.frames(4);
+        assert!(d.rack_contains(&rack, &send), "{track}: focus assigned after a draw reveals the clipped send");
+        let bounds = d.rack_rect(&send).unwrap();
+        let peer_bounds = d.rack_rect(&other_send).unwrap();
+        assert!((bounds.top() - peer_bounds.top()).abs() < 1.0, "the peer follows a reveal from between draws");
+        d.harness.ctx.memory_mut(|memory| memory.request_focus(first_id));
+        d.frames(4);
+        assert!(d.rack_contains(&rack, &first), "{track}: returning focus between draws reveals the first effect");
+    }
+}
+
+fn full_mixer_racks(last: usize) -> Driver {
+    let mut d = Driver::demo_at_size(egui::vec2(1120.0, 800.0));
+    let target = d.ok("mixer.addSubmix", json!({"name": "Rack test bus"}))["ref"].clone();
+    for track in ["A1", "A2"] {
+        for _ in 0..last {
+            d.ok("mixer.addSend", json!({"strip": track, "target": target}));
+        }
+    }
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.frames(4);
+    d
+}
+
+fn last_send_gap(d: &mut Driver, rack: &str, last_send: &str) -> f32 {
+    d.rack_rect(rack).unwrap().bottom() - d.rack_rect(last_send).unwrap().bottom()
+}
+
+fn wheel_scroll_boundary(last: usize, rack: &str, last_send: &str, peer_send: &str) -> f32 {
+    let mut wheel = full_mixer_racks(last);
+    assert!(!wheel.rack_contains(rack, last_send), "the final send starts below the short rack");
+    let initial = wheel.rack_rect(rack).unwrap();
+    let center = initial.center();
+    // One point-based turn reaches the rack's lower bound from the start. An extra
+    // turn after the rack stops could instead scroll the enclosing mixer.
+    wheel.ok("ui.scroll", json!({"x": center.x, "y": center.y, "dy": -2000.0}));
+    wheel.frames(4);
+    let viewport = wheel.rack_rect(rack).unwrap();
+    assert!(
+        (initial.top() - viewport.top()).abs() <= 0.5 && (initial.bottom() - viewport.bottom()).abs() <= 0.5,
+        "the wheel reference must move only the rack contents: {initial:?} -> {viewport:?}"
+    );
+    assert!(wheel.rack_contains(rack, last_send));
+    let gap = last_send_gap(&mut wheel, rack, last_send);
+
+    // Grow the same workspace without sending another wheel event or moving focus.
+    wheel.harness.set_size(egui::vec2(1120.0, 1300.0));
+    wheel.frames(10);
+    let taller = wheel.rack_rect(rack).expect("resized rack");
+    assert!(taller.height() > viewport.height() + 1.0, "the rack actually grew: {viewport:?} -> {taller:?}");
+    let resized_gap = last_send_gap(&mut wheel, rack, last_send);
+    assert!((resized_gap - gap).abs() <= 1.0, "growing the rack clamps the old bottom offset: {resized_gap} vs {gap}");
+    assert!(wheel.rack_contains(rack, last_send));
+    assert!(wheel.rack_contains("mixer.A1.slotRack", peer_send));
+    gap
+}
+
+fn assert_same_frame_wheel_preserves_focus(last: usize, rack: &str, last_send: &str, peer_send: &str, wheel_gap: f32) {
+    // A wheel event on the next strip is processed after the focused strip draws.
+    // Put both inputs in one frame, with the shared scroll between its endpoints.
+    let mut combined = full_mixer_racks(last);
+    let peer_rack = "mixer.A1.slotRack";
+    let peer_previous = format!("mixer.A1.send.{}", last - 1);
+    let before = combined.find_element(&peer_previous).expect("penultimate send on the peer");
+    combined.ok("ui.focus", json!({"id": before["widgetId"]}));
+    let center = combined.rack_rect(rack).unwrap().center();
+    combined.harness.input_mut().events.push(egui::Event::PointerMoved(center));
+    combined.frames(4);
+    assert!(combined.rack_contains(peer_rack, &peer_previous));
+    assert!(!combined.rack_contains(peer_rack, peer_send));
+    assert!(!combined.rack_contains(rack, "mixer.A2.fx.0"), "the peer can still scroll upward");
+    combined.harness.input_mut().events.extend([
+        egui::Event::Key { key: egui::Key::Tab, physical_key: Some(egui::Key::Tab), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    combined.frames(4);
+    let focus = combined.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["elementIds"], json!([peer_send]));
+    assert!(combined.rack_contains(peer_rack, peer_send), "the same-frame wheel cannot hide the newly focused send");
+    assert!(combined.rack_contains(rack, last_send));
+    let gap = last_send_gap(&mut combined, rack, last_send);
+    assert!((gap - wheel_gap).abs() <= 1.0, "the two inputs settle at the last send: {gap} vs {wheel_gap}");
+}
+
+/// The keyboard route reaches the same lower bound as the wheel on a short, full-height rack.
+#[test]
+fn keyboard_reveal_of_the_last_send_stays_at_the_rack_boundary() {
+    let last = filmcraft_project::mixer::MAX_SENDS - 1;
+    let rack = "mixer.A2.slotRack";
+    let last_send = format!("mixer.A2.send.{last}");
+    let peer_send = format!("mixer.A1.send.{last}");
+    let previous = format!("mixer.A2.send.{}", last - 1);
+    let wheel_gap = wheel_scroll_boundary(last, rack, &last_send, &peer_send);
+
+    let mut keyboard = full_mixer_racks(last);
+    assert!(!keyboard.rack_contains(rack, &last_send));
+    let before = keyboard.find_element(&previous).expect("penultimate send");
+    keyboard.ok("ui.focus", json!({"id": before["widgetId"]}));
+    keyboard.frames(4);
+    keyboard.ok("ui.key", json!({"key": "Tab"}));
+    for frames in [4, 10] {
+        keyboard.frames(frames);
+        let focus = keyboard.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+        assert_eq!(focus["elementIds"], json!([&last_send]));
+        assert!(keyboard.rack_contains(rack, &last_send));
+        let gap = last_send_gap(&mut keyboard, rack, &last_send);
+        assert!((gap - wheel_gap).abs() <= 1.0, "keyboard stops at the wheel boundary: {gap} vs {wheel_gap}");
+        let focused = keyboard.rack_rect(&last_send).unwrap();
+        let peer = keyboard.rack_rect(&peer_send).unwrap();
+        assert!((focused.top() - peer.top()).abs() < 1.0, "the peer rack stays aligned at the bottom");
+    }
+    assert_same_frame_wheel_preserves_focus(last, rack, &last_send, &peer_send, wheel_gap);
+
+    // Grow past the original lower bound, then shrink without sending any input.
+    // The last send retains focus and should be revealed again when the rack gets shorter.
+    let short_height = keyboard.rack_rect(rack).unwrap().height();
+    keyboard.harness.set_size(egui::vec2(1120.0, 1300.0));
+    keyboard.frames(10);
+    let tall_height = keyboard.rack_rect(rack).unwrap().height();
+    assert!(tall_height > short_height + 1.0, "the focused rack grows before shrinking");
+    assert!(keyboard.rack_contains(rack, &last_send));
+    let grown_gap = last_send_gap(&mut keyboard, rack, &last_send);
+    assert!((grown_gap - wheel_gap).abs() <= 1.0, "the grown rack clamps to its lower bound");
+
+    keyboard.harness.set_size(egui::vec2(1120.0, 800.0));
+    keyboard.frames(10);
+    assert!((keyboard.rack_rect(rack).unwrap().height() - short_height).abs() <= 1.0, "the rack returns to its original height");
+    let focus = keyboard.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["elementIds"], json!([&last_send]), "resizing does not move keyboard focus");
+    assert!(keyboard.rack_contains(rack, &last_send), "the still-focused send remains visible in the shorter rack");
+    let resized_gap = last_send_gap(&mut keyboard, rack, &last_send);
+    assert!((resized_gap - wheel_gap).abs() <= 1.0, "the focused send returns to the shared lower bound");
+    let focused = keyboard.rack_rect(&last_send).unwrap();
+    let peer = keyboard.rack_rect(&peer_send).unwrap();
+    assert!((focused.top() - peer.top()).abs() < 1.0, "the peer rack stays aligned after shrinking");
+
+    // Wheel input at the same height is allowed to move a focused send out of view.
+    // Another keyboard focus change must reveal the new slot again.
+    let center = keyboard.rack_rect(rack).unwrap().center();
+    keyboard.ok("ui.scroll", json!({"x": center.x, "y": center.y, "dy": 2000.0}));
+    keyboard.frames(4);
+    let first_effect = "mixer.A2.fx.0";
+    assert!(keyboard.rack_contains(rack, first_effect), "the wheel returns to the first effect");
+    assert!(!keyboard.rack_contains(rack, &last_send), "manual scrolling can move the final send out of view");
+    let wheel_top = keyboard.rack_rect(first_effect).unwrap().top();
+    keyboard.frames(10);
+    let slot = keyboard.rack_rect(first_effect).unwrap();
+    assert!((slot.top() - wheel_top).abs() <= 1.0, "an idle pass must not undo the wheel movement");
+    let focus = keyboard.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["elementIds"], json!([&last_send]), "wheel input leaves the final send focused");
+    let peer = keyboard.rack_rect("mixer.A1.fx.0").unwrap();
+    assert!((slot.top() - peer.top()).abs() < 1.0, "the manual scroll keeps both tracks aligned");
+
+    keyboard.ok("ui.key", json!({"key": "Shift+Tab"}));
+    keyboard.frames(4);
+    let focus = keyboard.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["elementIds"], json!([&previous]));
+    assert!(keyboard.rack_contains(rack, &previous));
+}
+
+/// The visible Add action and occupied menus still drive the same insert commands.
+#[test]
+fn effects_rack_add_bypass_and_remove_use_the_slot_menu() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.folder.Amplitude and Compression");
+    d.click("mixer.A1.fx.0.amplify");
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().audio_tracks[0].effects[0].effect, "amplify");
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.bypass");
+    assert!(!d.harness.state().session.active_sequence().unwrap().audio_tracks[0].effects[0].enabled);
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.remove");
+    assert!(d.harness.state().session.active_sequence().unwrap().audio_tracks[0].effects.is_empty());
+    assert_eq!(d.find_element("mixer.A1.fx.0").unwrap()["label"], "Add Effect");
 }
 
 #[test]
@@ -413,15 +788,15 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     d.frames(2);
     assert_eq!(bypassed(&mut d), 1, "the bypassed effect's slot says so");
 
-    // slot 1 is the first empty one; slot 2 can't take an effect yet
-    d.click("mixer.A1.fx.2");
-    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(2);
+    // The rack scrolls independently of the fader. Keep the pointer over its viewport.
+    // Only the first empty slot is actionable; later slots cannot create gaps.
+    assert!(d.find_element("mixer.A1.fx.1").is_some());
+    assert!(d.find_element("mixer.A1.fx.2").is_none());
 
     d.exec("mixer.addSubmix", json!({"name": "Reverb"}));
     d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1", "preFader": true}));
     d.frames(2);
+    d.scroll_rack_to("mixer.A1.slotRack", "mixer.A1.send.1");
     assert!(label(&mut d, "mixer.A1.send.0").starts_with("pre "), "{}", label(&mut d, "mixer.A1.send.0"));
     let submixes = d.harness.state().session.active_sequence().unwrap().submix_tracks.len();
     d.click("mixer.A1.send.1");
@@ -430,7 +805,7 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     let seq = d.harness.state().session.active_sequence().unwrap();
     assert_eq!(seq.submix_tracks.len(), submixes + 1, "New Submix adds a submix");
     assert_eq!(seq.audio_tracks[0].mixer.sends.len(), 2, "and sends to it");
-    // slot 2 is now the first empty send slot; slot 3 can't take a send yet
-    d.click("mixer.A1.send.3");
-    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
+    // Slot 2 is next, and the later empty send is unavailable.
+    assert!(d.find_element("mixer.A1.send.2").is_some());
+    assert!(d.find_element("mixer.A1.send.3").is_none());
 }
