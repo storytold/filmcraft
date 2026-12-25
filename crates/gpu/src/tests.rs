@@ -617,6 +617,105 @@ fn hdr_input_gpu_matches_cpu() {
     }
 }
 
+/// An 8-bit still read through its embedded colour profile (Adobe RGB, Display P3) or an Interpret
+/// Footage colour space (P3) goes up as its stored codes, and the shader decodes them through the
+/// input transform's table and runs the stages after it (matrix to Rec. 709, desaturation) as the
+/// CPU does, within 2 codes of 8 bits; the texture and the table stay cached from frame to frame.
+/// Stages that bend the light (an HLG OOTF, PQ tone mapping) would come out of the shader's
+/// filtering differently from the CPU's, which runs them before resampling: those stay on the CPU.
+#[test]
+fn rgba8_codes_through_an_input_transform_match_cpu() {
+    use craft_cms::Builtin;
+    use filmcraft_color::{ColorPipeline, ColorSpace, Gamut, InputTransform};
+    use filmcraft_media::profile::EmbeddedProfile;
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // every code in red, green and blue ramps against each other, saturated primaries, and a
+    // half-transparent band (16 rows each)
+    let (w, h) = (256u32, 96u32);
+    let px: Vec<u8> = (0..h)
+        .flat_map(|y| {
+            (0..w).flat_map(move |x| {
+                let x = x as u8;
+                match y / 16 {
+                    0 => [x, x, x, 255],
+                    1 => [x, 255 - x, 40, 255],
+                    2 => [255, x, 0, 255],
+                    3 => [0, 255, x, 255],
+                    4 => [x / 4, x / 2, 255, 255],
+                    _ => [200, x, 60, 128],
+                }
+            })
+        })
+        .collect();
+    let frame = Arc::new(VideoFrame::rgba8(w, h, px));
+    let profile = |b: Builtin| EmbeddedProfile::from_icc(&b.profile().to_bytes()).expect("a matrix/shaper profile").input_transform(Gamut::Bt709);
+    let pipe = ColorPipeline::REC709;
+    let cases = [
+        ("Adobe RGB profile", profile(Builtin::AdobeRgbCompat)),
+        ("Display P3 profile", profile(Builtin::DisplayP3)),
+        ("P3 override", Arc::new(InputTransform::new(ColorSpace::P3D65, Range::Full, &pipe, None))),
+    ];
+    for cs in [ColorSpace::Rec2100Hlg, ColorSpace::Rec2100Pq] {
+        assert!(InputTransform::new(cs, Range::Full, &pipe, None).gpu_params_after_table().is_none(), "{cs:?} stays on the CPU");
+    }
+    for (name, t) in cases {
+        assert!(t.gpu_params_after_table().is_some(), "{name}");
+        let layer = PlanLayer { input: Some(t.clone()), ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal) };
+        let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![layer] };
+        let cpu = execute_cpu(&plan).over_black_rgba8();
+        c.composite(&plan);
+        let (_, _, gpu) = c.read_output().expect("readback");
+        let error = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        // the next frame of the still uploads nothing: its codes and the table are cached
+        let before = c.uploaded_bytes;
+        c.composite_prepared(&plan, Some(&prepare(&plan)));
+        assert_eq!(c.read_output().expect("prepared readback").2, gpu, "{name}: prepared matches inline upload");
+        assert_eq!(c.uploaded_bytes, before, "{name}: the texture and the table are cached");
+        // and the stage does something: the same codes read as sRGB are far off
+        let plain =
+            FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal)] };
+        c.composite(&plain);
+        let (_, _, unmanaged) = c.read_output().expect("readback");
+        let apart = cpu.iter().zip(&unmanaged).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        eprintln!("{name}: max error {error}, unmanaged differs by up to {apart}");
+        assert!(error <= 2, "{name}: GPU differs from the CPU by up to {error} codes");
+        assert!(apart > 20, "{name}: colour management changed nothing ({apart})");
+        // through the effect stage (a working image decimated by 2, drawn back at full size) and
+        // minified (supersampled taps, each through the stages after the table; the CPU runs them
+        // per source pixel and resamples after)
+        let fx = PlanLayer {
+            input: Some(t.clone()),
+            fx: Some(Arc::new(filmcraft_render::plan::LayerFx { size: (w / 2, h / 2), decimation: 2, turns: 0, ops: Vec::new() })),
+            ..PlanLayer::new(frame.clone(), Affine::scale(2.0, 2.0), 1.0, Blend::Normal)
+        };
+        let small = PlanLayer { input: Some(t), ..PlanLayer::new(frame.clone(), Affine::scale(0.4, 0.4), 1.0, Blend::Normal) };
+        for (how, layer, (ow, oh)) in [("effect stage", fx, (w, h)), ("minified", small, (w * 2 / 5, h * 2 / 5))] {
+            let plan = FramePlan::Layers { width: ow as usize, height: oh as usize, layers: vec![layer] };
+            let cpu = execute_cpu(&plan).over_black_rgba8();
+            c.composite(&plan);
+            let (_, _, gpu) = c.read_output().expect("readback");
+            // away from the layer's outline and from the bands' edges, where the CPU and the GPU
+            // resample differently whatever the colour management (`scale`: output per source pixel)
+            let scale = ow as f32 / w as f32;
+            let inside: Vec<bool> = (0..ow * oh)
+                .map(|i| {
+                    let (x, y) = (i % ow, i / ow);
+                    let sy = (y as f32 + 0.5) / scale;
+                    let band_edge = (sy - 16.0 * (sy / 16.0).round()).abs();
+                    (2..ow - 2).contains(&x) && (2..oh - 2).contains(&y) && band_edge >= 2.5
+                })
+                .collect();
+            let (p99, mean, max) = super::blend_tests::stats8(&cpu, &gpu, &inside);
+            eprintln!("{name}, {how}: p99 {p99}, mean {mean:.2}, max {max}");
+            assert!(p99 <= 3 && mean < 1.0, "{name}, {how}: GPU vs CPU p99 {p99}, mean {mean}");
+        }
+    }
+}
+
 /// HLG media in an SDR sequence (`HlgSdr::Ootf`): the shader, run with the weights and exponent
 /// `gpu_params` takes from craft-libs' OOTF, gives craft-libs' reference SDR light for each
 /// reference HLG signal. The sequence is wide gamut, so the light stays on BT.2020 primaries, as

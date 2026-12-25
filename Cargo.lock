@@ -4308,6 +4308,7 @@ name = "filmcraft-gpu"
 version = "0.21.1"
 dependencies = [
  "bytemuck",
+ "craft-cms",
  "craft-color-transform",
  "filmcraft-color",
  "filmcraft-export",
@@ -4451,6 +4452,7 @@ dependencies = [
 name = "filmcraft-render"
 version = "0.21.1"
 dependencies = [
+ "craft-cms",
  "filmcraft-audio-dsp",
  "filmcraft-captions",
  "filmcraft-color",
