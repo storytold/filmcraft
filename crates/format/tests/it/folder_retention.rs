@@ -1,7 +1,8 @@
 //! Cleaning up a folder's earlier versions.
 use super::folder_session::{Feature, opened, trim, without};
 use filmcraft_format::project_folder::{
-    Departure, DepartureCut, ROOT, RetentionPolicy, TransferSave, clean_up, history, keep_version, rescue, retention_policy, set_retention_policy,
+    Departure, DepartureCut, FolderSnapshot, ROOT, RetentionPolicy, TransferSave, clean_up, history, keep_version, rescue, retention_policy,
+    set_retention_policy,
 };
 use filmcraft_project::{BinEntry, ItemId, Project};
 use std::{fs, io, path::Path, thread};
@@ -44,6 +45,45 @@ impl Feature {
         trim(&mut next, sequence, frame);
         self.save(&next, &TransferSave::default()).revision
     }
+}
+
+#[test]
+fn a_mismatched_live_item_cannot_retire_recoverable_cuts() {
+    check_damaged_head(false);
+}
+
+#[test]
+fn a_missing_referenced_item_cannot_retire_recoverable_cuts() {
+    check_damaged_head(true);
+}
+
+fn check_damaged_head(remove: bool) {
+    let mut f = Feature::new();
+    let first = f.save_trim(f.cut, 1);
+    for frame in 2..=5 {
+        f.save_trim(f.cut, frame);
+    }
+    limit(&f.folder, 1, 1);
+    let path = f.folder.join(ROOT);
+    let original = fs::read(&path).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let items = manifest["items"].as_array_mut().unwrap();
+    let index = items.iter().position(|item| item[0] == f.cut.0).unwrap();
+    if remove {
+        items.remove(index);
+    } else {
+        items[index][0] = u64::MAX.into();
+    }
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(FolderSnapshot::open(&path).is_err());
+    let before = versions(&f.folder);
+    assert!(clean_up(&f.folder).is_err());
+    assert_eq!(versions(&f.folder), before);
+    assert_eq!(rescued(&f, &first, f.cut).unwrap(), 1);
+
+    fs::write(&path, original).unwrap();
+    assert!(clean_up(&f.folder).unwrap() > 0);
+    assert_eq!(opened(&f.folder).sequence(f.cut).unwrap().start_timecode, 5);
 }
 
 #[test]
@@ -325,4 +365,23 @@ fn a_deleted_bin_is_a_version_of_it() {
     clean_up(&f.folder).unwrap();
     assert!(versions(&f.folder).contains(&revision), "the only backup of the deleted bin");
     assert_eq!(rescued(&f, &revision, f.cut).unwrap(), 0);
+}
+
+#[test]
+fn confirmed_cleanup_retires_versions_even_when_no_records_can_be_deleted() {
+    use filmcraft_format::project_folder::{CleanupOutcome, clean_up_confirmed, preview_cleanup};
+    let mut f = Feature::new();
+    let packed = f.session.revision().to_owned();
+    // Only two cuts alternate, so the remaining two saves still use every record.
+    let original = f.saved.sequence(f.cut).unwrap().start_timecode;
+    f.save_trim(f.cut, original + 1);
+    let previous = f.save_trim(f.cut, original);
+    let live = f.save_trim(f.cut, original + 1);
+    limit(&f.folder, 1, 1);
+    let (versions_due, records, token) = preview_cleanup(&f.folder, &live).unwrap().unwrap();
+    assert_eq!((versions_due, records), (2, 0));
+    assert!(versions(&f.folder).contains(&packed));
+    assert_eq!(clean_up_confirmed(&f.folder, &token, &Default::default()).unwrap(), CleanupOutcome::Completed(0));
+    assert_eq!(versions(&f.folder), [live, previous]);
+    assert_eq!(opened(&f.folder), f.saved);
 }
