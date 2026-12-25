@@ -1507,7 +1507,11 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
         Some(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
         None => tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect(),
     };
-    let hits = tx::find_fillers(&words, &fillers);
+    let mut hits = tx::find_fillers(&words, &fillers);
+    // A locked track keeps its words, so cutting the other tracks there would only move them apart.
+    if let Some(q) = s.active_sequence() {
+        hits.retain(|h| words[h.clone()].iter().all(|w| q.audio_tracks.get(w.track).is_some_and(|t| !t.locked)));
+    }
     let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
     remove_ranges(s, "Remove Filler Words", ranges)
 }

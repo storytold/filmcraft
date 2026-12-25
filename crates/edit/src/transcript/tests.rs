@@ -231,6 +231,229 @@ fn fillers_are_found_with_phrases_and_removed() {
     assert_eq!(q.audio_tracks[0].items.len(), 3);
 }
 
+/// Moves the word `w`, wholly inside its clip.
+fn say(w: &mut SeqWord, start: Tick, end: Tick) {
+    (w.start, w.end, w.mid) = (start, end, Tick(start.0 + (end.0 - start.0) / 2));
+}
+
+/// Gives the word `w` no length, as Whisper often does.
+fn silent(w: &mut SeqWord) {
+    say(w, w.start, w.start);
+}
+
+/// A filler word that spans no frame once snapped, such as a zero-length word from Whisper
+/// (#4622), takes the time from the frame it starts in up to the next word's start in its clip,
+/// as a filler with real length takes its own span; with no later word in its clip, one frame.
+/// One that the word before it ends inside the frame of, or whose next word starts in that frame,
+/// has no time of its own to remove.
+#[test]
+fn a_filler_too_short_for_a_frame_takes_the_time_to_the_next_word() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let um = find_fillers(&w, &["um".to_string()]);
+    assert_eq!(um, vec![4..5]);
+    let next = R.snap(w[5].start);
+    let frame = R.frame_duration().0;
+    let base = R.snap(w[4].start);
+    // zero length at its own time, zero length late in a frame (nearest would be the next
+    // frame), and a quarter of a frame whose ends round to the same frame
+    for (start, end) in
+        [(w[4].start, w[4].start), (base + Tick(frame * 7 / 8), base + Tick(frame * 7 / 8)), (base + Tick(frame / 8), base + Tick(frame * 3 / 8))]
+    {
+        let mut v = w.clone();
+        say(&mut v[4], start, end);
+        let ranges = filler_ranges(&v, &um, R);
+        assert_eq!(ranges.iter().map(|r| (r.start, r.end())).collect::<Vec<_>>(), vec![(base, next)], "Um at {start:?}..{end:?}");
+    }
+    // the last word, with nothing after it: one frame
+    let mut v = w.clone();
+    let last = v.len() - 1;
+    let end = v[last - 1].end + Tick(frame);
+    say(&mut v[last], end, end);
+    let hit = last..last + 1;
+    let ranges = filler_ranges(&v, std::slice::from_ref(&hit), R);
+    assert_eq!(ranges.iter().map(|r| (r.start, r.duration)).collect::<Vec<_>>(), vec![(R.snap(v[last].start), R.frame_duration())]);
+    // the word before ends inside the filler's frame: the cut would start past the filler
+    let mut v = w.clone();
+    let mid = base + Tick(frame / 2);
+    v[3].end = mid;
+    say(&mut v[4], mid, mid);
+    assert!(filler_ranges(&v, &um, R).is_empty());
+    // the next word starts in the filler's frame: nothing of its own to remove
+    let mut v = w.clone();
+    silent(&mut v[4]);
+    v[5].start = v[4].start + Tick(frame / 4);
+    assert!(filler_ranges(&v, &um, R).is_empty());
+}
+
+/// The time a filler too short for a frame takes never cuts into a word still being said: one
+/// begun earlier on another track that runs past the filler leaves the filler where it is.
+#[test]
+fn a_filler_too_short_for_a_frame_leaves_speech_still_going_on() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let um = find_fillers(&w, &["um".to_string()]);
+    assert_eq!(um, vec![4..5]);
+    let mut v = w.clone();
+    silent(&mut v[4]);
+    assert!(!filler_ranges(&v, &um, R).is_empty(), "alone, it takes the time to the next word");
+    // a word on a second track, begun before the word before the filler, still going past it
+    v[2].track = 1;
+    v[2].end = v[4].start + s(0.5);
+    assert!(filler_ranges(&v, &um, R).is_empty(), "the cut would remove part of a word still being said");
+}
+
+/// A phrase whose last word is too short for a frame is cut whole or left: not when an earlier word of
+/// it is heard through a clip on another track, or is too long for the cut.
+#[test]
+fn a_phrase_ending_too_short_for_a_frame_is_cut_whole_or_left() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let hit = 3..5;
+    let cut = |v: &[SeqWord]| filler_ranges(v, std::slice::from_ref(&hit), R);
+    let frame = R.frame_duration().0;
+    let base = R.snap(w[4].start);
+    let mut v = w.clone();
+    say(&mut v[3], base + Tick(frame / 8), base + Tick(frame / 8));
+    say(&mut v[4], base + Tick(frame / 4), base + Tick(frame / 4));
+    let ranges = cut(&v);
+    assert!(v[3..5].iter().all(|w| ranges.iter().any(|r| r.contains(w.mid))), "both words go: {ranges:?}");
+    let short = v.clone();
+    // the first word goes on past the cut
+    let (start, end) = (v[3].start, v[5].start + s(2.0));
+    say(&mut v[3], start, end);
+    assert!(cut(&v).is_empty(), "the cut would leave part of the first word");
+    // the same moment, heard through a clip on another track
+    let mut v = short;
+    v[3].clip = ClipId(v[4].clip.0 + 1000);
+    v[3].track = 1;
+    assert!(cut(&v).is_empty(), "the phrase is in two clips");
+}
+
+/// A phrase with length whose last word has none goes with that word, or stays when the next word is too close.
+#[test]
+fn a_phrase_with_length_takes_its_zero_length_last_word_along() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let hit = 3..5;
+    let cut = |v: &[SeqWord]| filler_ranges(v, std::slice::from_ref(&hit), R);
+    let frame = R.frame_duration();
+    let mut v = w.clone();
+    let at = R.snap(v[3].start) + Tick(frame.0 * 10);
+    // rounds down to the frame boundary before it, where the first word ends
+    let last = at + Tick(frame.0 / 4);
+    let start = v[3].start;
+    say(&mut v[3], start, at);
+    say(&mut v[4], last, last);
+    v[5].start = v[5].start.max(at + Tick(frame.0 * 5));
+    let ranges = cut(&v);
+    assert_eq!(ranges.len(), 1);
+    assert!(last < ranges[0].end() && ranges[0].end() <= v[5].start, "{ranges:?}");
+    // the next word starts in the same frame
+    v[5].start = at + Tick(frame.0 / 2);
+    assert!(cut(&v).is_empty(), "the cut would leave the last word");
+}
+
+/// A phrase whose last word is too short for a frame stays too while a word on another track is still being said.
+#[test]
+fn a_phrase_ending_too_short_for_a_frame_leaves_speech_still_going_on() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let hit = 3..5;
+    let cut = |v: &[SeqWord]| filler_ranges(v, std::slice::from_ref(&hit), R);
+    let mut v = w.clone();
+    silent(&mut v[4]);
+    assert_eq!(cut(&v).len(), 1, "alone, it goes");
+    v[1].track = 1;
+    v[1].end = v[3].end;
+    assert!(cut(&v).is_empty(), "the cut would remove part of a word still being said");
+}
+
+/// A clip that ends inside a word still holds it by the middle of the whole word. A cut that misses that point would
+/// leave a piece of the filler, so the filler stays.
+#[test]
+fn a_filler_cut_by_its_clips_end_goes_whole_or_stays() {
+    let mut t = fixture();
+    t.words.truncate(1);
+    t.words[0].text = "um".into();
+    (t.words[0].start, t.words[0].end) = (s(4.065), s(4.1));
+    let t = Transcripts::from([(MEDIA, Arc::new(t))]);
+    let mut q = seq();
+    q.audio_tracks[0].items.push(clip(100, 0.0, 4.09, 0.0));
+    let w = sequence_words(&q, &t, Some);
+    let um = find_fillers(&w, &["um".to_string()]);
+    assert_eq!(um, vec![0..1]);
+    assert_eq!(w[0].mid, s(4.0825), "past the last whole frame, which ends at 4.08 s");
+    assert!(filler_ranges(&w, &um, R).is_empty());
+}
+
+/// A filler too short for a frame whose ends round to the same frame boundary, with nothing after
+/// it in its clip, takes the frames on both sides of that boundary: the cut holds its midpoint, so
+/// the filler it reports as removed leaves the sequence.
+#[test]
+fn a_filler_too_short_for_a_frame_is_cut_through_its_midpoint() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let frame = R.frame_duration();
+    let mut v = w.clone();
+    let last = v.len() - 1;
+    let boundary = R.snap(v[last - 1].end) + Tick(frame.0 * 3);
+    say(&mut v[last], boundary - Tick(frame.0 / 8), boundary + Tick(frame.0 / 8));
+    let hit = last..last + 1;
+    let ranges = filler_ranges(&v, std::slice::from_ref(&hit), R);
+    assert_eq!(ranges.iter().map(|r| (r.start, r.end())).collect::<Vec<_>>(), vec![(boundary - frame, boundary + frame)]);
+    assert!(ranges.iter().all(|r| r.contains(v[last].mid)), "the cut holds the midpoint");
+}
+
+/// A zero-length filler at the end of its clip takes one frame, not the time up to the next word
+/// in another clip (the material between them isn't the filler's).
+#[test]
+fn a_filler_too_short_for_a_frame_stays_in_its_clip() {
+    let mut q = seq();
+    // media 0 – 4 s at 0 s, then media 4 – 8 s at 6 s, with something else between
+    q.audio_tracks[0].items.push(clip(100, 0.0, 4.0, 0.0));
+    q.audio_tracks[0].items.push(clip(101, 6.0, 4.0, 4.0));
+    let w = sequence_words(&q, &transcripts(), Some);
+    let um = find_fillers(&w, &["um".to_string()]);
+    assert_eq!(um, vec![4..5]);
+    assert_ne!(w[4].clip, w[5].clip, "the next word is in the other clip");
+    let mut v = w.clone();
+    silent(&mut v[4]);
+    let ranges = filler_ranges(&v, &um, R);
+    assert_eq!(ranges.iter().map(|r| (r.start, r.duration)).collect::<Vec<_>>(), vec![(R.snap(v[4].start), R.frame_duration())]);
+}
+
+/// A clip edge can fall inside a frame (a recorded take ends on a sample). A zero-length filler
+/// takes only whole frames of its own clip, so the ripple keeps later clips on the frame grid: next
+/// to such an edge, it has a whole frame or is left.
+#[test]
+fn a_filler_too_short_for_a_frame_keeps_to_whole_frames_of_its_clip() {
+    let words_of = |q: &Sequence| {
+        let w = sequence_words(q, &transcripts(), Some);
+        assert_eq!(find_fillers(&w, &["um".to_string()]), vec![4..5]);
+        w
+    };
+    let hit = 4..5;
+    let cut = |v: &[SeqWord]| filler_ranges(v, std::slice::from_ref(&hit), R).iter().map(|r| (r.start, r.end())).collect::<Vec<_>>();
+    let on_frames = |r: &[(Tick, Tick)]| r.iter().all(|&(a, b)| R.snap(a) == a && R.snap(b) == b);
+    // its clip ends at 4.02 s, inside the frame from 4.00 s; the next word is in the clip after it
+    let mut q = seq();
+    q.audio_tracks[0].items.push(clip(100, 0.0, 4.02, 0.0));
+    q.audio_tracks[0].items.push(clip(101, 4.02, 5.98, 4.02));
+    let mut v = words_of(&q);
+    assert_ne!(v[4].clip, v[5].clip);
+    say(&mut v[4], s(4.01), s(4.01));
+    assert!(cut(&v).is_empty(), "the frame from 4.00 s is partly the next clip's");
+    say(&mut v[4], s(3.97), s(3.97));
+    assert_eq!(cut(&v), vec![(s(3.96), s(4.00))], "a whole frame inside its clip");
+    // its clip starts at 3.62 s, inside the frame from 3.60 s
+    let mut q = seq();
+    q.audio_tracks[0].items.push(clip(100, 0.0, 3.62, 0.0));
+    q.audio_tracks[0].items.push(clip(101, 3.62, 6.38, 3.62));
+    let mut v = words_of(&q);
+    assert_eq!(v[4].clip, v[5].clip);
+    say(&mut v[4], s(3.63), s(3.63));
+    assert!(cut(&v).is_empty(), "the frame from 3.60 s is partly the clip before");
+    say(&mut v[4], s(3.65), s(3.65));
+    let r = cut(&v);
+    assert_eq!(r, vec![(s(3.64), R.snap(v[5].start))], "from its clip's first whole frame");
+    assert!(on_frames(&r));
+}
+
 #[test]
 fn merge_ranges_joins_overlaps() {
     let r = |a: f64, b: f64| TimeRange::from_bounds(s(a), s(b));
@@ -286,7 +509,9 @@ fn captions_never_overlap_with_dense_words() {
             text: format!("w{i}."),
             start: R.tick_of(i),
             end: R.tick_of(i + 1),
+            mid: R.tick_of(i),
             clip: ClipId(1),
+            clip_range: TimeRange::from_bounds(Tick::ZERO, R.tick_of(30)),
             item: MEDIA,
             index: i as usize,
             track: 0,
@@ -319,7 +544,9 @@ fn sw(text: &str, i: usize) -> SeqWord {
         text: text.into(),
         start: Tick(i as i64),
         end: Tick(i as i64 + 1),
+        mid: Tick(i as i64),
         clip: ClipId(1),
+        clip_range: TimeRange::from_bounds(Tick::ZERO, Tick(1000)),
         item: MEDIA,
         index: i,
         track: 0,
@@ -418,7 +645,9 @@ fn indexed_word_lookup_bounds_work_after_a_long_transcript() {
                 text: "word".into(),
                 start: Tick(start),
                 end: Tick(start + 2),
+                mid: Tick(start + 1),
                 clip: ClipId(1),
+                clip_range: TimeRange::from_bounds(Tick::ZERO, Tick(4 * WORDS as i64 + 200)),
                 item: MEDIA,
                 index,
                 track: 0,
