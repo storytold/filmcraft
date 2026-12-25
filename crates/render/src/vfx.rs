@@ -257,8 +257,9 @@ pub fn analyze_stabilizer(
 
 // ------------------------------------------------------------------ parameters
 
+/// The value of a field a saved instance lacks: [`EffectInstance::missing_value`].
 pub(crate) fn def_value(e: &EffectInstance, id: &str) -> Option<ParamValue> {
-    e.def().and_then(|d| d.param(id)).map(|p| p.default.clone())
+    e.def().and_then(|d| d.param(id)).map(|p| e.missing_value(p).clone())
 }
 pub(crate) fn fv(e: &EffectInstance, id: &str, cx: &FxCtx) -> f32 {
     e.f64_at(id, cx.t) as f32
