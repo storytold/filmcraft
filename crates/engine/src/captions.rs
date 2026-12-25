@@ -302,17 +302,8 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
     let mut doc = filmcraft_captions::parse(bytes, format).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let stem = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Captions".into());
     let track_name = name.map(str::to_string).unwrap_or_else(|| stem.clone());
-    let seq_id = match s.state.active_sequence.filter(|id| s.project.sequence(*id).is_some()) {
-        Some(id) => id,
-        None => {
-            let id = s.edit("New Sequence", |p, _| Ok(p.new_sequence(&stem, SequenceSettings::default(), 3, 3, None)))?;
-            s.state.active_sequence = Some(id);
-            s.state.open_sequences.push(id);
-            id
-        }
-    };
-    let q = s.project.sequence(seq_id);
-    let rate = q.map(|q| q.settings.frame_rate).unwrap_or_default();
+    let q = s.active_sequence();
+    let rate = q.map_or(SequenceSettings::default().frame_rate, |q| q.settings.frame_rate);
     // SCC and MCC time codes are the sequence's own: count them back from its start timecode, as
     // `captions.export` writes them. A file that starts before it keeps its times.
     if let Some(q) = q
@@ -326,7 +317,16 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
     doc.snap_to_frames(filmcraft_captions::FrameRate { num: rate.num, den: rate.den });
     let n = doc.cues.len();
     let warnings = doc.warnings.clone();
-    let (tid, language) = s.edit(&format!("Import Captions {stem}"), |p, st| {
+    let (seq_id, tid, language) = s.edit(&format!("Import Captions {stem}"), |p, st| {
+        let seq_id = match st.active_sequence.filter(|id| p.sequence(*id).is_some()) {
+            Some(id) => id,
+            None => {
+                let id = p.new_sequence(&stem, SequenceSettings::default(), 3, 3, None);
+                st.active_sequence = Some(id);
+                st.open_sequences.push(id);
+                id
+            }
+        };
         let tid = TrackId(p.alloc_id());
         let mut next = p.next_id;
         let mut alloc = || {
@@ -347,7 +347,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
         q.caption_tracks.insert(0, track);
         q.check().map_err(EngineError::Other)?;
         st.caption_selection.clear();
-        Ok((tid, language))
+        Ok((seq_id, tid, language))
     })?;
     Ok(json!({"format": format.name(), "sequence": seq_id.0, "track": tid.0, "language": language, "captions": n, "warnings": warnings}))
 }
