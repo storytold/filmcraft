@@ -952,6 +952,31 @@ fn transitions_and_markers() {
     assert_eq!(s.active_sequence().unwrap().markers.len(), n + 1);
 }
 
+/// A transition dropped on a cut that already has one replaced it at the default duration, so a
+/// length the user had set was lost. The new one keeps the length of the one it replaces; a
+/// length asked for still wins.
+#[test]
+fn a_transition_dropped_over_another_keeps_its_length() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[2].id;
+    let at_cut = |s: &Session| -> Vec<(String, Tick)> {
+        let q = s.active_sequence().unwrap();
+        q.video_tracks[0].transitions.iter().filter(|t| t.to == Some(clip)).map(|t| (t.effect.effect.clone(), t.duration)).collect()
+    };
+    s.execute("sequence.applyVideoTransition", json!({"effect": "wipe", "clip": clip.0, "edge": "in", "frames": 10})).unwrap();
+    assert_eq!(at_cut(&s), vec![("wipe".to_string(), rate.tick_of(10))], "fixture: a 10-frame wipe");
+    // dropped over it, with no length asked for: the 10 frames stay
+    s.execute("sequence.applyVideoTransition", json!({"effect": "Mosaic", "clip": clip.0, "edge": "in"})).unwrap();
+    let now = at_cut(&s);
+    assert_eq!(now.len(), 1, "one transition at the cut: {now:?}");
+    assert_ne!(now[0].0, "wipe", "the new transition replaced the old one");
+    assert_eq!(now[0].1, rate.tick_of(10), "it keeps the length of the one it replaced");
+    // a length asked for wins
+    s.execute("sequence.applyVideoTransition", json!({"effect": "wipe", "clip": clip.0, "edge": "in", "frames": 6})).unwrap();
+    assert_eq!(at_cut(&s).first().map(|t| t.1), Some(rate.tick_of(6)));
+}
+
 #[test]
 fn every_video_transition_applies_via_command() {
     let mut s = demo();
@@ -1832,7 +1857,9 @@ fn applying_a_transition_respects_the_alignment() {
     let rate = s.sequence_rate();
     let q = s.active_sequence().unwrap();
     let (clip, cut) = (q.video_tracks[0].items[1].id, q.video_tracks[0].items[1].start);
-    let dur = s.prefs.timeline.video_transition_duration(rate);
+    // a transition already on the cut keeps its length when another is applied over it
+    let on_cut = q.video_tracks[0].transitions.iter().find(|t| t.to == Some(clip)).map(|t| t.duration);
+    let dur = on_cut.unwrap_or_else(|| s.prefs.timeline.video_transition_duration(rate));
     let apply = |s: &mut Session, align: &str| {
         let r = s.execute("sequence.applyVideoTransition", json!({"clip": clip.0, "edge": "in", "align": align})).unwrap();
         let id = r["transition"].as_u64().unwrap();
