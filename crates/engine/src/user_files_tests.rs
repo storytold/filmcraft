@@ -1,0 +1,380 @@
+//! Files of the user that this build cannot read whole: what is readable is used, and no save
+//! replaces the file before a copy of it is kept.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::autosave::AutosaveConfig;
+use crate::presets::PresetLibrary;
+
+fn start(dir: &Path) -> Session {
+    let mut s = Session::default();
+    s.start_autosave(AutosaveConfig::new(dir)).unwrap();
+    s
+}
+
+/// The files beside `name` that keep a copy of it, each with its bytes.
+fn copies(dir: &Path, name: &str) -> Vec<Vec<u8>> {
+    let prefix = format!("{name}.unreadable");
+    let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+    files.filter(|f| f.file_name().to_string_lossy().starts_with(&prefix)).map(|f| std::fs::read(f.path()).unwrap()).collect()
+}
+
+fn write(dir: &Path, name: &str, v: &Value) -> Vec<u8> {
+    let bytes = serde_json::to_vec_pretty(v).unwrap();
+    std::fs::write(dir.join(name), &bytes).unwrap();
+    bytes
+}
+
+fn saved_export_presets(dir: &Path) -> Value {
+    let mut s = Session::default();
+    s.export_presets.set_dir(dir);
+    s.execute("export.presets.save", json!({"name": "Mine", "from": "YouTube 1080p Full HD"})).unwrap();
+    s.execute("export.presets.save", json!({"name": "Theirs", "from": "YouTube 1080p Full HD"})).unwrap();
+    s.execute("export.presets.favorite", json!({"name": "Mine", "favorite": true})).unwrap();
+    serde_json::from_slice(&std::fs::read(dir.join("export-presets.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn an_unreadable_export_preset_neither_hides_nor_wipes_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut file = saved_export_presets(dir);
+    file["presets"][1]["settings"]["format"] = json!("a-format-of-a-newer-build");
+    let before = write(dir, "export-presets.json", &file);
+
+    let mut s = start(dir);
+    assert!(s.export_presets.find("Mine").is_some(), "the readable preset is there");
+    assert!(s.export_presets.is_favorite("Mine"));
+    s.execute("export.presets.save", json!({"name": "New", "from": "Mine"})).unwrap();
+    assert_eq!(copies(dir, "export-presets.json"), [before], "the file as it was is kept");
+    s.shutdown();
+
+    let mut again = Session::default();
+    again.export_presets.set_dir(dir);
+    assert!(again.export_presets.find("Mine").is_some() && again.export_presets.find("New").is_some());
+}
+
+#[test]
+fn an_export_preset_file_of_a_newer_version_is_kept_before_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut file = saved_export_presets(dir);
+    file["version"] = json!(2);
+    let before = write(dir, "export-presets.json", &file);
+    let mut s = Session::default();
+    s.export_presets.set_dir(dir);
+    s.execute("export.presets.save", json!({"name": "New", "from": "YouTube 1080p Full HD"})).unwrap();
+    assert_eq!(copies(dir, "export-presets.json"), [before]);
+}
+
+#[test]
+fn an_unreadable_effect_preset_does_not_hide_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let preset = |name: &str, effect: &str| {
+        let mut p = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+        p["name"] = json!(name);
+        p["effects"][0]["effect"] = json!(effect);
+        p
+    };
+    let known = crate::presets::builtin_presets()[0].effects[0].effect.clone();
+    let presets = [preset("Mine", &known), preset("Newer", "an_effect_of_a_newer_build")];
+    let before = write(dir, "effect-presets.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": presets}));
+
+    let mut library = PresetLibrary::default();
+    library.set_dir(dir);
+    assert_eq!(library.user.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+    assert_eq!(copies(dir, "effect-presets.json"), [before]);
+}
+
+/// Windows that start together find the same file: one makes the copy, and none refuses to save after that.
+#[test]
+fn windows_that_start_together_make_one_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preferences.json");
+    let together = std::sync::Barrier::new(8);
+    let made: Vec<_> = std::thread::scope(|scope| {
+        let start = || {
+            together.wait();
+            crate::user_files::set_aside(&file, b"{not json", "damaged")
+        };
+        let windows: Vec<_> = (0..8).map(|_| scope.spawn(start)).collect();
+        windows.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    assert!(made.iter().flatten().all(|unread| unread.guard().is_ok()), "{made:?}");
+    assert_eq!(copies(dir.path(), "preferences.json"), [b"{not json".to_vec()]);
+}
+
+#[test]
+fn an_effect_preset_index_of_a_newer_version_is_kept_before_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let index = json!({"format": "filmcraft.effect-preset-library", "version": 2, "files": {}});
+    let before = write(dir, "effect-preset-library.json", &index);
+    std::fs::create_dir(dir.join("Effect Presets")).unwrap();
+    let preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+    write(&dir.join("Effect Presets"), "shared.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]}));
+
+    PresetLibrary::default().set_dir(dir);
+    assert_ne!(std::fs::read(dir.join("effect-preset-library.json")).unwrap(), before, "premise: the scan writes the index");
+    assert_eq!(copies(dir, "effect-preset-library.json"), [before]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_is_private_even_when_the_file_is_not() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("preferences.json");
+    std::fs::write(&file, b"{not json").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let copy = crate::user_files::set_aside(&file, b"{not json", "damaged").unwrap().copy.unwrap();
+    assert_eq!(std::fs::metadata(copy).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// A damaged file of which no copy can be made (every name for one is taken) is not saved over, and the save says so.
+#[test]
+fn a_file_that_cannot_be_copied_is_never_saved_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let files = ["export-presets.json", "effect-presets.json"];
+    for name in files {
+        std::fs::write(dir.join(name), b"{not json").unwrap();
+        std::fs::write(dir.join(format!("{name}.unreadable")), b"another").unwrap();
+        for n in 1..crate::user_files::MAX_COPIES {
+            std::fs::write(dir.join(format!("{name}.unreadable.{n}")), b"another").unwrap();
+        }
+    }
+    // a file left as it is is told at every start, as its changes are not saved then either
+    for _ in 0..2 {
+        let mut s = start(dir);
+        let error = s.execute("export.presets.save", json!({"name": "New", "from": "YouTube 1080p Full HD"})).unwrap_err().to_string();
+        assert!(error.contains("left as it is"), "{error}");
+        assert_eq!(s.unread_files.len(), 2, "{:?}", s.unread_files);
+        s.shutdown();
+    }
+    for name in files {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"{not json", "{name}");
+    }
+}
+
+/// Starting again without a save in between finds the same file: it has its copy, and there is nothing new to say.
+#[test]
+fn the_same_unreadable_file_is_copied_and_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    std::fs::write(dir.join("export-presets.json"), b"{not json").unwrap();
+    for told in [1, 0] {
+        let mut s = start(dir);
+        assert_eq!(s.unread_files.len(), told, "{:?}", s.unread_files);
+        s.shutdown();
+    }
+    assert_eq!(copies(dir, "export-presets.json").len(), 1);
+}
+
+/// Every value of a file reads, but it has a key this build does not save: the file is kept. The user is not told, as
+/// an older build's retired settings look the same.
+#[test]
+fn a_file_with_a_key_this_version_does_not_save_is_kept_before_a_save() {
+    let added = json!({"since": "a newer build"});
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut export = saved_export_presets(dir);
+    export["presets"][1]["settings"]["addedLater"] = added.clone();
+    let export = write(dir, "export-presets.json", &export);
+    let mut preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+    preset["addedLater"] = added.clone();
+    let effects = write(dir, "effect-presets.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]}));
+    let index = json!({"format": "filmcraft.effect-preset-library", "version": 1, "files": {}, "addedLater": added});
+    let index = write(dir, "effect-preset-library.json", &index);
+    let mut s = start(dir);
+    s.execute("export.presets.save", json!({"name": "New", "from": "Mine"})).unwrap();
+    assert!(s.unread_files.is_empty(), "{:?}", s.unread_files);
+    s.shutdown();
+    for (name, before) in [("export-presets.json", export), ("effect-presets.json", effects), ("effect-preset-library.json", index)] {
+        assert_eq!(copies(dir, name), [before], "{name}");
+    }
+}
+
+/// A byte order mark in front of a file hides neither its presets nor what a save leaves out.
+#[test]
+fn a_file_with_a_byte_order_mark_is_read_like_any_other() {
+    let bom = |dir: &Path, name: &str, v: &Value| {
+        let bytes = [b"\xef\xbb\xbf".to_vec(), serde_json::to_vec_pretty(v).unwrap()].concat();
+        std::fs::write(dir.join(name), &bytes).unwrap();
+        bytes
+    };
+    let effect = |name: &str| {
+        let mut preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+        preset["name"] = json!(name);
+        preset
+    };
+    for (added_key, told) in [(true, 0), (false, 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut export = saved_export_presets(dir);
+        let mut effects = json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [effect("Mine"), effect("Theirs")]});
+        if added_key {
+            export["addedLater"] = json!(true);
+            effects["addedLater"] = json!(true);
+        } else {
+            export["presets"][1]["settings"]["format"] = json!("a-format-of-a-newer-build");
+            effects["presets"][1]["effects"][0]["effect"] = json!("an_effect_of_a_newer_build");
+        }
+        let (export, effects) = (bom(dir, "export-presets.json", &export), bom(dir, "effect-presets.json", &effects));
+        let mut s = start(dir);
+        assert!(s.export_presets.find("Mine").is_some() && s.presets.user.iter().any(|p| p.name == "Mine"), "added key: {added_key}");
+        assert_eq!(s.unread_files.len(), told, "{:?}", s.unread_files);
+        s.shutdown();
+        assert_eq!(copies(dir, "export-presets.json"), [export]);
+        assert_eq!(copies(dir, "effect-presets.json"), [effects]);
+    }
+}
+
+/// The user file holds a Premiere preset: it reads, and a save would turn it into JSON, so it is kept.
+#[test]
+fn a_user_file_that_is_no_json_is_never_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let xml = crate::presets_tests::SAMPLE_PRFPSET_XML.as_bytes();
+    std::fs::write(dir.join("effect-presets.json"), xml).unwrap();
+    let mut library = PresetLibrary::default();
+    library.set_dir(dir);
+    assert!(!library.user.is_empty());
+    assert_eq!(copies(dir, "effect-presets.json"), [xml]);
+}
+
+/// While the index of the preset folder is left as it is, no start imports the folder again under new names.
+#[test]
+fn a_preset_folder_whose_index_is_left_alone_is_not_imported_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    std::fs::create_dir(dir.join("Effect Presets")).unwrap();
+    let mut preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+    preset["name"] = json!("Shared");
+    write(&dir.join("Effect Presets"), "shared.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]}));
+    PresetLibrary::default().set_dir(dir);
+    std::fs::write(dir.join("effect-preset-library.json"), b"{not json").unwrap();
+    std::fs::write(dir.join("effect-preset-library.json.unreadable"), b"another").unwrap();
+    for n in 1..crate::user_files::MAX_COPIES {
+        std::fs::write(dir.join(format!("effect-preset-library.json.unreadable.{n}")), b"another").unwrap();
+    }
+    for _ in 0..2 {
+        let mut library = PresetLibrary::default();
+        library.set_dir(dir);
+        assert_eq!(library.user.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Shared"]);
+        assert!(library.rescan().errors.iter().any(|e| e.contains("left as it is")));
+    }
+
+    // an import still brings its presets: not by way of the folder, which is not scanned
+    let mut preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+    preset["name"] = json!("Picked");
+    let picked = tempfile::tempdir().unwrap();
+    write(picked.path(), "picked.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]}));
+    let mut s = start(dir);
+    let result = s.execute("presets.import", json!({"path": picked.path().join("picked.json").to_string_lossy()})).unwrap();
+    assert_eq!(result["imported"], json!(["Picked"]));
+    assert!(s.presets.user.iter().any(|p| p.name == "Picked") && !dir.join("Effect Presets").join("picked.json").exists());
+
+    // one with a name that is there replaces nothing: the preset may be the folder's
+    let mut presets = vec![serde_json::to_value(&crate::presets::builtin_presets()[1]).unwrap(); 2];
+    (presets[0]["name"], presets[1]["name"]) = (json!("Another"), json!("Shared"));
+    write(picked.path(), "picked.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": presets}));
+    let before = s.presets.user.clone();
+    let error = s.execute("presets.import", json!({"path": picked.path().join("picked.json").to_string_lossy()})).unwrap_err().to_string();
+    assert!(error.contains("`Shared`"), "{error}");
+    assert!(s.presets.user == before, "nothing is imported or replaced");
+    s.shutdown();
+}
+
+/// Two builds that take turns make a copy each time. Once there are too many, the older one still saves.
+#[test]
+fn an_added_key_never_ends_the_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut file = saved_export_presets(dir);
+    file["addedLater"] = json!(true);
+    write(dir, "export-presets.json", &file);
+    std::fs::write(dir.join("export-presets.json.unreadable"), b"another").unwrap();
+    for n in 1..crate::user_files::MAX_COPIES {
+        std::fs::write(dir.join(format!("export-presets.json.unreadable.{n}")), b"another").unwrap();
+    }
+    let mut s = start(dir);
+    s.execute("export.presets.save", json!({"name": "New", "from": "Mine"})).unwrap();
+    assert!(s.unread_files.is_empty(), "{:?}", s.unread_files);
+    s.shutdown();
+
+    // a free name is used, whichever it is
+    let before = write(dir, "export-presets.json", &file);
+    std::fs::remove_file(dir.join("export-presets.json.unreadable.7")).unwrap();
+    start(dir).shutdown();
+    assert_eq!(std::fs::read(dir.join("export-presets.json.unreadable.7")).unwrap(), before);
+}
+
+/// The files this version writes hold nothing it would leave out: no start makes a copy of them.
+#[test]
+fn a_file_of_this_version_is_not_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    saved_export_presets(dir);
+    std::fs::create_dir(dir.join("Effect Presets")).unwrap();
+    let preset = serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap();
+    write(&dir.join("Effect Presets"), "shared.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 1, "presets": [preset]}));
+    start(dir).shutdown();
+    start(dir).shutdown();
+    for name in ["export-presets.json", "effect-presets.json", "effect-preset-library.json"] {
+        assert!(dir.join(name).exists() && copies(dir, name).is_empty(), "{name}");
+    }
+}
+
+/// A file of version 0, which the full reader takes too, is read preset by preset like one of version 1.
+#[test]
+fn an_unreadable_preset_of_a_version_0_file_does_not_hide_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut export = saved_export_presets(dir);
+    export["version"] = json!(0);
+    export["presets"][1]["settings"]["format"] = json!("a-format-of-a-newer-build");
+    write(dir, "export-presets.json", &export);
+    let mut presets = vec![serde_json::to_value(&crate::presets::builtin_presets()[0]).unwrap(); 2];
+    presets[0]["name"] = json!("Mine");
+    presets[1]["effects"][0]["effect"] = json!("an_effect_of_a_newer_build");
+    write(dir, "effect-presets.json", &json!({"format": crate::presets::FILE_FORMAT, "version": 0, "presets": presets}));
+    let mut s = start(dir);
+    assert!(s.export_presets.find("Mine").is_some());
+    assert_eq!(s.presets.user.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+    s.shutdown();
+}
+
+/// A copy that is there already, made by an older version with the file's own mode, becomes private too.
+#[cfg(unix)]
+#[test]
+fn an_earlier_copy_is_made_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("effect-presets.json");
+    let copy = dir.path().join("effect-presets.json.unreadable");
+    for path in [&file, &copy] {
+        std::fs::write(path, b"{not json").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(crate::user_files::set_aside(&file, b"{not json", "damaged"), None);
+    assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(copies(dir.path(), "effect-presets.json").len(), 1);
+}
+
+/// A link that leads to the file itself, or nowhere, is no copy of it.
+#[cfg(unix)]
+#[test]
+fn a_link_is_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("export-presets.json");
+    std::fs::write(&file, b"{not json").unwrap();
+    std::os::unix::fs::symlink(&file, dir.path().join("export-presets.json.unreadable")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), dir.path().join("export-presets.json.unreadable.1")).unwrap();
+    let copy = crate::user_files::set_aside(&file, b"{not json", "damaged").unwrap().copy;
+    assert_eq!(copy, Some(dir.path().join("export-presets.json.unreadable.2")));
+}

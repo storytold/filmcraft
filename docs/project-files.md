@@ -469,6 +469,23 @@ Support/FilmCraft` on macOS, `%APPDATA%\FilmCraft` on Windows, and `$XDG_DATA_HO
 `~/.local/share/filmcraft` elsewhere. A `portable.txt` file next to the executable (the Windows
 portable zip ships one) makes it `data` next to the executable instead.
 
+### Preset files that cannot be read whole
+
+When the user's export presets (`<data dir>/export-presets.json`), their effect presets
+(`effect-presets.json`) or the index of the preset folder (`effect-preset-library.json`) cannot be read
+whole at the start, FilmCraft keeps the file as it was in `<file>.unreadable` (then `.unreadable.1`, …
+up to 100 copies) before it saves over it, and tells you once. On Unix only you can read the copy; on
+Windows it has the permissions its folder gives. The presets it can read stay in the list. None of them
+can be read from a file that is no valid JSON or whose `version` this version does not know: the list
+is then empty, and the presets are in the copy only.
+
+A file that reads but has settings this version does not have is copied the same way without a message;
+when there are 100 copies already, it is saved over without another one. Any other file that cannot be
+opened or copied is left as it is, and changes to those presets are not saved, until FilmCraft starts
+again and can read it; each start says so. The preset folder is not scanned while its index is left as it
+is. The check is made at the start only: a save does not look at what another window or program wrote to
+the file since.
+
 ### Effect Presets
 
 User effect presets live in `<data dir>/presets.json`. In addition, FilmCraft creates and scans
