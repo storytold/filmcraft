@@ -762,7 +762,7 @@ struct RestorePending(bool);
 impl Drop for RestorePending {
     fn drop(&mut self) {
         if self.0 {
-            filmcraft_media::pending::mark();
+            filmcraft_media::pending::restore();
         }
     }
 }

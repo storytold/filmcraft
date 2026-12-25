@@ -792,6 +792,7 @@ impl AviSource {
         self.file.read_chunk(&self.bytes, stream, chunk).map_err(|e| CodecError::Container(e.to_string()))
     }
 
+    /// The bytes of audio packet `k`.
     fn packet(&self, a: &AviAudio, k: usize) -> crate::Result<Vec<u8>> {
         let (from, to) = (
             a.first.get(k).copied().ok_or_else(|| CodecError::Container("audio packet out of range".into()))?,
