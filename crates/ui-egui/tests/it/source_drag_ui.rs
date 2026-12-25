@@ -318,6 +318,32 @@ fn source_marker_navigation_and_clear_shortcuts_leave_program_alone() {
     assert_eq!(h.state().session.playhead(), program_time);
 }
 
+/// I past the Source Out and O before the Source In, with the Source monitor focused, drop the
+/// other mark: the range then runs to the end of the clip, or from its start. The sequence's marks
+/// stay as they were.
+#[test]
+fn source_i_and_o_past_the_other_mark_clear_it() {
+    use filmcraft_engine::{clip_ops::source_view, project::ItemId};
+    use filmcraft_ui_egui::dock::PanelKind;
+    let mut h = marked_harness();
+    h.state_mut().ui.focused = PanelKind::Source;
+    let before = h.state().session.active_sequence().unwrap().clone();
+    let rate = source_view(&h.state().session, ItemId(5)).unwrap().rate;
+    let late = rate.tick_of(120);
+    h.state_mut().session.execute("source.setPlayhead", json!({"time":late.0})).unwrap();
+    chord(&mut h, egui::Key::I, false, false);
+    let view = source_view(&h.state().session, ItemId(5)).unwrap();
+    assert_eq!((view.mark_in, view.mark_out), (Some(late), None), "I past the Out clears the Out");
+    assert_eq!(marked_range(&h).end(), view.end, "the range runs to the end of the clip");
+    let early = rate.tick_of(10);
+    h.state_mut().session.execute("source.setPlayhead", json!({"time":early.0})).unwrap();
+    chord(&mut h, egui::Key::O, false, false);
+    let view = source_view(&h.state().session, ItemId(5)).unwrap();
+    assert_eq!((view.mark_in, view.mark_out), (None, Some(early)), "O before the In clears the In");
+    assert_eq!(marked_range(&h).start, view.start, "the range runs from the start of the clip");
+    assert_eq!(h.state().session.active_sequence().unwrap(), &before);
+}
+
 #[test]
 fn program_range_handles_share_behavior_and_leave_source_marks_alone() {
     use filmcraft_engine::{clip_ops::source_view, project::ItemId};
