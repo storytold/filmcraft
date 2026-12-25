@@ -376,6 +376,9 @@ fn absolute(path: &str) -> String {
 
 #[tokio::main]
 async fn main() {
+    // Warp Stabilizer's analysis runs its stages on the GPU when this host has an adapter;
+    // otherwise (and with FILMCRAFT_STAB_GPU=0) the CPU code runs as before.
+    filmcraft_gpu::install_stabilizer();
     cli().await;
     if STDOUT_ERROR.load(Ordering::Relaxed) {
         std::process::exit(1);

@@ -2381,6 +2381,69 @@ mod hostile_work {
         assert_eq!(c.len(), 4);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     }
+
+    #[test]
+    fn a_constant_velocity_path_gets_no_correction_at_the_edges() {
+        // A single constant pan (one translation step per frame): the path is linear in time, so
+        // smoothing must reproduce it exactly, including at the first and last frames where the
+        // Gaussian window is cut short. The plain weighted average biased those edges and made
+        // the correction ramp over the opening frames.
+        let n = 40;
+        let step = Affine::translate(1.5, -0.7);
+        let path = StabilizerPath { w: 480, h: 270, steps: vec![step; n - 1], fps: 25.0 };
+        let corr = corrections(&path, 10.0, false, false);
+        for (k, c) in corr.iter().enumerate() {
+            let d = (c.a - 1.0).abs().max((c.d - 1.0).abs()).max(c.b.abs()).max(c.c.abs()).max(c.e.abs()).max(c.f.abs());
+            assert!(d < 1e-6, "frame {k}: a constant pan needs no correction, got {c:?}");
+        }
+    }
+}
+
+/// The analysis prefilter: a flat frame becomes the neutral grey, a Nyquist checkerboard
+/// vanishes, a slow ramp keeps its direction, and everything stays finite in [0, 1].
+mod smooth_gray_prefilter {
+    use super::super::temporal::smooth_gray;
+    use crate::track::Gray;
+
+    #[test]
+    fn flat_frames_become_neutral_checkerboards_vanish_and_ramps_keep_direction() {
+        let flat = Gray::new(32, 24, vec![0.81f32; 32 * 24]);
+        let s = smooth_gray(&flat);
+        assert_eq!((s.w, s.h), (32, 24));
+        // an empty frame (the allocation-failure sentinel) passes through instead of panicking
+        let empty = smooth_gray(&Gray::new(0, 0, Vec::new()));
+        assert_eq!((empty.w, empty.h, empty.px.len()), (0, 0, 0));
+        let neutral = 128.0 / 255.0;
+        assert!(s.px.iter().all(|&v| (v - neutral).abs() < 1e-4), "a flat frame becomes neutral grey");
+        let (w, h) = (64, 48);
+        let mut px = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                px[y * w + x] = if (x + y) % 2 == 0 { 0.6 } else { 0.4 };
+            }
+        }
+        let s = smooth_gray(&Gray::new(w, h, px));
+        let mut interior = 0.0f32;
+        let mut border = 0.0f32;
+        for y in 0..h {
+            for x in 0..w {
+                let d = (s.px[y * w + x] - neutral).abs();
+                if (16..w - 16).contains(&x) && (16..h - 16).contains(&y) {
+                    interior = interior.max(d);
+                } else {
+                    border = border.max(d);
+                }
+            }
+        }
+        assert!(interior < 1e-3, "a checkerboard is removed in the interior: {interior:.4}");
+        assert!(border < 0.5, "the clamped border only leaks a little: {border:.4}");
+        // a bright/dark step: around the edge the local normalisation keeps the contrast sign
+        let step: Vec<f32> = (0..w * h).map(|i| if i % w < w / 2 { 0.35 } else { 0.65 }).collect();
+        let s = smooth_gray(&Gray::new(w, h, step));
+        let mid = (h / 2) * w + w / 2;
+        assert!(s.px[mid - 6] < neutral && s.px[mid + 6] > neutral, "a step edge keeps its contrast direction");
+        assert!(s.px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "output stays in range");
+    }
 }
 
 #[test]
