@@ -404,9 +404,9 @@ fn preview_files_are_streamed_not_read_whole() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn job_error(s: &Session, v: &Value) -> String {
-    let id = v["job"].as_u64().expect("a job was started");
-    let j = s.jobs.iter().find(|j| j.id == id).unwrap().to_json();
+/// The error of the last job, which failed.
+fn job_error(s: &Session) -> String {
+    let j = s.jobs.last().expect("a job was started").to_json();
     assert!(j["finished"].as_bool().unwrap(), "{j}");
     j["result"]["error"].as_str().unwrap_or_else(|| panic!("the job should have failed: {j}")).to_string()
 }
@@ -420,9 +420,32 @@ fn an_audio_segment_too_long_for_a_wav_fails_the_job() {
         Ok(())
     })
     .unwrap();
-    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
-    assert!(job_error(&s, &v).contains("too long"));
+    let e = s.execute("sequence.renderAudio", json!({"wait": true})).expect_err("the job failed, and so does the command that waited for it");
+    assert!(job_error(&s).contains("too long"));
+    assert_eq!(e.to_string(), job_error(&s));
     let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
+}
+
+/// A video render that fails while the caller waits fails the command with the job's error,
+/// as Render Audio does (#6767).
+#[cfg(unix)]
+#[test]
+fn an_unwritable_preview_folder_fails_a_waited_video_render() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut s, _) = session("video-unwritable");
+    let dir = s.previews.dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::File::create(dir.join("probe")).is_ok() {
+        // running as a user the mode does not bind (root)
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let r = s.execute("sequence.renderInToOut", json!({"wait": true}));
+    let e = job_error(&s);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r.expect_err("the render could not write its segments").to_string(), e);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A preview folder that cannot be written ends the job with the OS error and leaves no preview.
@@ -439,10 +462,11 @@ fn an_unwritable_preview_folder_fails_the_audio_job() {
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
-    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
-    let e = job_error(&s, &v);
+    let r = s.execute("sequence.renderAudio", json!({"wait": true}));
+    let e = job_error(&s);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!e.is_empty());
+    assert_eq!(r.expect_err("the command that waited fails with its job").to_string(), e);
     assert!(!s.previews.audio_segments(&s.project, s.state.active_sequence.unwrap()).iter().any(|g| s.previews.has_audio(&g.hash)));
     let _ = std::fs::remove_dir_all(&dir);
 }

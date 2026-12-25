@@ -414,6 +414,20 @@ fn render_fills_the_cache_that_create_and_preview_use() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A render that fails while the caller waits fails the command with the job's error (#6767).
+#[test]
+fn a_waited_render_that_fails_returns_its_error() {
+    let mut s = demo();
+    let r = s.execute("tts.render", json!({"text": "x", "voice": "kokoro-heart", "wait": true}));
+    let job = s.jobs.last().expect("the render ran as a job");
+    let failed = job.result.lock().unwrap().clone().and_then(std::result::Result::err);
+    match failed {
+        Some(e) => assert_eq!(r.expect_err("the command that waited fails with its job").to_string(), e),
+        // a build with the natural voices, and the voices downloaded
+        None => assert!(r.is_ok() && cfg!(feature = "neural-voices"), "{r:?}"),
+    }
+}
+
 #[test]
 fn natural_voices_are_listed_and_explain_what_is_missing() {
     let mut s = demo();
