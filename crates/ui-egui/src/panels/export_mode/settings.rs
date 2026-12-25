@@ -34,22 +34,25 @@ fn edited(ui: &mut egui::Ui, field: NumberField<'_>) -> Option<f64> {
     field.show(ui).value().copied().flatten()
 }
 
-/// A frame width or height as the file can have it, in multiples of `STEP`. The field rounds every value it proposes
-/// (typed, stepped or dragged) down to one, so the settings never hold another number than the proposed one: the field
-/// would read that as an outside change and end a running drag.
+/// A frame width or height as the file can have it, in multiples of `STEP`; `None` while the field is blank. The field
+/// rounds every number it proposes (typed, stepped or dragged) to a whole pixel and then down to a multiple, so the
+/// settings never hold another number than the proposed one: the field would read that as an outside change and end a
+/// running drag.
 #[derive(Clone, Copy, PartialEq)]
-struct FramePixels<const STEP: u32>(f64);
+struct FramePixels<const STEP: u32>(Option<f64>);
 
 impl<const STEP: u32> NumberValue for FramePixels<STEP> {
     fn number(&self) -> Option<f64> {
-        Some(self.0)
+        self.0
     }
     fn of_number(number: f64) -> Self {
         let step = f64::from(STEP);
-        Self((number / step).floor() * step)
+        // a typed calculation may land a hair under the whole number it means (720*0.7)
+        Self(Some((number.round() / step).floor() * step))
     }
     fn blank() -> Option<Self> {
-        None
+        // taken, so that leaving the field empty shows the number again instead of an empty field
+        Some(Self(None))
     }
     fn named(&self) -> Option<u32> {
         None
@@ -62,7 +65,7 @@ impl<const STEP: u32> NumberValue for FramePixels<STEP> {
 /// The Width or Height field, for a format whose sizes go in steps of `step` (1 or 2); returns the size it shows.
 fn frame_size_field(ui: &mut egui::Ui, label: &'static str, key: &'static str, value: u32, step: u32) -> u32 {
     fn field<const STEP: u32>(ui: &mut egui::Ui, label: &'static str, key: &'static str, value: u32) -> Option<f64> {
-        let field = NumberField::named(label, Bind::given(FramePixels::<STEP>(f64::from(value))))
+        let field = NumberField::named(label, Bind::given(FramePixels::<STEP>(Some(f64::from(value)))))
             .range(16.0..=8192.0)
             // one arrow press or wheel notch reaches the next size the file can have
             .step(f64::from(STEP))
@@ -70,7 +73,7 @@ fn frame_size_field(ui: &mut egui::Ui, label: &'static str, key: &'static str, v
             .scrub_step(1.0)
             .fixed_decimals(0)
             .automation_key(key);
-        field.show(ui).value().map(|pixels| pixels.0)
+        field.show(ui).value().and_then(|pixels| pixels.0)
     }
     let shown = if step == 2 { field::<2>(ui, label, key, value) } else { field::<1>(ui, label, key, value) };
     shown.map_or(value, |v| v.round() as u32)
