@@ -159,14 +159,27 @@ impl DirectorySource {
                 dirs.push(PathBuf::from(a).join("Adobe\\CoreSync\\plugins\\livetype"));
             }
         } else if cfg!(unix) && !cfg!(target_arch = "wasm32") {
-            dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
-            if let Some(h) = &home {
-                dirs.push(h.join(".local/share/fonts"));
-                dirs.push(h.join(".fonts"));
-            }
+            let flatpak = std::env::var_os("FLATPAK_ID").is_some();
+            dirs.extend(unix_system_dirs(home.as_deref(), flatpak));
         }
         Self { dirs }
     }
+}
+
+fn unix_system_dirs(home: Option<&std::path::Path>, flatpak: bool) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    // Inside Flatpak, /usr/share/fonts holds only the runtime's fonts; host fonts are mounted
+    // under /run/host/. Scan them first so host faces win over older runtime copies when
+    // `add_source` skips duplicate family+style pairs.
+    if flatpak {
+        dirs.extend(["/run/host/fonts", "/run/host/local-fonts", "/run/host/user-fonts"].map(PathBuf::from));
+    }
+    dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from));
+    if let Some(h) = home {
+        dirs.push(h.join(".local/share/fonts"));
+        dirs.push(h.join(".fonts"));
+    }
+    dirs
 }
 
 fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -203,7 +216,38 @@ fn is_font_file(p: &std::path::Path) -> bool {
 
 #[cfg(all(test, unix))]
 mod directory_tests {
-    use super::walk;
+    use super::{unix_system_dirs, walk};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn flatpak_prepends_host_font_dirs() {
+        let home = Path::new("/home/tester");
+        let native = unix_system_dirs(Some(home), false);
+        assert_eq!(
+            native,
+            vec!["/usr/share/fonts", "/usr/local/share/fonts", "/home/tester/.local/share/fonts", "/home/tester/.fonts"]
+                .into_iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        );
+        let flatpak = unix_system_dirs(Some(home), true);
+        assert_eq!(
+            flatpak,
+            vec![
+                "/run/host/fonts",
+                "/run/host/local-fonts",
+                "/run/host/user-fonts",
+                "/usr/share/fonts",
+                "/usr/local/share/fonts",
+                "/home/tester/.local/share/fonts",
+                "/home/tester/.fonts",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(unix_system_dirs(None, true).len(), 5);
+    }
 
     #[test]
     fn directory_source_does_not_follow_symlinked_font_trees() {
