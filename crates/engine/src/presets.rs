@@ -8,8 +8,10 @@
 //!   Saving with `keyframes: "none"` stores every parameter as its value at the playhead.
 //! - **Geometry.** Point parameters and mask paths are in clip pixels; they are scaled by the
 //!   target / source frame-size ratio so a preset made on 4K media lands in the same place on HD.
-//! - **Intrinsic effects** (Motion, Opacity, Time Remapping) replace the target clip's own instance;
-//!   standard effects are added at the end of the clip's effects, like `effects.apply`.
+//! - **Intrinsic effects** (Motion, Opacity, Time Remapping) replace the target clip's own instance,
+//!   which keeps the settings and masks the preset leaves alone (a value at its default, without
+//!   keyframes, counts as left alone); standard effects are added at the end of the clip's effects,
+//!   like `effects.apply`.
 //! - **Library.** Built-in presets are authored in code ([`builtin_presets`]); user presets persist
 //!   in `<data dir>/effect-presets.json`. Preset files (export/import) are JSON:
 //!   `{"format": "filmcraft.effect-presets", "version": 1, "presets": [EffectPreset…]}`.
@@ -828,21 +830,30 @@ fn merge_keyframes(new: &mut EffectInstance, old: &EffectInstance) {
     }
 }
 
+/// The parameters that together give Motion's size.
+const SIZE_PARAMS: [&str; 3] = ["scale", "scale_width", "uniform_scale"];
+
 /// Keep `old`'s settings the intrinsic preset effect `new` leaves alone: a parameter the preset
 /// neither animates nor moves from its default (an Opacity blend mode under Fade In, a Motion
 /// position left "auto" or out by a scale-only preset) keeps the clip's value, and the clip's masks
-/// stay when the preset brings none. `new` comes with its points unresolved, so an "auto" point is
-/// told from one the preset sets; the preset's own points are then placed in `frame` like
-/// [`resolve_new_points`] does.
+/// stay when the preset brings none. Motion's [`SIZE_PARAMS`] go together: a preset that sets one
+/// of them sets the size, so all three are the preset's. `new` comes with its points unresolved,
+/// so an "auto" point is told from one the preset sets; the preset's own points are then placed in
+/// `frame` like [`resolve_new_points`] does.
 fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance, frame: (u32, u32)) {
     let def = new.def();
     // what the preset leaves alone: parameters it does not carry, and ones it keeps at the default
-    let keep: Vec<String> = old
-        .params
-        .keys()
-        .filter(|id| new.params.get(*id).is_none_or(|p| p.keyframes.is_empty() && def.and_then(|d| d.param(id)).is_some_and(|q| q.default == p.value)))
-        .cloned()
-        .collect();
+    let alone = |id: &str| new.params.get(id).is_none_or(|p| p.keyframes.is_empty() && def.and_then(|d| d.param(id)).is_some_and(|q| q.default == p.value));
+    // PiP's 35 % scale keeps Uniform Scale at its default: the clip's own "off" and Scale Width
+    // would leave the width as it was
+    let sets_size = SIZE_PARAMS.iter().any(|id| !alone(id));
+    let keep: Vec<String> = old.params.keys().filter(|id| alone(id) && !(sets_size && SIZE_PARAMS.contains(&id.as_str()))).cloned().collect();
+    if sets_size {
+        // one the preset does not carry is at its default, not missing
+        for q in def.into_iter().flat_map(|d| &d.params).filter(|q| SIZE_PARAMS.contains(&q.id)) {
+            new.params.entry(q.id.to_string()).or_insert_with(|| Param::new(q.default.clone()));
+        }
+    }
     resolve_new_points(std::slice::from_mut(new), frame, frame);
     for id in keep {
         if let Some(o) = old.params.get(&id) {

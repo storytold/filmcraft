@@ -400,6 +400,62 @@ fn a_scale_only_motion_preset_keeps_the_clips_position_and_anchor() {
     assert!(pip.x.is_finite() && pip.y.is_finite() && (pip.x, pip.y) != (300.0, 200.0), "a preset's own position wins: {pip:?}");
 }
 
+/// Scale, Scale Width and Uniform Scale are one size: a preset that sets the scale of a clip with
+/// Uniform Scale off changes the width too, and one that only moves the clip leaves its size alone.
+#[test]
+fn a_motion_preset_takes_the_size_as_a_whole_or_leaves_it_alone() {
+    let (mut s, clips) = demo();
+    let mut moved = filmcraft_project::find_effect("motion").unwrap().instance();
+    moved.params.get_mut("position").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(100.0, 100.0));
+    // a preset may carry the scale alone
+    let mut bare = filmcraft_project::find_effect("motion").unwrap().instance();
+    bare.params.retain(|id, _| id == "scale");
+    bare.params.get_mut("scale").unwrap().value = ParamValue::Float(50.0);
+    for (name, e) in [("move", moved), ("bare scale", bare)] {
+        s.presets.user.push(crate::presets::EffectPreset {
+            name: name.into(),
+            description: String::new(),
+            keyframes: KeyframeMode::Scale,
+            source_duration: secs(10.0),
+            source_size: (1920, 1080),
+            effects: vec![e],
+            builtin: false,
+        });
+    }
+    let c = clips[0];
+    let set = |s: &mut Session, param: &str, value: serde_json::Value| {
+        s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": param, "value": value})).unwrap();
+    };
+    // the height and width scales the renderer draws with
+    let size = |s: &Session| {
+        let it = item(s, c);
+        let m = it.effect("motion").unwrap();
+        let value = |id: &str| m.param(id).unwrap().value.clone();
+        let height = value("scale");
+        let width = if value("uniform_scale") == ParamValue::Bool(false) { value("scale_width") } else { height.clone() };
+        (height, width)
+    };
+    for command in ["presets.apply", "presets.applyEffect"] {
+        for preset in ["move", "PiP 35% Upper Right", "bare scale"] {
+            set(&mut s, "uniform_scale", json!(false));
+            set(&mut s, "scale", json!(100.0));
+            set(&mut s, "scale_width", json!(60.0));
+            let before = size(&s);
+            let index = item(&s, c).effects.iter().position(|e| e.effect == "motion").unwrap();
+            let args =
+                if command == "presets.apply" { json!({"preset": preset, "clips": [c.0]}) } else { json!({"preset": preset, "clip": c.0, "index": index}) };
+            s.execute(command, args).unwrap();
+            let after = size(&s);
+            if preset == "move" {
+                assert_eq!(after, before, "{preset} via {command} keeps the size");
+            } else {
+                assert_ne!(after.0, before.0, "{preset} via {command} sets the height");
+                assert_eq!(after.1, after.0, "{preset} via {command} sets the width with it");
+            }
+        }
+    }
+}
+
 #[test]
 fn mask_geometry_scales_to_the_target_frame_size() {
     let (s, clips) = demo();
