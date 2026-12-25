@@ -1,13 +1,17 @@
-//! Export mode (header "Export"), laid out like Premiere 26: Destinations and the export queue on
-//! the left; the Media File settings in the middle (File Name, Location, Preset, Format, then the
+//! Export mode (header "Export"), laid out like Premiere 26: Destinations (Media File, and YouTube
+//! in builds that can publish) and the export queue on the left; the chosen destination's settings
+//! in the middle: for Media File (File Name, Location, Preset, Format, then the
 //! Video, Audio, Multiplexer, Captions, Effects and Metadata sections); the preview, Range,
-//! Scaling, the Summary with the estimated file size, and Send to Queue / Export on the right.
+//! Scaling, the Summary with the estimated file size, and Send to Queue / Export on the right. With
+//! YouTube ticked, Export also uploads the file once it is written (`publish.youtube.upload`).
 //!
 //! Every setting lives in [`ExportUi`] (serde, `ui.inspect` / `ui.set {"export": {…}}`) and every
 //! action runs an engine command (`file.exportMedia`, `export.queue.*`, `export.presets.*`,
 //! `export.quick`).
 //!
-//! Automation ids: `export.fileName`, `export.location`, `export.preset`, `export.preset.more`,
+//! Automation ids: `export.destination.mediaFile`, `export.destination.youtube`,
+//! `export.destination.youtube.enabled`, `export.youtube.<enabled|client|signIn|cancelSignIn|signOut|kind|kindNote|title|description|tags|privacy|madeForKids|lastUpload>`,
+//! `export.fileName`, `export.location`, `export.preset`, `export.preset.more`,
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
 //! `export.video.*`, `export.audio.*`, `export.effects.*`, `export.metadata.*`, `export.range`,
 //! `export.captions.warning` and `export.captions.burn` when the selected range would omit captions,
@@ -30,6 +34,7 @@ mod preview;
 mod queue;
 mod quick;
 mod settings;
+mod youtube;
 
 #[cfg(test)]
 pub(crate) use preview::RANGES;
@@ -40,11 +45,17 @@ pub use quick::quick_export;
 #[cfg(test)]
 pub(crate) use settings::PARS;
 use settings::settings_column;
+pub use youtube::YoutubeUi;
+use youtube::youtube_column;
 
 /// Export mode state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ExportUi {
+    /// The destination whose settings show in the middle: `mediaFile` | `youtube`.
+    pub destination: String,
+    /// The YouTube destination.
+    pub youtube: YoutubeUi,
     /// The preset the settings came from ("Custom" once edited).
     pub preset: String,
     pub settings: ExportSettings,
@@ -120,6 +131,8 @@ impl Default for ExportUi {
     fn default() -> Self {
         let preset = filmcraft_engine::export::presets::find_builtin(DEFAULT_PRESET).map(|p| p.settings).unwrap_or_default();
         ExportUi {
+            destination: MEDIA_FILE.into(),
+            youtube: YoutubeUi::default(),
             preset: DEFAULT_PRESET.into(),
             settings: preset,
             file_name: String::new(),
@@ -144,6 +157,8 @@ impl Default for ExportUi {
 }
 
 pub const CUSTOM: &str = "Custom";
+pub const MEDIA_FILE: &str = "mediaFile";
+pub const YOUTUBE: &str = "youtube";
 
 fn settings_json(s: &ExportSettings) -> Value {
     serde_json::to_value(s).unwrap_or_default()
@@ -247,6 +262,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if sequence.is_some() {
         sync_sequence(app);
     }
+    youtube::poll(app);
     let before = settings_json(&app.ui.export.settings);
     let locked = are_settings_locked(app);
     // Production's shares at a desktop window: a narrow Destinations sidebar, the preview column two fifths of the page.
@@ -266,8 +282,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
         // The settings and the preview stand off their panes' edges as production's did (14 px): the control pad
         // inside the panel's own.
-        Panel::new(tl!("Media File")).enabled(!locked).show(ui, |ui, _| {
-            if sequence.is_some() {
+        let on_youtube = app.ui.export.destination == YOUTUBE && youtube::available();
+        let middle = if on_youtube { tl!("YouTube") } else { tl!("Media File") };
+        // An upload waiting for the running export took its details when Export was pressed, so YouTube's don't lock.
+        Panel::new(middle).enabled(on_youtube || !locked).show(ui, |ui, _| {
+            if sequence.is_some() && on_youtube {
+                Stack::new().pad(Pad::Control).fill_width().show(ui, |ui, _| youtube_column(app, ui));
+            } else if sequence.is_some() {
                 Stack::new().pad(Pad::Control).fill_width().show(ui, |ui, _| settings_column(app, ui));
             } else {
                 super::empty_state(tl!("Open a sequence to export")).show(ui);

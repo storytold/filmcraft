@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-11 · **Change:** minor (G5: VP8 hardware decode on Windows listed; G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; G10: the export image overlay applies its EXIF Orientation; previously minor: G14: Hindi catalog; NVENC H.265 encode on Linux) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-18 · **Change:** minor (G21 publishing to YouTube added, off by default; previously minor: G5: VP8 hardware decode on Windows listed; G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; G10: the export image overlay applies its EXIF Orientation; G14: Hindi catalog; NVENC H.265 encode on Linux) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -9,7 +9,7 @@ work. This is the work list: agents should prefer it over adding checklist items
 [target-app-parity.md](target-app-parity.md); estimates are Opus 5.5 agent-hours, calibrated there.
 When you close or shrink a gap, update its entry, its parity doc and the revision history.
 
-Summary by kind: **feature gaps** G1, G2, G12, G13, G18; **UI / UX** G8; **file formats**
+Summary by kind: **feature gaps** G1, G2, G12, G13, G18, G21; **UI / UX** G8; **file formats**
 G2, G10, G13, G15; **codecs** G3, G10; **hardware** G5; **localization** G14; **stability and
 platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement** G1, G6, G7;
 **web** G20.
@@ -36,6 +36,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | G18 | Effects depth: approximations and missing behaviour | feature | no | 60–110 h |
 | G19 | ~~Speech to text off in release builds~~ (closed: on in releases, download notice) | feature, AI | no | 0 h |
 | G20 | The web app shell | platforms | no | 40–80 h |
+| G21 | Publishing: YouTube only, off by default | feature | no | 30–60 h |
 
 ## G1. Nothing compares our output with Premiere's
 
@@ -407,6 +408,16 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Missing:** file access, WebCodecs decode, audio in the browser build beyond what exists.
 - **Estimate:** 40–80 h. Doc: [web.md](web.md).
 
+## G21. Publishing: YouTube only, off by default
+
+- **There:** with the `publish` feature, Export uploads to YouTube (video or Short, private by
+  default), resuming after a dropped connection (`craft-publish`, `publish.youtube.*`, #2626). The client and
+  the account are kept only in the operating system's credential store (`craft-suite-account`).
+- **Missing:** the feature is off by default and each user needs their own Google Cloud OAuth
+  client; no other platform (TikTok, Vimeo, Instagram…); no upload from the export queue; an
+  upload interrupted by quitting starts again; signing out doesn't revoke the token at Google.
+- **Estimate:** 30–60 h (official client and verification, queue, other platforms).
+
 ## Revision history
 
 | Date | Change | Summary |
@@ -429,3 +440,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-12-07 | minor | G10: the export image overlay turns upright by its EXIF Orientation (#5327) |
 | 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; renamed from "10-bit and 4:2:2 camera media needs hardware" (links updated); the 15–25 h estimate is spent and what is left is not estimated yet |
 | 2026-12-09 | minor | G5: VP8 hardware decode on Windows (Media Foundation) listed |
+| 2026-12-18 | minor | G21: publishing to YouTube from the Export page, behind the `publish` feature (#2626) |
