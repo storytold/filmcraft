@@ -309,6 +309,28 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         (
             "lumetri",
             vec![
+                ("input_lut", ParamValue::Text("builtin:slog3-sgamut3cine-to-rec709".into())),
+                ("exposure", fl(0.3)),
+                ("contrast", fl(10.0)),
+                ("creative_on", ParamValue::Bool(false)),
+                ("vignette_on", ParamValue::Bool(false)),
+            ],
+            false,
+        ),
+        (
+            "lumetri",
+            vec![
+                ("input_lut", ParamValue::Text("builtin:slog3-sgamut3cine-to-rec709".into())),
+                ("look_lut", ParamValue::Text("builtin:look-teal-orange".into())),
+                ("look_intensity", fl(65.0)),
+                ("saturation", fl(110.0)),
+                ("vignette_on", ParamValue::Bool(false)),
+            ],
+            false,
+        ),
+        (
+            "lumetri",
+            vec![
                 ("basic_on", ParamValue::Bool(false)),
                 ("creative_on", ParamValue::Bool(false)),
                 ("vignette_amount", fl(-3.0)),
@@ -706,15 +728,29 @@ fn lumetri_unsupported_sections_fall_back() {
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
     assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
 
-    // input_lut alone
-    let e = effect("lumetri", &[("input_lut", ParamValue::Text("test.cube".into()))]);
+    // pure 3D LUTs stay on the GPU (#1677)
+    let e = effect("lumetri", &[("input_lut", ParamValue::Text("builtin:slog3-sgamut3cine-to-rec709".into()))]);
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+    assert!(op.as_ref().is_some_and(FxOp::gpu_ok), "3D input_lut must run on GPU");
 
-    // look_lut
-    let e = effect("lumetri", &[("look_lut", ParamValue::Text("look.cube".into()))]);
+    let e = effect("lumetri", &[("look_lut", ParamValue::Text("builtin:look-teal-orange".into()))]);
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+    assert!(op.as_ref().is_some_and(FxOp::gpu_ok), "3D look_lut must run on GPU");
+
+    // 1D-shaper / non-3D LUT still falls back to CPU
+    let mut proj = filmcraft_project::Project::new("lut-1d");
+    proj.luts.push(filmcraft_project::ProjectLut {
+        id: "shaper".into(),
+        name: "1D".into(),
+        source_path: None,
+        format: "cube".into(),
+        text: "LUT_1D_SIZE 2\n0.0 0.0 0.0\n1.0 1.0 1.0\n".into(),
+    });
+    let mut cx_proj = cx(Tick::ZERO, 1.0);
+    cx_proj.project = Some(&proj);
+    let e = effect("lumetri", &[("input_lut", ParamValue::Text("lib:shaper".into()))]);
+    let op = FxOp::eval(&e, &cx_proj, w, h);
+    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()), "1D LUT without 3D cube must fall back to CPU");
 
     // look > 0
     let e = effect("lumetri", &[("look", ch(1))]);
@@ -752,6 +788,35 @@ fn lumetri_unsupported_sections_fall_back() {
     cx_hdr.working = filmcraft_color::WorkingSpace::Rec2100Pq;
     let op = FxOp::eval(&e, &cx_hdr, w, h);
     assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+}
+
+#[test]
+fn lumetri_narrow_domain_lut_matches_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut proj = filmcraft_project::Project::new("narrow-lut");
+    let cube = "LUT_3D_SIZE 2\nDOMAIN_MIN -5e-7 -5e-7 -5e-7\nDOMAIN_MAX 0.0 0.0 0.0\n\
+                0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    proj.luts.push(filmcraft_project::ProjectLut { id: "narrow".into(), name: "Narrow".into(), source_path: None, format: "cube".into(), text: cube.into() });
+    let mut cx_proj = cx(Tick::ZERO, 1.0);
+    cx_proj.project = Some(&proj);
+    let e = effect(
+        "lumetri",
+        &[("input_lut", ParamValue::Text("lib:narrow".into())), ("creative_on", ParamValue::Bool(false)), ("vignette_on", ParamValue::Bool(false))],
+    );
+    let op = FxOp::eval(&e, &cx_proj, 4, 4).expect("narrow lut op");
+    assert!(op.gpu_ok());
+    let lfx = LayerFx { size: (4, 4), decimation: 1, turns: 0, ops: vec![op] };
+
+    let black = [0.0, 0.0, 0.0, 1.0].repeat(16);
+    let frame = VideoFrame::rgba_f32(4, 4, black);
+    let cpu = filmcraft_render::plan::effect_image(&frame, &lfx);
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (_, _, gpu) = c.effect_image(&frame, &lfx).expect("gpu narrow lut");
+    let (worst, flips) = compare(&cpu.px, &gpu);
+    assert!(worst <= EXACT && flips == 0.0, "narrow domain LUT diverged: worst={worst} flips={flips}");
 }
 
 /// Layers with effect chains in a composited plan — YUV and RGBA sources, a decimated working
