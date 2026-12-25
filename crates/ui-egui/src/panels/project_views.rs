@@ -497,19 +497,20 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         }
         _ => {}
     }
-    nodes.push(label_node(app, id));
+    nodes.push(label_node(app, targets));
     let file = |m: &filmcraft_project::MediaRef| matches!(m, filmcraft_project::MediaRef::File { .. });
     let can_reveal = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| file(&m.media));
     nodes.push(row("file.reveal", json!({"items": [id.0]}), "Reveal in Finder", k("file.reveal")).enabled(can_reveal));
     if matches!(&kind, ItemKind::Media(m) if file(&m.media)) {
         nodes.push(Node::Separator);
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));
-        nodes.push(on_items(&one, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
+        let file_targets: Vec<u64> =
+            targets.iter().copied().filter(|t| app.session.project.item(ItemId(*t)).and_then(|i| i.as_media()).is_some_and(|m| file(&m.media))).collect();
+        // only file clips have media to take offline, so the dialog counts just those (#2352)
+        nodes.push(on_items(&file_targets, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
         // Create, Attach and Detach act on every target (#1885, #2280): Attach picks one file per clip and
         // pairs them by name, so it takes only the file clips (a sequence selected with one clip would be
         // the one a single pick attaches to). Reconnect picks a file for one clip
-        let file_targets: Vec<u64> =
-            targets.iter().copied().filter(|t| app.session.project.item(ItemId(*t)).and_then(|i| i.as_media()).is_some_and(|m| file(&m.media))).collect();
         let proxy = vec![
             on_items(targets, "media.createProxies", json!({}), "Create Proxies…", k("proxy.create")),
             on_items(&file_targets, "media.attachProxies", json!({}), "Attach Proxies…", k("proxy.attach")),
@@ -523,8 +524,10 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     nodes
 }
 
-/// The Label submenu: the user's label names and colours, then the custom colours.
-fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
+/// The Label submenu: the user's label names and colours, then the custom colours, for `targets` (the selection when
+/// the menu was opened on a selected item, else that item). The command names them: without `items` it would also label
+/// the clips selected in the timeline.
+fn label_node(app: &FilmcraftApp, targets: &[u64]) -> Node {
     let prefs = &app.session.prefs.labels;
     let prefix = "project.itemMenu.label";
     let mut children: Vec<Node> = filmcraft_project::Label::ALL
@@ -532,7 +535,10 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
         .map(|l| {
             Node::from(
                 Item::new(
-                    CommandRef::with_params("projectPanel.forItems", json!({"items": [id.0], "command": "edit.label", "params": {"label": l.name()}})),
+                    CommandRef::with_params(
+                        "projectPanel.forItems",
+                        json!({"items": targets, "command": "edit.label", "params": {"label": l.name(), "items": targets}}),
+                    ),
                     super::labels::menu_name(prefs, l),
                 )
                 .swatch(super::labels::rgba(prefs, l, None))
@@ -540,7 +546,7 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
             )
         })
         .collect();
-    children.extend(super::custom_colors::items(app, &json!({"items": [id.0]}), prefix));
+    children.extend(super::custom_colors::items(app, &json!({"items": targets}), prefix));
     Node::submenu(I18N.t(lang(), "Label").to_string(), children).keyed(prefix)
 }
 
