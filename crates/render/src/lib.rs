@@ -52,6 +52,10 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// An export or a render reading these sources has rendered `span` more of its timeline, and
+    /// no frame is being rendered now. A provider whose sources are the job's alone tells them
+    /// ([`filmcraft_media::MediaSource::rendered`]), so that clips it has passed free their memory.
+    fn rendered(&self, _span: Tick) {}
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
