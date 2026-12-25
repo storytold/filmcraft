@@ -290,6 +290,32 @@ fn a_filler_too_short_for_a_frame_leaves_speech_still_going_on() {
     assert!(filler_ranges(&v, &um, R).is_empty(), "the cut would remove part of a word still being said");
 }
 
+/// A phrase whose last word is too short for a frame is cut whole or left: not when an earlier word of
+/// it is heard through a clip on another track, or is too long for the cut.
+#[test]
+fn a_phrase_ending_too_short_for_a_frame_is_cut_whole_or_left() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let hit = 3..5;
+    let cut = |v: &[SeqWord]| filler_ranges(v, std::slice::from_ref(&hit), R);
+    let frame = R.frame_duration().0;
+    let base = R.snap(w[4].start);
+    let mut v = w.clone();
+    (v[3].start, v[3].end) = (base + Tick(frame / 8), base + Tick(frame / 8));
+    (v[4].start, v[4].end) = (base + Tick(frame / 4), base + Tick(frame / 4));
+    let ranges = cut(&v);
+    let mid = |w: &SeqWord| Tick(w.start.0 + (w.end.0 - w.start.0) / 2);
+    assert!(v[3..5].iter().all(|w| ranges.iter().any(|r| r.start <= mid(w) && mid(w) < r.end())), "both words go: {ranges:?}");
+    let short = v.clone();
+    // the first word goes on past the cut
+    v[3].end = v[5].start + s(2.0);
+    assert!(cut(&v).is_empty(), "the cut would leave part of the first word");
+    // the same moment, heard through a clip on another track
+    let mut v = short;
+    v[3].clip = ClipId(v[4].clip.0 + 1000);
+    v[3].track = 1;
+    assert!(cut(&v).is_empty(), "the phrase is in two clips");
+}
+
 /// A filler too short for a frame whose ends round to the same frame boundary, with nothing after
 /// it in its clip, takes the frames on both sides of that boundary: the cut holds its midpoint, so
 /// the filler it reports as removed leaves the sequence.

@@ -350,7 +350,8 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
 /// frame, or whose clip has no whole frame around it (a clip edge inside the frame: a recorded take
 /// ends on a sample) has no time of its own and is left. So is one whose time would cut into a word
 /// still being said on another track, or that holds no whole frame around its midpoint (the point
-/// [`sequence_words`] keeps a word by): a filler reported as removed is gone from the sequence.
+/// [`sequence_words`] keeps a word by): a filler reported as removed is gone from the sequence. A
+/// phrase is cut whole or left: every word of it has to be in one clip, with its midpoint in the cut.
 pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: FrameRate) -> Vec<TimeRange> {
     // The latest end of the words before each one, on any track.
     let said: Vec<Option<Tick>> = words
@@ -361,6 +362,8 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
             Some(before)
         })
         .collect();
+    // The point `sequence_words` keeps a word by.
+    let midpoint = |w: &SeqWord| Tick(w.start.0 + (w.end.0 - w.start.0) / 2);
     let mut out = Vec::new();
     for h in hits {
         let (a, b) = (h.start, h.end - 1);
@@ -378,8 +381,6 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
         if a > 0 && s < words[a - 1].end {
             s = rate.snap(words[a - 1].end) + rate.frame_duration();
         }
-        // The point `sequence_words` keeps the hit's last word by.
-        let mid = Tick(words[b].start.0 + (words[b].end.0 - words[b].start.0) / 2);
         if no_frame {
             // Its moment has to be in the cut; past it, only the word before's frame holds it. Nor
             // may the time it takes cut into a word still being said, on this track or another.
@@ -391,7 +392,7 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
                 _ => s + rate.frame_duration(),
             }
             // Through the frame that holds its midpoint, so the filler leaves the sequence.
-            .max(rate.snap(mid) + rate.frame_duration())
+            .max(rate.snap(midpoint(&words[b])) + rate.frame_duration())
             .min(rate.snap(words[b].clip_range.end()));
         }
         if let Some(n) = next
@@ -399,7 +400,9 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
         {
             e = rate.snap(n.start);
         }
-        if no_frame && mid >= e {
+        // Every word of the hit leaves with the cut, or the hit stays: a phrase found across two
+        // tracks can have a longer word than its last one.
+        if no_frame && words[a..=b].iter().any(|w| w.clip != words[b].clip || !(s..e).contains(&midpoint(w))) {
             continue;
         }
         if e > s {
