@@ -16,7 +16,7 @@ pub(crate) use blur::bokeh;
 pub use blur::{KERNEL_REACH, bokeh_kernel};
 mod color;
 pub(crate) use color::cdl;
-mod distort;
+pub(crate) mod distort;
 mod immersive;
 mod lights;
 mod stylize;
@@ -499,13 +499,17 @@ pub(crate) fn affine_warp(img: &mut Image, m: &Affine) {
     *img = img.transformed(img.w, img.h, m);
 }
 
-/// Shift/rotate/scale a layer about `c`: the transform shared by the animated Transform presets.
-pub(crate) fn place(img: &mut Image, c: Vec2, offset: Vec2, scale: f64, rot_deg: f64) {
-    let m = Affine::translate(c.x + offset.x, c.y + offset.y)
+/// Where [`place`] puts a layer: shifted, rotated and scaled about `c`.
+pub(crate) fn placement(c: Vec2, offset: Vec2, scale: f64, rot_deg: f64) -> Affine {
+    Affine::translate(c.x + offset.x, c.y + offset.y)
         .then_apply(&Affine::rotate_deg(rot_deg))
         .then_apply(&Affine::scale(scale, scale))
-        .then_apply(&Affine::translate(-c.x, -c.y));
-    affine_warp(img, &m);
+        .then_apply(&Affine::translate(-c.x, -c.y))
+}
+
+/// Shift/rotate/scale a layer about `c`: the transform shared by the animated Transform presets.
+pub(crate) fn place(img: &mut Image, c: Vec2, offset: Vec2, scale: f64, rot_deg: f64) {
+    affine_warp(img, &placement(c, offset, scale, rot_deg));
 }
 
 /// Easing curves for [`filmcraft_project::effect::EASINGS`].

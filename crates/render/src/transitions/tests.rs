@@ -1431,3 +1431,402 @@ fn typewriter_cursor_stays_on_the_text_block() {
         }
     }
 }
+
+/// A white column one pixel wide at `x0` on opaque black, and an opaque black frame.
+fn column_frames(w: usize, h: usize, x0: usize) -> (Image, Image) {
+    let a = paint(w, h, |x, _| if x.floor() as usize == x0 { [1.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0] });
+    let b = paint(w, h, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    (a, b)
+}
+
+/// The lit pixels of row `y` (red above `floor`): first x, last x, and their values.
+fn lit_run(img: &Image, y: usize, floor: f32) -> (usize, usize, Vec<f32>) {
+    let lit: Vec<usize> = (0..img.w).filter(|&x| img.get(x, y)[0] > floor).collect();
+    let (first, last) = (lit.first().copied().unwrap_or(0), lit.last().copied().unwrap_or(0));
+    (first, last, (first..=last).map(|x| img.get(x, y)[0]).collect())
+}
+
+fn push_at(blur: f64) -> filmcraft_project::EffectInstance {
+    let mut e = filmcraft_project::find_effect("push").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(blur);
+    e
+}
+
+#[test]
+fn timed_push_at_50_spans_half_a_frame() {
+    // From the west, the middle of an 18 frame push: the eased speed is three frame widths per
+    // transition, so half a frame of shutter smears the column over 96 × 3 × 0.5 / 18 = 8 px.
+    let (a, b) = column_frames(96, 54, 24);
+    let e = push_at(50.0);
+    let width = |frames: f32| {
+        let m = apply_framed(&e, &a, &b, 0.5, 1.0, Some(frames));
+        let (first, last, _) = lit_run(&m, 20, 0.02);
+        (last - first + 1) as f32
+    };
+    let w18 = width(18.0);
+    assert!((7.0..=10.0).contains(&w18), "18 frames: smear {w18} px, want about 8");
+    assert!(width(36.0) < w18, "a push twice as long moves half as far in one shutter");
+}
+
+#[test]
+fn timed_push_is_one_smear_not_copies() {
+    let (a, b) = column_frames(480, 54, 120);
+    let m = apply_framed(&push_at(50.0), &a, &b, 0.5, 1.0, Some(18.0));
+    let (first, last, run) = lit_run(&m, 20, 0.002);
+    assert!(last - first >= 30, "the smear is {} px long", last - first + 1);
+    let inner = &run[2..run.len() - 2];
+    let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+    let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
+}
+
+#[test]
+fn a_short_push_moving_further_than_its_samples_is_one_smear() {
+    // 1920 px from the west at 50: the middle of a six or four frame Push moves 440 and 635 px while the shutter is
+    // open, more than the samples a frame takes, so they land over two pixels apart.
+    let (a, b) = column_frames(1920, 8, 480);
+    for frames in [6.0, 4.0] {
+        let (_, n) = push_shutter(&push_at(50.0), 0.5, Some(frames), 1920.0, 8.0);
+        assert_eq!(n, MAX_BLUR_SAMPLES, "{frames} frames");
+        let m = apply_framed(&push_at(50.0), &a, &b, 0.5, 1.0, Some(frames));
+        let (first, last, run) = lit_run(&m, 4, 1e-4);
+        assert!(last - first > 400, "{frames} frames: the smear is {} px long", last - first + 1);
+        let inner = &run[2..run.len() - 2];
+        let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+        let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(darkest > mean * 0.5, "{frames} frames: gaps inside the smear: darkest {darkest}, mean {mean}");
+    }
+}
+
+#[test]
+fn untimed_push_is_unchanged() {
+    let (a, b) = (frame_a(), frame_b());
+    let e = push_at(50.0);
+    assert_eq!(apply_framed(&e, &a, &b, 0.4, 1.0, None).px, apply_scaled(&e, &a, &b, 0.4, 1.0).px);
+}
+
+#[test]
+fn samples_follow_the_distance() {
+    assert_eq!(samples_for(0.0), 2);
+    assert_eq!(samples_for(63.2), 65);
+    assert_eq!(samples_for(1e9), MAX_BLUR_SAMPLES);
+    assert_eq!(samples_for(f32::NAN), MAX_BLUR_SAMPLES);
+}
+
+#[test]
+fn zero_or_bad_length_falls_back() {
+    let (a, b) = (frame_a(), frame_b());
+    let e = push_at(50.0);
+    let untimed = apply_framed(&e, &a, &b, 0.4, 1.0, None);
+    for frames in [0.0, f32::NAN, -3.0, f32::INFINITY] {
+        assert_eq!(apply_framed(&e, &a, &b, 0.4, 1.0, Some(frames)).px, untimed.px, "frames {frames}");
+    }
+    assert!(mean_abs(&apply_framed(&e, &a, &b, 0.4, 1.0, Some(18.0)), &untimed) > 1e-4, "a known length changes the blur");
+}
+
+#[test]
+fn shutter_longer_than_the_transition_stays_in_range() {
+    let (a, b) = (frame_a(), frame_b());
+    let e = push_at(100.0);
+    for p in [0.0, 0.5, 1.0] {
+        let m = apply_framed(&e, &a, &b, p, 1.0, Some(1.0));
+        assert!(m.px.iter().all(|v| v.is_finite()), "p {p}");
+    }
+}
+
+/// The blur a transition takes in a full HD frame. It follows sizes and settings, not pictures.
+fn blur_hd(id: &str, set: &[(&str, ParamValue)], p: f32, frames: f32) -> (f32, usize) {
+    let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+    for (k, v) in set {
+        e.params.get_mut(*k).unwrap().value = v.clone();
+    }
+    let blank = Image::new(0, 0);
+    blur_at(&Tx { w: 1920, h: 1080, wf: 1920.0, hf: 1080.0, ..Tx::new(&e, &blank, &blank, p, 1.0, Some(frames)) })
+}
+
+#[test]
+fn an_earthquake_samples_its_shake_not_the_frame() {
+    let n = |shake: f64| blur_hd("earthquake", &[("shake", ParamValue::Float(shake))], 0.3, 18.0).1;
+    // a picture that crossed the frame in the same time would move this far in one shutter
+    let frame_wide = samples_for(0.5 / 18.0 * 3.0 * 1920.0);
+    assert!(n(5.0) * 4 < frame_wide, "a 5 px shake takes {} samples, a frame-wide move {frame_wide}", n(5.0));
+    assert!(n(5.0) < n(200.0), "5 px: {}, 200 px: {}", n(5.0), n(200.0));
+}
+
+#[test]
+fn a_film_roll_samples_the_side_it_rolls_along() {
+    // direction 0 rolls along the height (1080 px), direction 1 along the width (1920 px)
+    let n = |direction: u32| blur_hd("film_roll", &[("direction", ParamValue::Choice(direction))], 0.5, 18.0).1;
+    assert!(n(0) < n(1), "along 1080 px: {}, along 1920 px: {}", n(0), n(1));
+}
+
+#[test]
+fn slices_take_samples_only_while_they_move() {
+    let n = |p: f32| blur_hd("slice", &[], p, 18.0).1;
+    assert!(n(0.03) < n(0.6), "barely moving: {}, at speed: {}", n(0.03), n(0.6));
+}
+
+#[test]
+fn every_transition_keeps_its_contract_with_a_real_shutter() {
+    let (a, b) = (frame_a(), frame_b());
+    for d in transitions() {
+        let e = d.instance();
+        for frames in [Some(18.0), Some(2.0)] {
+            let at = |p: f32| apply_framed(&e, &a, &b, p, 1.0, frames);
+            assert_eq!(at(0.0), a, "{} {frames:?}: p=0 is A", d.id);
+            assert_eq!(at(1.0), b, "{} {frames:?}: p=1 is B", d.id);
+            for p in [1e-6, 0.3, 0.5, 0.7, 0.999_999] {
+                let m = at(p);
+                assert!(m.px.iter().all(|v| v.is_finite()), "{} {frames:?} p={p}: non-finite", d.id);
+                assert!(m.px.chunks(4).all(|c| (-1e-4..=1.0 + 1e-4).contains(&c[3])), "{} {frames:?} p={p}: alpha out of range", d.id);
+                assert!(m.px.iter().all(|v| *v > -0.3 && *v < 50.0), "{} {frames:?} p={p}: wild values", d.id);
+            }
+            assert_eq!(at(0.37), at(0.37), "{} {frames:?}: not deterministic", d.id);
+            let m = at(0.5);
+            let (da, db) = (mean_abs(&m, &a), mean_abs(&m, &b));
+            assert!(da > 0.005 && db > 0.005, "{} {frames:?}: midpoint equals one side (ΔA {da}, ΔB {db})", d.id);
+        }
+        // the first and last frames of an 18 frame transition stay close to the clips
+        let near_a = mean_abs(&apply_framed(&e, &a, &b, 0.01, 1.0, Some(18.0)), &a);
+        let near_b = mean_abs(&apply_framed(&e, &a, &b, 0.99, 1.0, Some(18.0)), &b);
+        assert!(near_a < 0.06 && near_b < 0.06, "{}: jumps at the ends (A {near_a}, B {near_b})", d.id);
+    }
+}
+
+#[test]
+fn a_timed_slide_is_one_smear_that_shortens_with_length() {
+    // Slide moves only the incoming picture: a white column on B, black A.
+    let (column, black) = column_frames(480, 54, 120);
+    let mut e = filmcraft_project::find_effect("slide").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1); // along x
+    let run = |frames: f32| lit_run(&apply_framed(&e, &black, &column, 0.5, 1.0, Some(frames)), 20, 0.002);
+    let (first, last, values) = run(18.0);
+    assert!(last - first >= 20, "the smear is {} px long", last - first + 1);
+    let inner = &values[2..values.len() - 2];
+    let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+    let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
+    let (first36, last36, _) = run(36.0);
+    assert!(last36 - first36 < last - first, "36 frames: {} px, 18 frames: {} px", last36 - first36 + 1, last - first + 1);
+}
+
+#[test]
+fn a_spring_that_turns_back_leaves_no_gaps_in_its_smear() {
+    // At a full bounce the spring is fast in one part of the shutter and turns back in another: samples spread for the
+    // whole path's length lie too far apart in the fast part.
+    let (column, black) = column_frames(480, 8, 250);
+    let mut e = filmcraft_project::find_effect("spring_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("bounce").unwrap().value = ParamValue::Float(100.0);
+    for step in 4..15 {
+        let p = step as f32 / 18.0;
+        let (first, last, v) = lit_run(&apply_framed(&e, &black, &column, p, 1.0, Some(18.0)), 4, 1e-4);
+        let peak = |r: std::ops::Range<usize>| v[r].iter().copied().fold(0.0f32, f32::max);
+        let gaps: Vec<usize> = (3..v.len().saturating_sub(3)).filter(|&i| v[i] < 0.4 * peak(i - 3..i).min(peak(i + 1..i + 4))).map(|i| first + i).collect();
+        assert!(gaps.is_empty(), "at {p}: gaps at {gaps:?} in {first}..={last}");
+    }
+}
+
+#[test]
+fn turning_cards_blur_more_in_a_shorter_transition() {
+    let (a, b) = (frame_a(), frame_b());
+    for id in ["flip_motion", "roll", "spin_motion"] {
+        let def = filmcraft_project::find_effect(id).unwrap();
+        let (mut sharp, mut blurred) = (def.instance(), def.instance());
+        sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+        blurred.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+        let still = apply_framed(&sharp, &a, &b, 0.4, 1.0, Some(9.0));
+        let blur = |frames: f32| mean_abs(&apply_framed(&blurred, &a, &b, 0.4, 1.0, Some(frames)), &still);
+        let (short, long) = (blur(9.0), blur(36.0));
+        assert!(long > 0.0, "{id}: no blur at 36 frames");
+        assert!(short > long * 1.5, "{id}: 9 frames differ from sharp by {short}, 36 frames by {long}");
+    }
+}
+
+/// The lit pixels of row `y` between the first and the last, two in from each end, as (pixels from first to last,
+/// darkest, mean): a smear has no dark pixel in it, a row of copies has.
+fn smear(img: &Image, y: usize) -> (usize, f32, f32) {
+    let (first, last, run) = lit_run(img, y, 1e-4);
+    if last - first < 5 {
+        return (last - first, 1.0, 1.0);
+    }
+    let inner = &run[2..run.len() - 2];
+    (last - first, inner.iter().copied().fold(f32::INFINITY, f32::min), inner.iter().sum::<f32>() / inner.len() as f32)
+}
+
+#[test]
+fn a_timed_block_motion_is_one_smear_not_copies() {
+    // One lane of six blocks along x. A block crosses the frame in under half of the transition, so in one shutter of
+    // an 18 frame transition it goes tens of pixels.
+    let (column, black) = column_frames(480, 8, 100);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let mut longest = 0;
+    for step in 1..18 {
+        let p = step as f32 / 18.0;
+        let (length, darkest, mean) = smear(&apply_framed(&e, &column, &black, p, 1.0, Some(18.0)), 4);
+        longest = longest.max(length);
+        assert!(darkest > mean * 0.1, "at {p}: gaps inside a smear of {length} px: darkest {darkest}, mean {mean}");
+    }
+    assert!(longest >= 20, "the column never went far in one shutter: {longest} px at most");
+}
+
+#[test]
+fn a_timed_motion_camera_blurs_more_in_a_shorter_transition() {
+    let (a, b) = (frame_a(), frame_b());
+    let def = filmcraft_project::find_effect("motion_camera").unwrap();
+    let (mut sharp, mut blurred) = (def.instance(), def.instance());
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    blurred.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    let still = apply_framed(&sharp, &a, &b, 0.4, 1.0, Some(9.0));
+    let blur = |frames: f32| mean_abs(&apply_framed(&blurred, &a, &b, 0.4, 1.0, Some(frames)), &still);
+    let (short, long) = (blur(9.0), blur(36.0));
+    assert!(long > 0.0, "no blur at 36 frames");
+    assert!(short > long * 1.5, "9 frames differ from sharp by {short}, 36 frames by {long}");
+}
+
+/// The shutter samples of a timed, blurred Motion Camera mix A into B where its Dissolve
+/// Position puts the dissolve (#6391), not at a fixed share of the transition.
+#[test]
+fn a_timed_motion_camera_blur_follows_the_dissolve_position() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    let at = |e: &EffectInstance| apply_framed(e, &a, &b, 0.25, 1.0, Some(9.0));
+    let centred = at(&e);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(0.0);
+    assert!(mean_abs(&at(&e), &centred) > 0.01);
+}
+
+/// The dark pixels of row `y` with lit ones close by on both sides: the gaps between copies of a picture.
+fn gaps(img: &Image, y: usize) -> Vec<usize> {
+    let v: Vec<f32> = (0..img.w).map(|x| img.get(x, y)[0]).collect();
+    let peak = |r: std::ops::Range<usize>| v[r].iter().copied().fold(0.0f32, f32::max);
+    (16..v.len().saturating_sub(16)).filter(|&i| v[i] < 0.05 * peak(i - 16..i).min(peak(i + 1..i + 17))).collect()
+}
+
+/// `id` over a white column at `x0` of a black frame of `w` × `h`, at the progresses `at` of a transition of `frames`
+/// frames: where the samples of a shutter are capped, they still leave no gaps in the streak.
+fn assert_capped_streak(id: &str, params: &[(&str, f64)], (w, h, x0): (usize, usize, usize), frames: f32, at: &[f32]) {
+    let (column, _) = column_frames(w, h, x0);
+    let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+    for (name, v) in params {
+        e.params.get_mut(*name).unwrap().value = ParamValue::Float(*v);
+    }
+    if let Some(direction) = e.params.get_mut("direction") {
+        direction.value = ParamValue::Choice(1); // along x
+    }
+    for &p in at {
+        let (_, n) = blur_at(&Tx::new(&e, &column, &column, p, 1.0, Some(frames)));
+        assert_eq!(n, MAX_BLUR_SAMPLES, "{id} at {p}: the samples are not capped");
+        let dark = gaps(&apply_framed(&e, &column, &column, p, 1.0, Some(frames)), h / 2);
+        assert!(dark.is_empty(), "{id} at {p}: {} dark pixels inside the streak, the first at {}", dark.len(), dark[0]);
+    }
+}
+
+#[test]
+fn a_block_motion_faster_than_its_samples_leaves_no_gaps() {
+    assert_capped_streak("block_motion", &[("motion_blur", 50.0)], (1920, 8, 480), 4.0, &[0.3, 0.4]);
+}
+
+/// Where the outgoing picture is transparent (none at the start of a clip, or a small one) the blocks of the incoming one
+/// are seen through its blocks: they leave no gaps either, whether the block above them moves or not.
+#[test]
+fn a_block_motion_from_a_transparent_picture_leaves_no_gaps() {
+    let (column, _) = column_frames(1920, 8, 480);
+    let none = Image::new(1920, 8);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    for p in [0.3, 0.4] {
+        let (_, n) = blur_at(&Tx::new(&e, &none, &column, p, 1.0, Some(4.0)));
+        assert_eq!(n, MAX_BLUR_SAMPLES, "at {p}: the samples are not capped");
+        let out = apply_framed(&e, &none, &column, p, 1.0, Some(4.0));
+        assert!((0..1920).any(|x| out.get(x, 4)[0] > 0.0), "at {p}: the column is not in the frame");
+        let dark = gaps(&out, 4);
+        assert!(dark.is_empty(), "at {p}: {} dark pixels inside the streak, the first at {}", dark.len(), dark[0]);
+    }
+}
+
+/// A block at rest hides all of what goes past below it, up to its edge, and the two never add up to more than white.
+#[test]
+fn a_block_at_rest_covers_the_blocks_below_it_up_to_its_edge() {
+    let black = paint(1920, 8, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    let white = paint(1920, 8, |_, _| [1.0; 4]);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let mut sharp = e.clone();
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    let mut at_rest = 0;
+    for p in (4..20).map(|i| i as f32 * 0.025) {
+        if blur_at(&Tx::new(&e, &black, &white, p, 1.0, Some(4.0))).1 != MAX_BLUR_SAMPLES {
+            continue;
+        }
+        let out = apply_framed(&e, &black, &white, p, 1.0, Some(4.0));
+        let times: Vec<Image> = (-17..=17).map(|k| apply_framed(&sharp, &black, &white, p + k as f32 / 256.0, 1.0, Some(4.0))).collect();
+        for x in 0..1920 {
+            if times.iter().all(|t| t.get(x, 4) == [0.0, 0.0, 0.0, 1.0]) {
+                at_rest += 1;
+                assert!(out.get(x, 4)[0] < 1e-4, "at {p}: {} of the white blocks shows at {x}", out.get(x, 4)[0]);
+            }
+        }
+        let bright = apply_framed(&e, &white, &white, p, 1.0, Some(4.0));
+        assert!(bright.px.iter().all(|v| *v < 1.0 + 1e-4), "at {p}: brighter than white");
+    }
+    assert!(at_rest > 0, "no block is at rest while others move");
+}
+
+/// A block at rest stays as sharp as it is while blocks of the other picture go past below it.
+#[test]
+fn a_block_at_rest_stays_sharp_under_capped_samples() {
+    let (column, _) = column_frames(1920, 8, 1760);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1); // to the left: this block goes last
+    let mut sharp = e.clone();
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    let mut at_rest = 0;
+    for p in (4..20).map(|i| i as f32 * 0.025) {
+        // the shutter is open for an eighth of the four frames: the column is where it was in all of that time
+        let still = |k: i32| apply_framed(&sharp, &column, &column, p + k as f32 / 256.0, 1.0, Some(4.0)).get(1760, 4)[0] == 1.0;
+        let capped = blur_at(&Tx::new(&e, &column, &column, p, 1.0, Some(4.0))).1 == MAX_BLUR_SAMPLES;
+        if !capped || !(-17..=17).all(still) {
+            continue;
+        }
+        at_rest += 1;
+        let out = apply_framed(&e, &column, &column, p, 1.0, Some(4.0));
+        assert!((out.get(1760, 4)[0] - 1.0).abs() < 1e-4, "at {p}: the column at rest is {}", out.get(1760, 4)[0]);
+    }
+    assert!(at_rest > 0, "the column is never at rest while other blocks move");
+}
+
+#[test]
+fn a_motion_camera_faster_than_its_samples_leaves_no_gaps() {
+    assert_capped_streak("motion_camera", &[("motion_blur", 100.0), ("zoom", 200.0), ("rotation", 0.0)], (1920, 8, 1500), 2.0, &[0.3, 0.5, 0.7]);
+}
+
+/// A shutter too short to tell its samples apart takes one, however many a huge turn asks for.
+#[test]
+fn a_motion_camera_with_a_shutter_too_short_to_sample_draws_one_picture() {
+    let (column, _) = column_frames(1920, 8, 960);
+    let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
+    e.params.get_mut("rotation").unwrap().value = ParamValue::Float(10_000_000.0);
+    let mut sharp = e.clone();
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.1);
+    assert_eq!(blur_at(&Tx::new(&e, &column, &column, 0.5, 1.0, Some(200.0))).1, MAX_BLUR_SAMPLES);
+    let out = apply_framed(&e, &column, &column, 0.5, 1.0, Some(200.0));
+    let still = apply_framed(&sharp, &column, &column, 0.5, 1.0, Some(200.0));
+    // the column stands where the camera turns, so it is in both pictures: black against black would prove nothing
+    assert!(still.px.chunks(4).any(|p| p[0] > 0.5), "the column is not in the frame");
+    let apart = out.px.iter().zip(&still.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(apart < 1e-3, "{apart} from the picture without blur");
+}
+
+#[test]
+fn an_earthquake_faster_than_its_samples_leaves_no_gaps() {
+    assert_capped_streak("earthquake", &[("motion_blur", 100.0), ("shake", 400.0)], (1200, 1000, 600), 12.0, &[0.35, 0.5, 0.65]);
+}
