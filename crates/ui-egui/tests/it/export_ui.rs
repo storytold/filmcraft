@@ -857,6 +857,8 @@ fn a_custom_range_ending_before_it_starts_cannot_be_exported() {
     assert!(greyed(&mut d, "export.sendToQueue"), "Send to Queue is greyed out");
     let said = length(&mut d);
     assert!(!said.contains("frame"), "no length for a range that ends before it starts: {said}");
+    let reason = d.harness.get_by_label(&said).accesskit_node().live();
+    assert_eq!(reason, egui::accesskit::Live::Polite, "the reason is announced");
     assert!(d.queue().is_empty(), "nothing is queued");
     // End after Start again: both buttons work and the length is back
     d.ok("ui.set", json!({"export": {"customEnd": 6.0}}));

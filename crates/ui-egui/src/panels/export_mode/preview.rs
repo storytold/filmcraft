@@ -318,11 +318,12 @@ fn preview_details(
     use craft::behavior::ColumnWidth;
     use craft::theme::variant::Tone;
     use craft::ui::contract::Pad;
-    use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, Entry, Politeness, Props as _, Show as _, ShowContainer as _};
     use craft::ui::display::{Picture, PictureSize, Shade, Text};
     use craft::ui::layout_components::Stack;
     use craft::ui::layout_components::{Grid, Row};
     use craft::ui::list::ThumbAspect;
+    use craft::ui::notices::{Notice, NoticeLayout};
     use craft::ui::pickers::Select;
     use craft::ui::style::SurfaceKind;
     use craft::ui::text::NumberField;
@@ -389,7 +390,12 @@ fn preview_details(
         }
         // A range the export refuses says why in place of its length.
         if is_backwards(ex) {
-            Text::new(range_refused_why()).tone(Tone::Bad).automation_key("export.range.duration").show(ui);
+            // A live region: the reason appears away from the field being typed in.
+            Notice::new(Tone::Bad, range_refused_why())
+                .layout(NoticeLayout::Inline)
+                .announce(Politeness::Polite)
+                .automation_key("export.range.duration")
+                .show(ui);
         } else {
             let (start, end) = range_ticks(ex, q);
             let span = filmcraft_time::TimeRange::from_bounds(start, end);
