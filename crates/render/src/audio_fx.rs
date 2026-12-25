@@ -516,8 +516,9 @@ mod tests {
         play(&second);
         assert_eq!(cached(), 2);
         drop(first);
-        play(&open());
-        assert_eq!(cached(), 2, "the second source and the last one");
+        let third = open();
+        play(&third);
+        assert_eq!(cached(), 2, "the second and the third source");
     }
 
     /// #6503: a new Convolution Reverb keeps a left-only source out of the right channel; one
