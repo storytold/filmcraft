@@ -390,14 +390,14 @@ impl FilmThumbs<'_> {
     fn resolve(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, std::sync::Arc<crate::frames::Rgba>)> {
         let (wanted, time, scale, scrubbing) = self.frame(key, side)?;
         if let Some(image) = self.app.frames.get(&wanted) {
-            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size, crate::frames::SCRUB_VIEW_PROJECT);
+            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size, crate::frames::SCRUB_VIEW_PROJECT, Some(wanted));
             return Some((wanted, image));
         }
         if scrubbing {
             self.app.frames.request_scrub_thumb(wanted, time, scale, &self.app.session.project, crate::frames::SCRUB_VIEW_PROJECT);
         } else {
             // The pointer left: queued hover positions for this tile are stale now.
-            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size);
+            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size, crate::frames::SCRUB_VIEW_PROJECT, Some(wanted));
             self.app.frames.request(wanted, time, scale, &self.app.session.project, 50);
         }
         self.app.frames.nearest_cached(wanted)

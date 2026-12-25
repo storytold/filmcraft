@@ -70,7 +70,7 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
     let key = FrameKey { target: Target::Item(id), frame, size: width, revision: rev, draft: false };
     let name = format!("mbthumb-{}-{}", id.0, width);
     let tex = if let Some(img) = app.frames.get(&key) {
-        app.frames.drop_queued_scrub_thumbs(key.target, key.size, crate::frames::SCRUB_VIEW_MEDIA_BROWSER);
+        app.frames.drop_queued_scrub_thumbs(key.target, key.size, crate::frames::SCRUB_VIEW_MEDIA_BROWSER, Some(key));
         let tid = app.texture_for(ctx, &name, key, &img);
         Some((tid, vec2(img.w as f32, img.h as f32)))
     } else {
@@ -79,7 +79,7 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
         if scrubbing {
             app.frames.request_scrub_thumb(key, time, scale, &proj, crate::frames::SCRUB_VIEW_MEDIA_BROWSER);
         } else {
-            app.frames.drop_queued_scrub_thumbs(key.target, key.size);
+            app.frames.drop_queued_scrub_thumbs(key.target, key.size, crate::frames::SCRUB_VIEW_MEDIA_BROWSER, Some(key));
             app.frames.request(key, time, scale, &proj, 50);
         }
         if let Some((near_key, img)) = app.frames.nearest_cached(key) {

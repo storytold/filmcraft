@@ -1074,15 +1074,34 @@ impl FrameServer {
         });
     }
 
-    /// Drop any queued hover-scrub jobs for `(target, size, view)` (for example when scrubbing
-    /// lands on an already-cached frame or leaves hover back to the cached poster frame). Jobs
-    /// owned by another view or shared across views (`SHARED_VIEW`) are left alone.
-    pub fn drop_queued_scrub_thumbs(&self, target: Target, size: u32, view: u32) {
+    /// Drop any queued hover-scrub jobs and cancel stale running hover-only decodes for
+    /// `(target, size, view)` (for example when scrubbing lands on an already-cached frame or
+    /// leaves hover back to the cached poster frame). Jobs owned by another view or shared across
+    /// views (`SHARED_VIEW`) are left alone; `keep` (when given) is never cancelled.
+    pub fn drop_queued_scrub_thumbs(&self, target: Target, size: u32, view: u32, keep: Option<FrameKey>) {
+        // Queue before in-flight, as in the workers. Run running cancellation even when the queue
+        // is empty so an obsolete decode releases its background slot immediately.
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        if q.is_empty() {
-            return;
+        let running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        if !q.is_empty() {
+            self.prune_queued_scrub_thumbs_locked(&mut q, target, size, view, keep);
         }
-        self.prune_queued_scrub_thumbs_locked(&mut q, target, size, view, None);
+        self.cancel_running_scrub_thumbs_locked(&running, target, size, view, keep);
+    }
+
+    fn cancel_running_scrub_thumbs_locked(
+        &self,
+        running: &[(FrameKey, Arc<AtomicBool>, bool, u32, bool, bool)],
+        target: Target,
+        size: u32,
+        view: u32,
+        keep: Option<FrameKey>,
+    ) {
+        for (k, c, _, v, running_scrub, _) in running.iter() {
+            if *running_scrub && *v == view && k.target == target && k.size == size && keep != Some(*k) {
+                c.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     fn prune_queued_scrub_thumbs_locked(&self, q: &mut VecDeque<Job>, target: Target, size: u32, view: u32, keep: Option<FrameKey>) {
@@ -1154,7 +1173,7 @@ impl FrameServer {
         let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
         if cached && !scrub {
             if scrub_thumb {
-                self.drop_queued_scrub_thumbs(key.target, key.size, view);
+                self.drop_queued_scrub_thumbs(key.target, key.size, view, Some(key));
             }
             hit();
             return;
@@ -1172,19 +1191,18 @@ impl FrameServer {
         let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
         if scrub_thumb {
             // A hover position the pointer has already left: cancel its running decode so the
-            // serial background slot is not spent finishing a frame nobody will see. The exact
-            // frame being asked for now is never cancelled by this.
-            for (k, c, _, _, running_scrub, _) in running.iter() {
-                if *running_scrub && k.target == key.target && k.size == key.size && k.frame != key.frame {
-                    c.store(true, Ordering::Relaxed);
-                }
-            }
+            // background slot is not spent finishing a frame nobody will see. The exact frame
+            // being asked for now, and jobs owned by another view or shared across views, are
+            // never cancelled by this.
+            self.cancel_running_scrub_thumbs_locked(&running, key.target, key.size, view, Some(key));
         }
         let running_hit = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed));
         let in_progress = running_hit.is_some();
-        if let Some((_, _, running_prefetch, v, ..)) = running_hit {
+        if let Some((_, _, running_prefetch, v, running_scrub, _)) = running_hit {
             // A prefetch asked for by a monitor is now a foreground frame.
             *running_prefetch &= prefetch;
+            // An ordinary request joining a running hover job claims it so later hovers won't cancel it.
+            *running_scrub &= scrub_thumb;
             share(v);
             if scrub_thumb {
                 self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, view, None);
@@ -2673,14 +2691,31 @@ mod tests {
         let key = |item, frame| FrameKey { target: Target::Item(ItemId(item)), frame, size: 160, revision: 0, draft: false };
         let stale = Arc::new(AtomicBool::new(false));
         let other = Arc::new(AtomicBool::new(false));
+        let other_view = Arc::new(AtomicBool::new(false));
         let exact = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(1, 10), stale.clone(), false, 0, true, true));
-        fs.shared.in_flight.lock().unwrap().push((key(2, 10), other.clone(), false, 0, true, true));
-        fs.shared.in_flight.lock().unwrap().push((key(1, 40), exact.clone(), false, 0, true, true));
-        fs.request_scrub_thumb(key(1, 40), filmcraft_time::Tick::ZERO, 0.25, &p);
+        fs.shared.in_flight.lock().unwrap().push((key(1, 10), stale.clone(), false, super::SCRUB_VIEW_PROJECT, true, true));
+        fs.shared.in_flight.lock().unwrap().push((key(2, 10), other.clone(), false, super::SCRUB_VIEW_PROJECT, true, true));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 12), other_view.clone(), false, super::SCRUB_VIEW_MEDIA_BROWSER, true, true));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 40), exact.clone(), false, super::SCRUB_VIEW_PROJECT, true, true));
+        fs.request_scrub_thumb(key(1, 40), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
         assert!(stale.load(Ordering::Relaxed), "the abandoned hover position's decode is cancelled");
         assert!(!other.load(Ordering::Relaxed), "another clip's scrub decode is left alone");
+        assert!(!other_view.load(Ordering::Relaxed), "another panel's scrub decode is left alone");
         assert!(!exact.load(Ordering::Relaxed), "the exact frame now asked for is not cancelled");
+
+        // An ordinary request joining a running hover job clears running_scrub so a later hover
+        // cannot cancel the shared decode.
+        let joined = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 60), joined.clone(), false, super::SCRUB_VIEW_PROJECT, true, true));
+        fs.request(key(1, 60), filmcraft_time::Tick::ZERO, 0.25, &p, 50);
+        fs.request_scrub_thumb(key(1, 80), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        assert!(!joined.load(Ordering::Relaxed), "ordinary request claiming a hover job clears running_scrub");
+
+        // Cache-hit cleanup cancels obsolete running hover-only decodes even with an empty queue.
+        let stale_hit = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 70), stale_hit.clone(), false, super::SCRUB_VIEW_PROJECT, true, true));
+        fs.drop_queued_scrub_thumbs(Target::Item(ItemId(1)), 160, super::SCRUB_VIEW_PROJECT, Some(key(1, 40)));
+        assert!(stale_hit.load(Ordering::Relaxed), "cache-hit cleanup cancels stale running hover decode");
     }
 
     #[test]
@@ -2754,13 +2789,13 @@ mod tests {
 
         // Another panel's cache hit or scrub request for the same target and size does not drop
         // Project's queued scrub job, and sharing the exact frame preserves it for both.
-        server.drop_queued_scrub_thumbs(scrub_b.target, scrub_b.size, super::SCRUB_VIEW_MEDIA_BROWSER);
+        server.drop_queued_scrub_thumbs(scrub_b.target, scrub_b.size, super::SCRUB_VIEW_MEDIA_BROWSER, None);
         assert!(server.shared.queue.lock().unwrap().iter().any(|j| j.key == scrub_b));
         server.request_scrub_thumb(scrub_b, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_MEDIA_BROWSER);
         let browser_next = FrameKey { target: Target::Item(ItemId(1)), frame: 45, size: 160, revision: 0, draft: false };
         server.request_scrub_thumb(browser_next, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_MEDIA_BROWSER);
         assert!(server.shared.queue.lock().unwrap().iter().any(|j| j.key == scrub_b), "shared exact-frame job must stay queued");
-        server.drop_queued_scrub_thumbs(browser_next.target, browser_next.size, super::SCRUB_VIEW_MEDIA_BROWSER);
+        server.drop_queued_scrub_thumbs(browser_next.target, browser_next.size, super::SCRUB_VIEW_MEDIA_BROWSER, None);
 
         // Requesting an already-cached scrub frame drops obsolete queued scrub jobs too,
         // while keeping resting thumbnails and other items intact.
