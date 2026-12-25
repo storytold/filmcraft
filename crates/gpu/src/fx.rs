@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use filmcraft_render::effects::{Soft, gauss_radius, gaussian_passes};
 use filmcraft_render::gpufx::FxOp;
 use filmcraft_render::plan::LayerFx;
 
@@ -44,6 +45,10 @@ const OP_VIGNETTE: u32 = 19;
 const OP_BOX: u32 = 20;
 const OP_DIRECTIONAL: u32 = 22;
 const OP_UNSHARP: u32 = 23;
+const OP_ENC_PM: u32 = 37;
+const OP_GAUSS: u32 = 38;
+const OP_SHARPEN_REF: u32 = 39;
+const OP_UNSHARP_REF: u32 = 40;
 const OP_CROP: u32 = 24;
 const OP_RESAMPLE: u32 = 25;
 const OP_HFLIP: u32 = 26;
@@ -226,6 +231,40 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 s.unsharp_blur = true;
             }
             let mut s = step(OP_UNSHARP, [0; 4], &[*amount, *threshold]);
+            s.combine = true;
+            out.push(s);
+        }
+        FxOp::SharpenRef { gain, dist, hdr } => {
+            let mut e = step(OP_ENC_PM, [0; 4], &[]);
+            e.unsharp_blur = true;
+            out.push(e);
+            let mut s = step(OP_SHARPEN_REF, [*hdr as u32, 0, 0, 0], &[*gain, *dist]);
+            s.combine = true;
+            out.push(s);
+        }
+        FxOp::UnsharpRef { soft, amount, threshold, hdr } => {
+            // the blur runs on the encoded picture; the combine reads the original beside it
+            let mut e = step(OP_ENC_PM, [0; 4], &[]);
+            e.unsharp_blur = true;
+            out.push(e);
+            let first = out.len();
+            match soft {
+                Soft::Taps { sx, sy } => {
+                    for (sigma, vertical) in [(*sx, 0), (*sy, 1)] {
+                        for pass in gaussian_passes(sigma) {
+                            out.push(step(OP_GAUSS, [gauss_radius(pass) as u32, 0, vertical, 0], &[pass]));
+                        }
+                    }
+                }
+                Soft::Boxes { rx, ry } => {
+                    boxes(rx, false, true, &mut out);
+                    boxes(ry, true, true, &mut out);
+                }
+            }
+            for s in &mut out[first..] {
+                s.unsharp_blur = true;
+            }
+            let mut s = step(OP_UNSHARP_REF, [*hdr as u32, 0, 0, 0], &[*amount, *threshold]);
             s.combine = true;
             out.push(s);
         }
