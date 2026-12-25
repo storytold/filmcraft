@@ -15,6 +15,15 @@ fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, val
     });
 }
 
+/// As [`line`], but the layout reserves the width of `sample`: a value that changes width every
+/// pass (the playhead, the fps) otherwise re-lays-out the window each pass, and the discard pass
+/// that follows re-runs the whole UI.
+fn line_sampled(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, value: String, sample: String) {
+    Field::new(label).value(value.clone()).show(ui, |ui, _| {
+        Text::new(value.clone()).sample(sample.clone()).show(ui);
+    });
+}
+
 fn clip_names(tracks: &[filmcraft_project::Track], at: filmcraft_time::Tick) -> Vec<&str> {
     tracks.iter().map(|track| track.item_at(at).map_or("", |clip| clip.name.as_str())).collect()
 }
@@ -94,7 +103,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             ),
                         );
                         let at = app.session.playhead();
-                        line(ui, tl!("Playhead"), format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000));
+                        let playhead = format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000);
+                        // '4' is the widest digit in the bundled Inter face ('8' and '0' are narrower),
+                        // so the sample is never narrower than the value it reserves room for.
+                        let playhead_sample = playhead.chars().map(|c| if c.is_ascii_digit() { '4' } else { c }).collect::<String>();
+                        line_sampled(ui, tl!("Playhead"), playhead, playhead_sample);
                         // Keep the timecode and performance counters live. Replay only unchanged track rows.
                         // Using the displayed names also catches renames with the playhead parked.
                         let captions = (item.is_some(), has_video, has_dolby, has_audio);
@@ -112,7 +125,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                     Divider::horizontal().show(ui);
                     let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
-                    line(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));
+                    let ui_value = tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued);
+                    // Widest-digit template with headroom: fps clamps at 480, and a stalled queue can
+                    // reach five digits, so both stay inside the reservation.
+                    let ui_sample = tlf!("{fps} fps · {n} frames queued", fps = "4444", n = 44444);
+                    line_sampled(ui, tl!("UI"), ui_value, ui_sample);
                 });
             },
         );
