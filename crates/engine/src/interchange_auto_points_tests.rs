@@ -412,3 +412,236 @@ fn fcpxml_video_still_can_be_relinked_after_save_and_reopen() {
     assert_eq!(crate::media_test_util::frame_rgba(&mut online, 150, 1.0), crate::media_test_util::frame_rgba(&mut reopened, 150, 1.0));
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// The project saved after importing `doc`, opened again, with the import's report and its first
+/// video clip.
+fn saved_and_opened_again(dir: &std::path::Path, name: &str, doc: &str) -> (serde_json::Value, TrackItem) {
+    let file = dir.join(name);
+    std::fs::write(&file, doc).unwrap();
+    let mut s = Session::default();
+    let (r, seq) = import(&mut s, &file);
+    let path = dir.join("p.fcproj").to_string_lossy().to_string();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": path})).unwrap_or_else(|e| panic!("the project saved after importing {name} doesn't open: {e}\n{doc}"));
+    assert_eq!(filmcraft_format::encode(&t.project, false), filmcraft_format::encode(&s.project, false));
+    (r["report"].clone(), first_clip(&t, seq))
+}
+
+fn says_not_finite(report: &serde_json::Value) -> bool {
+    report.to_string().contains("not finite numbers")
+}
+
+/// JSON has no NaN and no infinity, so a number a document gives as one was saved as `null`: the
+/// project and every auto-save after the import could not be opened again.
+#[test]
+fn a_project_saved_after_importing_numbers_that_are_not_finite_opens_again() {
+    let d = tmp_dir("ix-not-finite");
+    let xml = xml_with_a_scale_only_motion_filter();
+    let scale = |clip: &TrackItem| clip.effect("motion").unwrap().f64_at("scale", Tick::ZERO);
+    for bad in ["NaN", "inf", "-infinity", "1e999"] {
+        let (report, clip) = saved_and_opened_again(&d, "cut.xml", &xml.replace("<value>50</value>", &format!("<value>{bad}</value>")));
+        assert_eq!(scale(&clip), 100.0, "{bad}: the parameter's default");
+        assert!(says_not_finite(&report), "{bad}: {report}");
+    }
+
+    // of an animated parameter only the keyframe goes
+    let keyframes = "<value>NaN</value><keyframe><when>0</when><value>NaN</value></keyframe><keyframe><when>12</when><value>80</value></keyframe>";
+    let (report, clip) = saved_and_opened_again(&d, "cut.xml", &xml.replace("<value>50</value>", keyframes));
+    let p = clip.effect("motion").unwrap().param("scale").unwrap();
+    assert_eq!((p.keyframes.len(), p.value.as_f64()), (1, Some(80.0)));
+    assert!(says_not_finite(&report), "{report}");
+
+    // a document of finite numbers comes in as it is
+    let (report, clip) = saved_and_opened_again(&d, "cut.xml", &xml);
+    assert_eq!(scale(&clip), 50.0);
+    assert!(!says_not_finite(&report), "{report}");
+
+    let fcpxml = |adjust: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.9">
+  <resources>
+    <format id="r1" frameDuration="1/24s" width="1920" height="1080"/>
+    <asset id="r2" name="shot" start="0s" duration="1s" hasVideo="1" format="r1"><media-rep kind="original-media" src="file:///nowhere/shot.mov"/></asset>
+  </resources>
+  <library><event><project name="Cut"><sequence format="r1" duration="1s"><spine>
+    <asset-clip ref="r2" name="shot" offset="0s" start="0s" duration="1s">{adjust}</asset-clip>
+  </spine></sequence></project></event></library>
+</fcpxml>"#
+        )
+    };
+    for (adjust, effect, param, default) in [
+        (r#"<adjust-transform rotation="nan"/>"#, "motion", "rotation", 0.0),
+        (r#"<adjust-transform scale="inf inf"/>"#, "motion", "scale", 100.0),
+        (r#"<adjust-blend amount="NaN"/>"#, "opacity", "opacity", 100.0),
+    ] {
+        let (report, clip) = saved_and_opened_again(&d, "cut.fcpxml", &fcpxml(adjust));
+        assert_eq!(clip.effect(effect).unwrap().f64_at(param, Tick::ZERO), default, "{adjust}");
+        assert!(says_not_finite(&report), "{adjust}: {report}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A colour matte is an item of its own, outside every sequence, and its channels are `f32`: a
+/// number that fits an `f64` can still be infinite there.
+#[test]
+fn a_project_saved_after_importing_a_colour_that_is_not_finite_opens_again() {
+    let d = tmp_dir("ix-colour-not-finite");
+    let xml = |red: &str, alpha: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="4"><sequence id="s"><name>Cut</name><duration>24</duration>{RATE}<media><video>
+  <format><samplecharacteristics>{RATE}<width>1920</width><height>1080</height></samplecharacteristics></format>
+  <track><generatoritem id="g"><name>Backdrop</name>{RATE}<start>0</start><end>24</end><in>0</in><out>24</out>
+    <effect><name>Color</name><effectid>Color</effectid><effecttype>generator</effecttype>
+      <parameter><parameterid>fillcolor</parameterid><value><alpha>{alpha}</alpha><red>{red}</red><green>255</green><blue>0</blue></value></parameter>
+    </effect></generatoritem></track>
+</video></media></sequence></xmeml>"#
+        )
+    };
+    let otio = |reference: serde_json::Value| {
+        let time = |v: i64| json!({"OTIO_SCHEMA": "RationalTime.1", "value": v, "rate": 24});
+        let range = json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": time(0), "duration": time(24)});
+        let clip = json!({"OTIO_SCHEMA": "Clip.1", "name": "Backdrop", "source_range": range, "media_reference": reference});
+        let track = json!({"OTIO_SCHEMA": "Track.1", "name": "V1", "kind": "Video", "children": [clip]});
+        json!({"OTIO_SCHEMA": "Timeline.1", "name": "Cut", "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [track]}}).to_string()
+    };
+    let matte = |color: serde_json::Value| {
+        otio(json!({"OTIO_SCHEMA": "GeneratorReference.1", "name": "Backdrop", "generator_kind": "SolidColor", "parameters": {"color": color}}))
+    };
+    for (name, doc, color, bad) in [
+        ("cut.xml", xml("NaN", "255"), [0.0, 1.0, 0.0, 1.0], true),
+        ("cut.xml", xml("1e999", "inf"), [0.0, 1.0, 0.0, 1.0], true),
+        ("cut.xml", xml("1e200", "255"), [0.0, 1.0, 0.0, 1.0], true),
+        ("cut.xml", xml("255", "0"), [1.0, 1.0, 0.0, 0.0], false),
+        ("cut.otio", matte(json!([1e39, 0.5, 0.25, -1e39])), [0.0, 0.5, 0.25, 1.0], true),
+        ("cut.otio", matte(json!([2.0, 0.5, 0.25, 0.75])), [2.0, 0.5, 0.25, 0.75], false),
+    ] {
+        let file = d.join(name);
+        std::fs::write(&file, &doc).unwrap();
+        let mut s = Session::default();
+        let (r, _) = import(&mut s, &file);
+        let path = d.join("p.fcproj").to_string_lossy().to_string();
+        s.execute("file.saveAs", json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", json!({"path": path})).unwrap_or_else(|e| panic!("the project saved after importing {name} doesn't open: {e}\n{doc}"));
+        let colors: Vec<_> = t
+            .project
+            .items
+            .values()
+            .filter_map(|i| match &i.as_media()?.media {
+                filmcraft_project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color }) => Some(*color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colors, [color], "{doc}");
+        assert_eq!(says_not_finite(&r["report"]), bad, "{r}\n{doc}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Whatever else a document brings in that a project file can't hold (here a text colour in the
+/// metadata FilmCraft writes) refuses the import, before it is in the project.
+#[test]
+fn an_import_that_a_project_file_cannot_hold_is_refused() {
+    let d = tmp_dir("ix-not-storable");
+    let import_with_red = |red: f64| {
+        let layer = json!({"runs": [{"start": 0, "end": 1, "fill": [red, 0.0, 0.0, 1.0]}]});
+        let metadata = json!({"filmcraft": {"effects": [{"effect": "graphic.text", "enabled": true, "params": {}, "layer": layer}]}});
+        let track = json!({"OTIO_SCHEMA": "Track.1", "name": "V1", "kind": "Video", "children": [], "metadata": metadata});
+        let file = d.join("cut.otio");
+        std::fs::write(&file, json!({"OTIO_SCHEMA": "Timeline.1", "name": "Cut", "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [track]}}).to_string())
+            .unwrap();
+        let mut s = Session::default();
+        let before = s.project.clone();
+        let said = format!("{:?}", s.execute("file.import", json!({"paths": [file]})));
+        let path = d.join("p.fcproj").to_string_lossy().to_string();
+        s.execute("file.saveAs", json!({"path": path})).unwrap();
+        Session::default().execute("file.open", json!({"path": path})).unwrap_or_else(|e| panic!("the saved project doesn't open: {e}"));
+        (said, s.project.items == before.items)
+    };
+    let (said, unchanged) = import_with_red(1e39);
+    assert!(said.contains("project file can't hold"), "{said}");
+    assert!(unchanged);
+    let (said, unchanged) = import_with_red(0.5);
+    assert!(!said.contains("project file can't hold") && !unchanged, "{said}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Missing media keeps the frame size its document gives. Opening a project refuses a size no
+/// picture has, so such a size is replaced; (0, 0) says it is not known.
+#[test]
+fn a_project_saved_after_importing_media_of_an_impossible_size_opens_again() {
+    let d = tmp_dir("ix-media-size");
+    let xml = |w: &str, h: &str| {
+        xml_with_a_scale_only_motion_filter()
+            .replace("<width>3840</width>", &format!("<width>{w}</width>"))
+            .replace("<height>2160</height>", &format!("<height>{h}</height>"))
+    };
+    let fcpxml = |w: &str, h: &str| {
+        format!(
+            r#"<fcpxml version="1.9"><resources>
+<format id="r1" frameDuration="1/24s" width="1920" height="1080"/><format id="r2" frameDuration="1/24s" width="{w}" height="{h}"/>
+<asset id="r3" name="shot" start="0s" duration="1s" hasVideo="1" format="r2"><media-rep kind="original-media" src="file:///nowhere/shot.mov"/></asset>
+</resources><project name="Cut"><sequence format="r1" duration="1s"><spine>
+<asset-clip ref="r3" offset="0s" name="shot" start="0s" duration="1s"/>
+</spine></sequence></project></fcpxml>"#
+        )
+    };
+    let mut cases = vec![("cut.xml", xml("-1", "2160"), (1920, 1080), true)];
+    for (w, h, size, bad) in [
+        ("0", "1080", (1920, 1080), true),
+        ("100000", "1080", (1920, 1080), true),
+        ("32768", "32768", (1920, 1080), true),
+        ("0", "0", (0, 0), false),
+        ("3840", "2160", (3840, 2160), false),
+    ] {
+        cases.push(("cut.xml", xml(w, h), size, bad));
+        cases.push(("cut.fcpxml", fcpxml(w, h), size, bad));
+    }
+    for (name, doc, size, bad) in cases {
+        let file = d.join(name);
+        std::fs::write(&file, &doc).unwrap();
+        let mut s = Session::default();
+        let (r, _) = import(&mut s, &file);
+        let path = d.join("p.fcproj").to_string_lossy().to_string();
+        s.execute("file.saveAs", json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        t.execute("file.open", json!({"path": path})).unwrap_or_else(|e| panic!("the project saved after importing {name} doesn't open: {e}\n{doc}"));
+        let sizes: Vec<_> = t.project.items.values().filter_map(|i| i.as_media()?.info.video.as_ref().map(|v| (v.width, v.height))).collect();
+        assert_eq!(sizes, [size], "{doc}");
+        assert_eq!(r["report"].to_string().contains("frame size"), bad, "{r}\n{doc}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The effects on a sequence's master are looked at like those on its tracks.
+#[test]
+fn a_master_effect_with_a_number_that_is_not_finite_is_repaired() {
+    let d = tmp_dir("ix-master-not-finite");
+    let file = d.join("cut.otio");
+    let red = |red: f64| json!({"Color": [red, 0.0, 0.0, 1.0]});
+    let import_with = |color: serde_json::Value| {
+        let effect = json!({"effect": "tint", "enabled": true, "params": {"color": color}});
+        let doc = json!({"OTIO_SCHEMA": "Timeline.1", "name": "Cut", "metadata": {"filmcraft": {"master_effects": [effect]}},
+            "tracks": {"OTIO_SCHEMA": "Stack.1", "children": []}});
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let mut s = Session::default();
+        let (r, seq) = import(&mut s, &file);
+        assert!(says_not_finite(&r["report"]), "{r}");
+        (s, seq)
+    };
+    // an animated parameter whose own value alone is bad takes its first keyframe's, and says so too
+    let (s, seq) = import_with(json!({"value": red(1e39), "keyframes": [{"time": 0, "interp": "Linear", "value": red(0.5)}]}));
+    let color = s.project.sequence(seq).unwrap().master_effects[0].param("color").unwrap();
+    assert_eq!((color.keyframes.len(), color.value.as_color()), (1, Some([0.5, 0.0, 0.0, 1.0])));
+    let (mut s, seq) = import_with(json!({"value": red(1e39)}));
+    assert_eq!(s.project.sequence(seq).unwrap().master_effects.len(), 1);
+    let path = d.join("p.fcproj").to_string_lossy().to_string();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    Session::default().execute("file.open", json!({"path": path})).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}

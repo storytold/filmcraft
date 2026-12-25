@@ -356,6 +356,23 @@ impl ItemKind {
 }
 
 impl ProjectItem {
+    /// Refuse an item a project file can't be opened with: only values that would overflow or
+    /// exhaust memory later. Media may have the size (0, 0), one that is not known.
+    pub fn check_bounds(&self) -> Result<(), String> {
+        let name = &self.name;
+        match &self.kind {
+            ItemKind::Media(media) => match &media.info.video {
+                Some(video) if (video.width, video.height) != (0, 0) => {
+                    crate::validate_frame_size(video.width, video.height).map_err(|e| format!("media `{name}`: {e}"))
+                }
+                _ => Ok(()),
+            },
+            ItemKind::Sequence(sequence) => sequence.check_bounds().map_err(|e| format!("sequence `{name}`: {e}")),
+            ItemKind::Script(doc) => doc.validate().map_err(|e| format!("script `{name}`: {e}")),
+            ItemKind::Subclip { .. } | ItemKind::Graphic { .. } | ItemKind::AdjustmentLayer { .. } => Ok(()),
+        }
+    }
+
     /// Visit the id of each project item this one needs: a subclip's parent, a sequence's clips,
     /// camera angles and merged clips, a script's linked takes. Not transitive, and an id can repeat
     /// or name an item the project no longer has.

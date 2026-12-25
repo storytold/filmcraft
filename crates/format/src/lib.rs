@@ -122,23 +122,10 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
 
 /// Refuse an item that can't be opened.
 fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> {
-    let name = &item.name;
-    match &item.kind {
-        filmcraft_project::ItemKind::Media(media) => match &media.info.video {
-            Some(video) if (video.width, video.height) != (0, 0) => {
-                filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))
-            }
-            _ => Ok(()),
-        },
-        filmcraft_project::ItemKind::Sequence(sequence) => sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{name}`: {e}"))),
-        filmcraft_project::ItemKind::Script(doc) => doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{name}`: {e}"))),
-        filmcraft_project::ItemKind::Subclip { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::AdjustmentLayer { .. } => {
-            Ok(())
-        }
-    }
+    item.check_bounds().map_err(FormatError::Corrupt)
 }
 
-/// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
+/// Refuse only values that would overflow or exhaust memory later (`ProjectItem::check_bounds`);
 /// structural rules such as overlaps are left to the editor, so projects that open today still open.
 fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
     // Graphic layers written before they carried a uid get a stable identity now, before any
