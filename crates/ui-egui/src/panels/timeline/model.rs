@@ -449,23 +449,44 @@ impl ct::TimelineModel for SequenceModel<'_> {
                 out.sort_by_key(|info| preview.span(ClipId(info.id.0)).is_some());
             }
         } else if let Some(tr) = self.seq.caption_tracks.iter().find(|t| t.id == pid) {
+            let preview = &self.app.tl.preview;
+            let copying = preview.copying();
             for c in &tr.captions {
-                let range = TimeRange::new(c.start, c.duration);
-                if range.overlaps(&visible) {
-                    out.push(ClipInfo {
-                        id: ct::ClipId(c.id.0),
-                        track,
-                        range,
-                        name: c.text.lines().next().unwrap_or_default(),
-                        label: None,
-                        // A caption stays enabled when its track's output is off: production kept the caption's fill
-                        // and its editing and dimmed only its text, which the lane does from the track's output.
-                        enabled: true,
-                        source: None,
-                        ..Default::default()
-                    });
+                // A caption follows the pointer while it is dragged or trimmed: the preview span is what the
+                // commit will apply, so the bar moves with the mouse instead of jumping on release.
+                let span = preview.span(ClipId(c.id.0));
+                let bars: Vec<(Tick, Tick, bool)> = if copying {
+                    // A copy stays where it is and its copy shows on the same track, like a clip.
+                    match span {
+                        Some((s, d, _)) => vec![(c.start, c.duration, false), (s, d, true)],
+                        None => vec![(c.start, c.duration, false)],
+                    }
+                } else if let Some((s, d, _)) = span {
+                    vec![(s, d, false)]
+                } else {
+                    vec![(c.start, c.duration, false)]
+                };
+                for (start, dur, copy) in bars {
+                    let range = TimeRange::new(start, dur);
+                    if range.overlaps(&visible) {
+                        out.push(ClipInfo {
+                            id: ct::ClipId(c.id.0),
+                            track,
+                            range,
+                            name: c.text.lines().next().unwrap_or_default(),
+                            label: None,
+                            // A caption stays enabled when its track's output is off: production kept the caption's fill
+                            // and its editing and dimmed only its text, which the lane does from the track's output.
+                            enabled: true,
+                            source: None,
+                            copy,
+                            ..Default::default()
+                        });
+                    }
                 }
             }
+            // The captions the gesture carries paint last, over the resting bars they pass.
+            out.sort_by_key(|info| preview.span(ClipId(info.id.0)).is_some());
         }
         out
     }
