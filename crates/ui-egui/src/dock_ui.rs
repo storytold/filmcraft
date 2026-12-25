@@ -213,7 +213,10 @@ impl FilmcraftApp {
                 self.show_panel(panel);
                 return Ok(());
             }
-            return self.apply_dock(Action::activate(panel));
+            self.apply_dock(Action::activate(panel))?;
+            // a widened frame beside it would keep it out of sight
+            self.uncover_panel(panel);
+            return Ok(());
         }
         let command = match id {
             "window.panel.float" if params.get("group").and_then(Value::as_bool) == Some(true) => Some(DockCommands::FloatGroup),

@@ -116,7 +116,22 @@ impl FilmcraftApp {
         }
     }
 
+    /// Brings `p` forward and focuses it. A frame widened over it is restored.
     pub fn show_panel(&mut self, p: PanelKind) {
+        self.bring_panel_forward(p);
+        self.uncover_panel(p);
+    }
+
+    /// Ends a width maximize that hides `p`.
+    pub(crate) fn uncover_panel(&mut self, p: PanelKind) {
+        // a frame maximized across the width hides only the panels beside it
+        if self.ui.keys.maximized_width && self.ui.keys.maximized.is_some_and(|wide| self.ui.dock.panels_beside(wide).contains(&p)) {
+            self.ui.keys.unmaximize();
+        }
+    }
+
+    /// [`Self::show_panel`] that leaves a widened frame as it is, for a cue of the Source monitor.
+    pub(crate) fn bring_panel_forward(&mut self, p: PanelKind) {
         // closed while floating: it floats again where it was (#1985); taken before the Timeline's
         // own restore below docks it
         let open = self.ui.dock.contains(&p);

@@ -739,6 +739,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if let Some(f) = s("focused").and_then(PanelKind::from_name) {
         app.ui.focused = f;
         app.dock_focus = Some(f);
+        // its keys apply, so a frame widened over it is restored
+        app.uncover_panel(f);
     }
     if let Some(name) = s("cpuPreview") {
         app.ui.program.cpu_preview = crate::panels::monitor_view::cpu_preview_named(name).ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;

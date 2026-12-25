@@ -8,7 +8,7 @@ use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag_
 use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
 use craft::behavior::flow::Axis;
 use egui_kittest::kittest::{By, Queryable as _};
-use filmcraft_ui_egui::dock::PanelKind;
+use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
 use serde_json::{Value, json};
 
 const COMMAND: &str = "window.maximizeFrameWidth";
@@ -410,4 +410,108 @@ fn a_collapsed_column_expands_while_widened_and_collapsing_it_ends_the_mode() {
     let state = d.ok("ui.docking", json!({}));
     assert_eq!((&state["maximized"], &state["maximizedWidth"]), (&Value::Null, &json!(false)), "collapsing the column ends the mode");
     assert!(d.tab("Project").is_some() && d.app().ui.dock == collapsed, "the other columns are back beside its icons");
+}
+
+/// Showing a panel that stepped aside ends the width maximize: it could not be seen otherwise.
+#[test]
+fn showing_a_panel_beside_a_widened_frame_restores_it() {
+    let mut d = Driver::demo();
+    d.toggle(COMMAND);
+    assert_eq!(d.tab("Project"), None, "the Project panel steps aside");
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.frames(3);
+    assert_eq!(d.state(), json!(["Project", null, false]));
+    assert!(d.tab("Project").is_some());
+}
+
+/// A sequence opened from a widened frame beside the Timeline shows: the width maximize ends.
+#[test]
+fn opening_a_sequence_beside_a_widened_frame_shows_the_timeline() {
+    let mut d = Driver::demo();
+    let sequence = d.app().session.state.active_sequence.expect("sequence").0;
+    d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": "Project"}}));
+    d.frames(3);
+    assert_eq!(d.tab("Timeline"), None, "the Timeline steps aside");
+    d.exec("sequence.open", json!({"item": sequence}));
+    d.frames(3);
+    let state = d.ok("ui.docking", json!({}));
+    assert_eq!((&state["maximized"], &state["maximizedWidth"]), (&Value::Null, &json!(false)), "{state}");
+    assert!(d.tab("Timeline").is_some());
+}
+
+/// Asking for a panel that stepped aside, to activate it or to give it the keys, ends the width maximize: it would
+/// stay out of sight otherwise. Asking for one that shows keeps the frame widened.
+#[test]
+fn activating_or_focusing_a_panel_beside_a_widened_frame_restores_it() {
+    let requests = [
+        ("ui.menu.invoke", |panel: &str| json!({"id": "window.panel.activate", "params": {"panel": panel}})),
+        ("ui.set", |panel: &str| json!({"focused": panel})),
+    ] as [(&str, fn(&str) -> Value); 2];
+    for (method, params) in requests {
+        for (panel, widened) in [("Program", true), ("Project", false)] {
+            let mut d = Driver::demo();
+            d.toggle(COMMAND);
+            d.ok(method, params(panel));
+            d.frames(3);
+            assert_eq!(d.ok("ui.docking", json!({}))["maximizedWidth"], widened, "{method} {panel}");
+            assert!(d.tab(panel).is_some(), "{method}: {panel} shows");
+        }
+    }
+}
+
+/// View > Restore Program Monitor ends a width maximize that hides the Program monitor.
+#[test]
+fn restoring_the_program_monitor_beside_a_widened_frame_shows_it() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.close", json!({"panel": "Program"}));
+    d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": "Source"}}));
+    d.frames(3);
+    d.toggle("view.restoreProgramMonitor");
+    assert_eq!(d.ok("ui.docking", json!({}))["maximizedWidth"], false);
+    assert!(d.tab("Program").is_some());
+}
+
+/// Select Next and Previous Panel pass over the panels a widened frame hides.
+#[test]
+fn panel_cycling_skips_the_panels_beside_a_widened_frame() {
+    let mut d = Driver::demo();
+    d.toggle(COMMAND);
+    let beside = d.app().ui.dock.panels_beside(PanelKind::Timeline);
+    for command in ["window.nextPanel", "window.prevPanel"] {
+        for _ in 0..8 {
+            d.toggle(command);
+            let focused = d.app().ui.focused;
+            assert!(!beside.contains(&focused), "{command} focused a hidden panel: {}", d.state());
+        }
+    }
+}
+
+/// A frame widened out of a column collapsed to icons shows with the group below it, so panel cycling reaches both.
+#[test]
+fn panel_cycling_reaches_the_panels_of_a_widened_collapsed_column() {
+    let (mut d, _) = in_a_dock_column();
+    d.app().apply_dock(Action::set_iconic(PanelKind::Timeline, true)).unwrap();
+    d.frames(3);
+    d.app().ui.focused = PanelKind::Timeline;
+    d.toggle(COMMAND);
+    let mut reached = Vec::new();
+    for _ in 0..4 {
+        d.toggle("window.nextPanel");
+        reached.push(d.app().ui.focused);
+    }
+    assert!(reached.contains(&PanelKind::Timeline) && reached.contains(&PanelKind::Info), "{reached:?}");
+    assert_eq!(d.ok("ui.docking", json!({}))["maximizedWidth"], true);
+}
+
+/// A cue of the Source monitor (`source.open` with `focus: false`) leaves a widened frame as it is, also one that hides
+/// Source: the user did not ask to see it.
+#[test]
+fn a_source_cue_beside_a_widened_frame_leaves_it_widened() {
+    let mut d = Driver::demo();
+    let item = d.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].item.0;
+    d.ok("ui.menu.invoke", json!({"id": COMMAND, "params": {"panel": "Program"}}));
+    d.frames(3);
+    d.exec("source.open", json!({"item": item, "focus": false}));
+    d.frames(3);
+    assert_eq!(d.state(), json!(["Program", "Program", true]));
 }

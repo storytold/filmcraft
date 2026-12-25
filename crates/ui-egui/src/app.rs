@@ -411,6 +411,8 @@ impl FilmcraftApp {
                     self.timeline_view_of = None;
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
+                    // a widened frame beside the Timeline would keep the sequence out of sight
+                    self.uncover_panel(PanelKind::Timeline);
                 }
                 filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
                     // a project clip in Source replaces Help's example
@@ -421,10 +423,11 @@ impl FilmcraftApp {
                     if !cue && !self.ui.keys.maximized_width && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
                         self.ui.keys.unmaximize();
                     }
-                    self.show_panel(PanelKind::Source);
-                    // a frame maximized across the width hides only the panels beside it
-                    if !cue && self.ui.keys.maximized.is_some_and(|p| self.ui.dock.panels_beside(p).contains(&PanelKind::Source)) {
-                        self.ui.keys.unmaximize();
+                    // a cue leaves a widened frame alone
+                    if cue {
+                        self.bring_panel_forward(PanelKind::Source);
+                    } else {
+                        self.show_panel(PanelKind::Source);
                     }
                     // an opened clip takes the keys too, so Space plays it (#3669): key focus moves
                     // into Source's group for one pass; a cue leaves it where it was

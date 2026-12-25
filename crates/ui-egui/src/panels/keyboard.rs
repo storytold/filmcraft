@@ -188,7 +188,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Ok(json!({"fullScreen": fs}))
         }
         "view.monitorFullScreen" => toggle_monitor_fullscreen(app, ctx, params),
-        "view.restoreProgramMonitor" => restore_program_monitor(app, ctx),
+        "view.restoreProgramMonitor" => restore_program_monitor(app, ctx).inspect(|_| app.uncover_panel(PanelKind::Program)),
         "view.fullScreenProgram" => {
             let entering = !app.ui.fullscreen_program;
             if entering {
@@ -753,8 +753,14 @@ fn panel_under_pointer(app: &FilmcraftApp, ctx: &egui::Context) -> Option<PanelK
 /// Audio Meters strips, which panel cycling skips.
 fn visible_panels(app: &FilmcraftApp) -> Vec<PanelKind> {
     use crate::dock::LayoutExt as _;
-    let mut v = app.ui.dock.visible_panels();
+    // a widened frame's column shows expanded, also when the layout has it collapsed to icons
+    let mut v: Vec<PanelKind> = app.ui.dock.panels().into_iter().copied().filter(|&p| app.is_in_front(p)).collect();
     v.retain(|p| !matches!(p, PanelKind::Tools | PanelKind::AudioMeters));
+    // the panels beside a frame widened across the window are not on screen
+    if let Some(wide) = app.ui.keys.maximized.filter(|_| app.ui.keys.maximized_width) {
+        let beside = app.ui.dock.panels_beside(wide);
+        v.retain(|p| !beside.contains(p));
+    }
     v
 }
 
