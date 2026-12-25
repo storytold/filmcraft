@@ -928,7 +928,8 @@ stays attached to its corresponding take.
 ```
 
 - **collect** copies every media file that the chosen sequences use (following nested sequences and
-  subclips), plus their proxies and render previews if asked.
+  subclips), plus their proxies and render previews if asked. An image sequence is copied with all its
+  pictures, in either mode, to a folder of its own.
 - **consolidate** writes only the used range of each movie or audio file, plus `handles` frames on
   each side, with a transcode preset (`prores_lt`, `prores_hq`, `h264`). It then re-bases the clips'
   media time, so every edit, keyframe and marker stays in place. Stills are copied.
