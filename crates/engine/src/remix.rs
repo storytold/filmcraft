@@ -22,8 +22,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_audio_dsp::remix::{self as dsp, Analysis, Params};
-use filmcraft_project::{ClipId, ItemId, TrackKind};
-use filmcraft_render::remix::{Remix, TickPiece};
+use filmcraft_project::{ClipId, ItemId, Project, TrackKind};
+use filmcraft_render::remix::{EFFECT, Remix, TickPiece};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -241,6 +241,25 @@ fn revert(s: &mut Session, p: &Value) -> Result<Value> {
     let rm = Remix::of(it).ok_or_else(|| bad("clip.remix.revert", "the clip is not remixed"))?;
     apply(s, "Revert Remix", c, rm.original, None)?;
     Ok(report(s, c, None))
+}
+
+/// Re-bases the media time of `media` ([`Project::shift_media_time`]), the pieces of remixed clips included: the project
+/// has them as the text of a hidden effect.
+pub(crate) fn shift_media_time(p: &mut Project, media: ItemId, delta: Tick) {
+    p.shift_media_time(media, delta);
+    let mut clips = Vec::new();
+    for (q, seq) in p.sequences().filter_map(|i| Some((i.id, p.sequence(i.id)?))) {
+        let remixed = seq.audio_tracks.iter().flat_map(|t| &t.items).filter(|i| i.effect(EFFECT).is_some());
+        clips.extend(remixed.filter(|i| p.resolve_media(i.item).is_some_and(|(root, _, _)| root == media)).map(|i| (q, i.id)));
+    }
+    for (q, c) in clips {
+        let Some((_, it)) = p.sequence_mut(q).and_then(|q| q.find_item_mut(c)) else { continue };
+        let Some(mut r) = Remix::of(it).filter(|r| !r.is_empty()) else { continue };
+        r.pieces.iter_mut().for_each(|piece| piece.src -= delta);
+        if let (Some(plan), Some(e)) = (r.to_effect().params.remove("plan"), it.effect_mut(EFFECT)) {
+            e.params.insert("plan".into(), plan);
+        }
+    }
 }
 
 /// Remix state of every remixed clip in the active sequence (for agents and the UI).
