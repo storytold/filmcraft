@@ -1118,7 +1118,10 @@ fn forced_same_footage_relink_binds_approval_while_candidate_is_loading() {
     let mut s = open(&path);
     let original = s.project.item(items[0]).unwrap().as_media().unwrap().media.clone();
     let remaining = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(2));
-    s.services = std::sync::Arc::new(OpenDeferring { target: candidate.to_string_lossy().into_owned(), remaining: remaining.clone() });
+    // The pool opens the candidate in its canonical spelling, which on Windows expands a short
+    // temp-folder name such as `RUNNER~1`: defer that spelling, not the one the test built.
+    let target = crate::doc_path::spelled_out(&candidate.to_string_lossy());
+    s.services = std::sync::Arc::new(OpenDeferring { target, remaining: remaining.clone() });
     let params = json!({
         "item": items[0].0,
         "path": candidate.to_string_lossy(),
