@@ -93,10 +93,13 @@ fn project_manager_keeps_media_used_only_by_script_takes() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A trimmed copy keeps the timecode of the frames it holds, here one set with Modify Timecode. The
+/// copy names it itself, so there is nothing left to reset.
 #[test]
 fn consolidate_trims_to_used_ranges_with_handles() {
     let root = tmp_dir("pm-consolidate");
     let (mut s, items, _) = project(&root);
+    s.execute("clip.modifyTimecode", json!({"item": items[0].0, "timecode": "01:00:00:00"})).unwrap();
     let frames = [0i64, 5, 11, 12, 20, 35];
     let before: Vec<Vec<u8>> = frames.iter().map(|f| frame_rgba(&mut s, *f, 1.0).2).collect();
     let dest = root.join("Consolidated");
@@ -116,6 +119,10 @@ fn consolidate_trims_to_used_ranges_with_handles() {
     let mut t = opened(r["project"].as_str().unwrap());
     let a = t.project.item(items[0]).unwrap().as_media().unwrap().clone();
     assert_eq!(a.info.duration, rate.tick_of(20), "a.mov now holds only the used range");
+    assert_eq!(a.info.start_timecode, Some(3600 * 24 + 16), "from the copy's first frame");
+    assert!(!t.project.item(items[0]).unwrap().metadata.contains_key(crate::clip_ops::FILE_TC), "nothing kept of the file the copy was made of");
+    t.execute("clip.modifyTimecode", json!({"item": items[0].0, "reset": true})).unwrap();
+    assert_eq!(t.project.item(items[0]).unwrap().as_media().unwrap().info.start_timecode, Some(3600 * 24 + 16), "after a reset");
     for (k, f) in frames.iter().enumerate() {
         let q = psnr(&frame_rgba(&mut t, *f, 1.0).2, &before[k]);
         assert!(q > 38.0, "frame {f}: {q:.1} dB");

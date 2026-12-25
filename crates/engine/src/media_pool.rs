@@ -1523,6 +1523,7 @@ impl MediaSource for ProxySource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media_test_util::FetchingFirst;
     use filmcraft_project::ItemKind;
 
     /// A host whose whole-file read fails: opening must go through the reader.
@@ -1589,25 +1590,6 @@ mod tests {
         }
         fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
             Ok(())
-        }
-    }
-
-    /// A host whose first reader is still fetching the file (the browser's `BlobReader`): it marks
-    /// the read pending, then reads the file.
-    struct FetchingFirst(Arc<[u8]>, std::sync::atomic::AtomicBool);
-    impl Services for FetchingFirst {
-        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other(format!("{path}: read whole")))
-        }
-        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-            if !self.1.swap(true, Ordering::Relaxed) {
-                filmcraft_media::pending::mark();
-                return Some(Err(filmcraft_media::pending::would_block()));
-            }
-            Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.0.clone()))))
         }
     }
 
