@@ -727,11 +727,13 @@ impl QsvSession {
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     self.renegotiate_output()?;
-                    // Retry ProcessOutput now, async or not: renegotiation is what unblocks
-                    // it, and an async MFT does not repost HaveOutput for the output this
-                    // call already consumed — returning here would strand that output until
-                    // the flush deadline. The retry surfaces NEED_MORE_INPUT when there is
-                    // genuinely nothing to pull yet.
+                    // An async MFT answers a ProcessOutput without a pending HaveOutput event
+                    // with E_UNEXPECTED, and this call consumed the event. The Intel encoder
+                    // posts a new one once the output type is set (seen on UHD 620 and
+                    // UHD 750), so go back to the event loop instead of retrying here.
+                    if self.events.is_some() {
+                        return Ok(false);
+                    }
                     continue;
                 }
                 Err(e) => return Err(format!("Intel ProcessOutput failed: {e}")),

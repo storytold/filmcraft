@@ -337,6 +337,10 @@ impl VideoEncoder for QsvEncoder {
     fn hardware(&self) -> Option<&'static str> {
         Some("Intel Quick Sync")
     }
+
+    fn id(&self) -> &'static str {
+        "quick_sync"
+    }
 }
 
 /// Validate export settings and build a QSV [`Config`], or explain why QSV declines.
