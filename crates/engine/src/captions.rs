@@ -403,7 +403,7 @@ pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             }
         }
     }
-    let ids = s.edit_sequence(if insert { "Paste Insert Captions" } else { "Paste Captions" }, |q, ctx, st| {
+    let ids = s.edit_sequence(if insert { "Paste Insert Captions" } else { "Paste Captions" }, |q, ctx, _| {
         let mut ids = Vec::new();
         for (tid, caps) in &by_track {
             if insert && let Some(tr) = q.caption_track_mut(*tid).filter(|t| !t.locked) {
@@ -411,11 +411,11 @@ pub fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             }
             ids.extend(edit::captions::overwrite_captions(q, *tid, caps, ctx)?);
         }
-        st.caption_selection = ids.clone();
-        st.selection.clear();
         Ok(ids)
     })?;
+    // the playhead first: with Selection Follows Playhead it selects the clips it comes to
     s.set_playhead(at + span);
+    select_only(&mut s.state, ids.clone());
     Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
 
@@ -767,8 +767,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 let t = rate.snap(t);
                 let id = s.edit_sequence("Add Caption", |q, ctx, st| {
                     let id = edit::captions::add_caption(q, tid, t, dur, &text, ctx)?;
-                    st.caption_selection = vec![id];
-                    st.selection.clear();
+                    select_only(st, vec![id]);
                     Ok(id)
                 })?;
                 Ok(json!({"caption": id.0}))
@@ -785,7 +784,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 if ids.is_empty() {
                     return Err(edit::EditError::Nothing.into());
                 }
-                st.caption_selection = ids.clone();
+                select_only(st, ids.clone());
                 Ok(ids)
             })?;
             Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
@@ -794,7 +793,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let ids = caption_ids(s, p);
             let id = s.edit_sequence("Merge Captions", |q, _, st| {
                 let id = edit::captions::merge_captions(q, &ids)?;
-                st.caption_selection = vec![id];
+                select_only(st, vec![id]);
                 Ok(id)
             })?;
             Ok(json!({"caption": id.0}))
@@ -879,8 +878,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     let moved: Vec<_> = caps.iter().map(|c| filmcraft_project::Caption { start: c.start + d, ..c.clone() }).collect();
                     new.extend(edit::captions::overwrite_captions(q, *tid, &moved, ctx)?);
                 }
-                st.caption_selection = new.clone();
-                st.selection.clear();
+                select_only(st, new.clone());
                 Ok(new)
             })?;
             Ok(json!({"captions": new.iter().map(|c| c.0).collect::<Vec<_>>(), "delta": d.0}))
@@ -901,6 +899,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     p.get("captions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ClipId).collect()).unwrap_or_default();
                 let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
                 let ids: Vec<ClipId> = ids.into_iter().filter(|c| seq.find_caption(*c).is_some()).collect();
+                replace_transition_selection(&mut s.state);
                 if bool_p(p, "toggle").unwrap_or(false) {
                     for c in ids {
                         match s.state.caption_selection.iter().position(|x| *x == c) {
@@ -927,8 +926,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let id = one_caption(s, p, "captions.goTo")?;
             let start = s.active_sequence().and_then(|q| q.find_caption(id)).map(|(_, c)| c.start).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
             s.set_playhead(start);
-            s.state.caption_selection = vec![id];
-            s.state.selection.clear();
+            select_only(&mut s.state, vec![id]);
             Ok(json!({"time": start.0}))
         }),
         spec("captions.next", "Go to Next Caption Segment", &["Sequence", "Captions"], Some("Cmd+Alt+Down"), "{}", has_captions, |s, _| step(s, true)),
@@ -975,6 +973,22 @@ pub fn commands() -> Vec<CommandSpec> {
     ]
 }
 
+/// A caption selection replaces a transition, gap or edit point one, as a clip selection does:
+/// Delete would take the transition and leave the captions.
+fn replace_transition_selection(st: &mut crate::EditorState) {
+    st.transition_selection.clear();
+    st.gap_selection = None;
+    st.edit_points.clear();
+    st.trim_shift = Default::default();
+}
+
+/// Select these captions and nothing else.
+fn select_only(st: &mut crate::EditorState, captions: Vec<ClipId>) {
+    st.caption_selection = captions;
+    st.selection.clear();
+    replace_transition_selection(st);
+}
+
 fn step(s: &mut Session, forward: bool) -> Result<Value> {
     let t = s.playhead();
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -983,7 +997,7 @@ fn step(s: &mut Session, forward: bool) -> Result<Value> {
     let hit = if forward { starts.iter().find(|(st, _)| *st > t).copied() } else { starts.iter().rev().find(|(st, _)| *st < t).copied() };
     let (time, id) = hit.ok_or_else(|| EngineError::Other("no more captions".into()))?;
     s.set_playhead(time);
-    s.state.caption_selection = vec![id];
+    select_only(&mut s.state, vec![id]);
     Ok(json!({"time": time.0, "caption": id.0}))
 }
 
