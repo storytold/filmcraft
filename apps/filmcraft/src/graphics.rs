@@ -57,6 +57,11 @@ pub fn enable_nvdec_vulkan(options: &mut eframe::NativeOptions) {
     if std::env::var_os("FILMCRAFT_NVDEC_VULKAN").as_deref() != Some(std::ffi::OsStr::new("1")) || std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_some() {
         return;
     }
+    // An explicitly named adapter governs the window; the interop device would silently
+    // override that choice while export follows the name.
+    if std::env::var_os("WGPU_ADAPTER_NAME").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
     let setup = &options.wgpu_options.wgpu_setup;
     let WgpuSetup::CreateNew(create) = setup else { return };
     if !create.instance_descriptor.backends.contains(wgpu::Backends::VULKAN) {
