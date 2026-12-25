@@ -46,6 +46,27 @@ pub enum Target {
 /// decoders are small and are not kept (`filmcraft_media::cancel::with_background`).
 pub const BACKGROUND_PRIO: u32 = 40;
 
+/// Priority of the sync-frame (keyframe) warm-up first pass: above resting thumbnails (50)
+/// and the full strip pass ([`WARM_PRIO`]), strictly below an active hover scrub
+/// ([`BACKGROUND_PRIO`]) so the cursor always wins.
+pub(crate) const SYNC_WARM_PRIO: u32 = 45;
+
+/// Priority of speculative thumbnail warm-up jobs: below resting thumbnails (50) and
+/// active hover scrubs ([`BACKGROUND_PRIO`]), still background work.
+const WARM_PRIO: u32 = 60;
+
+/// At most this many warm-up jobs queued at once, so a bulk import cannot flood the queue
+/// ahead of work somebody is waiting to see.
+const MAX_WARM_QUEUED: usize = 256;
+
+/// Warm-up may hold at most this much of the frame cache (see also a quarter of the budget).
+const MAX_WARM_BYTES: usize = 192 << 20;
+
+/// Samples one warm-up strip job decodes before requeueing its remainder, so a hover
+/// scrub (priority [`BACKGROUND_PRIO`]) interleaves between chunks instead of waiting
+/// for a whole clip's walk.
+const STRIP_CHUNK: usize = 16;
+
 /// Whether a job is a thumbnail: a single item at a background priority. Sequence frames are never
 /// background, whatever their priority (the scopes ask for the program frame at 40 while playing,
 /// and must not turn the program's decoders into small ones).
@@ -55,6 +76,14 @@ fn is_background(job: &Job) -> bool {
 
 fn background_work(prio: u32, target: Target) -> bool {
     prio >= BACKGROUND_PRIO && matches!(target, Target::Item(_))
+}
+
+/// How many background (thumbnail) jobs may decode at once on a server with `workers`
+/// threads: all but one worker, clamped to 1–2, so monitors always have a worker free
+/// while an active hover scrub is not stuck behind a single resting thumbnail.
+#[cfg(not(target_arch = "wasm32"))]
+fn background_cap(workers: usize) -> usize {
+    workers.max(1).saturating_sub(1).clamp(1, 2)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,6 +125,33 @@ impl Rgba {
         };
         egui::ColorImage::new([self.w, self.h], pixels)
     }
+
+    /// Downscale the frame so its longer side is at most `max_side` pixels (preserving aspect
+    /// ratio). Returns `None` when the frame already fits or has zero dimensions.
+    pub fn downscaled_to(&self, max_side: u32) -> Option<Rgba> {
+        let max_side = max_side as usize;
+        let longest = self.w.max(self.h);
+        if max_side == 0 || self.w == 0 || self.h == 0 || longest <= max_side {
+            return None;
+        }
+        let scale = max_side as f64 / longest as f64;
+        let tw = ((self.w as f64 * scale).round() as usize).clamp(1, max_side);
+        let th = ((self.h as f64 * scale).round() as usize).clamp(1, max_side);
+        let mut px = Vec::with_capacity(tw * th * 4);
+        for oy in 0..th {
+            let sy = (oy as u64 * self.h as u64 / th as u64) as usize;
+            for ox in 0..tw {
+                let sx = (ox as u64 * self.w as u64 / tw as u64) as usize;
+                let off = (sy * self.w + sx) * 4;
+                if let Some(p) = self.px.get(off..off + 4) {
+                    px.extend_from_slice(p);
+                } else {
+                    px.extend_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+        Some(Rgba { w: tw, h: th, px })
+    }
 }
 
 /// A frame pixel (sRGB of the linear color premultiplied by alpha) as egui's color, which is the
@@ -132,6 +188,47 @@ fn straight_srgb(a: u8, v: u8) -> u8 {
     table.get(usize::from(a) * 256 + usize::from(v)).copied().unwrap_or(v)
 }
 
+/// Tracks estimated cache bytes reserved by accepted (queued or running) warm-up jobs against
+/// the warm byte budget. Dropping the reservation (on completion, cancellation, `pause_warm`,
+/// or server drop) releases any bytes not already explicitly released.
+struct WarmReserve {
+    counter: Arc<AtomicUsize>,
+    remaining: AtomicUsize,
+}
+
+impl WarmReserve {
+    fn new(counter: Arc<AtomicUsize>, bytes: usize) -> Arc<Self> {
+        counter.fetch_add(bytes, Ordering::AcqRel);
+        Arc::new(Self { counter, remaining: AtomicUsize::new(bytes) })
+    }
+
+    fn release(&self, bytes: usize) {
+        let mut cur = self.remaining.load(Ordering::Relaxed);
+        loop {
+            let take = cur.min(bytes);
+            if take == 0 {
+                return;
+            }
+            match self.remaining.compare_exchange_weak(cur, cur - take, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => {
+                    self.counter.fetch_sub(take, Ordering::AcqRel);
+                    return;
+                }
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+impl Drop for WarmReserve {
+    fn drop(&mut self) {
+        let left = self.remaining.swap(0, Ordering::AcqRel);
+        if left > 0 {
+            self.counter.fetch_sub(left, Ordering::AcqRel);
+        }
+    }
+}
+
 struct Job {
     key: FrameKey,
     queued: Instant,
@@ -150,6 +247,27 @@ struct Job {
     prio: u32,
     /// The picture slot it is for ([`FrameServer::request_in_view`]).
     view: u32,
+    /// Queued by hover-scrubbing a thumbnail: newer hover positions for the same `(target, size)`
+    /// supersede older queued ones without touching resting or monitor jobs.
+    scrub_thumb: bool,
+    /// Queued speculatively by thumbnail warm-up: dropped and cancelled as a class when
+    /// playback or a scrub takes the workers back, and evicted from the cache first. Shared with
+    /// `in_flight` so a normal caller claiming a running warm job clears it for both cancellation
+    /// and cache classification at completion.
+    warm: Arc<AtomicBool>,
+    /// Estimated bytes reserved against the warm budget while this job is queued or running.
+    warm_reserve: Option<Arc<WarmReserve>>,
+    /// A warm-up strip: decode `samples[next..]` chunk by chunk in this job, one
+    /// continuing decoder pass over the clip instead of a fresh seek per sample.
+    strip: Option<std::sync::Arc<WarmStrip>>,
+    /// Index of the next sample this strip job decodes.
+    strip_at: usize,
+}
+
+/// The samples of one warm-up strip (see [`Job::strip`]), in ascending time order.
+pub(crate) struct WarmStrip {
+    samples: Vec<(FrameKey, Tick, f32)>,
+    per_sample_est: usize,
 }
 
 struct Shared {
@@ -157,8 +275,10 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
-    /// Running jobs: key, cancel flag, prefetch, view.
-    in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
+    /// Running jobs: key, cancel flag, prefetch, view, hover-scrub thumbnail, background, warm.
+    in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32, bool, bool, Arc<AtomicBool>)>>,
+    /// Estimated bytes reserved by queued and running warm-up jobs against the warm budget.
+    warm_reserved: Arc<AtomicUsize>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
     profiling: AtomicBool,
     records: Mutex<Vec<JobRecord>>,
@@ -177,10 +297,14 @@ struct Shared {
     /// Jobs a worker has taken from the queue (counted under the queue lock) and not yet finished
     /// recording ([`FrameServer::pending_jobs`]).
     taken: AtomicUsize,
-    /// Set while a native worker decodes a background item. The decoder can
-    /// itself consume multiple cores. Keep the remaining workers free for monitors.
+    /// Background item jobs a native worker is decoding right now, against `background_cap`.
+    /// A background decoder can itself consume multiple cores, so the cap keeps at least one
+    /// worker free for monitors while letting a second thumbnail run beside the first.
     #[cfg(not(target_arch = "wasm32"))]
-    thumbnail_busy: AtomicBool,
+    background_slots: (AtomicUsize, usize),
+    /// Clip the user most recently hovered: its warm strip jumps ahead of other clips' strips
+    /// and preempts another clip's running strip at the next sample boundary.
+    warm_focus: Mutex<Option<Target>>,
     thumbnail_resume: Mutex<Option<Instant>>,
 }
 
@@ -522,6 +646,9 @@ impl Playing {
 
 struct Cache {
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
+    /// Speculatively warmed frames ([`FrameServer::request_warm`]) nobody has shown yet:
+    /// evicted before every other frame, and unmarked the moment one is actually used.
+    warm: HashSet<FrameKey>,
     bytes: usize,
     budget: usize,
     clock: u64,
@@ -538,12 +665,45 @@ struct Cache {
 
 impl Cache {
     fn insert(&mut self, k: FrameKey, v: Arc<Rgba>) {
+        self.insert_marked(k, v, false);
+    }
+
+    /// [`Cache::insert`] for a speculatively warmed frame: marked so eviction takes it
+    /// before any frame somebody actually asked to see.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn insert_warm(&mut self, k: FrameKey, v: Arc<Rgba>) {
+        self.insert_marked(k, v, true);
+    }
+
+    /// Like [`Cache::insert_warm`], but refuses the insert when the frame's actual byte size
+    /// would push cached warm bytes over `MAX_WARM_BYTES.min(budget / 4)`.
+    fn insert_warm_bounded(&mut self, k: FrameKey, v: Arc<Rgba>) -> bool {
+        let limit = MAX_WARM_BYTES.min(self.budget / 4);
+        let existing_warm = if self.warm.contains(&k) { self.map.get(&k).map_or(0, |(old, _)| old.px.len()) } else { 0 };
+        if self.warm_bytes().saturating_sub(existing_warm).saturating_add(v.px.len()) > limit {
+            return false;
+        }
+        self.insert_marked(k, v, true);
+        true
+    }
+
+    fn insert_marked(&mut self, k: FrameKey, v: Arc<Rgba>, warm: bool) {
         self.clock += 1;
         self.bytes += v.px.len();
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
             self.bytes -= old.px.len();
         }
+        if warm {
+            self.warm.insert(k);
+        } else {
+            self.warm.remove(&k);
+        }
         self.evict();
+    }
+
+    /// Bytes held by warmed frames nobody has used yet.
+    fn warm_bytes(&self) -> usize {
+        self.warm.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum()
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -561,12 +721,14 @@ impl Cache {
         if self.bytes > self.budget + kept {
             let mut all: Vec<(u64, FrameKey, usize)> =
                 self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
-            all.sort_unstable_by_key(|x| x.0);
+            // Warmed frames go first (oldest of them first), then the rest oldest first.
+            all.sort_unstable_by_key(|x| (!self.warm.contains(&x.1), x.0));
             for (_, k, b) in all {
                 if self.bytes <= self.budget * 8 / 10 + kept {
                     break;
                 }
                 self.map.remove(&k);
+                self.warm.remove(&k);
                 self.bytes -= b;
             }
         }
@@ -643,6 +805,12 @@ struct FrameRequest<'a> {
     view: u32,
     /// Shown on screen once it arrives, so the cache keeps it ([`Cache::on_screen`]).
     shown: bool,
+    /// Queued by hover-scrubbing a thumbnail ([`FrameServer::request_scrub_thumb`]).
+    scrub_thumb: bool,
+    /// Queued by thumbnail warm-up ([`FrameServer::request_warm`]).
+    warm: bool,
+    /// Estimated bytes to reserve against the warm budget when pushing a new warm job.
+    warm_est: usize,
 }
 
 /// Frames queued ahead of the playhead while playing (and how far ahead a queued job may be
@@ -824,9 +992,18 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
+            done: Mutex::new(Cache {
+                map: HashMap::new(),
+                warm: HashSet::new(),
+                bytes: 0,
+                budget: 768 << 20,
+                clock: 0,
+                on_screen: VecDeque::new(),
+                playing: VecDeque::new(),
+            }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
+            warm_reserved: Arc::new(AtomicUsize::new(0)),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
             render_cost: Mutex::new(0.0),
@@ -836,7 +1013,8 @@ impl FrameServer {
             stop: AtomicBool::new(false),
             taken: AtomicUsize::new(0),
             #[cfg(not(target_arch = "wasm32"))]
-            thumbnail_busy: AtomicBool::new(false),
+            background_slots: (AtomicUsize::new(0), background_cap(workers)),
+            warm_focus: Mutex::new(None),
             thumbnail_resume: Mutex::new(None),
         });
         let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
@@ -912,10 +1090,95 @@ impl FrameServer {
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         c.clock += 1;
         let clock = c.clock;
+        c.warm.remove(k);
         c.map.get_mut(k).map(|(v, s)| {
             *s = clock;
             v.clone()
         })
+    }
+
+    /// The exact cached frame for `key`, else an exact-frame match for the same
+    /// `(target, frame, revision, draft)` whose rendered width is already at least `key.size`
+    /// (and at most twice `key.size`, so a full-resolution monitor frame is not treated as a
+    /// thumbnail). Because `render_item` decimates by powers of two, neighbouring card sizes
+    /// (e.g. 112px warm-up vs 144px stretched Icon-view card on 1440p media) decode to the
+    /// exact same pixels; reusing them avoids redundant GOP decodes on every hover move.
+    pub fn get_thumb_match(&self, key: FrameKey) -> Option<(FrameKey, Arc<Rgba>)> {
+        let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+        let next_clock = c.clock + 1;
+        if let Some((v, s)) = c.map.get_mut(&key) {
+            *s = next_clock;
+            let img = v.clone();
+            c.clock = next_clock;
+            c.warm.remove(&key);
+            return Some((key, img));
+        }
+        let matched = thumb_match_key(&c, key)?;
+        c.clock = next_clock;
+        c.warm.remove(&matched);
+        c.map.get_mut(&matched).map(|(v, s)| {
+            *s = next_clock;
+            (matched, v.clone())
+        })
+    }
+
+    /// Non-promoting version of [`Self::get_thumb_match`] for warm-up rescans.
+    pub(crate) fn has_thumb_match(&self, key: FrameKey) -> bool {
+        let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+        c.map.contains_key(&key) || thumb_match_key(&c, key).is_some()
+    }
+
+    /// Estimated remaining bytes available to new warm-up jobs after counting both cached warm
+    /// entries and bytes reserved by queued or running warm jobs.
+    pub(crate) fn warm_budget_remaining(&self) -> usize {
+        let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+        let limit = MAX_WARM_BYTES.min(c.budget / 4);
+        let used = c.warm_bytes().saturating_add(self.shared.warm_reserved.load(Ordering::Acquire));
+        limit.saturating_sub(used)
+    }
+
+    /// Prefer warming `target` ahead of other clips: its queued strips run first and another
+    /// clip's running warm strip yields at the next sample boundary.
+    pub fn focus_warm(&self, target: Target) {
+        let mut focus = self.shared.warm_focus.lock().unwrap_or_else(PoisonError::into_inner);
+        if *focus != Some(target) {
+            *focus = Some(target);
+            drop(focus);
+            self.shared.cv.notify_all();
+        }
+    }
+
+    /// The exact cached frame for `key`, else the closest already-cached frame for the same
+    /// `(target, revision, draft)` in either direction (preferring the same `size`, then smallest
+    /// frame distance, then most recently used). Used so hover-scrubbed thumbnails hold real
+    /// footage while a newly scrubbed frame decodes instead of flashing blank.
+    pub fn nearest_cached(&self, key: FrameKey) -> Option<(FrameKey, Arc<Rgba>)> {
+        let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+        let next_clock = c.clock + 1;
+        if let Some((v, s)) = c.map.get_mut(&key) {
+            *s = next_clock;
+            let img = v.clone();
+            c.clock = next_clock;
+            c.warm.remove(&key);
+            return Some((key, img));
+        }
+        let best_key = c
+            .map
+            .iter()
+            .filter(|(k, _)| k.target == key.target && k.revision == key.revision && k.draft == key.draft)
+            .min_by_key(|(k, (_, stamp))| (k.size != key.size, k.frame.abs_diff(key.frame), std::cmp::Reverse(*stamp)))
+            .map(|(k, _)| *k)?;
+        c.clock = next_clock;
+        c.warm.remove(&best_key);
+        c.map.get_mut(&best_key).map(|(v, s)| {
+            *s = next_clock;
+            (best_key, v.clone())
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_cached(&self, key: FrameKey, image: Arc<Rgba>) {
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).insert(key, image);
     }
 
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
@@ -977,7 +1240,169 @@ impl FrameServer {
             catch_up: None,
             view: 0,
             shown: prio == 0,
+            scrub_thumb: false,
+            warm: false,
+            warm_est: 0,
         });
+    }
+
+    /// [`FrameServer::request`] for a hover-scrubbed bin/browser thumbnail: runs at background
+    /// priority so decoders stay small, and drops any older queued hover-scrub job for the same
+    /// `(target, size, view)` so sweeping across a clip does not pile up abandoned positions ahead
+    /// of the cursor without discarding another panel's active scrub or a shared job. In-flight
+    /// decodes are left to finish so frames keep updating while scrubbing.
+    pub fn request_scrub_thumb(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, view: u32) {
+        let view = view.min(SHARED_VIEW - 1);
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: BACKGROUND_PRIO,
+            prefetch: false,
+            scrub: false,
+            catch_up: Some(Tick::ZERO),
+            view,
+            shown: false,
+            scrub_thumb: true,
+            warm: false,
+            warm_est: 0,
+        });
+    }
+
+    /// Drop any queued hover-scrub jobs and cancel stale running hover-only decodes for
+    /// `(target, size, view)` (for example when scrubbing lands on an already-cached frame or
+    /// leaves hover back to the cached poster frame). Jobs owned by another view or shared across
+    /// views (`SHARED_VIEW`) are left alone; `keep` (when given) is never cancelled.
+    pub fn drop_queued_scrub_thumbs(&self, target: Target, size: u32, view: u32, keep: Option<FrameKey>) {
+        // Queue before in-flight, as in the workers. Run running cancellation even when the queue
+        // is empty so an obsolete decode releases its background slot immediately.
+        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        if !q.is_empty() {
+            self.prune_queued_scrub_thumbs_locked(&mut q, target, size, view, keep);
+        }
+        self.cancel_running_scrub_thumbs_locked(&running, target, size, view, keep, 0);
+    }
+
+    fn cancel_running_scrub_thumbs_locked(
+        &self,
+        running: &[(FrameKey, Arc<AtomicBool>, bool, u32, bool, bool, Arc<AtomicBool>)],
+        target: Target,
+        size: u32,
+        view: u32,
+        keep: Option<FrameKey>,
+        min_distance: u64,
+    ) {
+        for (k, c, _, v, running_scrub, _, _) in running.iter() {
+            if !(*running_scrub && *v == view && k.target == target && k.size == size && keep != Some(*k)) {
+                continue;
+            }
+            if let Some(keep_key) = keep
+                && min_distance > 0
+                && k.frame.abs_diff(keep_key.frame) <= min_distance
+            {
+                continue;
+            }
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn prune_queued_scrub_thumbs_locked(&self, q: &mut VecDeque<Job>, target: Target, size: u32, view: u32, keep: Option<FrameKey>) {
+        let waiting = q.len();
+        q.retain(|j| !(j.scrub_thumb && j.view == view && j.key.target == target && j.key.size == size && keep != Some(j.key)));
+        let dropped = waiting.saturating_sub(q.len()) as u64;
+        if dropped > 0 {
+            self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += dropped;
+        }
+    }
+
+    /// [`FrameServer::request`] speculatively, for thumbnail warm-up: the frame is decoded
+    /// at [`WARM_PRIO`] and marked warm in the cache (evicted first, unmarked on first real
+    /// use). `est_bytes` is the caller's estimate of the decoded size, charged against the
+    /// warm budget up front so speculation cannot crowd out frames in use. Returns whether
+    /// the frame is cached, already coming, or now queued; `false` when the warm queue or
+    /// budget is full and the caller should try again later.
+    pub fn request_warm(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, est_bytes: usize) -> bool {
+        if self.is_ready(&key) {
+            return true;
+        }
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: WARM_PRIO,
+            prefetch: false,
+            scrub: false,
+            catch_up: None,
+            view: 0,
+            shown: false,
+            scrub_thumb: false,
+            warm: true,
+            warm_est: est_bytes,
+        })
+    }
+
+    /// Drop every queued warm-up job and cancel the running ones: playback or a scrub is
+    /// taking the workers back. Jobs somebody else also asked for have already been
+    /// un-marked warm by [`FrameServer::request_job`]'s merge, so they survive.
+    pub fn pause_warm(&self) {
+        // Queue before in-flight, matching workers and request_job.
+        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        q.retain(|j| !j.warm.load(Ordering::Relaxed));
+        for (_, c, _, _, _, _, warm) in running.iter() {
+            if warm.load(Ordering::Relaxed) {
+                c.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// [`FrameServer::request_warm`] for a whole clip's worth of samples at once: one
+    /// strip job walks the samples in ascending order (chunked, so scrubs interleave),
+    /// skipping disposable frames between samples, and marks each result warm. `samples`
+    /// must already exclude cached frames (see [`FrameServer::has_thumb_match`]); `est_bytes`
+    /// is their total estimated size, charged against the warm budget up front. Returns
+    /// whether the strip was queued.
+    pub fn request_warm_strip(&self, samples: Vec<(FrameKey, Tick, f32)>, project: &Arc<Project>, est_bytes: usize, prio: u32) -> bool {
+        if samples.is_empty() {
+            return true;
+        }
+        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.iter().filter(|j| j.warm.load(Ordering::Relaxed)).count() >= MAX_WARM_QUEUED {
+            return false;
+        }
+        let warm_reserve = {
+            let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            let reserved = self.shared.warm_reserved.load(Ordering::Acquire);
+            if c.warm_bytes().saturating_add(reserved).saturating_add(est_bytes) > MAX_WARM_BYTES.min(c.budget / 4) {
+                return false;
+            }
+            (est_bytes > 0).then(|| WarmReserve::new(self.shared.warm_reserved.clone(), est_bytes))
+        };
+        let per_sample_est = est_bytes / samples.len();
+        let (key, time, scale) = samples[0];
+        q.push_back(Job {
+            key,
+            queued: Instant::now(),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            prefetch: false,
+            catch_up: None,
+            time,
+            scale,
+            project: project.clone(),
+            prio,
+            view: 0,
+            scrub_thumb: false,
+            warm: Arc::new(AtomicBool::new(true)),
+            warm_reserve,
+            strip: Some(Arc::new(WarmStrip { samples, per_sample_est })),
+            strip_at: 0,
+        });
+        drop(q);
+        self.shared.cv.notify_one();
+        true
     }
 
     /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
@@ -996,6 +1421,9 @@ impl FrameServer {
             catch_up: None,
             view: SHARED_VIEW,
             shown: true,
+            scrub_thumb: false,
+            warm: false,
+            warm_est: 0,
         });
     }
 
@@ -1007,11 +1435,27 @@ impl FrameServer {
     /// still drops the positions a trim or a slip drag has left behind.
     pub fn request_in_view(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, view: u32) {
         let view = view.min(SHARED_VIEW - 1);
-        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, scrub: true, catch_up: None, view, shown: true });
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: 0,
+            prefetch: false,
+            scrub: true,
+            catch_up: None,
+            view,
+            shown: true,
+            scrub_thumb: false,
+            warm: false,
+            warm_est: 0,
+        });
     }
 
-    fn request_job(&self, request: FrameRequest<'_>) {
-        let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
+    /// Whether the job is queued, already coming, or already cached. Warm-up asks so it
+    /// can tell a refused (over-budget) enqueue from a frame that is on its way.
+    fn request_job(&self, request: FrameRequest<'_>) -> bool {
+        let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown, scrub_thumb, warm, warm_est } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1026,8 +1470,11 @@ impl FrameServer {
         };
         let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
         if cached && !scrub {
+            if scrub_thumb {
+                self.drop_queued_scrub_thumbs(key.target, key.size, view, Some(key));
+            }
             hit();
-            return;
+            return true;
         }
         // Another view asking for the same frame shares the job, which then belongs to neither:
         // the first view moving on must not cancel a frame the other still shows.
@@ -1040,15 +1487,41 @@ impl FrameServer {
         // reverse scrub must supersede the seek we just moved away from.
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        if scrub_thumb {
+            // A hover position the pointer has left far behind: cancel its running decode so the
+            // background slot is not spent finishing a distant frame nobody will see. Keep a
+            // generous window (~8s at 60 fps) so sweeping across a card still lets frames land
+            // instead of cancelling every decode every few pixels. The exact frame asked for now,
+            // and jobs owned by another view or shared across views, are never cancelled.
+            self.cancel_running_scrub_thumbs_locked(&running, key.target, key.size, view, Some(key), 480);
+        }
         let running_hit = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed));
         let in_progress = running_hit.is_some();
-        if let Some((_, _, running_prefetch, v)) = running_hit {
-            // A prefetch asked for by a monitor is now a foreground frame.
-            *running_prefetch &= prefetch;
-            share(v);
+        if let Some((_, _, running_prefetch, v, running_scrub, _, running_warm)) = running_hit {
+            if !warm {
+                // A prefetch asked for by a monitor is now a foreground frame.
+                *running_prefetch &= prefetch;
+                let was_warm_only = running_warm.swap(false, Ordering::Relaxed) && !*running_scrub;
+                if scrub_thumb {
+                    if was_warm_only {
+                        *running_scrub = true;
+                        *v = view;
+                    } else {
+                        share(v);
+                    }
+                } else {
+                    // An ordinary request joining a running hover or warm job claims it so later
+                    // hovers or `pause_warm()` won't cancel it (and completion caches it normally).
+                    *running_scrub = false;
+                    share(v);
+                }
+            }
+            if scrub_thumb {
+                self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, view, None);
+            }
             if !scrub {
                 hit();
-                return;
+                return true;
             }
         }
         if prio == 0 && !prefetch && (scrub || !q.iter().any(|j| j.key == key)) {
@@ -1063,7 +1536,7 @@ impl FrameServer {
             let waiting = q.len();
             q.retain(|j| !(j.key != key && j.prio == 0 && !j.prefetch && same_view((&key, view), (&j.key, j.view))));
             self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += waiting.saturating_sub(q.len()) as u64;
-            for (k, c, prefetch, v) in running.iter() {
+            for (k, c, prefetch, v, ..) in running.iter() {
                 if !prefetch && same_view((&key, view), (k, *v)) && k.frame != key.frame {
                     c.store(true, Ordering::Relaxed);
                 }
@@ -1071,31 +1544,142 @@ impl FrameServer {
         }
         if cached || in_progress {
             hit();
-            return;
+            return true;
         }
         drop(running);
-        if let Some(j) = q.iter_mut().find(|j| j.key == key) {
-            share(&mut j.view);
-            let was_background = is_background(j);
-            j.prio = j.prio.min(prio);
-            if was_background && !is_background(j) {
-                // A monitor can promote a queued thumbnail while other workers sleep.
-                self.shared.cv.notify_one();
+        if let Some(pos) = q.iter().position(|j| j.key == key) {
+            if !warm {
+                if q[pos].strip.is_some()
+                    && let Some(orig) = q.remove(pos)
+                    && let Some(strip) = orig.strip
+                {
+                    // Split the claimed head sample out of the speculative strip so the caller's
+                    // frame is not cancellable by `pause_warm()` while the remaining strip stays
+                    // warm and cancellable at its original priority.
+                    let rest_start = orig.strip_at + 1;
+                    let orig_prio = orig.prio;
+                    if let Some(res) = &orig.warm_reserve {
+                        res.release(strip.per_sample_est);
+                    }
+                    if rest_start < strip.samples.len() {
+                        let (rk, rt, rs) = strip.samples[rest_start];
+                        q.push_back(Job {
+                            key: rk,
+                            queued: orig.queued,
+                            cancel: Arc::new(AtomicBool::new(false)),
+                            prefetch: false,
+                            catch_up: None,
+                            time: rt,
+                            scale: rs,
+                            project: orig.project.clone(),
+                            prio: orig_prio,
+                            view: 0,
+                            scrub_thumb: false,
+                            warm: Arc::new(AtomicBool::new(true)),
+                            warm_reserve: orig.warm_reserve.clone(),
+                            strip: Some(strip),
+                            strip_at: rest_start,
+                        });
+                    }
+                    let promoted = Job {
+                        key,
+                        queued: orig.queued,
+                        cancel: orig.cancel,
+                        prefetch: orig.prefetch && prefetch,
+                        catch_up: match (orig.catch_up, catch_up) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        },
+                        time,
+                        scale,
+                        project: project.clone(),
+                        prio: orig_prio.min(prio),
+                        view,
+                        scrub_thumb,
+                        warm: Arc::new(AtomicBool::new(false)),
+                        warm_reserve: None,
+                        strip: None,
+                        strip_at: 0,
+                    };
+                    let was_background = background_work(orig_prio, key.target);
+                    let now_background = is_background(&promoted);
+                    q.push_back(promoted);
+                    if was_background && !now_background {
+                        self.shared.cv.notify_one();
+                    }
+                } else {
+                    let j = &mut q[pos];
+                    let was_warm_only = j.warm.swap(false, Ordering::Relaxed) && !j.scrub_thumb;
+                    j.warm_reserve = None;
+                    if scrub_thumb {
+                        if was_warm_only {
+                            j.scrub_thumb = true;
+                            j.view = view;
+                        } else {
+                            share(&mut j.view);
+                        }
+                    } else {
+                        j.scrub_thumb = false;
+                        share(&mut j.view);
+                    }
+                    let was_background = is_background(j);
+                    j.prio = j.prio.min(prio);
+                    if was_background && !is_background(j) {
+                        // A monitor can promote a queued thumbnail while other workers sleep.
+                        self.shared.cv.notify_one();
+                    }
+                    j.prefetch &= prefetch;
+                    // the playhead only moves on: the newest (smallest) margin
+                    j.catch_up = match (j.catch_up, catch_up) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                }
             }
-            j.prefetch &= prefetch;
-            // the playhead only moves on: the newest (smallest) margin
-            j.catch_up = match (j.catch_up, catch_up) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            if scrub_thumb {
+                self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, view, Some(key));
+            }
             drop(q);
             hit();
-            return;
+            return true;
         }
+        if warm && q.iter().filter(|j| j.warm.load(Ordering::Relaxed)).count() >= MAX_WARM_QUEUED {
+            return false;
+        }
+        let warm_reserve = if warm {
+            let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            let reserved = self.shared.warm_reserved.load(Ordering::Acquire);
+            if c.warm_bytes().saturating_add(reserved).saturating_add(warm_est) > MAX_WARM_BYTES.min(c.budget / 4) {
+                return false;
+            }
+            (warm_est > 0).then(|| WarmReserve::new(self.shared.warm_reserved.clone(), warm_est))
+        } else {
+            None
+        };
         self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_misses += 1;
-        q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, view });
+        if scrub_thumb {
+            self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, view, None);
+        }
+        q.push_back(Job {
+            key,
+            queued: Instant::now(),
+            cancel: Default::default(),
+            prefetch,
+            catch_up,
+            time,
+            scale,
+            project: project.clone(),
+            prio,
+            view,
+            scrub_thumb,
+            warm: Arc::new(AtomicBool::new(warm)),
+            warm_reserve,
+            strip: None,
+            strip_at: 0,
+        });
         drop(q);
         self.shared.cv.notify_one();
+        true
     }
 
     /// Playback scheduling for the monitor showing `key` (the frame due now): request it first,
@@ -1123,6 +1707,9 @@ impl FrameServer {
                 catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
                 view: 0,
                 shown: true,
+                scrub_thumb: false,
+                warm: false,
+                warm_est: 0,
             });
         }
         // During preroll the clock has not started: only the frames that gate start, not a
@@ -1153,6 +1740,9 @@ impl FrameServer {
                     catch_up: late,
                     view: 0,
                     shown: false,
+                    scrub_thumb: false,
+                    warm: false,
+                    warm_est: 0,
                 });
             }
         }
@@ -1256,7 +1846,7 @@ impl FrameServer {
 
     fn retain_requests(&self, keep_queued: impl Fn(&FrameKey, bool) -> bool, keep_running: impl Fn(&FrameKey, bool) -> bool) {
         self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| keep_queued(&j.key, j.prefetch));
-        for (k, c, prefetch, _) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        for (k, c, prefetch, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if !keep_running(k, *prefetch) {
                 c.store(true, Ordering::Relaxed);
             }
@@ -1267,7 +1857,7 @@ impl FrameServer {
     /// they would keep the workers busy, e.g. rendering effects for frames nobody will see).
     pub fn stop_prefetch(&self) {
         self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| !j.prefetch);
-        for (_, c, prefetch, _) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        for (_, c, prefetch, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if *prefetch {
                 c.store(true, Ordering::Relaxed);
             }
@@ -1323,7 +1913,8 @@ impl FrameServer {
         loop {
             let job = {
                 let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some(job) = take_ready_job(&mut q, None, self.thumbnail_wait().is_some()) else { break };
+                let focus = *self.shared.warm_focus.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(job) = take_ready_job(&mut q, None, &[], false, focus, self.thumbnail_wait().is_some()) else { break };
                 job
             };
             claim_job(&self.shared, &job);
@@ -1447,16 +2038,63 @@ fn thumbnail_wait(sh: &Shared) -> Option<Duration> {
     deadline?.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())
 }
 
+/// Exact-frame cached thumbnail whose rendered width already satisfies `key.size` (within 2×).
+fn thumb_match_key(c: &Cache, key: FrameKey) -> Option<FrameKey> {
+    let min_w = key.size as usize;
+    let max_w = min_w.saturating_mul(2).max(min_w);
+    c.map
+        .iter()
+        .filter(|(k, (v, _))| {
+            k.target == key.target
+                && k.frame == key.frame
+                && k.revision == key.revision
+                && k.draft == key.draft
+                && ((v.w >= min_w && v.w <= max_w) || (k.size >= key.size && k.size <= key.size.saturating_mul(2)))
+        })
+        .min_by_key(|(_, (v, stamp))| (v.w, std::cmp::Reverse(*stamp)))
+        .map(|(k, _)| *k)
+}
+
 /// All removals take place under the queue lock. Filter before choosing the
-/// highest priority job so an occupied thumbnail slot never hides playback.
-fn take_ready_job(queue: &mut VecDeque<Job>, busy: Option<&AtomicBool>, defer: bool) -> Option<Job> {
-    let occupied = defer || busy.is_some_and(|slot| slot.load(Ordering::Acquire));
-    let (index, _) = queue.iter().enumerate().filter(|(_, job)| !occupied || !is_background(job)).min_by_key(|(index, job)| (job.prio, *index))?;
+/// highest priority job so background work never hides playback: foreground jobs are
+/// always ready, background jobs only while fewer than the cap (`slots`) are running
+/// and none is already decoding the same target (one decoder per source at a time).
+/// At most one speculative warm job runs at a time: `GopCache::release_background`
+/// keeps only the active background clip's decoder, so two concurrent warm strips
+/// would tear down each other's decoders on every sample, while keeping the second
+/// background lane free lets active hover scrubs and resting thumbnails run at once.
+fn take_ready_job(
+    queue: &mut VecDeque<Job>,
+    slots: Option<&(AtomicUsize, usize)>,
+    running_bg: &[Target],
+    running_warm: bool,
+    warm_focus: Option<Target>,
+    defer: bool,
+) -> Option<Job> {
+    let (running, cap) = slots.map_or((0, usize::MAX), |(n, cap)| (n.load(Ordering::Acquire), *cap));
+    // While a hover scrub waits, background lanes work on its clip only: warming other
+    // clips first is exactly the lag the user feels at the cursor.
+    let scrub_target = queue.iter().find(|j| j.scrub_thumb).map(|j| (j.key.target, j.key.size));
+    let ready = |job: &Job| {
+        if !is_background(job) {
+            return true;
+        }
+        if job.warm.load(Ordering::Relaxed) && running_warm {
+            return false;
+        }
+        let focused = scrub_target.is_none_or(|(t, s)| !job.warm.load(Ordering::Relaxed) || (job.key.target == t && job.key.size == s));
+        focused && !defer && running < cap && !running_bg.contains(&job.key.target)
+    };
+    let (index, _) = queue
+        .iter()
+        .enumerate()
+        .filter(|(_, job)| ready(job))
+        .min_by_key(|(index, job)| (job.prio, job.warm.load(Ordering::Relaxed) && warm_focus.is_some_and(|f| f != job.key.target), *index))?;
     let job = queue.remove(index)?;
-    if let Some(busy) = busy
+    if let Some((n, _)) = slots
         && is_background(&job)
     {
-        busy.store(true, Ordering::Release);
+        n.fetch_add(1, Ordering::AcqRel);
     }
     Some(job)
 }
@@ -1471,7 +2109,14 @@ fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, pr
                     return;
                 }
                 let wait = if q.is_empty() { None } else { thumbnail_wait(&sh) };
-                if let Some(job) = take_ready_job(&mut q, Some(&sh.thumbnail_busy), wait.is_some()) {
+                let (running_bg, running_warm) = {
+                    let in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+                    let bg: Vec<Target> = in_flight.iter().filter(|(_, _, _, _, _, bg, _)| *bg).map(|(k, ..)| k.target).collect();
+                    let warm = in_flight.iter().any(|(_, _, _, _, _, _, warm)| warm.load(Ordering::Relaxed));
+                    (bg, warm)
+                };
+                let warm_focus = *sh.warm_focus.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(job) = take_ready_job(&mut q, Some(&sh.background_slots), &running_bg, running_warm, warm_focus, wait.is_some()) {
                     claim_job(&sh, &job);
                     sh.taken.fetch_add(1, Ordering::AcqRel);
                     break job;
@@ -1496,7 +2141,12 @@ fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, pr
         if is_background(&job) {
             // The completing worker rechecks the queue on the next iteration,
             // including on failure or cancellation.
-            sh.thumbnail_busy.store(false, Ordering::Release);
+            let running = &sh.background_slots.0;
+            let mut n = running.load(Ordering::Acquire);
+            while n > 0 && running.compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                n = running.load(Ordering::Acquire);
+            }
+            sh.cv.notify_all();
         }
         sh.taken.fetch_sub(1, Ordering::AcqRel);
         let ctx = repaint.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -1517,7 +2167,7 @@ fn claim_job(sh: &Shared, job: &Job) {
     if sh.stop.load(Ordering::Relaxed) {
         job.cancel.store(true, Ordering::Relaxed);
     }
-    in_flight.push((job.key, job.cancel.clone(), job.prefetch, job.view));
+    in_flight.push((job.key, job.cancel.clone(), job.prefetch, job.view, job.scrub_thumb, is_background(job), job.warm.clone()));
 }
 
 /// Run one job and cache its result. Returns false when the job's media was still loading (an
@@ -1551,12 +2201,132 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             }
                         }
                         pv
+                    } else if let Some(strip) = &job.strip {
+                        // One continuing decode pass over the samples, disposable frames
+                        // skipped between them (catch-up to each sample's time). The chunk
+                        // requeues its remainder so scrubs interleave; a cancelled chunk
+                        // drops the rest (the warm-up controller re-enqueues what is missing).
+                        let mut end = (job.strip_at + STRIP_CHUNK).min(strip.samples.len());
+                        let mut pv_any = false;
+                        for (idx, (key, time, scale)) in strip.samples[job.strip_at..end].iter().enumerate() {
+                            if job.cancel.load(Ordering::Relaxed) {
+                                end = job.strip_at + idx;
+                                break;
+                            }
+                            // Yield the warm lane if a scrub for this clip is waiting, or if
+                            // the user hovered another clip that has a queued warm strip.
+                            let focus = *sh.warm_focus.lock().unwrap_or_else(PoisonError::into_inner);
+                            let should_yield = {
+                                let q = sh.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                                q.iter().any(|j| {
+                                    (j.scrub_thumb && j.key.target == job.key.target)
+                                        || (j.warm.load(Ordering::Relaxed) && focus.is_some_and(|f| f != job.key.target && j.key.target == f))
+                                })
+                            };
+                            if should_yield {
+                                end = job.strip_at + idx;
+                                break;
+                            }
+                            {
+                                let done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                                if done.map.contains_key(key) || thumb_match_key(&done, *key).is_some() {
+                                    continue;
+                                }
+                            }
+                            let sub = Job {
+                                key: *key,
+                                queued: job.queued,
+                                cancel: job.cancel.clone(),
+                                prefetch: false,
+                                catch_up: Some(Tick::ZERO),
+                                time: *time,
+                                scale: *scale,
+                                project: job.project.clone(),
+                                prio: job.prio,
+                                view: 0,
+                                scrub_thumb: false,
+                                warm: Arc::new(AtomicBool::new(true)),
+                                warm_reserve: None,
+                                strip: None,
+                                strip_at: 0,
+                            };
+                            let result = filmcraft_media::cancel::with_catch_up(Some(Tick::ZERO), || render_job(&sub, pool, services, previews));
+                            let sample_loading = filmcraft_media::pending::take();
+                            if sample_loading {
+                                // Keep the deferred sample pending so `pump` retries it instead of
+                                // advancing past it or marking the strip complete.
+                                loading = true;
+                                end = job.strip_at + idx;
+                                break;
+                            }
+                            let Some((img, pv)) = result else { continue };
+                            pv_any |= pv;
+                            if !job.cancel.load(Ordering::Relaxed) {
+                                // Honor claimed ownership on the strip head (idx == 0) so a normal
+                                // request joining a running warm strip caches it as non-warm;
+                                // speculative samples enforce the warm byte cap on actual image size.
+                                let is_warm = idx > 0 || job.warm.load(Ordering::Relaxed);
+                                let inserted = {
+                                    let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                                    if is_warm {
+                                        done.insert_warm_bounded(*key, Arc::new(img))
+                                    } else {
+                                        done.insert(*key, Arc::new(img));
+                                        true
+                                    }
+                                };
+                                if let Some(res) = &job.warm_reserve {
+                                    res.release(strip.per_sample_est);
+                                }
+                                if !inserted {
+                                    end = strip.samples.len();
+                                    break;
+                                }
+                            }
+                        }
+                        if !loading {
+                            // Check `job.cancel` inside the queue lock so `pause_warm()` cannot
+                            // race between checking the flag and pushing the continuation.
+                            let mut q = sh.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                            if !job.cancel.load(Ordering::Relaxed) && end < strip.samples.len() {
+                                let (key, time, scale) = strip.samples[end];
+                                // Requeue at the front so this clip finishes on its already-open
+                                // decoder instead of round-robin thrashing across other clips at
+                                // the same priority; higher-priority work (monitors, scrubs,
+                                // sync-frame passes, resting posters) still runs ahead of it.
+                                q.push_front(Job {
+                                    key,
+                                    queued: Instant::now(),
+                                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                                    prefetch: false,
+                                    catch_up: None,
+                                    time,
+                                    scale,
+                                    project: job.project.clone(),
+                                    prio: job.prio,
+                                    view: 0,
+                                    scrub_thumb: false,
+                                    warm: Arc::new(AtomicBool::new(true)),
+                                    warm_reserve: job.warm_reserve.clone(),
+                                    strip: Some(strip.clone()),
+                                    strip_at: end,
+                                });
+                                drop(q);
+                                sh.cv.notify_one();
+                            }
+                        }
+                        pv_any
                     } else {
                         let result = render_job(job, pool, services, previews);
                         loading = filmcraft_media::pending::take();
                         let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
-                            sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                            let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                            if job.warm.load(Ordering::Relaxed) {
+                                done.insert_warm_bounded(job.key, Arc::new(img));
+                            } else {
+                                done.insert(job.key, Arc::new(img));
+                            }
                         }
                         pv
                     }
@@ -1708,6 +2478,11 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
     Some((rgba, false))
 }
 
+/// View owner for hover-scrub thumbnail requests from the Project panel.
+pub const SCRUB_VIEW_PROJECT: u32 = 0x5c7b_0001;
+/// View owner for hover-scrub thumbnail requests from the Media Browser.
+pub const SCRUB_VIEW_MEDIA_BROWSER: u32 = 0x5c7b_0002;
+
 /// The view of a job asked for in more than one view: no view's newer frame replaces it.
 const SHARED_VIEW: u32 = u32::MAX;
 
@@ -1821,7 +2596,7 @@ mod tests {
         fs.request(key(1), Tick::ZERO, 1.0, &s.project, 50);
         fs.defer_thumbnails();
         assert!(fs.pump_delay().is_some());
-        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, defer).map(|job| job.key);
+        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, &[], false, None, defer).map(|job| job.key);
         assert!(next(true).is_none());
         fs.request(key(2), Tick::ZERO, 1.0, &s.project, 0);
         assert_eq!(next(true), Some(key(2)));
@@ -1907,14 +2682,15 @@ mod tests {
     #[test]
     fn a_playing_monitor_keeps_the_frames_it_shows_while_a_value_is_dragged() {
         use super::{Cache, PLAYING_KEPT, PLAYING_RECENT_BACK, PLAYING_REVISION_LAG, Rgba};
-        use std::collections::VecDeque;
+        use std::collections::{HashSet, VecDeque};
         use std::sync::Arc;
 
         // A value dragged during playback: each frame is rendered at a revision that is an older
         // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
         // the budget must stay cached until the playhead passes it.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache =
+            Cache { map: Default::default(), warm: HashSet::new(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let now = 500;
@@ -1950,14 +2726,15 @@ mod tests {
     #[test]
     fn a_paused_monitor_keeps_the_last_frame_ready_while_a_value_is_dragged() {
         use super::{Cache, ON_SCREEN_KEPT, Rgba};
-        use std::collections::VecDeque;
+        use std::collections::{HashSet, VecDeque};
         use std::sync::Arc;
 
         // A value dragged while paused asks for the same frame at a new revision on every pass.
         // Each takes longer to render than the cache remembers passes, and is larger than the
         // budget: the monitor shows the last one ready, so it stays until a newer one is.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache =
+            Cache { map: Default::default(), warm: HashSet::new(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let late = ON_SCREEN_KEPT as u64 + 4;
@@ -2030,7 +2807,7 @@ mod tests {
         fs.shared.done.lock().unwrap().insert(key(20), ready.clone());
         request(30);
         let cancel = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(28), cancel.clone(), false, 0));
+        fs.shared.in_flight.lock().unwrap().push((key(28), cancel.clone(), false, 0, false, false, Arc::new(AtomicBool::new(false))));
         request(20);
         assert!(cancel.load(Ordering::Relaxed));
         assert_eq!(fs.queue_len(), 0);
@@ -2072,7 +2849,7 @@ mod tests {
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
         let running = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1));
+        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1, false, false, Arc::new(AtomicBool::new(false))));
         fs.request_in_view(key(121), Tick::ZERO, 1.0, &s.project, 2);
         assert!(!running.load(Ordering::Relaxed), "the incoming picture's request cancelled the outgoing one's decode");
         fs.request_in_view(key(119), Tick::ZERO, 1.0, &s.project, 1);
@@ -2112,7 +2889,15 @@ mod tests {
         let running = fs.shared.queue.lock().unwrap().pop_back().unwrap();
         assert!(running.prefetch);
         let cancel = running.cancel.clone();
-        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view));
+        fs.shared.in_flight.lock().unwrap().push((
+            running.key,
+            running.cancel,
+            running.prefetch,
+            running.view,
+            false,
+            false,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ));
         let half = FrameKey { size: 500, ..full };
         schedule(half);
         assert!(cancel.load(Ordering::Relaxed));
@@ -2146,7 +2931,15 @@ mod tests {
             queue.remove(position).unwrap()
         };
         let cancel = running.cancel.clone();
-        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view));
+        fs.shared.in_flight.lock().unwrap().push((
+            running.key,
+            running.cancel,
+            running.prefetch,
+            running.view,
+            false,
+            false,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ));
 
         let newer = FrameKey { revision: current.revision + 1, ..current };
         schedule(newer);
@@ -2174,8 +2967,8 @@ mod tests {
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
         let prefetching = Arc::new(AtomicBool::new(false));
         let other = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(120), prefetching.clone(), true, 0));
-        fs.shared.in_flight.lock().unwrap().push((key(121), other.clone(), true, 0));
+        fs.shared.in_flight.lock().unwrap().push((key(120), prefetching.clone(), true, 0, false, false, Arc::new(AtomicBool::new(false))));
+        fs.shared.in_flight.lock().unwrap().push((key(121), other.clone(), true, 0, false, false, Arc::new(AtomicBool::new(false))));
         fs.request_in_view(key(120), Tick::ZERO, 1.0, &s.project, 1);
         fs.stop_prefetch();
         assert!(!prefetching.load(Ordering::Relaxed), "stopping playback cancelled the frame a picture waits for");
@@ -2195,7 +2988,7 @@ mod tests {
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
         let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 500, revision: 0, draft: false };
         let running = Arc::new(AtomicBool::new(false));
-        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1));
+        fs.shared.in_flight.lock().unwrap().push((key(120), running.clone(), false, 1, false, false, Arc::new(AtomicBool::new(false))));
         fs.request_in_view(key(120), Tick::ZERO, 1.0, &s.project, 2);
         fs.request_in_view(key(121), Tick::ZERO, 1.0, &s.project, 1);
         assert!(!running.load(Ordering::Relaxed), "the outgoing picture moving on cancelled the frame the incoming one waits for");
@@ -2425,13 +3218,13 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn thumbnail_slot_is_serial_and_never_blocks_a_monitor() {
+    fn background_cap_never_blocks_a_monitor_and_serializes_per_target() {
         use super::{FrameKey, Job, take_ready_job};
         use std::{
             collections::VecDeque,
             sync::{
                 Arc,
-                atomic::{AtomicBool, Ordering},
+                atomic::{AtomicUsize, Ordering},
             },
         };
         let make = |n, prio| Job {
@@ -2445,20 +3238,450 @@ mod tests {
             project: Arc::new(filmcraft_project::Project::new("Tiles")),
             prio,
             view: 0,
+            scrub_thumb: false,
+            warm: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            warm_reserve: None,
+            strip: None,
+            strip_at: 0,
         };
-        let busy = AtomicBool::new(false);
+        let slots = (AtomicUsize::new(0), 1usize);
         let mut q = VecDeque::from([make(1, 50), make(2, 50)]);
-        assert!(take_ready_job(&mut q, Some(&busy), true).is_none());
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false, None, true).is_none(), "deferral holds background work");
         q.push_back(make(4, 0));
-        assert_eq!(take_ready_job(&mut q, Some(&busy), true).unwrap().key.target, Target::Item(ItemId(4)));
-        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(1)));
-        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], false, None, true).unwrap().key.target,
+            Target::Item(ItemId(4)),
+            "a monitor runs even while thumbnails are deferred"
+        );
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false, None, false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert_eq!(slots.0.load(Ordering::Acquire), 1, "taking a background job fills the one slot");
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false, None, false).is_none(), "the cap holds the second thumbnail back");
         q.push_back(make(3, 0));
-        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(3)));
-        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
-        busy.store(false, Ordering::Release);
-        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(2)));
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], false, None, false).unwrap().key.target,
+            Target::Item(ItemId(3)),
+            "a monitor runs even at the cap"
+        );
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false, None, false).is_none());
+        slots.0.store(0, Ordering::Release);
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false, None, false).unwrap().key.target, Target::Item(ItemId(2)));
         assert!(q.is_empty());
+        slots.0.store(0, Ordering::Release);
+        // Per-target serialisation: a target already decoding in background is skipped,
+        // another target's thumbnail still runs under a cap of two.
+        let slots = (AtomicUsize::new(0), 2usize);
+        let mut q = VecDeque::from([make(2, 50), make(1, 50)]);
+        let running = [Target::Item(ItemId(2))];
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &running, false, None, false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert!(take_ready_job(&mut q, Some(&slots), &running, false, None, false).is_none(), "the same target never decodes twice at once");
+    }
+
+    #[test]
+    fn scrub_thumb_cancels_far_running_scrub_jobs_but_lets_nearby_ones_land() {
+        use super::{FrameKey, FrameServer};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = |item, frame| FrameKey { target: Target::Item(ItemId(item)), frame, size: 160, revision: 0, draft: false };
+        let stale = Arc::new(AtomicBool::new(false));
+        let other = Arc::new(AtomicBool::new(false));
+        let other_view = Arc::new(AtomicBool::new(false));
+        let near = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 10), stale.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, Arc::new(AtomicBool::new(false))));
+        fs.shared.in_flight.lock().unwrap().push((key(2, 10), other.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, Arc::new(AtomicBool::new(false))));
+        fs.shared.in_flight.lock().unwrap().push((
+            key(1, 12),
+            other_view.clone(),
+            false,
+            super::SCRUB_VIEW_MEDIA_BROWSER,
+            true,
+            true,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 1000), near.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, Arc::new(AtomicBool::new(false))));
+        fs.request_scrub_thumb(key(1, 1040), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        assert!(stale.load(Ordering::Relaxed), "a far abandoned hover position's decode is cancelled");
+        assert!(!other.load(Ordering::Relaxed), "another clip's scrub decode is left alone");
+        assert!(!other_view.load(Ordering::Relaxed), "another panel's scrub decode is left alone");
+        assert!(!near.load(Ordering::Relaxed), "a nearby running decode is left to land so a slow sweep keeps updating");
+
+        // An ordinary request joining a running hover job clears running_scrub so a later hover
+        // cannot cancel the shared decode.
+        let joined = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(1, 60), joined.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, Arc::new(AtomicBool::new(false))));
+        fs.request(key(1, 60), filmcraft_time::Tick::ZERO, 0.25, &p, 50);
+        fs.request_scrub_thumb(key(1, 1040), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        assert!(!joined.load(Ordering::Relaxed), "ordinary request claiming a hover job clears running_scrub");
+
+        // Cache-hit cleanup cancels obsolete running hover-only decodes even with an empty queue.
+        let stale_hit = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((
+            key(1, 70),
+            stale_hit.clone(),
+            false,
+            super::SCRUB_VIEW_PROJECT,
+            true,
+            true,
+            Arc::new(AtomicBool::new(false)),
+        ));
+        fs.drop_queued_scrub_thumbs(Target::Item(ItemId(1)), 160, super::SCRUB_VIEW_PROJECT, Some(key(1, 1040)));
+        assert!(stale_hit.load(Ordering::Relaxed), "cache-hit cleanup cancels stale running hover decode");
+    }
+
+    #[test]
+    fn a_queued_scrub_focuses_background_lanes_on_its_clip() {
+        use super::{FrameKey, Job, take_ready_job};
+        use std::{
+            collections::VecDeque,
+            sync::{Arc, atomic::AtomicUsize},
+        };
+
+        let make = |item: u64, prio: u32, scrub: bool, warm: bool| Job {
+            key: FrameKey { target: Target::Item(ItemId(item)), frame: 0, size: 112, revision: 0, draft: false },
+            queued: web_time::Instant::now(),
+            cancel: Default::default(),
+            prefetch: false,
+            catch_up: None,
+            time: filmcraft_time::Tick::ZERO,
+            scale: 0.1,
+            project: Arc::new(filmcraft_project::Project::new("Tiles")),
+            prio,
+            view: 0,
+            scrub_thumb: scrub,
+            warm: Arc::new(std::sync::atomic::AtomicBool::new(warm)),
+            warm_reserve: None,
+            strip: None,
+            strip_at: 0,
+        };
+        let slots = (AtomicUsize::new(0), 2usize);
+        let mut q = VecDeque::from([make(1, 60, false, true), make(2, 40, true, false)]);
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false, None, false).unwrap().key.target, Target::Item(ItemId(2)), "the scrub itself goes first");
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], false, None, false).unwrap().key.target,
+            Target::Item(ItemId(1)),
+            "with no scrub queued, warm work resumes"
+        );
+        // While a scrub waits behind a running background job for its own clip, warm
+        // work for other clips is held back instead of taking the free lane.
+        let slots = (AtomicUsize::new(0), 2usize);
+        let mut q = VecDeque::from([make(2, 40, true, false), make(1, 60, false, true), make(2, 60, false, true)]);
+        let running = [Target::Item(ItemId(2))];
+        assert!(take_ready_job(&mut q, Some(&slots), &running, false, None, false).is_none(), "the other clip's warm job is held while a scrub waits");
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], false, None, false).unwrap().key.target,
+            Target::Item(ItemId(2)),
+            "once its clip frees up, the scrub goes first"
+        );
+        // At most one warm job runs at a time, while an interactive scrub or resting
+        // thumbnail for another clip still takes the second background lane.
+        let slots = (AtomicUsize::new(1), 2usize);
+        let mut q = VecDeque::from([make(3, 45, false, true), make(4, 40, true, false)]);
+        let running = [Target::Item(ItemId(1))];
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &running, true, None, false).unwrap().key.target,
+            Target::Item(ItemId(4)),
+            "a hover scrub takes the second lane while another clip warms"
+        );
+        slots.0.store(1, std::sync::atomic::Ordering::Release);
+        assert!(
+            take_ready_job(&mut q, Some(&slots), &running, true, None, false).is_none(),
+            "a second warm job waits so two strips do not thrash each other's decoder"
+        );
+        // Hover-focusing clip 3 jumps its warm strip ahead of earlier-queued clip 1.
+        let slots = (AtomicUsize::new(0), 2usize);
+        let mut q = VecDeque::from([make(1, 60, false, true), make(3, 60, false, true)]);
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], false, Some(Target::Item(ItemId(3))), false).unwrap().key.target,
+            Target::Item(ItemId(3)),
+            "the focused clip's warm strip jumps ahead of other clips"
+        );
+    }
+
+    #[test]
+    fn request_warm_queues_at_warm_priority_once_and_pause_warm_drops_only_warm_jobs() {
+        use super::{FrameKey, FrameServer};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = |item, frame| FrameKey { target: Target::Item(ItemId(item)), frame, size: 160, revision: 0, draft: false };
+        assert!(fs.request_warm(key(1, 10), filmcraft_time::Tick::ZERO, 0.25, &p, 100), "the first warm request queues");
+        assert!(fs.request_warm(key(1, 10), filmcraft_time::Tick::ZERO, 0.25, &p, 100), "the same warm frame is already coming");
+        fs.request(key(2, 10), filmcraft_time::Tick::ZERO, 0.25, &p, 50);
+        {
+            let q = fs.shared.queue.lock().unwrap();
+            assert_eq!(q.len(), 2, "the duplicate warm request did not queue twice");
+            assert!(
+                q.iter().find(|j| j.key == key(1, 10)).is_some_and(|j| j.warm.load(Ordering::Relaxed) && j.prio == 60),
+                "warm work queues below resting work"
+            );
+        }
+        let running_warm = Arc::new(AtomicBool::new(false));
+        let running_warm_flag = Arc::new(AtomicBool::new(true));
+        fs.shared.in_flight.lock().unwrap().push((key(3, 10), running_warm.clone(), false, 0, false, true, running_warm_flag.clone()));
+        // A normal request claiming a running warm job clears its warm flag so pause_warm keeps it.
+        let claimed_warm = Arc::new(AtomicBool::new(false));
+        let claimed_warm_flag = Arc::new(AtomicBool::new(true));
+        fs.shared.in_flight.lock().unwrap().push((key(4, 10), claimed_warm.clone(), false, 0, false, true, claimed_warm_flag.clone()));
+        fs.request(key(4, 10), filmcraft_time::Tick::ZERO, 0.25, &p, 50);
+        assert!(!claimed_warm_flag.load(Ordering::Relaxed), "normal claim clears warm flag on running job");
+        fs.pause_warm();
+        assert!(running_warm.load(Ordering::Relaxed), "a running warm decode is cancelled");
+        assert!(!claimed_warm.load(Ordering::Relaxed), "a claimed running warm decode survives pause_warm");
+        let q = fs.shared.queue.lock().unwrap();
+        assert_eq!(q.len(), 1, "only the warm job was dropped");
+        assert_eq!(q[0].key, key(2, 10), "the resting thumbnail job survives pause_warm");
+    }
+
+    #[test]
+    fn request_warm_strip_queues_one_chunked_job_for_the_whole_clip() {
+        use super::{FrameKey, FrameServer};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 112, revision: 0, draft: false };
+        let samples: Vec<_> = (0..20).map(|i| (key(i * 15), filmcraft_time::Tick(i * 15), 0.03)).collect();
+        assert!(fs.request_warm_strip(samples, &p, 20_000, 60), "the strip queues");
+        {
+            let q = fs.shared.queue.lock().unwrap();
+            assert_eq!(q.len(), 1, "twenty samples queue as one strip job, not twenty jobs");
+            let job = &q[0];
+            assert!(job.warm.load(Ordering::Relaxed) && job.strip.is_some() && job.strip_at == 0, "the strip head job carries the strip");
+            assert_eq!(job.prio, 60);
+        }
+        // Claiming the queued strip head splits it into a non-warm job and a cancellable warm remainder.
+        fs.request(key(0), filmcraft_time::Tick::ZERO, 0.03, &p, 50);
+        {
+            let q = fs.shared.queue.lock().unwrap();
+            assert_eq!(q.len(), 2, "claimed head and warm remainder should be separate jobs");
+            let head = q.iter().find(|j| j.key == key(0)).expect("claimed head job");
+            assert!(!head.warm.load(Ordering::Relaxed) && head.strip.is_none());
+            let rest = q.iter().find(|j| j.key == key(15)).expect("warm remainder strip");
+            assert!(rest.warm.load(Ordering::Relaxed) && rest.strip.is_some() && rest.strip_at == 1 && rest.prio == 60);
+        }
+        fs.pause_warm();
+        let q = fs.shared.queue.lock().unwrap();
+        assert_eq!(q.len(), 1, "pause drops the warm remainder while keeping the claimed head");
+        assert_eq!(q[0].key, key(0));
+        drop(q);
+        assert_eq!(fs.shared.warm_reserved.load(Ordering::Acquire), 0, "pause releases all reserved warm bytes");
+    }
+
+    #[test]
+    fn warm_byte_reservations_and_hover_merge_preserve_ownership() {
+        use super::{FrameKey, FrameServer, SCRUB_VIEW_PROJECT};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(16 << 20); // warm limit = 4 MiB
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 112, revision: 0, draft: false };
+
+        assert!(fs.request_warm(key(1), filmcraft_time::Tick::ZERO, 0.1, &p, 3 << 20));
+        assert!(!fs.request_warm(key(2), filmcraft_time::Tick::ZERO, 0.1, &p, 2 << 20), "pending reservation enforces warm budget");
+        assert_eq!(fs.shared.warm_reserved.load(Ordering::Acquire), 3 << 20);
+
+        // Hover claiming a warm-only queued job promotes it to scrub ownership and releases reservation.
+        fs.request_scrub_thumb(key(1), filmcraft_time::Tick::ZERO, 0.1, &p, SCRUB_VIEW_PROJECT);
+        assert_eq!(fs.shared.warm_reserved.load(Ordering::Acquire), 0);
+        {
+            let q = fs.shared.queue.lock().unwrap();
+            let j = q.iter().find(|j| j.key == key(1)).expect("promoted job");
+            assert!(j.scrub_thumb && !j.warm.load(Ordering::Relaxed) && j.view == SCRUB_VIEW_PROJECT);
+        }
+
+        // Speculative warm touching a queued hover job leaves hover ownership intact.
+        assert!(fs.request_warm(key(1), filmcraft_time::Tick::ZERO, 0.1, &p, 10));
+        {
+            let q = fs.shared.queue.lock().unwrap();
+            let j = q.iter().find(|j| j.key == key(1)).expect("hover job");
+            assert!(j.scrub_thumb && !j.warm.load(Ordering::Relaxed) && j.view == SCRUB_VIEW_PROJECT);
+        }
+    }
+
+    #[test]
+    fn warmed_frames_evict_before_frames_anybody_asked_for() {
+        use super::{Cache, Rgba};
+        use std::collections::{HashSet, VecDeque};
+        use std::sync::Arc;
+
+        let mut cache =
+            Cache { map: Default::default(), warm: HashSet::new(), bytes: 0, budget: 100, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 160, revision: 0, draft: false };
+        let rgba = |n| Arc::new(Rgba { w: 1, h: 1, px: vec![0; n] });
+        cache.insert_warm(key(10), rgba(60));
+        cache.insert(key(20), rgba(60));
+        assert!(!cache.map.contains_key(&key(10)), "the warmed frame went first");
+        assert!(cache.map.contains_key(&key(20)), "the asked-for frame stayed");
+        assert!(cache.warm.is_empty());
+        cache.insert_warm(key(30), rgba(60));
+        assert!(!cache.map.contains_key(&key(30)), "a warmed frame that does not fit is evicted at once, not the asked-for one");
+        assert!(cache.map.contains_key(&key(20)));
+    }
+
+    #[test]
+    fn insert_warm_bounded_rejects_underestimated_actual_image_bytes() {
+        use super::{Cache, Rgba};
+        use std::collections::{HashSet, VecDeque};
+        use std::sync::Arc;
+
+        // budget = 100 -> warm limit = 25 bytes. An underestimated sample whose actual RGBA buffer
+        // is 40 bytes is refused instead of overshooting the warm limit.
+        let mut cache =
+            Cache { map: Default::default(), warm: HashSet::new(), bytes: 0, budget: 100, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 112, revision: 0, draft: false };
+        let rgba = |n| Arc::new(Rgba { w: 1, h: 1, px: vec![0; n] });
+        assert!(cache.insert_warm_bounded(key(1), rgba(20)));
+        assert!(!cache.insert_warm_bounded(key(2), rgba(40)));
+        assert_eq!(cache.warm_bytes(), 20);
+        assert!(!cache.map.contains_key(&key(2)));
+        // Replacing an existing warm frame credits its old size.
+        assert!(cache.insert_warm_bounded(key(1), rgba(24)));
+        assert_eq!(cache.warm_bytes(), 24);
+    }
+
+    #[test]
+    fn nearest_cached_picks_closest_frame_and_skips_stale_revisions() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let mk = |r: u8| Arc::new(Rgba { w: 1, h: 1, px: vec![r, 0, 0, 255] });
+        let target = Target::Item(ItemId(7));
+        let f10 = FrameKey { target, frame: 10, size: 160, revision: 1, draft: false };
+        let f50 = FrameKey { target, frame: 50, size: 160, revision: 1, draft: false };
+        let f20_other_size = FrameKey { target, frame: 20, size: 320, revision: 1, draft: false };
+        let f25_old_rev = FrameKey { target, frame: 25, size: 160, revision: 0, draft: false };
+        server.seed_cached(f10, mk(10));
+        server.seed_cached(f50, mk(50));
+        server.seed_cached(f20_other_size, mk(20));
+        server.seed_cached(f25_old_rev, mk(25));
+
+        // Exact hit wins.
+        let (k, img) = server.nearest_cached(f10).expect("exact");
+        assert_eq!((k, img.px[0]), (f10, 10));
+
+        // Miss between 10 and 50 picks the closer same-size frame (even over a closer different size).
+        let probe = FrameKey { target, frame: 24, size: 160, revision: 1, draft: false };
+        let (k, img) = server.nearest_cached(probe).expect("nearest same size");
+        assert_eq!((k, img.px[0]), (f10, 10));
+
+        // Miss closer to 50 looks forward as well as backward.
+        let probe_hi = FrameKey { target, frame: 40, size: 160, revision: 1, draft: false };
+        let (k, img) = server.nearest_cached(probe_hi).expect("nearest forward");
+        assert_eq!((k, img.px[0]), (f50, 50));
+
+        // A new size with no matching size falls back to another cached size of the same revision.
+        let probe_zoom = FrameKey { target, frame: 22, size: 256, revision: 1, draft: false };
+        let (k, _) = server.nearest_cached(probe_zoom).expect("fallback other size");
+        assert_eq!(k, f20_other_size);
+
+        // Stale revisions are never returned when a newer revision is requested.
+        let probe_new_rev = FrameKey { target, frame: 25, size: 160, revision: 2, draft: false };
+        assert!(server.nearest_cached(probe_new_rev).is_none());
+    }
+
+    #[test]
+    fn get_thumb_match_reuses_exact_frame_when_cached_pixels_already_cover_card_side() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let target = Target::Item(ItemId(9));
+        // A 1440p clip warmed at side=112 decimates by 16x to 160x90 pixels.
+        let warmed_112 = FrameKey { target, frame: 60, size: 112, revision: 1, draft: false };
+        server.seed_cached(warmed_112, Arc::new(Rgba { w: 160, h: 90, px: vec![42; 160 * 90 * 4] }));
+
+        // A stretched Icon-view card asking for side=144 or 160 hits the 160px image directly.
+        let ask_144 = FrameKey { size: 144, ..warmed_112 };
+        let (matched, img) = server.get_thumb_match(ask_144).expect("160px image covers 144px card");
+        assert_eq!(matched, warmed_112);
+        assert_eq!(img.w, 160);
+
+        // Zooming the card up to 320px misses so a sharper thumbnail decodes.
+        let ask_320 = FrameKey { size: 320, ..warmed_112 };
+        assert!(server.get_thumb_match(ask_320).is_none(), "a 160px image must not satisfy a 320px card");
+    }
+
+    #[test]
+    fn request_scrub_thumb_replaces_only_queued_scrub_jobs_for_same_slot() {
+        use super::{FrameKey, FrameServer};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        server.shared.stop.store(true, Ordering::Relaxed);
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let resting = FrameKey { target: Target::Item(ItemId(1)), frame: 5, size: 160, revision: 0, draft: false };
+        let scrub_a = FrameKey { target: Target::Item(ItemId(1)), frame: 10, size: 160, revision: 0, draft: false };
+        let scrub_b = FrameKey { target: Target::Item(ItemId(1)), frame: 40, size: 160, revision: 0, draft: false };
+        let other_item = FrameKey { target: Target::Item(ItemId(2)), frame: 20, size: 160, revision: 0, draft: false };
+
+        server.request(resting, filmcraft_time::Tick::ZERO, 0.25, &p, 50);
+        server.request_scrub_thumb(scrub_a, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        server.request_scrub_thumb(other_item, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        server.request_scrub_thumb(scrub_b, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+
+        let queued: Vec<FrameKey> = server.shared.queue.lock().unwrap().iter().map(|j| j.key).collect();
+        assert!(queued.contains(&resting), "resting thumbnail job should remain queued");
+        assert!(queued.contains(&other_item), "another item's scrub job should remain queued");
+        assert!(queued.contains(&scrub_b), "newest scrub job should be queued");
+        assert!(!queued.contains(&scrub_a), "superseded scrub job should be dropped");
+        assert_eq!(server.stats().replaced, 1);
+
+        // Another panel's cache hit or scrub request for the same target and size does not drop
+        // Project's queued scrub job, and sharing the exact frame preserves it for both.
+        server.drop_queued_scrub_thumbs(scrub_b.target, scrub_b.size, super::SCRUB_VIEW_MEDIA_BROWSER, None);
+        assert!(server.shared.queue.lock().unwrap().iter().any(|j| j.key == scrub_b));
+        server.request_scrub_thumb(scrub_b, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_MEDIA_BROWSER);
+        let browser_next = FrameKey { target: Target::Item(ItemId(1)), frame: 45, size: 160, revision: 0, draft: false };
+        server.request_scrub_thumb(browser_next, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_MEDIA_BROWSER);
+        assert!(server.shared.queue.lock().unwrap().iter().any(|j| j.key == scrub_b), "shared exact-frame job must stay queued");
+        server.drop_queued_scrub_thumbs(browser_next.target, browser_next.size, super::SCRUB_VIEW_MEDIA_BROWSER, None);
+
+        // Requesting an already-cached scrub frame drops obsolete queued scrub jobs too,
+        // while keeping resting thumbnails and other items intact.
+        let scrub_c = FrameKey { target: Target::Item(ItemId(1)), frame: 50, size: 160, revision: 0, draft: false };
+        server.request_scrub_thumb(scrub_c, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        let cached_frame = FrameKey { target: Target::Item(ItemId(1)), frame: 15, size: 160, revision: 0, draft: false };
+        server.seed_cached(cached_frame, Arc::new(super::Rgba { w: 1, h: 1, px: vec![1, 2, 3, 255] }));
+        server.request_scrub_thumb(cached_frame, filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        let queued: Vec<FrameKey> = server.shared.queue.lock().unwrap().iter().map(|j| j.key).collect();
+        assert!(queued.contains(&resting), "resting thumbnail job should remain queued on cache hit");
+        assert!(queued.contains(&other_item), "another item's scrub job should remain queued on cache hit");
+        assert!(!queued.contains(&scrub_c), "stale queued scrub job should be dropped on cache hit");
+        assert!(queued.contains(&scrub_b), "shared job remains queued on project cache hit");
+    }
+
+    #[test]
+    fn downscaled_to_bounds_oversized_frames_and_keeps_aspect_ratio() {
+        let wide = super::Rgba { w: 1920, h: 1080, px: [12, 34, 56, 255].repeat(1920 * 1080) };
+        let small = wide.downscaled_to(160).expect("oversized frame should downscale");
+        assert_eq!((small.w, small.h), (160, 90));
+        assert_eq!(small.px.len(), 160 * 90 * 4);
+        assert_eq!(&small.px[0..4], &[12, 34, 56, 255]);
+        assert!(small.downscaled_to(160).is_none());
+
+        let portrait = super::Rgba { w: 1080, h: 1920, px: [9, 8, 7, 255].repeat(1080 * 1920) };
+        let small_p = portrait.downscaled_to(160).expect("oversized portrait should downscale");
+        assert_eq!((small_p.w, small_p.h), (90, 160));
     }
 
     /// A job a worker took from the queue before the server was dropped runs cancelled.
@@ -2481,6 +3704,11 @@ mod tests {
             project: Arc::new(filmcraft_project::Project::new("Frames")),
             prio: 0,
             view: 0,
+            scrub_thumb: false,
+            warm: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            warm_reserve: None,
+            strip: None,
+            strip_at: 0,
         };
         // what `Drop` sets before it cancels the jobs in flight
         server.shared.stop.store(true, Ordering::Relaxed);

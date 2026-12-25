@@ -310,6 +310,9 @@ pub struct FilmcraftApp {
     // Kept for readers not yet migrated: app.auto; remove when they migrate
     pub auto: automation::Registry,
     pub frames: Arc<FrameServer>,
+    /// Thumbnail warm-up bookkeeping ([`app::thumb_warm`]): which items' posters and
+    /// hover-grid samples have been speculatively decoded this session revision.
+    pub(crate) thumb_warm: app::thumb_warm::ThumbWarm,
     /// Video Scopes signals and images, computed off the UI pass.
     pub scope_worker: scope_worker::ScopeWorker,
     pub playback: Playback,

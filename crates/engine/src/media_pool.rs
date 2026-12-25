@@ -1395,6 +1395,9 @@ impl MediaSource for UnsupportedAsSlate {
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
     }
+    fn sync_times(&self) -> Vec<filmcraft_time::Tick> {
+        self.inner.sync_times()
+    }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
     }
@@ -1469,6 +1472,9 @@ impl MediaSource for DamagedAsSlate {
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.inner.still_orientation()
     }
+    fn sync_times(&self) -> Vec<filmcraft_time::Tick> {
+        self.inner.sync_times()
+    }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
     }
@@ -1517,6 +1523,9 @@ impl MediaSource for ProxySource {
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio_stream(stream, start, frames, sample_rate)
+    }
+    fn sync_times(&self) -> Vec<filmcraft_time::Tick> {
+        self.proxy.sync_times()
     }
 }
 
