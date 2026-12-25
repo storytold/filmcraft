@@ -150,7 +150,8 @@ pub(super) fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value
                 _ => {}
             }
         }
-        // keep the marks / markers of the kept item; carry markers of duplicates over
+        // keep the marks / markers / transcript of the kept item; carry markers of duplicates over, and a
+        // transcript when it has none
         let dups: Vec<ItemId> = map.keys().copied().collect();
         for d in &dups {
             let markers = pr.item(*d).and_then(|i| i.as_media()).map(|m| m.markers.clone()).unwrap_or_default();
@@ -161,6 +162,9 @@ pub(super) fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value
                     }
                 }
                 m.markers.sort_by_key(|x| x.start);
+            }
+            if let Some(t) = pr.transcripts.remove(d) {
+                pr.transcripts.entry(map[d]).or_insert(t);
             }
         }
         remove_items(pr, &dups);
