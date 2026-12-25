@@ -220,14 +220,16 @@ fn stabilize_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx
 fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
     use craft::behavior::IconId;
     use craft::theme::ControlSize;
+    use craft::theme::Variant;
+    use craft::theme::variant::{Emphasis, Tone};
     use craft::timeline::ui::{
         Cell, ClipFill, ClipLane, Overlay, PropertyRowInfo, PropertyRows, RowKind, RulerLook, TimecodeField, TimelineRuler, TimelineView, TopStrip,
     };
     use craft::timeline::{FollowMode, TimeFormat, TimeRange, TimeView};
     use craft::ui::buttons::IconButton;
-    use craft::ui::choice::Segmented;
-    use craft::ui::contract::{Bind, Entry, Show as _};
-    use craft::ui::layout_components::Stack;
+    use craft::ui::contract::{Bind, Show as _};
+    use craft::ui::display::Badge;
+    use craft::ui::layout_components::{Row, Stack};
     use craft::ui::runtime::env::Env;
     use craft::ui::sections::Panel;
     use craft::ui::style::{ScrollBarKind, StyleCx};
@@ -344,13 +346,18 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             strip.show(ui, |ui, _| {
                 let rtl = ui.layout().prefer_right_to_left();
                 let top = TopStrip::new(list).show(ui, |ui, _| {
-                    Stack::new().fill_width().show(ui, |ui, _| {
-                        let entries = [
-                            Entry::new(false, tlf!("Source · {name}", name = it.name).to_string()).enabled(false),
-                            Entry::new(true, format!("{seq_name} · {}", it.name)),
-                        ];
-                        // one line across the list column, the two halves cut, as production's pair of pills
-                        Segmented::new(tl!("Source and sequence"), Bind::given(true), &entries).sizing(Sizing::FillWidth).show(ui);
+                    // These labels identify the clip and sequence. Neither switches the panel to another view.
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        Badge::new(tlf!("Source · {name}", name = it.name).to_string())
+                            .muted()
+                            .sizing(Sizing::FillWidth)
+                            .automation_key("effectControls.heading.source")
+                            .show(ui);
+                        Badge::new(format!("{seq_name} · {}", it.name))
+                            .variant(Variant::look(Emphasis::Filled, Tone::Neutral))
+                            .sizing(Sizing::FillWidth)
+                            .automation_key("effectControls.heading.sequence")
+                            .show(ui);
                     });
                     Stack::new().fill_width().show(ui, |ui, _| {
                         // production's lane header: a short ruler and a thin clip bar over the lanes

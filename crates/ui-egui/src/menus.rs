@@ -411,9 +411,27 @@ pub(crate) fn catalog_generation(app: &FilmcraftApp) -> u64 {
 /// The one command catalog: ids, labels, menu paths and kinds from the menu tables, bindings and
 /// scopes from the shortcuts catalog; its revision moves with the shortcuts and the language.
 pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands::AppCatalog, craft::ui::runtime::commands::CommandDefError> {
-    use craft::keymap::{CommandDef, CommandRef, Scope};
+    use craft::keymap::{Binding, CommandDef, CommandRef, Scope};
     use craft::ui::runtime::commands::{AppCatalog, TypingRule};
     let mut defs = app.session.shortcuts.catalog();
+    // The runtime learns named scopes from command-definition defaults. A
+    // scoped user override is still authoritative, but its scope must be known
+    // before the runtime normalizes it. Supply that metadata only while the
+    // effective override actually uses the corresponding panel binding.
+    let overrides = app.session.shortcuts.overrides_for_current();
+    let scope_name = "Effect Controls";
+    let in_scope = |binding: &Binding| binding.scope.as_ref().is_some_and(|scope| scope.as_str() == scope_name);
+    let scope_is_known = defs.iter().any(|def| def.scope.as_str() == scope_name || def.defaults.iter().any(in_scope));
+    if !scope_is_known {
+        for def in &mut defs {
+            let key = def.command.key_text();
+            let owner_binding = overrides.get(&key).into_iter().flatten().filter_map(|text| Binding::parse(text).ok()).find(in_scope);
+            if let Some(binding) = owner_binding {
+                def.defaults.push(binding);
+                break;
+            }
+        }
+    }
     let mut known: std::collections::HashSet<String> = defs.iter().map(|d| d.command.id.clone()).collect();
     let tables = || {
         let engine = filmcraft_engine::command_specs().iter().map(|c| (c.id, c.menu));
