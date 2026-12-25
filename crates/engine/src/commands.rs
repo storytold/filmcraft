@@ -6198,7 +6198,8 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
         // no copy of it would open, so it stays open itself; what there is of it is on disk too
         Err(broken) => {
             let session = s.persistence.as_ref().map_or_else(|| std::process::id().to_string(), |p| p.session_id());
-            let kept = match filmcraft_format::autosave::write_unopenable(&dir, &name, &session, &s.project_instance, &broken.bytes) {
+            let private = s.persistence.as_ref().is_some_and(|p| dir.starts_with(&p.data_dir));
+            let kept = match filmcraft_format::autosave::write_unopenable(&dir, &name, &session, &s.project_instance, &broken.bytes, private) {
                 Ok(path) => format!(" (it is in {} as it is)", path.display()),
                 Err(_) => String::new(),
             };

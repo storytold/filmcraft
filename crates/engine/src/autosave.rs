@@ -1300,7 +1300,8 @@ impl Worker {
     /// is of it is kept beside those, or stays due when that fails. Returns the file it is in, and
     /// what to say of it.
     fn keep_unopenable(&self, s: &Snapshot, (dir, name): (PathBuf, String), broken: &filmcraft_format::Unopenable) -> (Option<PathBuf>, String) {
-        match names::write_unopenable(&dir, &name, &session_id(&self.session_dir), &s.document, &broken.bytes) {
+        let private = dir.starts_with(&self.data_dir);
+        match names::write_unopenable(&dir, &name, &session_id(&self.session_dir), &s.document, &broken.bytes, private) {
             Ok(path) => {
                 let kept = format!("The project as it is now is in {}", path.display());
                 (Some(path), kept)
