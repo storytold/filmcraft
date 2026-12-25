@@ -28,6 +28,11 @@ pub async fn on_ui<T: 'static>(f: impl FnOnce(&mut crate::WebApp, &egui::Context
     }
 }
 
+/// Register a file the user or a host hands over, where neither a file is nor a running export writes one.
+async fn register(name: String, blob: web_sys::Blob) -> String {
+    on_ui(move |w, _| fs::register_blob(&name, blob, |path| filmcraft_engine::export_tools::name_is_free(&w.app.session, path))).await
+}
+
 fn be32(b: &[u8]) -> u64 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64
 }
@@ -132,7 +137,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     for f in files {
         let name = f.name();
         let size = f.size() as u64;
-        let path = fs::register_blob(&name, f.clone().into());
+        let path = register(name.clone(), f.clone().into()).await;
         prewarm(&path, size).await;
         match import_path(path.clone(), bin).await {
             Ok(v) => {
@@ -185,7 +190,7 @@ pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, S
 pub async fn import_blob(name: String, blob: web_sys::Blob) {
     let bin = on_ui(|w, _| w.app.import_bin().0).await;
     let size = blob.size() as u64;
-    let path = fs::register_blob(&name, blob);
+    let path = register(name, blob).await;
     prewarm(&path, size).await;
     match import_path(path, bin).await {
         Ok(v) => {
@@ -239,7 +244,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
 
 fn relink_file(f: web_sys::File, command: String, mut params: Value) {
     wasm_bindgen_futures::spawn_local(async move {
-        let path = fs::register_blob(&f.name(), f.clone().into());
+        let path = register(f.name(), f.clone().into()).await;
         crate::recovery::keep_media(&path, &f);
         if !params.is_object() {
             params = json!({});

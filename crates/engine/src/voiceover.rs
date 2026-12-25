@@ -430,7 +430,7 @@ pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<Stri
     for k in 1..=99_999u32 {
         let file = format!("{base} {k}.wav");
         let path = std::path::Path::new(dir).join(&file).to_string_lossy().into_owned();
-        if !names.contains(&file) && s.services.file_size(&path).is_err() {
+        if !names.contains(&file) && crate::export_tools::name_is_free(s, &path) {
             return Ok(path);
         }
     }
@@ -510,7 +510,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
     let bytes = write_wav_f32(samples, sr as u32);
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     // import + place as one undo step
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;

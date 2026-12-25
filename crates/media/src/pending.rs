@@ -37,6 +37,15 @@ pub fn take() -> bool {
     PENDING.with(|p| p.replace(false))
 }
 
+/// Run `f` and say whether a read in it was deferred on this thread. A mark from before it stays:
+/// it is another request's, which its caller still has to retry. A job on a pool thread reports
+/// its own reads this way, as that thread may be in the middle of another job.
+pub fn watch<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let earlier = take();
+    let result = f();
+    (result, PENDING.with(|p| p.replace(earlier)))
+}
+
 /// Bytes the last deferral on this thread reported available, when its reader counts them: a
 /// caller retrying a deferred read can tell a source that keeps reaching new bytes (loading)
 /// from one that never progresses (stalled).

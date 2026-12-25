@@ -691,7 +691,7 @@ fn save_as_template(s: &mut Session, p: &Value) -> Result<Value> {
     proj.name = name.clone();
     proj.root.name = name.clone();
     let stored = crate::doc_path::project_for_document(&proj, Some(&path), |p| s.media.follow(p));
-    s.services.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "name": name}))
 }
 
@@ -866,7 +866,7 @@ fn export_selection(s: &mut Session, p: &Value) -> Result<Value> {
     sub.name = name.clone();
     sub.root.name = name;
     let stored = crate::doc_path::project_for_document(&sub, Some(&path), |p| s.media.follow(p));
-    s.services.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "items": keep.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
@@ -885,7 +885,7 @@ fn export_ale(s: &mut Session, p: &Value) -> Result<Value> {
     if doc.rows.is_empty() {
         return Err(EngineError::Other("none of the items is a clip that can be logged".into()));
     }
-    s.services.write_file(&path, filmcraft_interchange::ale::write(&doc).as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, filmcraft_interchange::ale::write(&doc).as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "clips": doc.rows.len()}))
 }
 
@@ -1289,7 +1289,7 @@ fn update_metadata(s: &mut Session, p: &Value) -> Result<Value> {
             skipped.push(json!({"item": id.0, "path": side, "reason": "an XMP file written by another application exists"}));
             continue;
         }
-        match s.services.write_file(&side, xmp_packet(it).as_bytes()) {
+        match s.write_file(&side, xmp_packet(it).as_bytes()) {
             Ok(()) => written.push(json!({"item": id.0, "path": side})),
             Err(e) => skipped.push(json!({"item": id.0, "path": side, "reason": e.to_string()})),
         }

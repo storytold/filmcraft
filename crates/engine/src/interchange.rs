@@ -43,7 +43,10 @@ fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
     };
     for number in 1..=1_000 {
         let candidate = if number == 1 { path.to_owned() } else { format!("{folder}{stem} ({number}){extension}") };
-        match s.services.write_file_new(&candidate, wav) {
+        if !crate::export_tools::name_is_free(s, &candidate) {
+            continue;
+        }
+        match s.write_file_new(&candidate, wav) {
             Ok(()) => return Ok(candidate),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(EngineError::Other(format!("{candidate}: {e}"))),
@@ -206,7 +209,7 @@ pub fn export(s: &mut Session, p: &Value) -> Result<Value> {
     // Other apps open the paths the document writes: resolved files, not stored paths.
     let resolved = crate::doc_path::resolved_project(&s.project, |p| s.media.follow(p));
     let (bytes, report) = filmcraft_interchange::export(&resolved, seq, format, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(e.to_string()))?;
+    s.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "report": report_json(&report)}))
 }
 

@@ -22,7 +22,7 @@
 //! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -629,6 +629,10 @@ pub fn spawn_export(
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
+    let output = OutputClaims::of(&project, seq, &settings);
+    if exporting(s, |other| other.overlap(&output)) {
+        return Err(EngineError::Other(format!("{} is {STILL_EXPORTING}", settings.path)));
+    }
     if s.services.export_in_memory() {
         let services = s.services.clone();
         let exclusive = settings.exclusive_output;
@@ -653,6 +657,55 @@ pub fn spawn_export(
     started.map(|id| (id, sidecar))
 }
 
+/// Whether a stepped export `holds` its output against another. It goes on after the command that asks:
+/// it would replace what that one writes, and the host might hand over one of the two twice.
+fn exporting(s: &Session, holds: impl Fn(&OutputClaims) -> bool) -> bool {
+    s.stepped.iter().any(|job| !job.cancelled() && holds(&job.output))
+}
+
+/// Whether a new file can be named `path`: neither a file nor an export that has yet to write it, running
+/// or queued, has the name. For commands, and hosts that take in files, that pick a name themselves.
+pub fn name_is_free(s: &Session, path: &str) -> bool {
+    s.services.file_size(path).is_err()
+        && !exporting(s, |output| output.writes(path))
+        && !OutputClaims::queued(s, None).any(|item| OutputClaims::of(&item.project, item.sequence, &item.settings).writes(path))
+}
+
+const STILL_EXPORTING: &str = "still being exported: wait for that export to end, or cancel it";
+
+/// Commands write the files they name with these, not with the host's own functions: a stepped export
+/// goes on after its command, and would replace the file when it ends. The path of one that has yet to
+/// write it is refused.
+impl Session {
+    /// The host, to write the file `path` with.
+    pub(crate) fn host_to_write(&self, path: &str) -> std::io::Result<&dyn crate::Services> {
+        if exporting(self, |output| output.writes(path)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, STILL_EXPORTING));
+        }
+        Ok(&*self.services)
+    }
+
+    /// [`crate::Services::write_file`].
+    pub(crate) fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file(path, data)
+    }
+
+    /// [`crate::Services::write_file_with`].
+    pub(crate) fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file_with(path, fill)
+    }
+
+    /// [`crate::Services::write_file_new`].
+    pub(crate) fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file_new(path, data)
+    }
+
+    /// [`crate::Services::write_file_new_in_folder`].
+    pub(crate) fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file_new_in_folder(path, data)
+    }
+}
+
 /// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
 /// Only a path this job created exclusively reaches here, never a file that was already there.
 pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str>) {
@@ -663,31 +716,18 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
 
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
 fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
-    let format = settings.format;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
-    // Export always renders full-resolution media, whatever the proxy toggle says, from its own
-    // copies of the files so the monitors keep their decoders.
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
-    let (prog, res) = (job.progress.clone(), job.result.clone());
-    let offline = s.export_offline.entry(id).or_default().clone();
-    if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
-        // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
-        let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
-        exporter.set_batch(1);
-        s.jobs.push(job);
-        s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
+    if cfg!(target_arch = "wasm32") && !wait {
+        // no threads
+        start_stepped(s, project, seq, &settings, job)?;
         return Ok(id);
     }
+    let provider = export_provider(s, &project);
+    let outcome = ExportOutcome::new(s, &job);
     let run = move || {
-        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
-            .map_err(|e| e.to_string());
-        *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
-        if let Err(e) = &r {
-            *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
-            prog.finished.store(true, Ordering::Relaxed);
-        }
-        *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
+        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &outcome.progress));
+        outcome.settle(&provider, r);
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
@@ -697,6 +737,49 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         spawn_job(s, id, "filmcraft-export", run)?;
     }
     Ok(id)
+}
+
+/// The media an export reads: always full resolution, whatever the proxy toggle says, from its own
+/// copies of the files so the monitors keep their decoders.
+fn export_provider(s: &Session, project: &Arc<Project>) -> crate::media_pool::PoolProvider {
+    s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording()
+}
+
+/// Start `job` as an export the host advances between UI frames ([`Session::pump_jobs`]), which
+/// waits for media that is still loading.
+pub(crate) fn start_stepped(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: &ExportSettings, job: crate::Job) -> Result<()> {
+    let provider = export_provider(s, &project);
+    let output = OutputClaims::of(&project, seq, settings);
+    let mut exporter = filmcraft_export::SteppedExport::new(project, seq, settings, &job.progress).map_err(|e| EngineError::Other(e.to_string()))?;
+    exporter.set_batch(1);
+    let outcome = ExportOutcome::new(s, &job);
+    let (settings, stepped_at) = (settings.clone(), web_time::Instant::now());
+    s.stepped.push(crate::SteppedJob { job: job.id, exporter, provider, outcome, settings, output, waiting: false, stepped_at, asked_last: 0 });
+    s.jobs.push(job);
+    Ok(())
+}
+
+/// Where an export job reports how it goes and how it ended.
+pub struct ExportOutcome {
+    pub(crate) progress: Arc<filmcraft_export::Progress>,
+    result: Arc<crate::narration::JobResult>,
+    /// The job's entry in [`Session::export_offline`].
+    offline: Arc<std::sync::Mutex<Vec<crate::media_pool::OfflineMedia>>>,
+}
+
+impl ExportOutcome {
+    fn new(s: &mut Session, job: &crate::Job) -> Self {
+        Self { progress: job.progress.clone(), result: job.result.clone(), offline: s.export_offline.entry(job.id).or_default().clone() }
+    }
+
+    /// End the job as `r` says, after naming the offline items `provider` had to stand in for.
+    pub(crate) fn settle(&self, provider: &crate::media_pool::PoolProvider, r: filmcraft_export::Result<filmcraft_export::Report>) {
+        *self.offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
+        match r {
+            Ok(report) => *self.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Ok(report)),
+            Err(e) => fail_job(&self.progress, &self.result, e.to_string()),
+        }
+    }
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
@@ -1026,12 +1109,14 @@ fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
     s.export_queue.items.iter().position(|i| i.id == id).ok_or_else(|| bad(cmd, format!("no queued export {id}")))
 }
 
-pub(crate) const RENAMED_WARNING: &str = "another queued export writes to this file; numbered to keep both";
+pub(crate) const RENAMED_WARNING: &str = "another export writes to this file; numbered to keep both";
 
-/// How a queued output is compared: case-insensitively, as on Windows and macOS (elsewhere this only
-/// numbers a few more names).
+/// How an output is compared: case-insensitively, as on Windows and macOS (elsewhere this only numbers
+/// a few more names), from the root, and without the separators and `.` that a path can have too many of.
 fn queue_path_key(path: &str) -> String {
-    path.to_lowercase()
+    // there is no working directory in the browser
+    let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+    path.components().filter(|part| *part != Component::CurDir).collect::<PathBuf>().to_string_lossy().to_lowercase()
 }
 
 /// Whether an export to `path` would replace a file: the file itself, or for an image sequence any
@@ -1096,10 +1181,16 @@ impl Stills {
     fn of(project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<Stills> {
         let count = sequence_count(project, seq, settings)?;
         let digits = u32::try_from(count.saturating_sub(1).max(1).to_string().len().max(3)).ok()?;
-        let first = filmcraft_export::image_sequence_path(&settings.path, 0, count).to_lowercase();
+        let first = queue_path_key(&filmcraft_export::image_sequence_path(&settings.path, 0, count));
         let (body, ext) = first.rsplit_once('.')?;
         let prefix = body.get(..body.len().checked_sub(digits as usize)?)?;
         Some(Stills { prefix: prefix.to_string(), ext: ext.to_string(), digits, count })
+    }
+
+    /// Whether `file`, a [`queue_path_key`], is one of them.
+    fn contains(&self, file: &str) -> bool {
+        let number = file.strip_prefix(self.prefix.as_str()).and_then(|f| f.strip_suffix(self.ext.as_str())).and_then(|f| f.strip_suffix('.'));
+        number.is_some_and(|n| n.len() == self.digits as usize && n.bytes().all(|b| b.is_ascii_digit()) && n.parse().is_ok_and(|n: u64| n < self.count))
     }
 
     /// Whether a still of `self` has the name of a still of `other`. With one prefix extending the
@@ -1126,46 +1217,69 @@ impl Stills {
     }
 }
 
-/// The outputs queue items hold: an item that will write or has written its file keeps it, so
-/// another with the same output gets the next free `_N` instead of overwriting it (#4175).
-/// Cancelled and failed items let go. Image sequences hold the stills they write.
-struct QueueClaims {
+/// The outputs exports hold. Image sequences hold the stills they write.
+#[derive(Default)]
+pub(crate) struct OutputClaims {
     /// As [`queue_path_key`]s.
     paths: Vec<String>,
     stills: Vec<Stills>,
 }
 
-impl QueueClaims {
-    /// What the queue's items hold, except item `except`.
-    fn of(s: &Session, except: Option<u64>) -> QueueClaims {
-        let mut c = QueueClaims { paths: Vec::new(), stills: Vec::new() };
-        for i in
-            s.export_queue.items.iter().filter(|i| Some(i.id) != except && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding | QueueStatus::Done))
-        {
+impl OutputClaims {
+    /// The queue's items that hold their output, except item `except`: an item that will write or has
+    /// written its file keeps it, so another with the same output gets the next free `_N` instead of
+    /// overwriting it (#4175). Cancelled and failed items let go.
+    fn queued(s: &Session, except: Option<u64>) -> impl Iterator<Item = &QueueItem> {
+        s.export_queue.items.iter().filter(move |i| Some(i.id) != except && matches!(i.status, QueueStatus::Ready | QueueStatus::Encoding | QueueStatus::Done))
+    }
+
+    /// What the queue's items hold ([`Self::queued`]).
+    fn of_queue(s: &Session, except: Option<u64>) -> Self {
+        let mut c = Self::default();
+        for i in Self::queued(s, except) {
             c.add(&i.project, i.sequence, &i.settings);
         }
         c
     }
 
+    /// What an export of `seq` with `settings` writes.
+    fn of(project: &Project, seq: ItemId, settings: &ExportSettings) -> Self {
+        let mut c = Self::default();
+        c.add(project, seq, settings);
+        c
+    }
+
     fn add(&mut self, project: &Project, seq: ItemId, settings: &ExportSettings) {
         self.paths.push(queue_path_key(&settings.path));
+        self.paths.extend(bin::opatom_audio_paths(&settings.path, settings).iter().map(|path| queue_path_key(path)));
         self.stills.extend(Stills::of(project, seq, settings));
     }
 
-    /// Whether an export of `seq` with `settings` would write what the queue holds.
-    fn holds(&self, project: &Project, seq: ItemId, settings: &ExportSettings) -> bool {
-        self.paths.contains(&queue_path_key(&settings.path)) || Stills::of(project, seq, settings).is_some_and(|x| self.stills.iter().any(|t| t.overlap(&x)))
+    /// Whether these and `other` hold a file in common.
+    fn overlap(&self, other: &OutputClaims) -> bool {
+        other.paths.iter().any(|path| self.paths.contains(path)) || other.stills.iter().any(|x| self.stills.iter().any(|t| t.overlap(x)))
     }
 
-    /// `settings.path`, or when the queue or a file holds it, the first free `_N` of it.
+    /// Whether the export these are of writes the file `path`: an image sequence writes only its stills.
+    fn writes(&self, path: &str) -> bool {
+        let file = queue_path_key(path);
+        if self.stills.is_empty() { self.paths.contains(&file) } else { self.stills.iter().any(|stills| stills.contains(&file)) }
+    }
+
+    /// When these or a running export hold what an export with `settings` writes, the first `_N` of its path
+    /// where neither they nor a file does.
     fn free_path(&self, s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<String> {
-        if !self.holds(project, seq, settings) {
+        let held = |settings: &ExportSettings| {
+            let output = Self::of(project, seq, settings);
+            self.overlap(&output) || exporting(s, |other| other.overlap(&output))
+        };
+        if !held(settings) {
             return None;
         }
         Some(free_queue_path(&settings.path, |c| {
             let mut t = settings.clone();
             t.path = c.to_string();
-            !self.holds(project, seq, &t) && !output_occupied(s, c, settings.format)
+            !held(&t) && !output_occupied(s, c, settings.format)
         }))
     }
 }
@@ -1212,7 +1326,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     bin::check_output_reservations(s, &project, &items)?;
-    let mut claims = QueueClaims::of(s, None);
+    let mut claims = OutputClaims::of_queue(s, None);
     for item in &mut items {
         if let Some(path) = claims.free_path(s, &project, item.sequence, &item.settings) {
             item.settings.path = path;
@@ -1340,7 +1454,7 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
         Some(bin::retry_path(s, it)?)
     } else {
         // a cancelled or failed item let go of its file: if another item has it since, number this one
-        let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
+        let renamed = OutputClaims::of_queue(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
         if renamed.is_some() {
             warnings.push(RENAMED_WARNING);
         }
@@ -1611,7 +1725,7 @@ fn presets_export(s: &mut Session, p: &Value) -> Result<Value> {
         None => s.export_presets.user.clone(),
     };
     let favs: Vec<String> = s.export_presets.favorites.iter().filter(|f| list.iter().any(|x| preset_key(&x.name) == preset_key(f))).cloned().collect();
-    s.services.write_file(path, &file_bytes(&list, &favs)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(path, &file_bytes(&list, &favs)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "presets": list.len()}))
 }
 

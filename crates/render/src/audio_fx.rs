@@ -1,21 +1,23 @@
 //! Clip audio effects: project effect instances → `filmcraft-audio-dsp` processors.
 //!
 //! The mixer is pull-based (any sample range, any order), but most audio effects are stateful
-//! (filters, dynamics, delay/reverb tails). A small cache keeps processed effect chains per clip
+//! (filters, dynamics, delay/reverb tails). [`crate::mix_states`] keeps processed effect chains per clip
 //! keyed by the next timeline sample they expect: sequential consumers (playback, export, meters)
 //! continue their chain; any other request starts a fresh chain with enough pre-roll for the
 //! chain's tails to build up. Latency (limiter look-ahead, STFT effects) is compensated by feeding
 //! the chain ahead of its output.
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use filmcraft_media::{MediaSource, SharedSource};
 
 use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_time::Tick;
+
+use crate::audio::Pass;
+use crate::mixer::lock;
 
 /// How a project effect maps onto a DSP effect.
 pub(crate) struct Mapping {
@@ -332,16 +334,14 @@ pub fn has_effects(item: &TrackItem) -> bool {
     !active(item).is_empty()
 }
 
-struct Chain {
+pub(crate) struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
-    latency: usize,
-    /// Next timeline sample this chain will output.
-    next_out: i64,
+    pub latency: usize,
 }
 
 /// Retain the allocation identity without keeping the media source itself alive.
 #[derive(Clone)]
-struct SourceIdentity(Weak<dyn MediaSource>);
+pub(crate) struct SourceIdentity(Weak<dyn MediaSource>);
 
 impl PartialEq for SourceIdentity {
     fn eq(&self, other: &Self) -> bool {
@@ -357,12 +357,7 @@ impl Hash for SourceIdentity {
     }
 }
 
-type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
-
-fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
-    static C: OnceLock<Mutex<HashMap<Key, Vec<Chain>>>> = OnceLock::new();
-    C.get_or_init(Default::default)
-}
+pub(crate) type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
 
 fn structure_hash(item: &TrackItem) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -404,13 +399,31 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
     }
 }
 
+/// A chain to start at timeline sample `a0`, and the samples of pre-roll it has to run first.
+fn new_chain(item: &TrackItem, a0: i64, sr: u32, width: usize) -> (Chain, usize) {
+    let act = active(item);
+    let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
+    let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
+    let pre = (pre_s * sr as f64).ceil() as usize;
+    let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
+    for (_, m) in &act {
+        if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
+            fx.push(d);
+        }
+    }
+    let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
+    (Chain { fx, latency }, pre)
+}
+
 /// Process the item's audio for timeline samples `[a0, a0 + n)`. `read(x0, len)` returns the clip's
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, None, Pass::default())
 }
 
+/// [`process`] with a chain per media source. A `pass` that asks only has the chain's input read:
+/// the chain stays where it was and the result is silence.
 pub(crate) fn process_for_source(
     item: &TrackItem,
     a0: i64,
@@ -418,48 +431,27 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    pass: Pass,
 ) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    let taken = {
-        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-        c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
-    };
-    let (mut chain, mut input, skip) = match taken {
-        Some(chain) => {
-            let l = chain.latency as i64;
-            (chain, read(a0 + l, n), 0usize)
-        }
-        None => {
-            let act = active(item);
-            let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
-            let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
-            let pre = (pre_s * sr as f64).ceil() as usize;
-            let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
-            for (_, m) in &act {
-                if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
-                    fx.push(d);
-                }
-            }
-            let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
-            let x0 = a0 - pre as i64;
-            (chain, read(x0 + latency as i64, pre + n), pre)
-        }
-    };
-    let in0 = chain.next_out + chain.latency as i64;
+    if let Some(standing) = pass.asks {
+        let kept = lock(&standing.effects).take(&key, a0).map(|latency| (latency, 0));
+        let (latency, pre) = kept.unwrap_or_else(|| {
+            let (chain, pre) = new_chain(item, a0, sr, width);
+            (chain.latency, pre)
+        });
+        read(a0 - pre as i64 + latency as i64, pre + n);
+        lock(&standing.effects).put(key, a0 + n as i64, latency);
+        return vec![vec![0.0; n]; width];
+    }
+    let taken = lock(&pass.states.effects).take(&key, a0);
+    let (mut chain, pre) = taken.map_or_else(|| new_chain(item, a0, sr, width), |chain| (chain, 0));
+    let in0 = a0 - pre as i64 + chain.latency as i64;
+    let mut input = read(in0, pre + n);
     run(&mut chain, item, in0, &mut input, sr);
-    chain.next_out = a0 + n as i64;
-    let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let v = c.entry(key).or_default();
-    v.push(chain);
-    if v.len() > 4 {
-        v.remove(0);
-    }
-    if c.len() > 256 {
-        c.clear();
-    }
+    let out: Vec<Vec<f32>> = input.iter().map(|c| c[pre..].to_vec()).collect();
+    lock(&pass.states.effects).put(key, a0 + n as i64, chain);
     out
 }
 
