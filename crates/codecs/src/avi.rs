@@ -22,6 +22,7 @@ use filmcraft_time::{FrameRate, Tick};
 
 use crate::audio::{PacketDecoder, decode_pcm};
 use crate::gop::{GopCache, VideoSamples};
+use crate::parameter_sets::ParameterSets;
 use crate::video::{RawFormat, RawVideoDecoder, VideoDecoder};
 use crate::{CodecError, make_video_decoder};
 
@@ -143,6 +144,8 @@ pub struct AviSource {
     vslots: i64,
     rate: FrameRate,
     bottom_up: bool,
+    /// H.264 / HEVC: the parameter sets for decoding from a picture that does not carry them.
+    sets: ParameterSets,
     video: GopCache,
     audios: Vec<AviAudio>,
 }
@@ -432,7 +435,8 @@ impl AviSource {
         let mut vorder: Vec<usize> = (0..vframes.len()).collect();
         vorder.sort_by_key(|&i| vframes.get(i).map_or(0, |f| f.pts));
         let vorder_pts = vorder.iter().map(|&i| vframes.get(i).map_or(0, |f| f.pts)).collect();
-        Ok(Self { info, bytes, file, vstream, vcodec, vframes, vorder, vorder_pts, vslots, rate, bottom_up, video: GopCache::new(None), audios })
+        let sets = ParameterSets::new(vcodec == VCodec::Hevc);
+        Ok(Self { info, bytes, file, vstream, vcodec, vframes, vorder, vorder_pts, vslots, rate, bottom_up, sets, video: GopCache::new(None), audios })
     }
 
     fn read(&self, stream: usize, chunk: usize) -> crate::Result<Vec<u8>> {
@@ -536,6 +540,18 @@ impl VideoSamples for AviVideo<'_> {
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
         let f = self.src.vframes.get(i).ok_or_else(|| CodecError::Container("frame out of range".into()))?;
         self.src.read(self.stream, f.chunk)
+    }
+    fn read_start(&self, i: usize) -> crate::Result<Vec<u8>> {
+        let data = self.read(i)?;
+        if !matches!(self.src.vcodec, VCodec::H264 | VCodec::Hevc) {
+            return Ok(data);
+        }
+        let key_before = |i: usize| self.src.vframes.get(..i).and_then(|f| f.iter().rposition(|f| f.key));
+        self.src.sets.start(i, data, key_before, |k, max| {
+            let chunk = self.src.vframes.get(k).map_or(usize::MAX, |f| f.chunk);
+            let size = self.src.file.streams.get(self.stream).and_then(|s| s.chunks.get(chunk)).map_or(0, |c| c.size as usize);
+            self.src.file.read_chunk_range(&self.src.bytes, self.stream, chunk, 0, size.min(max)).map_err(|e| CodecError::Container(e.to_string()))
+        })
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
         self.decoder(make_video_decoder)
