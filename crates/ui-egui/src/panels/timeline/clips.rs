@@ -404,6 +404,9 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
                 cx.data_shapes([Shape::rect_filled(Rect::from_min_max(pos2(x0, body.max.y - tokens.stroke.heavy), pos2(x1, body.max.y)), 0.0, col)]);
             }
         }
+        // Quick clip-corner fades: curve shading and top-corner drag handles.
+        let highlight = app.session.state.selection.contains(&id) || cx.painter.ctx().pointer_hover_pos().is_some_and(|p| visible.contains(p));
+        super::fades::paint(cx, body, visible, it, highlight);
     });
 }
 
