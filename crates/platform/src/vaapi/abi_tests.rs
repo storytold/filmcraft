@@ -348,6 +348,137 @@ fn hevc_constants_match_the_header() {
     assert_eq!(VA_PADDING_MEDIUM as i64, 8, "VA_PADDING_MEDIUM");
 }
 
+#[test]
+fn vp9_constants_match_the_header() {
+    assert_eq!(VAProfileVP9Profile0 as i64, 19, "VAProfileVP9Profile0");
+    assert_eq!(VAProfileVP9Profile1 as i64, 20, "VAProfileVP9Profile1");
+    assert_eq!(VAProfileVP9Profile2 as i64, 21, "VAProfileVP9Profile2");
+    assert_eq!(VAProfileVP9Profile3 as i64, 22, "VAProfileVP9Profile3");
+}
+
+#[test]
+fn vapictureparameterbuffervp9_layout_matches_the_header() {
+    assert_eq!((size_of::<VAPictureParameterBufferVP9>(), align_of::<VAPictureParameterBufferVP9>()), (92, 4), "VAPictureParameterBufferVP9");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, frame_width), 0, "VP9 frame_width");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, frame_height), 2, "VP9 frame_height");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, reference_frames), 4, "VP9 reference_frames");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, pic_fields), 36, "VP9 pic_fields");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, filter_level), 40, "VP9 filter_level");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, sharpness_level), 41, "VP9 sharpness_level");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, log2_tile_rows), 42, "VP9 log2_tile_rows");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, log2_tile_columns), 43, "VP9 log2_tile_columns");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, frame_header_length_in_bytes), 44, "VP9 frame_header_length_in_bytes");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, first_partition_size), 46, "VP9 first_partition_size");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, mb_segment_tree_probs), 48, "VP9 mb_segment_tree_probs");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, segment_pred_probs), 55, "VP9 segment_pred_probs");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, profile), 58, "VP9 profile");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, bit_depth), 59, "VP9 bit_depth");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, va_reserved), 60, "VP9 va_reserved");
+}
+
+#[test]
+fn vasliceparameterbuffervp9_layout_matches_the_header() {
+    assert_eq!((size_of::<VASliceParameterBufferVP9>(), align_of::<VASliceParameterBufferVP9>()), (316, 4), "VASliceParameterBufferVP9");
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_size), 0, "VP9 slice slice_data_size");
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_offset), 4, "VP9 slice slice_data_offset");
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_flag), 8, "VP9 slice slice_data_flag");
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, seg_param), 12, "VP9 slice seg_param");
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, va_reserved), 300, "VP9 slice va_reserved");
+}
+
+#[test]
+fn vasegmentparametervp9_layout_matches_the_header() {
+    assert_eq!((size_of::<VASegmentParameterVP9>(), align_of::<VASegmentParameterVP9>()), (36, 4), "VASegmentParameterVP9");
+    assert_eq!(offset_of!(VASegmentParameterVP9, segment_flags), 0, "VP9 seg segment_flags");
+    assert_eq!(offset_of!(VASegmentParameterVP9, filter_level), 2, "VP9 seg filter_level");
+    assert_eq!(offset_of!(VASegmentParameterVP9, luma_ac_quant_scale), 10, "VP9 seg luma_ac_quant_scale");
+    assert_eq!(offset_of!(VASegmentParameterVP9, luma_dc_quant_scale), 12, "VP9 seg luma_dc_quant_scale");
+    assert_eq!(offset_of!(VASegmentParameterVP9, chroma_ac_quant_scale), 14, "VP9 seg chroma_ac_quant_scale");
+    assert_eq!(offset_of!(VASegmentParameterVP9, chroma_dc_quant_scale), 16, "VP9 seg chroma_dc_quant_scale");
+    assert_eq!(offset_of!(VASegmentParameterVP9, va_reserved), 20, "VP9 seg va_reserved");
+}
+
+#[test]
+fn av1_constants_match_the_header() {
+    assert_eq!(VAProfileAV1Profile0 as i64, 32, "VAProfileAV1Profile0");
+}
+
+#[test]
+fn vapictureparameterbufferav1_layout_matches_the_header() {
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, profile), 0, "AV1 profile");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, order_hint_bits_minus_1), 1, "AV1 order_hint_bits_minus_1");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, bit_depth_idx), 2, "AV1 bit_depth_idx");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, matrix_coefficients), 3, "AV1 matrix_coefficients");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, seq_info_fields), 4, "AV1 seq_info_fields");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, current_frame), 8, "AV1 current_frame");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, current_display_picture), 12, "AV1 current_display_picture");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, anchor_frames_num), 16, "AV1 anchor_frames_num");
+    assert_eq!(size_of::<VASegmentationStructAV1>(), 156, "VASegmentationStructAV1");
+    assert_eq!(size_of::<VAFilmGrainStructAV1>(), 176, "VAFilmGrainStructAV1");
+    assert_eq!(size_of::<VAWarpedMotionParamsAV1>(), 56, "VAWarpedMotionParamsAV1");
+}
+
+/// The fields from the `anchor_frames_list` pointer on, and the whole struct's size.
+#[test]
+fn vapictureparameterbufferav1_layout_after_the_pointer_matches_the_header() {
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, anchor_frames_list), 24, "AV1 anchor_frames_list");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, frame_width_minus1), 32, "AV1 frame_width_minus1");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, ref_frame_map), 40, "AV1 ref_frame_map");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, ref_frame_idx), 72, "AV1 ref_frame_idx");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, primary_ref_frame), 79, "AV1 primary_ref_frame");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, order_hint), 80, "AV1 order_hint");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, seg_info), 84, "AV1 seg_info");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, film_grain_info), 240, "AV1 film_grain_info");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, tile_cols), 416, "AV1 tile_cols");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, tile_rows), 417, "AV1 tile_rows");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, width_in_sbs_minus_1), 418, "AV1 width_in_sbs_minus_1");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, height_in_sbs_minus_1), 544, "AV1 height_in_sbs_minus_1");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, tile_count_minus_1), 670, "AV1 tile_count_minus_1");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, context_update_tile_id), 672, "AV1 context_update_tile_id");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, pic_info_fields), 676, "AV1 pic_info_fields");
+    }
+}
+
+/// The coding-tool fields (loop filter, quantizer, CDEF, restoration, warp) and the whole size.
+#[test]
+fn vapictureparameterbufferav1_coding_tool_layout_matches_the_header() {
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, superres_scale_denominator), 680, "AV1 superres_scale_denominator");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, interp_filter), 681, "AV1 interp_filter");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, filter_level), 682, "AV1 filter_level");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, loop_filter_info_fields), 686, "AV1 loop_filter_info_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, ref_deltas), 687, "AV1 ref_deltas");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, base_qindex), 697, "AV1 base_qindex");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, qmatrix_fields), 704, "AV1 qmatrix_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, mode_control_fields), 708, "AV1 mode_control_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, cdef_damping_minus_3), 712, "AV1 cdef_damping_minus_3");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, cdef_y_strengths), 714, "AV1 cdef_y_strengths");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, cdef_uv_strengths), 722, "AV1 cdef_uv_strengths");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, loop_restoration_fields), 730, "AV1 loop_restoration_fields");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, wm), 732, "AV1 wm");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, va_reserved), 1124, "AV1 va_reserved");
+        assert_eq!((size_of::<VADecPictureParameterBufferAV1>(), align_of::<VADecPictureParameterBufferAV1>()), (1160, 8), "VADecPictureParameterBufferAV1");
+    }
+}
+
+#[test]
+fn vasliceparameterbufferav1_layout_matches_the_header() {
+    assert_eq!((size_of::<VASliceParameterBufferAV1>(), align_of::<VASliceParameterBufferAV1>()), (40, 4), "VASliceParameterBufferAV1");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_size), 0, "AV1 slice slice_data_size");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_offset), 4, "AV1 slice slice_data_offset");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_flag), 8, "AV1 slice slice_data_flag");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_row), 12, "AV1 slice tile_row");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_column), 14, "AV1 slice tile_column");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tg_start), 16, "AV1 slice tg_start");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tg_end), 18, "AV1 slice tg_end");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, anchor_frame_idx), 20, "AV1 slice anchor_frame_idx");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_idx_in_tile_list), 22, "AV1 slice tile_idx_in_tile_list");
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, va_reserved), 24, "AV1 slice va_reserved");
+}
+
 /// Each bit-field set alone to its largest value: the word the C compiler makes of it.
 #[test]
 fn bit_fields_match_the_header() {

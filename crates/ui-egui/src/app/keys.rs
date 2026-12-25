@@ -62,6 +62,47 @@ impl FilmcraftApp {
         }
     }
 
+    /// Whether a dialog is open that owns the keyboard. Some dialogs are modeless or plain egui windows, so the
+    /// shortcuts keep running behind them: the playhead ripple delete has no visible selection, so it must not act on
+    /// the timeline behind any of them.
+    fn dialog_open(&self, ctx: &egui::Context) -> bool {
+        let ui = &self.ui;
+        self.dialog.is_some()
+            || self.ui_error.is_some()
+            || self.native_dialog_open()
+            // egui `Modal`s
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            // the hosted dialogs: forms, prompts and the editors, modal or not
+            || !crate::panels::dialogs::host(ctx).with(|host| host.is_empty())
+            || ui.clip_dialog.is_some()
+            || ui.sync_dialog.is_some()
+            || ui.edit_cameras.is_some()
+            || ui.guide_dialog.is_some()
+            || ui.text_props_dialog.is_some()
+            || ui.link_media.is_some()
+            || ui.make_offline.is_some()
+            || ui.create_proxies.is_some()
+            || ui.project_manager.is_some()
+            || ui.save_preset.is_some()
+            || ui.failed_link.is_some()
+            || ui.script.pending_rebind.is_some()
+    }
+
+    /// Whether Ripple Delete with nothing selected deletes the clip under the playhead now: the preference is on and
+    /// the Timeline in Edit mode has the focus with nothing selected.
+    pub(crate) fn playhead_ripple_delete_enabled(&self) -> bool {
+        let state = &self.session.state;
+        self.session.prefs.timeline.ripple_delete_clip_under_playhead
+            && self.ui.mode == crate::state::Mode::Edit
+            && self.ui.focused == PanelKind::Timeline
+            && self.dialog.is_none()
+            && state.selection.is_empty()
+            && state.caption_selection.is_empty()
+            && state.gap_selection.is_none()
+            && state.transition_selection.is_empty()
+            && state.edit_points.is_empty()
+    }
+
     /// The rules of a key press. Returns true when the press is consumed here and the command must not run.
     fn apply_key_rules(&mut self, ctx: &egui::Context, id: &str, phase: FirePhase, params: &mut Value) -> bool {
         match phase {
@@ -132,6 +173,28 @@ impl FilmcraftApp {
             }
             return true;
         }
+        // Ripple Delete with nothing selected deletes the clip under the playhead on the targeted tracks, when the
+        // preference is on. One press can move the next clip under the playhead, so repeats must not delete it too.
+        if id == "edit.rippleDelete" && self.playhead_ripple_delete_enabled() {
+            if matches!(phase, FirePhase::Repeat) {
+                return true;
+            }
+            // Windows sends Shift+Delete as Cut, with no repeat or Delete release, and the framework reads that event as the
+            // chord's press. Never use an ambiguous clipboard event to delete a clip that was not selected explicitly.
+            let from_cut = self.cut_chords.contains(&true);
+            if !from_cut
+                && !self.dialog_open(ctx)
+                && let Some((track, clip)) = self.session.targeted_clip_at_playhead()
+            {
+                let (locked, clip) = (track.locked, clip.id.0);
+                // The edit can operate on unlocked linked partners, so stop if the chosen track is locked.
+                if locked {
+                    self.ui.status = tl!("track is locked").into();
+                    return true;
+                }
+                *params = json!({"clip": clip});
+            }
+        }
         // Mark In/Out and the split marks go to the Source monitor when it has focus.
         if self.ui.focused == PanelKind::Source
             && (matches!(id, "markers.markIn" | "markers.markOut" | "markers.clearInOut")
@@ -142,6 +205,12 @@ impl FilmcraftApp {
         }
         false
     }
+}
+
+/// Whether `events` hold a Cut clipboard event and no Delete key press: Windows' Shift+Delete, which the framework reads
+/// as the chord's press.
+pub(super) fn is_cut_chord(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| matches!(e, egui::Event::Cut)) && !events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Delete, pressed: true, .. }))
 }
 
 /// The digit a `toolOpacity.opacity_<name>` command types: `one` to `nine`, `zero`.
@@ -194,5 +263,75 @@ mod tests {
         assert!(first > start, "the press steps");
         press(&mut app, &ctx, "playhead.stepForward", FirePhase::Repeat);
         assert!(app.session.playhead() > first, "a repeat steps again");
+    }
+
+    /// With the preference on and nothing selected, Ripple Delete removes the targeted clip under the playhead once per
+    /// press: the repeats of a held key would otherwise delete each clip that slides under the playhead.
+    #[test]
+    fn held_ripple_delete_removes_the_clip_under_the_playhead_once() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        for track in ["V2", "V3", "A2", "A3"] {
+            app.session.execute("timeline.setTrack", json!({"track": track, "syncLock": false})).unwrap();
+        }
+        app.session.execute("playhead.set", json!({"seconds": 0.5})).unwrap();
+        let clip = app.session.targeted_clip_at_playhead().unwrap().1.id;
+        app.session.state.selection.clear();
+        app.session.prefs.timeline.ripple_delete_clip_under_playhead = true;
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        let present = |app: &FilmcraftApp| app.session.active_sequence().unwrap().find_item(clip).is_some();
+
+        press(&mut app, &ctx, "edit.rippleDelete", FirePhase::Repeat);
+        assert!(present(&app), "a repeat deletes nothing");
+        press(&mut app, &ctx, "edit.rippleDelete", FirePhase::Press);
+        assert!(!present(&app), "the press deletes the clip under the playhead");
+    }
+
+    /// The demo with the playhead over a clip on the targeted tracks, the Timeline focused and the preference on.
+    fn ripple_app() -> (FilmcraftApp, filmcraft_project::ClipId) {
+        let mut app = demo_app();
+        for track in ["V2", "V3", "A2", "A3"] {
+            app.session.execute("timeline.setTrack", json!({"track": track, "syncLock": false})).unwrap();
+        }
+        app.session.execute("playhead.set", json!({"seconds": 0.5})).unwrap();
+        let clip = app.session.targeted_clip_at_playhead().unwrap().1.id;
+        app.session.prefs.timeline.ripple_delete_clip_under_playhead = true;
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        (app, clip)
+    }
+
+    fn present(app: &FilmcraftApp, clip: filmcraft_project::ClipId) -> bool {
+        app.session.active_sequence().unwrap().find_item(clip).is_some()
+    }
+
+    #[test]
+    fn held_ripple_delete_consumes_repeats_when_clip_under_playhead_is_enabled() {
+        let ctx = egui::Context::default();
+        // With a selection the repeats of a held key keep running Ripple Delete on it.
+        let (mut app, clip) = ripple_app();
+        app.session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        press(&mut app, &ctx, "edit.rippleDelete", FirePhase::Repeat);
+        assert!(!present(&app, clip), "a repeat still ripples the selection: {}", app.ui.status);
+
+        // With nothing selected the repeat is consumed: it cannot delete the clip under the playhead.
+        let (mut app, clip) = ripple_app();
+        app.session.state.selection.clear();
+        press(&mut app, &ctx, "edit.rippleDelete", FirePhase::Repeat);
+        assert!(present(&app, clip), "the repeat is consumed");
+    }
+
+    #[test]
+    fn clipboard_and_repeat_ripple_delete_cannot_fall_back_after_deselecting() {
+        let ctx = egui::Context::default();
+        // A press that arrives as a Cut clipboard event, and a key repeat, after the selection was cleared (as an
+        // earlier command of the batch may do) cannot fall back to the clip under the playhead.
+        for cut in [true, false] {
+            let (mut app, clip) = ripple_app();
+            app.session.state.selection = vec![clip];
+            app.session.state.selection.clear();
+            app.cut_chords = [cut, false];
+            press(&mut app, &ctx, "edit.rippleDelete", if cut { FirePhase::Press } else { FirePhase::Repeat });
+            assert!(present(&app, clip), "cut: {cut}");
+        }
     }
 }
