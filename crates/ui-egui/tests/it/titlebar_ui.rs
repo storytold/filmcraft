@@ -59,6 +59,43 @@ impl Driver {
     fn backdrop_sample(&self, point: egui::Pos2) -> Option<egui::Color32> {
         painted_rects(&self.harness).iter().rev().find_map(|(rect, clip)| (clip.contains(point) && rect.rect.contains(point)).then_some(rect.fill))
     }
+
+    /// The Save Project prompt `key`, asked by `ask` with the project edited, dims the window outside the dialog and
+    /// offers Save, Don't Save and Cancel; Cancel closes it, keeps the edited project open and the window undimmed.
+    fn save_prompt_shades(&mut self, key: &str, ask: impl FnOnce(&mut Self)) {
+        self.exec("markers.markIn", json!({"seconds": 1.0}));
+        self.frames(2);
+        let outside = egui::pos2(1570.0, 910.0);
+        let before = self.backdrop_sample(outside);
+        assert!(before.is_some(), "the workspace has a painted surface at the sample point");
+        assert_ne!(before, Some(egui::Color32::from_black_alpha(100)));
+
+        ask(self);
+        self.frames(2);
+        let dialogs = self.ok("ui.inspect", json!({}))["dialogs"].clone();
+        assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == key), "the save prompt asks: {dialogs}");
+        for label in ["Save", "Don't Save", "Cancel"] {
+            assert!(self.harness.query_all_by_role_and_label(Role::Button, label).next().is_some(), "the {key} prompt offers {label}");
+        }
+        self.frames(2);
+        assert_eq!(
+            self.backdrop_sample(outside),
+            Some(egui::Color32::from_black_alpha(100)),
+            "the {key} prompt paints its scrim across the workspace outside the centered dialog"
+        );
+
+        self.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "cancel"}));
+        self.frames(3);
+        assert!(self.app().session.is_dirty(), "Cancel keeps the edited project open");
+        let dialogs = self.ok("ui.inspect", json!({}))["dialogs"].as_array().cloned().unwrap_or_default();
+        assert!(!dialogs.iter().any(|dialog| dialog["key"] == key));
+        let after = self.backdrop_sample(outside);
+        assert_ne!(after, Some(egui::Color32::from_black_alpha(100)), "Cancel lifts the {key} prompt's scrim");
+        // New Project's own dialog stays open under its prompt; with nothing else open the window is as it was
+        if dialogs.is_empty() {
+            assert_eq!(after, before, "Cancel restores the same undimmed workspace sample");
+        }
+    }
 }
 
 /// The traffic lights take the start of an inset frame's bar: Home and the Import tab begin after their room, not
@@ -107,32 +144,43 @@ fn the_close_button_of_an_integrated_frame_closes_the_window_through_the_save_pr
 fn the_quit_prompt_shades_the_workspace_and_cancel_restores_it() {
     let captions = Captions { family: CaptionFamily::Windows, layout: Layout::default() };
     let mut d = Driver::framed(Some(Frame::Integrated(captions)));
-    d.exec("markers.markIn", json!({"seconds": 1.0}));
-    d.frames(2);
-    let outside = egui::pos2(1570.0, 910.0);
-    let before = d.backdrop_sample(outside);
-    assert!(before.is_some(), "the workspace has a painted surface at the sample point");
-    assert_ne!(before, Some(egui::Color32::from_black_alpha(100)));
+    d.save_prompt_shades("quit", |d| {
+        d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        d.frames(1);
+        assert!(d.sent(&egui::ViewportCommand::CancelClose), "the dirty window stays open for the decision");
+    });
+    assert!(!d.app().quit_confirmed, "Cancel does not quit");
+}
 
-    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-    d.frames(1);
-    assert!(d.sent(&egui::ViewportCommand::CancelClose), "the dirty window stays open for the decision");
-    d.frames(2);
-    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-    assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"), "the save prompt asks: {dialogs}");
-    for label in ["Save", "Don't Save", "Cancel"] {
-        d.harness.get_by_role_and_label(Role::Button, label);
-    }
-    d.frames(2);
-    assert_eq!(
-        d.backdrop_sample(outside),
-        Some(egui::Color32::from_black_alpha(100)),
-        "the quit prompt paints its scrim across the workspace outside the centered dialog"
-    );
+/// The Save Project prompt that Close Project, Open, Open Demo Project and New Project ask dims the editor as the
+/// quit prompt does, and Cancel leaves the edited project open.
+#[test]
+fn every_save_project_prompt_shades_the_workspace_and_cancel_restores_it() {
+    let captions = Captions { family: CaptionFamily::Windows, layout: Layout::default() };
+    let mut d = Driver::framed(Some(Frame::Integrated(captions)));
+    d.save_prompt_shades("closeProject", |d| {
+        d.menu("file.closeProject");
+    });
+    d.save_prompt_shades("openDemoProject", |d| {
+        d.menu("file.openDemoProject");
+    });
 
-    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "cancel"}));
-    d.frames(3);
-    assert!(d.app().session.is_dirty() && !d.app().quit_confirmed, "Cancel keeps the edited project open");
-    assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"));
-    assert_eq!(d.backdrop_sample(outside), before, "Cancel restores the same undimmed workspace sample");
+    // Open: a saved project, then another from Open Recent
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("A.fcproj"), tmp.path().join("B.fcproj"));
+    d.exec("file.saveCopy", json!({"path": b.to_string_lossy()}));
+    d.exec("file.saveAs", json!({"path": a.to_string_lossy()}));
+    let saved = d.app().session.path.clone();
+    d.app().session.prefs.general.recent_projects = vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+    d.save_prompt_shades("openProject", |d| {
+        assert_eq!(d.menu("file.openRecent.1")["dialog"], "openProject");
+    });
+    assert_eq!(d.app().session.path, saved, "Cancel keeps the open project");
+
+    d.click("header.home");
+    d.save_prompt_shades("newProject.save", |d| {
+        d.click("home.file.newProject");
+        d.frames(3);
+        d.click("newProject.create");
+    });
 }
