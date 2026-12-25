@@ -826,7 +826,11 @@ impl AviSource {
         if let Some(p) = st.packets.get(&i) {
             return Ok(p.clone());
         }
-        let data = self.packet(a, i).map_err(|e| CodecError::Container(e.to_string()))?;
+        let read = |k| self.packet(a, k).map_err(|e| CodecError::Container(e.to_string()));
+        let data = read(i)?;
+        // false when an ordinary I/O pre-roll read failed: the packet is concealed for this request
+        // without caching, while a deferred web read stops the request immediately (#5014)
+        let mut primed = true;
         let decoded = match &a.codec {
             ACodec::Pcm(cfg) => decode_pcm(&data, cfg),
             ACodec::Unsupported(name) => return Err(CodecError::Unsupported(name.clone())),
@@ -838,32 +842,32 @@ impl AviSource {
                 // non-sequential access: reset and prime with the packet before (MPEG audio's bit
                 // reservoir, the overlap of AAC's transform)
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
-                    // read before the reset: a packet before still being fetched fails this one
-                    // too, as decoding without it would cache a wrong start; a damaged one is passed over
-                    let prev = match i.checked_sub(1).map(|j| (j, self.packet(a, j))) {
-                        Some((_, Err(e))) if deferred(&e) => return Err(CodecError::Container(e.to_string())),
-                        Some((j, Err(e))) => {
-                            log::debug!("audio stream {}: priming packet {j} unreadable: {e:?}", a.stream);
-                            None
-                        }
-                        Some((j, Ok(prev))) => Some((j, prev)),
-                        None => None,
-                    };
+                    st.last_decoded = None;
                     d.reset();
-                    if let Some((j, prev)) = prev
-                        && let Err(e) = codec.decode(d, &prev, 0)
-                    {
-                        log::debug!("audio stream {}: priming packet {j} failed: {e:?}", a.stream);
+                    if let Some(j) = i.checked_sub(1) {
+                        match crate::audio::read_preroll(|| read(j))? {
+                            Some(prev) => {
+                                if let Err(e) = codec.decode(d, &prev, 0) {
+                                    log::debug!("audio stream {}: priming packet {j} failed: {e:?}", a.stream);
+                                }
+                            }
+                            None => {
+                                log::debug!("audio stream {}: priming packet {j} unreadable", a.stream);
+                                primed = false;
+                            }
+                        }
                     }
                 }
                 let start = a.starts.get(i).copied().unwrap_or(0).max(0) as u64;
                 let r = codec.decode(d, &data, start);
-                st.last_decoded = Some(i);
+                st.last_decoded = primed.then_some(i);
                 r.unwrap_or_default()
             }
         };
         let p = Arc::new(decoded);
-        crate::audio::cache_packet(&mut st.packets, &mut st.order, &mut st.bytes, i, &p);
+        if primed {
+            crate::audio::cache_packet(&mut st.packets, &mut st.order, &mut st.bytes, i, &p);
+        }
         Ok(p)
     }
 }
