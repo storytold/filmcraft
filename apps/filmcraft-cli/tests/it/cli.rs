@@ -1037,3 +1037,18 @@ fn export_with_missing_media_fails_unless_allowed() {
     assert!(String::from_utf8_lossy(&render.stderr).contains("still.png"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A damaged preset file is told of on stderr by the run that copies it.
+#[test]
+fn a_damaged_export_preset_file_is_told_with_its_copy() {
+    let dir = private_dir("damaged-presets");
+    std::fs::write(dir.join("export-presets.json"), b"{not json").unwrap();
+    let list = || cli(&["--data-dir", dir.to_str().unwrap(), "export", "--list-presets", "h.264"]);
+    let first = list();
+    assert!(first.status.success());
+    let copy = dir.join("export-presets.json.unreadable");
+    assert!(String::from_utf8_lossy(&first.stderr).contains(&format!("kept as it was in {}", copy.display())), "{first:?}");
+    assert_eq!(std::fs::read(copy).unwrap(), b"{not json");
+    assert!(list().stderr.is_empty(), "the copy is there already");
+    let _ = std::fs::remove_dir_all(&dir);
+}

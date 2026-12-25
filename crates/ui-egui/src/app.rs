@@ -144,6 +144,8 @@ impl FilmcraftApp {
             graphics_notice: None,
             notice: None,
             shortcuts_notice: None,
+            unread_files_notice: None,
+            unread_files_told: 0,
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,

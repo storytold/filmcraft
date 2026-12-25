@@ -706,12 +706,18 @@ pub fn is_unit_key(key: &str) -> bool {
 }
 
 /// Repair a preferences value in place against the schema: unknown choices and bad colours go back
-/// to their defaults, numbers are clamped to their ranges.
+/// to their defaults, unknown favourite themes are left out, numbers are clamped to their ranges.
 pub fn sanitize(v: &mut Value, defaults: &Value) {
     if let Some(slot) = v.pointer_mut("/appearance/favoriteThemes")
         && validate("appearance.favoriteThemes", slot).is_err()
     {
-        *slot = json!([]);
+        let mut known: Vec<Value> = Vec::new();
+        for theme in slot.as_array().into_iter().flatten() {
+            if !known.contains(theme) && validate("appearance.favoriteThemes", &json!([theme])).is_ok() {
+                known.push(theme.clone());
+            }
+        }
+        *slot = Value::Array(known);
     }
     for (_, f) in fields() {
         if let Kind::Duration { unit_key } = f.kind {

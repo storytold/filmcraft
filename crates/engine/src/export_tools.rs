@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::user_files::{self, Read, UnreadFile};
 use crate::{EngineError, Event, Result, Session};
 
 mod bin;
@@ -62,30 +63,31 @@ pub struct ExportPresetLibrary {
     /// Favourite preset names (built-in or user).
     pub favorites: Vec<String>,
     dir: Option<PathBuf>,
+    /// The file, when it could not be read whole (see [`user_files`]).
+    pub unread: Option<UnreadFile>,
 }
 
 impl ExportPresetLibrary {
-    /// Persist in `data_dir` (and load what is there).
+    /// Persist in `data_dir` (and load what is there). A preset that cannot be read leaves the others in the list, and
+    /// the file is kept in a copy before it can be saved over.
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
-        let path = data_dir.join(LIBRARY_FILE);
-        if let Ok(bytes) = std::fs::read(&path) {
-            match parse_file(&bytes) {
-                Ok(f) => {
-                    self.user = f.presets;
-                    self.favorites = f.favorites;
-                }
-                Err(e) => log::warn!("{}: {e}", path.display()),
-            }
-        }
+        let (file, unread) = user_files::load(&data_dir.join(LIBRARY_FILE), u64::MAX, read_library);
+        (self.user, self.favorites, self.unread) = (file.presets, file.favorites, unread);
     }
 
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
 
+    /// Asked before a change to the user's presets: an error when it could not be saved ([`user_files`]).
+    fn check_saves(&self) -> Result<()> {
+        self.unread.as_ref().map_or(Ok(()), UnreadFile::guard).map_err(EngineError::Other)
+    }
+
     fn persist(&self) -> std::result::Result<(), String> {
         let Some(d) = &self.dir else { return Ok(()) };
+        self.unread.as_ref().map_or(Ok(()), UnreadFile::guard)?;
         let _ = std::fs::create_dir_all(d);
         filmcraft_format::atomic_write(&d.join(LIBRARY_FILE), &file_bytes(&self.user, &self.favorites)).map_err(|e| e.to_string())
     }
@@ -112,6 +114,23 @@ impl ExportPresetLibrary {
 fn file_bytes(presets: &[ExportPreset], favorites: &[String]) -> Vec<u8> {
     let f = PresetFile { format: FILE_FORMAT.into(), version: 1, presets: presets.to_vec(), favorites: favorites.to_vec() };
     serde_json::to_vec_pretty(&f).unwrap_or_default()
+}
+
+/// The user's own library: what [`parse_file`] reads, or else each preset and favourite that reads by itself.
+fn read_library(bytes: &[u8]) -> Read<PresetFile> {
+    let document = serde_json::from_slice::<Value>(bytes);
+    let why = match parse_file(bytes) {
+        Ok(f) => return user_files::whole(document.ok().as_ref(), f),
+        Err(e) => e,
+    };
+    let Ok(document) = document else { return Read::Failed(why) };
+    if document["format"] != FILE_FORMAT || document["version"].as_u64().is_none_or(|version| version > 1) {
+        return Read::Failed(why);
+    }
+    let mut presets: Vec<ExportPreset> = user_files::entries(&document, "presets");
+    presets.retain(|p| !p.name.trim().is_empty());
+    let favorites = user_files::entries(&document, "favorites");
+    Read::Part(PresetFile { format: FILE_FORMAT.into(), version: 1, presets, favorites }, why)
 }
 
 fn parse_file(bytes: &[u8]) -> std::result::Result<PresetFile, String> {
@@ -1536,6 +1555,7 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         settings,
         builtin: false,
     };
+    s.export_presets.check_saves()?;
     match existing {
         Some(i) => s.export_presets.user[i] = pr,
         None => s.export_presets.user.push(pr),
@@ -1548,6 +1568,7 @@ fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "export.presets.delete";
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
     let k = preset_key(name);
+    s.export_presets.check_saves()?;
     let n = s.export_presets.user.len();
     s.export_presets.user.retain(|x| preset_key(&x.name) != k);
     if s.export_presets.user.len() == n {
@@ -1570,6 +1591,7 @@ fn presets_favorite(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
     let pr = s.export_presets.find(name).ok_or_else(|| bad(cmd, format!("no export preset named `{name}`")))?;
     let on = bool_p(p, "favorite").unwrap_or(!s.export_presets.is_favorite(&pr.name));
+    s.export_presets.check_saves()?;
     let k = preset_key(&pr.name);
     s.export_presets.favorites.retain(|f| preset_key(f) != k);
     if on {
@@ -1594,6 +1616,7 @@ fn presets_import(s: &mut Session, p: &Value) -> Result<Value> {
         names.push(pr.name.clone());
         incoming.push(pr);
     }
+    s.export_presets.check_saves()?;
     crate::presets::merge_by_key(&mut s.export_presets.user, incoming, |x| preset_key(&x.name));
     s.export_presets.persist().map_err(EngineError::Other)?;
     Ok(json!({"imported": names}))

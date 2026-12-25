@@ -81,6 +81,7 @@ pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
+mod unread_files;
 pub mod updates_ui;
 mod value_edit;
 pub mod widgets;
@@ -428,6 +429,11 @@ pub struct FilmcraftApp {
     /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
     /// [`panels::shortcuts`]), with how many of the pending keys it names.
     pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
+    /// The card that tells which of the user's files could not be read, while one is posted, with how many of
+    /// `Session::unread_files` it covers (see [`unread_files`]).
+    pub(crate) unread_files_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
+    /// How many of `Session::unread_files` the user was told of.
+    pub(crate) unread_files_told: usize,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
