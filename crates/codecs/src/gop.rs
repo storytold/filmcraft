@@ -654,13 +654,31 @@ fn decode_pool() -> Option<&'static rayon::ThreadPool> {
 /// rayon worker would also run other jobs of its pool while it waits for the decode pool, some
 /// of them asking for a cache's lock while it holds this one: it waits on a plain thread instead.
 fn isolated<T: Send>(f: impl FnOnce() -> crate::Result<T> + Send) -> crate::Result<T> {
+    on_decode_threads(f).unwrap_or_else(|| Err(CodecError::Decode("internal error while decoding".into())))
+}
+
+/// Run `f`, which may decode, while the caller holds a lock that other jobs of its rayon pool ask
+/// for, as the caches' decoding runs: on threads that never wait for such a lock, the caller
+/// waiting without doing other rayon work meanwhile. Opening a file is such work too: some formats
+/// decode their first picture for it. `f` must not take the caller's lock, nor ask a [`GopCache`]
+/// for a frame: that waits for the decode threads, for good when `f` holds the only one. A panic
+/// of `f` gives None to a rayon worker and goes on in any other caller.
+pub fn on_decode_threads<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
     let ctx = filmcraft_media::cancel::Context::current();
     let resident = filmcraft_frame::wants_resident_nv12();
     let job = move || filmcraft_frame::with_resident_nv12(resident, || ctx.run(f));
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(pool) = decode_pool() {
+        // a deferred read is noted on the thread that made it: note it on the caller's
+        let job = move || (job(), filmcraft_media::pending::take());
+        let noted = |(r, deferred): (T, bool)| {
+            if deferred {
+                filmcraft_media::pending::mark();
+            }
+            r
+        };
         if rayon::current_thread_index().is_none() {
-            return pool.install(job);
+            return Some(noted(pool.install(job)));
         }
         let slot = Mutex::new(Some(job));
         let waited = std::thread::scope(|scope| {
@@ -671,16 +689,13 @@ fn isolated<T: Send>(f: impl FnOnce() -> crate::Result<T> + Send) -> crate::Resu
             spawned.map(std::thread::ScopedJoinHandle::join)
         });
         return match waited {
-            Ok(Ok(Some(r))) => r,
-            Ok(Err(_)) => Err(CodecError::Decode("internal error while decoding".into())),
+            Ok(Ok(Some(r))) => Some(noted(r)),
+            Ok(Err(_)) => None,
             // no thread to wait on: decode here, as before
-            Ok(Ok(None)) | Err(_) => match slot.into_inner().unwrap_or_else(PoisonError::into_inner) {
-                Some(job) => job(),
-                None => Err(CodecError::Decode("internal error while decoding".into())),
-            },
+            Ok(Ok(None)) | Err(_) => slot.into_inner().unwrap_or_else(PoisonError::into_inner).map(|job| noted(job())),
         };
     }
-    job()
+    Some(job())
 }
 
 /// Most sync candidates, and bytes read from them, one search for a random-access sample may try.
