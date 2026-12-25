@@ -1074,7 +1074,9 @@ pub fn previews_dir_for(project: &Project, path: &str, chosen: &[String]) -> std
 pub fn trusted_scratch(dir: Option<&str>, project_path: Option<&str>, chosen: &[String]) -> Option<std::path::PathBuf> {
     let dir = dir.filter(|d| !d.is_empty())?;
     let resolved = std::path::PathBuf::from(crate::doc_path::resolve(dir, project_path.map(std::path::Path::new)).ok()?);
-    if chosen.iter().any(|c| c == dir) {
+    // A folder the user chose is remembered as the place it resolved to, and matches only that place: the same
+    // relative spelling in another project is another folder, and not one the user chose.
+    if chosen.iter().any(|c| std::path::Path::new(c) == resolved) {
         return Some(resolved);
     }
     let project = std::path::absolute(project_path?).ok()?;
@@ -1106,8 +1108,10 @@ pub(crate) fn remember_scratch_folders(s: &mut Session, dirs: &[String]) {
     let mut prefs = s.prefs.clone();
     let list = &mut prefs.auto_save.scratch_folders;
     for d in dirs {
-        list.retain(|x| x != d);
-        list.push(d.clone());
+        // by the folder it names for this project, not by its spelling (see `trusted_scratch`)
+        let Ok(resolved) = crate::doc_path::resolve(d, s.path.as_deref().map(std::path::Path::new)) else { continue };
+        list.retain(|x| *x != resolved);
+        list.push(resolved);
     }
     let excess = list.len().saturating_sub(KEEP);
     list.drain(..excess);
@@ -1154,7 +1158,11 @@ fn project_settings_scratch(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Err(crate::doc_path::NotFollowed::Refused(why)) = crate::doc_path::resolve(x, s.path.as_deref().map(std::path::Path::new)) {
                     return Err(bad("file.projectSettings.scratchDisks", format!("`{k}` must be a folder on this computer: {why}")));
                 }
-                chosen.push(x.clone());
+                // only a folder the user changed is one they chose: the dialog sends back the ones the project already
+                // names, and those are the document's word, not the user's
+                if slot.as_deref() != Some(x.as_str()) {
+                    chosen.push(x.clone());
+                }
                 *slot = Some(x.clone());
             }
             Some(_) => return Err(bad("file.projectSettings.scratchDisks", format!("`{k}` is a folder path or null"))),

@@ -141,7 +141,18 @@ pub fn atomic_write_no_follow(_path: &Path, _data: &[u8]) -> io::Result<()> {
 /// publishing can leave an empty final file.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_write_new(path: &Path, data: &[u8]) -> io::Result<()> {
-    atomic_write_new_with(path, |file| {
+    atomic_write_new_with(path, 0o666, |file| {
+        file.write_all(data)?;
+        sync_file(file, path)
+    })
+}
+
+/// [`atomic_write_new`] for a copy of a project that other local accounts have no business reading
+/// (an auto-save): on Unix the new file is owner-only (`0600`), whatever the umask. Elsewhere it is the
+/// same as [`atomic_write_new`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn atomic_write_new_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    atomic_write_new_with(path, 0o600, |file| {
         file.write_all(data)?;
         sync_file(file, path)
     })
@@ -156,7 +167,7 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
 /// syncs it once.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<()> {
-    create_new_with(path, |file| {
+    create_new_with(path, 0o666, |file| {
         file.write_all(data)?;
         // the same policy as `atomic_write_new`: a filesystem that can't sync (macOS SMB) still publishes
         sync_file(file, path)
@@ -164,24 +175,27 @@ pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    create_new_with(path, write)?;
+fn atomic_write_new_with(path: &Path, mode: u32, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    create_new_with(path, mode, write)?;
     sync_dir(&parent_dir(path));
     Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn create_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+fn create_new_with(path: &Path, mode: u32, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let dir = parent_dir(path);
     #[cfg(unix)]
     let mut staged = {
         use std::os::unix::fs::PermissionsExt;
-        // Like an ordinary file creation: request 0666 and let the process umask decide the
+        // `mode` is 0666 for an ordinary file creation: the process umask then decides the
         // effective mode (0644 with the usual 022, 0664 with 002).
-        tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o666)).tempfile_in(&dir)? // NOSONAR
+        tempfile::Builder::new().permissions(fs::Permissions::from_mode(mode)).tempfile_in(&dir)? // NOSONAR
     };
     #[cfg(not(unix))]
-    let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+    let mut staged = {
+        let _ = mode;
+        tempfile::NamedTempFile::new_in(&dir)?
+    };
     write(staged.as_file_mut())?;
     publish_new(staged, path, |staged, path| staged.persist_noclobber(path))
 }
@@ -497,7 +511,7 @@ mod tests {
     fn failed_staging_leaves_no_partial_destination() {
         let d = tmpdir("failed-new");
         let p = d.join("audio.wav");
-        let error = atomic_write_new_with(&p, |file| {
+        let error = atomic_write_new_with(&p, 0o666, |file| {
             file.write_all(b"partial")?;
             Err(io::Error::other("simulated full disk"))
         })
