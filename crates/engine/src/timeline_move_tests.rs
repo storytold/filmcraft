@@ -1,7 +1,8 @@
 //! `timeline.move`: linked partners follow, locked partners stay, the group stops together at the
 //! sequence start, and hostile times are refused.
 
-use filmcraft_project::{ClipId, TrackId, TrackItem};
+use filmcraft_geom::Vec2;
+use filmcraft_project::{ClipId, ParamValue, TrackId, TrackItem};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -815,4 +816,64 @@ fn copy_paste_drops_transition_to_uncopied_neighbour() {
     let pasted = t.items.iter().find(|i| i.start == end).unwrap();
     assert!(!t.transitions.iter().any(|x| x.from == Some(pasted.id)), "the cut to the neighbour left behind is not pasted: {:?}", t.transitions);
     assert!(t.transitions.len() >= count, "the original transitions stay");
+}
+
+/// Motion's Position is in the pixels of the sequence's frame. A clip brought into a sequence of another frame size kept
+/// the number, so one from the middle of an HD frame landed a quarter of the way into a 4K one.
+#[test]
+fn a_clip_brought_into_a_sequence_of_another_frame_size_keeps_its_place() {
+    // where the clip's Position is, in shares of its sequence's frame, at its first and its second keyframe
+    fn places(s: &Session, c: &TrackItem) -> Vec<(f64, f64)> {
+        let frame = &s.active_sequence().unwrap().settings;
+        let position = c.effect("motion").unwrap().param("position").unwrap();
+        position.keyframes.iter().map(|k| k.value.as_vec2().unwrap()).map(|p| (p.x / f64::from(frame.width), p.y / f64::from(frame.height))).collect()
+    }
+    let first = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+
+    let mut s = demo();
+    let source = s.state.active_sequence.unwrap();
+    let c = first(&s);
+    let mut p = (*s.project).clone();
+    let q = p.sequence_mut(source).unwrap();
+    let (w, h) = (f64::from(q.settings.width), f64::from(q.settings.height));
+    let position = q.find_item_mut(c.id).unwrap().1.effect_mut("motion").unwrap().param_mut("position").unwrap();
+    for (time, (x, y)) in [(c.source_in, (0.5, 0.5)), (c.source_out(), (0.25, 0.75))] {
+        position.put_keyframe(time, ParamValue::Vec2(Vec2::new(w * x, h * y)));
+    }
+    s.project = std::sync::Arc::new(p);
+    let places_before = places(&s, &first(&s));
+    assert_eq!(places_before, [(0.5, 0.5), (0.25, 0.75)]);
+
+    s.execute("timeline.select", json!({"clips": [c.id.0]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "4K", "width": 3840, "height": 2160})).unwrap();
+    assert_ne!(w, 3840.0);
+    s.execute("edit.paste", json!({})).unwrap();
+    let pasted = first(&s);
+    assert_eq!(places(&s, &pasted), places_before, "Paste");
+
+    let motion = pasted.effect("motion").unwrap().clone();
+    s.execute("edit.removeAttributes", json!({"clips": [pasted.id.0]})).unwrap();
+    assert!(places(&s, &first(&s)).is_empty());
+    s.execute("timeline.select", json!({"clips": [pasted.id.0]})).unwrap();
+    s.execute("edit.pasteAttributes", json!({})).unwrap();
+    assert_eq!(first(&s).effect("motion"), Some(&motion), "Paste Attributes");
+
+    // Lift puts clips on the clipboard too
+    let target = s.state.active_sequence.unwrap();
+    s.execute("sequence.open", json!({"item": source.0})).unwrap();
+    s.execute("timeline.select", json!({"clips": [c.id.0]})).unwrap();
+    s.execute("markers.markSelection", json!({})).unwrap();
+    s.execute("sequence.lift", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("sequence.open", json!({"item": target.0})).unwrap();
+    s.set_playhead(Tick::ZERO);
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_ne!(first(&s).id, pasted.id);
+    assert_eq!(places(&s, &first(&s)), places_before, "Paste after Lift");
+
+    s.execute("sequence.nestSequences", json!({"on": false})).unwrap();
+    s.execute("timeline.place", json!({"item": source.0, "seconds": 0.0})).unwrap();
+    assert_eq!(first(&s).item, c.item, "not a nest");
+    assert_eq!(places(&s, &first(&s)), places_before, "a sequence edited in as its clips");
 }
