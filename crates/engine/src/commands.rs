@@ -4183,9 +4183,22 @@ fn build() -> Vec<CommandSpec> {
                     }
                     // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
                     let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
-                    let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    let prm = crate::masks::target_param(e, p, &pid)
+                        .ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
                     if fill_alpha && !prm.is_animated() {
                         return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
+                    }
+                    if prm.is_animated() {
+                        let sampled = prm.value_at(mt); // match your existing sample/value_at call
+                        let non_finite = match &sampled {
+                            ParamValue::Float(x) => !x.is_finite(),
+                            ParamValue::Color(c) => c.iter().any(|x| !x.is_finite()),
+                            ParamValue::Vec2(v) => v.x.is_finite() || v.y.is_finite(),
+                            _ => false,
+                        };
+                        if non_finite {
+                            return Err(bad("effects.toggleAnimation", format!("`{pid}` sampled a non-finite value")));
+                        }
                     }
                     prm.toggle_animation(mt);
                     if let Some(interp) = interp
@@ -4732,9 +4745,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                     prm.add_keyframe(mt_now);
                     let value = p.get("value");
                     let interp = str_p(p, "interp").map(parse_interpolation);
-                    if (value.is_some() || interp.is_some())
-                        && let Ok(i) = prm.keyframes.binary_search_by_key(&mt_now, |k| k.time)
-                    {
+                    if let Ok(i) = prm.keyframes.binary_search_by_key(&mt_now, |k| k.time) {
                         let key = &mut prm.keyframes[i];
                         if let Some(v) = value {
                             let v = json_to_param(&key.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
@@ -4744,6 +4755,14 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                                 return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
                             }
                             key.value = v;
+                        } else if match &key.value {
+                            ParamValue::Float(x) => !x.is_finite(),
+                            ParamValue::Color(c) => c.iter().any(|x| !x.is_finite()),
+                            ParamValue::Vec2(v) => v.x.is_infinite() || v.y.is_infinite(),
+                            _ => false,
+                        } {
+                            prm.remove_keyframe_at(mt_now);
+                            return Err(bad("keyframe", format!("`{pid}` sampled a non-finite value")));
                         }
                         if let Some(interp) = interp {
                             key.interp = interp;
@@ -4781,6 +4800,21 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 }
                 if let Some(x) = f64_p(p, "outInfluence") {
                     k.out_influence = x.clamp(0.01, 1.0);
+                }
+                const MAX_TANGENT_Y: f64 = 100.0;
+                if let Some(raw) = p.get("inTangentY") {
+                    let x = raw.as_f64().ok_or_else(|| bad("keyframe", "`inTangentY` must be a number"))?;
+                    if !x.is_finite() || x.abs() > MAX_TANGENT_Y {
+                        return Err(bad("keyframe", format!("`inTangentY` must be finite and within -{MAX_TANGENT_Y}..={MAX_TANGENT_Y}")));
+                    }
+                    k.in_tangent_y = x;
+                }
+                if let Some(raw) = p.get("outTangentY") {
+                    let x = raw.as_f64().ok_or_else(|| bad("keyframe", "`outTangentY` must be a number"))?;
+                    if !x.is_finite() || x.abs() > MAX_TANGENT_Y {
+                        return Err(bad("keyframe", format!("`outTangentY` must be finite and within -{MAX_TANGENT_Y}..={MAX_TANGENT_Y}")));
+                    }
+                    k.out_tangent_y = x;
                 }
             }
             _ => {
