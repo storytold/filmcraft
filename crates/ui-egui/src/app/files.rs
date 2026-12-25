@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use craft::host::{FileHandle, PickRequest, Picked};
 
 use super::{EXPORT_SAVE_DIALOGS, FilmcraftApp, Value, json, panels};
@@ -16,6 +18,22 @@ fn report(app: &mut FilmcraftApp, result: Result<Value, String>) {
     if let Err(e) = result {
         app.ui.status = e;
     }
+}
+
+/// Counts media items returned by `file.import`, including IDs nested in native-project reports.
+fn imported_media_count(app: &FilmcraftApp, result: &Value) -> usize {
+    let mut ids = HashSet::new();
+    if let Some(items) = result.get("items").and_then(Value::as_array) {
+        ids.extend(items.iter().filter_map(Value::as_u64).map(filmcraft_project::ItemId));
+    }
+    if let Some(documents) = result.get("documents").and_then(Value::as_array) {
+        for document in documents {
+            if let Some(items) = document.get("items").and_then(Value::as_array) {
+                ids.extend(items.iter().filter_map(Value::as_u64).map(filmcraft_project::ItemId));
+            }
+        }
+    }
+    ids.into_iter().filter(|id| app.session.project.item(*id).and_then(|item| item.as_media()).is_some()).count()
 }
 
 /// Forwards browser-held files through the window intake, so they reach import as dropped files do.
@@ -43,13 +61,14 @@ fn import_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>, bin: Option<
 }
 
 /// File ▸ Import: imports the picked files into `bin` (the shown Project bin without one).
-fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
+fn import_picked(app: &mut FilmcraftApp, ctx: &egui::Context, picked: Picked, bin: Option<Value>) {
     let paths = picked_paths(&picked);
     if paths.is_empty() {
         return;
     }
     let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
     let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
+    let imported = r.as_ref().map_or(0, |v| imported_media_count(app, v));
     if let Ok(v) = &r {
         if let Some(errs) = v.get("errors").and_then(Value::as_array)
             && !errs.is_empty()
@@ -65,6 +84,10 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
         }
     }
     report(app, r);
+    if imported > 0 {
+        let message = if imported == 1 { tl!("Imported 1 media item").to_string() } else { tlf!("Imported {n} media items", n = imported) };
+        craft::ui::contract::announce(ctx, message, craft::ui::contract::Politeness::Polite);
+    }
 }
 
 /// Runs `command` with the first picked path as `path`, sending an error to the status line.
@@ -131,9 +154,10 @@ impl FilmcraftApp {
                 let handle_bin = bin.clone();
                 // a system without the FilmCraft type can still show projects for import
                 let request = PickRequest::open_many("import").filter(tl!("Media"), &exts).filter(tl!("All files"), &["*"]);
+                let ctx = ctx.clone();
                 self.pick_by_reference(
                     request,
-                    move |app, picked| import_picked(app, picked, bin),
+                    move |app, picked| import_picked(app, &ctx, picked, bin),
                     move |app, handles| import_handles(app, handles, handle_bin),
                 )
             }
