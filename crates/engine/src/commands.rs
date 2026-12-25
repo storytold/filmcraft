@@ -1301,9 +1301,22 @@ fn import_paths(
         if !audio.is_empty() {
             // without speech-to-text the setting can't act: say so instead of importing
             // silently untranscribed (#89)
-            let r = crate::transcript::can_transcribe(s).map_err(EngineError::Other).and_then(|()| s.execute("transcript.generate", json!({"items": audio})));
-            if let Err(e) = r {
-                errors.push(format!("transcription: {e}"));
+            let result =
+                crate::transcript::can_transcribe(s).map_err(EngineError::Other).and_then(|()| s.execute("transcript.generate", json!({"items": audio})));
+            match result {
+                Err(e) => errors.push(format!("transcription: {e}")),
+                Ok(result) => {
+                    let skipped = result["skipped"].as_array().cloned().unwrap_or_default();
+                    let reasons = result["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+                    if !skipped.is_empty() || !reasons.is_empty() {
+                        let items = skipped.iter().filter_map(Value::as_u64).map(|item| item.to_string()).collect::<Vec<_>>().join(", ");
+                        let details = reasons.join("; ");
+                        errors.push(format!(
+                            "transcription: automatic transcription skipped item(s) {items}{}",
+                            if details.is_empty() { String::new() } else { format!(": {details}") }
+                        ));
+                    }
+                }
             }
         }
     }
