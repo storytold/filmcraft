@@ -222,7 +222,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 .detail_tabular()
                 .automation_key(format!("markers.row.{}", m.id.0));
             // The author and the notes, when the marker has either: an empty tip would show as a blank box.
-            let tip = [m.author.as_str(), m.comment.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+            // A field of only spaces is nothing to show either: the tip would be a blank box.
+            let tip = [m.author.as_str(), m.comment.as_str()].into_iter().filter(|part| !part.trim().is_empty()).collect::<Vec<_>>().join("\n");
             if tip.is_empty() { row } else { row.tooltip(tip) }
         });
     let response = out.response.clone();
