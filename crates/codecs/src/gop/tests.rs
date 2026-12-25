@@ -780,6 +780,169 @@ fn intra_caches_give_up_their_spare_decoders_too() {
 }
 
 #[test]
+fn a_clip_a_job_has_passed_gives_up_its_frames_and_its_decoder() {
+    let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET));
+    let live = || pool.decoders.load(Ordering::Relaxed);
+    // pictures come three samples late, as from a frame-threaded decoder: some are ahead of the job
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::in_pool(None, pool.clone());
+    let cached = || c.shared.state.lock().unwrap().frames.keys().copied().collect::<Vec<_>>();
+    let span = |tenths: i64| Tick(tenths * TICKS_PER_SECOND / 10);
+    // in use: however much is rendered, the part with a request in it is not time without one
+    for i in 0..=10 {
+        assert_eq!(index_of(&c.frame(&s, i * 1000).expect("frame")), i as usize);
+        c.rendered(span(100));
+    }
+    let all = cached();
+    assert_eq!((live(), all.len()), (1, 11));
+    // left for a cut of up to two seconds: nothing goes
+    c.rendered(span(19));
+    assert_eq!((live(), cached()), (1, all));
+    // for longer: only the picture it stopped at (and those after it) and the decoder stay…
+    c.rendered(span(1));
+    assert_eq!((live(), cached()), (1, vec![10_000]));
+    // …so a clip that carries on after a cutaway carries on decoding where it was
+    let (resets, decodes) = (s.resets.load(Ordering::Relaxed), s.decodes.load(Ordering::Relaxed));
+    assert_eq!(index_of(&c.frame(&s, 11_000).expect("frame")), 11);
+    assert_eq!((s.resets.load(Ordering::Relaxed), s.decodes.load(Ordering::Relaxed)), (resets, decodes + 1));
+    // passed for good: everything goes, and the pool's counts with it
+    c.rendered(span(100));
+    c.rendered(span(49));
+    assert_eq!(live(), 1);
+    c.rendered(span(1));
+    assert_eq!((live(), pool.bytes.load(Ordering::Relaxed)), (0, 0));
+    // it can still come back, with the same pictures
+    assert_eq!(index_of(&c.frame(&s, 12_000).expect("frame")), 12);
+    assert_eq!(index_of(&c.frame(&s, 2_000).expect("frame")), 2);
+    assert_eq!(live(), 1);
+}
+
+/// Samples whose decoder knows which of them are keyframes, in a container that says it of all of
+/// them when `all_sync`; the decoder took over from a failed hardware one when `replaced`.
+struct Told {
+    s: Samples,
+    all_sync: bool,
+    replaced: bool,
+}
+
+struct ToldDec {
+    d: Box<dyn VideoDecoder>,
+    gop: usize,
+    replaced: bool,
+}
+
+impl VideoDecoder for ToldDec {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        self.d.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.d.flush()
+    }
+    fn reset(&mut self) {
+        self.d.reset();
+    }
+    fn name(&self) -> &str {
+        "told"
+    }
+    fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
+        Some((sample[0] as usize | (sample[1] as usize) << 8).is_multiple_of(self.gop))
+    }
+    fn replaced_hardware(&self) -> bool {
+        self.replaced
+    }
+}
+
+impl VideoSamples for Told {
+    fn count(&self) -> usize {
+        self.s.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.s.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        if self.all_sync { i } else { self.s.sync_before(i) }
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.s.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        Ok(vec![i as u8, (i >> 8) as u8])
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(ToldDec { d: self.s.make_decoder()?, gop: self.s.gop, replaced: self.replaced }))
+    }
+}
+
+/// Plays `s` over `played`, lets a job go on for five seconds without it and asks for picture
+/// `back`: the live decoders before that request, and the samples it decoded.
+fn left_and_returned(s: &dyn VideoSamples, decodes: &AtomicUsize, played: std::ops::RangeInclusive<usize>, back: usize) -> (usize, usize) {
+    let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET));
+    let c = GopCache::in_pool(None, pool.clone());
+    for i in played {
+        assert_eq!(index_of(&c.frame(s, i as i64 * 1000).expect("frame")), i);
+    }
+    c.rendered(Tick::ZERO);
+    c.rendered(LEFT_BEHIND);
+    let (live, before) = (pool.decoders.load(Ordering::Relaxed), decodes.load(Ordering::Relaxed));
+    assert_eq!(index_of(&c.frame(s, back as i64 * 1000).expect("frame")), back);
+    (live, decodes.load(Ordering::Relaxed) - before)
+}
+
+/// One keyframe at the start of a long file: a clip that returned after five seconds decoded
+/// everything before the cut again, at every cut.
+#[test]
+fn a_clip_far_from_its_keyframe_carries_on_after_a_long_cutaway() {
+    let s = samples(3000, 3000, 3, false);
+    // up to 1200 with three in flight: on through the 180 pictures in between
+    assert_eq!(left_and_returned(&s, &s.decodes, 1000..=1200, 1380), (1, 180));
+    // the very next picture
+    assert_eq!(left_and_returned(&s, &s.decodes, 1000..=1200, 1201), (1, 1));
+    // near the keyframe the decoder goes, and coming back costs little
+    assert_eq!(left_and_returned(&s, &s.decodes, 0..=500, 501), (0, 505));
+}
+
+/// The distance is that of the position reached, not of the seek the run began with.
+#[test]
+fn how_far_a_clip_is_from_its_keyframe_follows_the_position_reached() {
+    // begun 10 after a keyframe, played on until 690 after it
+    let s = samples(3000, 1000, 0, false);
+    assert_eq!(left_and_returned(&s, &s.decodes, 1010..=1690, 1691), (1, 1));
+    // begun far from one, played on past the next
+    let s = samples(3000, 1000, 0, false);
+    assert_eq!(left_and_returned(&s, &s.decodes, 900..=1020, 1021), (0, 22));
+    // a container that says every sample is a keyframe: the decoder knows better
+    let s = Told { s: samples(3000, 1000, 0, false), all_sync: true, replaced: false };
+    assert_eq!(left_and_returned(&s, &s.s.decodes, 0..=700, 701), (1, 1));
+}
+
+/// Software that took over from a hardware decoder that failed is not given up: a new decoder would
+/// try the hardware on the same stream again.
+#[test]
+fn a_decoder_that_replaced_the_hardware_stays() {
+    let left = |replaced| {
+        let s = Told { s: samples(300, 250, 0, false), all_sync: false, replaced };
+        left_and_returned(&s, &s.s.decodes, 0..=10, 11)
+    };
+    assert_eq!((left(true), left(false)), ((1, 1), (0, 12)));
+}
+
+#[test]
+fn a_cache_that_is_decoding_lets_go_of_nothing() {
+    let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET));
+    let s = samples(300, 250, 0, false);
+    let c = GopCache::in_pool(None, pool.clone());
+    c.frame(&s, 5_000).expect("frame");
+    let busy = c.shared.state.lock().unwrap();
+    // returns at once instead of waiting for the thread that decodes
+    for _ in 0..10 {
+        c.rendered(LEFT_BEHIND);
+    }
+    drop(busy);
+    assert!(pool.bytes.load(Ordering::Relaxed) > 0);
+    assert_eq!(pool.decoders.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn idle_caches_give_up_their_frames_beyond_the_shared_budget() {
     // 1×1 RGBA pictures: 4 bytes each, a shared budget of ten of them
     let pool = Arc::new(Pool::new(usize::MAX, Duration::ZERO, 40));
