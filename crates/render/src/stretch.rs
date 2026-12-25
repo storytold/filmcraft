@@ -84,19 +84,27 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let nominal = |k: i64| q_at(k.saturating_mul(h));
     // the clip's own source in playing order, `[q_in, q_out)`: grains read silence outside it
     let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
+    // every q the grains from `first - 1`, at `before`, to `k1` read: positions stay within the
+    // tolerance of their nominal ones, and a grain is two hops long
+    let window = |first: i64, before: i64| {
+        let lo = before.min(nominal(first).saturating_sub(tol));
+        let hi = before.max(nominal(k1).saturating_add(tol)).saturating_add(2 * h);
+        hi.checked_sub(lo).filter(|span| (1..=MAX_SPAN).contains(span)).map(|span| (lo, hi, span))
+    };
+    let fresh = (k0 - WARMUP, nominal(k0 - WARMUP - 1));
+    // A fresh chain reads the most, and what it reads decides whether the read is too long, so that
+    // one going on from another is resampled just where it would be alone. A `pass` that asks only
+    // can't always tell the two apart.
+    window(fresh.0, fresh.1)?;
     let key = key(item, sr, w);
     // this reader's chain: the one its previous read left off at `a0`
     let taken = lock(pass.asks.map_or(&pass.states.stretches, |standing| &standing.stretches)).take(&key, a0);
     // `before`: the position of grain `first - 1`, which the chain continues from
     let (first, before) = match taken.and_then(|c| c.position(k0 - 1)) {
         Some(q) => (k0, q),
-        None => (k0 - WARMUP, nominal(k0 - WARMUP - 1)),
+        None => fresh,
     };
-    // every q a grain from `first - 1` to `k1` reads: positions stay within the tolerance of
-    // their nominal ones, and a grain is two hops long
-    let lo = before.min(nominal(first).saturating_sub(tol));
-    let hi = before.max(nominal(k1).saturating_add(tol)).saturating_add(2 * h);
-    let span = hi.checked_sub(lo).filter(|s| (1..=MAX_SPAN).contains(s))?;
+    let (lo, hi, span) = window(first, before)?;
     let len = usize::try_from(span).ok()?;
     // only the part inside the clip's source is read; the rest stays silent
     let (r0, r1) = (lo.max(q_in), hi.min(q_out));

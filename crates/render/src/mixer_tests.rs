@@ -994,6 +994,15 @@ fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
     assert_eq!(reads.get(), 0, "the source is not read");
     // a short read of the same clip is stretched
     assert!(crate::stretch::read(&item, &src, 0, 4_800, 48_000, 2, Pass::default()).is_some());
+    // A read just too long for a chain that starts anew falls back too when it goes on from the read
+    // before it, though the few grains that saves would fit it in.
+    let states = MixStates::default();
+    let read = |a0: i64, n: usize| crate::stretch::read(&item, &src, a0, n, 48_000, 2, Pass { states: &states, ..Pass::default() });
+    let (start, n) = (7_200, 230 * 720);
+    assert!(read(start, n).is_none(), "on its own");
+    assert!(read(0, start as usize).is_some());
+    assert!(read(start, n).is_none(), "going on from the read before it");
+    assert!(read(start, n - 4 * 720).is_some(), "one that fits is stretched");
 }
 
 #[test]
