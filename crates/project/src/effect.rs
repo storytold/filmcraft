@@ -366,6 +366,9 @@ impl EffectInstance {
             ("loudness_radar", "target") => &ParamValue::Float(-23.0),
             // Only new Radial Wipes start as an iris. Earlier instances used their corner.
             ("radial_wipe", "style") => &ParamValue::Choice(0),
+            // Cross Dissolve mixed in linear light along a straight line before #4477; a saved
+            // instance without Mix keeps that (`vtransition::cross_dissolve_eased`)
+            ("cross_dissolve", "mix") => &ParamValue::Choice(1),
             _ => &pd.default,
         }
     }

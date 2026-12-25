@@ -876,7 +876,8 @@ fn gpu_blend_modes_match_cpu_render() {
 }
 
 /// Inside a transition the CPU mixes the clips and composites the result Normal, ignoring their
-/// blend modes: the plan does the same (Screen clips cross-dissolving on V2 over V1).
+/// blend modes: the plan does the same (Screen clips cross-dissolving on V2 over V1, with a Straight
+/// Cross Dissolve, which the plan draws as layers).
 #[test]
 fn gpu_transition_of_blended_clips_matches_cpu_render() {
     let Some((dev, q)) = device("gpu blend parity", false) else {
@@ -891,6 +892,8 @@ fn gpu_transition_of_blended_clips_matches_cpu_render() {
         b.fixed(id, "opacity", &[("blend", blend("Screen"))]);
     }
     b.transition(1, "cross_dissolve", ca, cb, 24, 12);
+    // the layered plan draws a Straight (Linear Light) Cross Dissolve; an Eased one renders on the CPU (#4477)
+    b.p.sequence_mut(b.seq).unwrap().video_tracks[1].transitions.last_mut().unwrap().effect.params.get_mut("mix").unwrap().value = ParamValue::Choice(1);
     let s = b.at(22);
     let plan = filmcraft_render::plan::plan_frame(
         &s.project,

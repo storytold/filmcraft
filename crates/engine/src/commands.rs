@@ -5594,7 +5594,19 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("reset").and_then(Value::as_bool).unwrap_or(false)
         && let Some(def) = cur.effect.def()
     {
+        // Cross Dissolve's Mix says whether it is eased or straight as saved before #4477: a reset
+        // keeps it (as the reference-model flags of Light Leaks and the FFT Filter are kept), so a
+        // saved dissolve stays Straight; only an explicit Mix in `params` switches it
+        let mix = (cur.effect.effect == "cross_dissolve")
+            .then(|| def.param("mix"))
+            .flatten()
+            .map(|pd| cur.effect.params.get(pd.id).map_or_else(|| cur.effect.missing_value(pd).clone(), |p| p.value.clone()));
         cur.effect = def.instance();
+        if let Some(v) = mix
+            && let Some(prm) = cur.effect.params.get_mut("mix")
+        {
+            prm.value = v;
+        }
     }
     if let Some(params) = p.get("params") {
         set_transition_params(&mut cur.effect, params, CMD)?;
