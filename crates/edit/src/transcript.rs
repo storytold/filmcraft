@@ -33,6 +33,8 @@ pub struct SeqWord {
     /// Sequence time.
     pub start: Tick,
     pub end: Tick,
+    /// The middle of the whole word, also where the clip cuts it: the point [`sequence_words`] keeps it by.
+    pub mid: Tick,
     /// The track item it is heard through, and the media item whose transcript holds the word
     /// (for a clip of a subclip, the subclip's media item).
     pub clip: ClipId,
@@ -94,6 +96,7 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl 
                     text: w.text.clone(),
                     start: a.max(it.start),
                     end: b.min(it.end()).max(a.max(it.start)),
+                    mid,
                     clip: it.id,
                     clip_range: it.range(),
                     item: media,
@@ -363,8 +366,6 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
             Some(before)
         })
         .collect();
-    // The point `sequence_words` keeps a word by.
-    let midpoint = |w: &SeqWord| Tick(w.start.0 + (w.end.0 - w.start.0) / 2);
     let frameless = |w: &SeqWord| rate.snap_nearest(w.end) <= rate.snap_nearest(w.start);
     let mut out = Vec::new();
     for h in hits {
@@ -384,9 +385,8 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
             s = rate.snap(words[a - 1].end) + rate.frame_duration();
         }
         if no_frame {
-            // Its moment has to be in the cut; past it, only the word before's frame holds it. Nor
-            // may the time it takes cut into a word still being said, on this track or another.
-            if s > words[a].start || said[a].is_some_and(|end| end > s) {
+            // Its moment has to be in the cut; past it, only the word before's frame holds it.
+            if s > words[a].start {
                 continue;
             }
             e = match next {
@@ -394,11 +394,11 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
                 _ => s + rate.frame_duration(),
             }
             // Through the frame that holds its midpoint, so the filler leaves the sequence.
-            .max(rate.snap(midpoint(&words[b])) + rate.frame_duration())
+            .max(rate.snap(words[b].mid) + rate.frame_duration())
             .min(rate.snap(words[b].clip_range.end()));
         } else if frameless(&words[b]) {
             // A phrase with length whose last word has none: through the frame that holds that word.
-            e = e.max((rate.snap(midpoint(&words[b])) + rate.frame_duration()).min(rate.snap(words[b].clip_range.end())));
+            e = e.max((rate.snap(words[b].mid) + rate.frame_duration()).min(rate.snap(words[b].clip_range.end())));
         }
         if let Some(n) = next
             && e > n.start
@@ -406,9 +406,11 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
             e = rate.snap(n.start);
         }
         // Every word of the hit leaves with the cut, or the hit stays: a phrase found across two
-        // tracks can have a longer word than its last one.
+        // tracks can have a longer word than its last one. Nor may the time a frameless word takes cut
+        // into a word still being said, on this track or another.
         let short = no_frame || words[a..=b].iter().any(frameless);
-        if short && words[a..=b].iter().any(|w| w.clip != words[b].clip || !(s..e).contains(&midpoint(w))) {
+        let leaves = |w: &SeqWord| w.clip == words[b].clip && (s..e).contains(&w.mid);
+        if short && (said[a].is_some_and(|end| end > s) || !words[a..=b].iter().all(leaves)) {
             continue;
         }
         if e > s {
