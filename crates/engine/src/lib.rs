@@ -87,7 +87,7 @@ pub mod voiceover;
 use std::sync::Arc;
 
 use filmcraft_edit::EditCtx;
-use filmcraft_project::{ClipId, ItemId, Project, Sequence, TrackId, TrackKind};
+use filmcraft_project::{ClipId, ItemId, Project, Sequence, Track, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -219,6 +219,21 @@ pub trait Services: Send + Sync {
     fn write_file_new(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive file creation is unavailable on this host"))
     }
+    /// Reserve a new sidecar for a queued export. Download hosts can hold its bytes until the
+    /// media succeeds. Native filesystems create it exclusively now.
+    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
+    /// Offer a staged sidecar for download after the media succeeds.
+    fn publish_export_sidecar(&self, _path: &str) {}
+    /// Whether [`Services::write_file_new`] can create files in the folder `dir`.
+    fn exclusive_writes(&self, _dir: &str) -> bool {
+        false
+    }
+    /// Delete a file this session created. Hosts without this operation leave it in place.
+    fn remove_file(&self, _path: &str) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "file removal is unavailable on this host"))
+    }
     /// [`Services::write_file_new`] into a folder that is there already: a missing one is an error, and is never made.
     /// The default is for hosts that have no folders.
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
@@ -330,6 +345,12 @@ impl Services for FsServices {
     }
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         publish_new(std::path::Path::new(path), data)
+    }
+    fn exclusive_writes(&self, _dir: &str) -> bool {
+        true
+    }
+    fn remove_file(&self, path: &str) -> std::io::Result<()> {
+        std::fs::remove_file(path)
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
@@ -1755,6 +1776,14 @@ impl Session {
             video_dest: seq.and_then(|s| s.video_tracks.first().map(|t| t.id)),
             audio_dest: seq.and_then(|s| s.audio_tracks.first().map(|t| t.id)),
         }
+    }
+
+    /// The clip under the playhead on a targeted track, from top video track down, then audio.
+    pub fn targeted_clip_at_playhead(&self) -> Option<(&Track, &TrackItem)> {
+        let seq = self.active_sequence()?;
+        let t = self.playhead();
+        let targeted = self.targeting().targeted;
+        seq.video_tracks.iter().rev().chain(&seq.audio_tracks).filter(|tr| targeted.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|clip| (tr, clip)))
     }
 
     /// The media source for an item (creating it on first use).
