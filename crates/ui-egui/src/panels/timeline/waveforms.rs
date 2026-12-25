@@ -272,7 +272,7 @@ impl PeakCache {
             match seen.get(&item) {
                 Some(&(rev, key)) if rev == revision => key,
                 _ => {
-                    let key = sequence_audio_key(&app.session.project, item);
+                    let key = sequence_audio_key(&app.session.project, item, revision);
                     seen.insert(item, (revision, key));
                     key
                 }
@@ -295,10 +295,12 @@ impl PeakCache {
             let Some(seq) = project.sequence(item) else { return PeakJobResult::Failed { identity: None } };
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
-            let list = grid_peaks(sr, samples, |start, n| {
+            let mut mix = |start, n| {
+                let refused = filmcraft_render::refused_renders();
                 let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
-                buf.channels.into_iter().next()
-            });
+                (buf.channels.into_iter().next(), filmcraft_render::refused_renders() != refused)
+            };
+            let list = grid_peaks(sr, samples, |start, n| read_in_parts(start, n, MIN_PART, &mut mix));
             match list {
                 Some(list) => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
                 None => PeakJobResult::Failed { identity: None },
@@ -501,11 +503,15 @@ fn waveform_height_fraction(level: f32, dynamic: bool) -> f32 {
 
 /// A key that changes when the sound of sequence `item` does: its audio segments (clips,
 /// transitions, mixer state; see `filmcraft_render::preview::audio_segments`) and its length.
-fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64 {
+fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId, revision: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for seg in filmcraft_render::preview::audio_segments(project, item) {
         (seg.first_sample, seg.samples, seg.hash).hash(&mut h);
+        // a hash that did not cover the whole mix proves nothing: remix on every edit instead
+        if !seg.cacheable {
+            revision.hash(&mut h);
+        }
     }
     project.sequence(item).map(|q| (q.duration().0, q.settings.sample_rate)).hash(&mut h);
     h.finish()
@@ -545,6 +551,26 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
     if total > 0 {
         out.push(peak);
     }
+    Some(out)
+}
+
+/// The shortest window [`read_in_parts`] splits a sequence's mix down to (0.1 s at 48 kHz).
+const MIN_PART: usize = 4800;
+
+/// `n` samples from `start` through `read`, which also says whether its mix was refused for the
+/// nested-sequence budget (it then has silence where nests were). A refused window is read again in
+/// halves, down to `min` samples, since fewer nests fall in a shorter one; a window that is refused
+/// even at `min` samples is refused whatever its length, and a remix would give the same.
+fn read_in_parts(start: i64, n: usize, min: usize, read: &mut dyn FnMut(i64, usize) -> (Option<Vec<f32>>, bool)) -> Option<Vec<f32>> {
+    let (block, refused) = read(start, n);
+    if !refused || n <= min {
+        return block;
+    }
+    let half = n / 2;
+    let mut out = read_in_parts(start, half, min, read)?;
+    // a short read is silence where it falls short
+    out.resize(half, 0.0);
+    out.extend(read_in_parts(start + half as i64, n - half, min, read)?);
     Some(out)
 }
 
@@ -1183,17 +1209,31 @@ mod tests {
         }
     }
 
+    /// A mix refused for the nested-sequence budget (here: any window over 1000 samples) used to be
+    /// kept as the sequence's peaks, with silence where its nests were.
+    #[test]
+    fn a_refused_mix_is_read_again_in_shorter_windows() {
+        let mut read = |start: i64, n: usize| {
+            if n > 1000 { (Some(vec![0.0; n]), true) } else { (Some((start..start + n as i64).map(|i| i as f32).collect()), false) }
+        };
+        let got = read_in_parts(100, 4096, 64, &mut read).unwrap();
+        assert!(got.iter().enumerate().all(|(i, &v)| v == (100 + i) as f32), "every sample read whole");
+        // a window refused at any length is given back as read once it is short
+        let mut refuse = |_: i64, n: usize| (Some(vec![0.5; n]), true);
+        assert_eq!(read_in_parts(0, 4096, 1024, &mut refuse).map(|v| v.len()), Some(4096));
+    }
+
     #[test]
     fn a_nested_sequences_peak_key_changes_with_its_sound_and_not_without() {
         let mut s = filmcraft_engine::Session::default();
         s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         let seq_id = s.state.active_sequence.expect("the demo has an active sequence");
-        let before = sequence_audio_key(&s.project, seq_id);
-        assert_eq!(sequence_audio_key(&s.project, seq_id), before, "the same sequence keeps its key");
+        let before = sequence_audio_key(&s.project, seq_id, 0);
+        assert_eq!(sequence_audio_key(&s.project, seq_id, 1), before, "the same sequence keeps its key");
         let mut project = (*s.project).clone();
         let clip = project.sequence_mut(seq_id).and_then(|q| q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).next()).expect("the demo has an audio clip");
         clip.start += Tick(TICKS_PER_SECOND);
-        assert_ne!(sequence_audio_key(&project, seq_id), before, "moving a sound is a new sound");
+        assert_ne!(sequence_audio_key(&project, seq_id, 1), before, "moving a sound is a new sound");
     }
 
     /// An item relinked to an unavailable source (a subclip whose parent is gone) hides the

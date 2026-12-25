@@ -425,6 +425,8 @@ pub(crate) fn process_for_source(
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
     };
+    // a nested sequence's sound refused for a spent budget reads as silence: the chain fed it is not kept
+    let refused = crate::nest_budget::refused_renders();
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
             let l = chain.latency as i64;
@@ -451,6 +453,9 @@ pub(crate) fn process_for_source(
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    if crate::nest_budget::refused_renders() != refused {
+        return out;
+    }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
