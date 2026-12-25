@@ -261,8 +261,23 @@ fn check_linked_streams(s: &Session, seq: ItemId, plan: &AudioPlan) -> Result<()
     Ok(())
 }
 
-/// Prepare the audio essence of an export; returns the essence and the files written.
-pub fn prepare_audio(s: &Session, seq: ItemId, plan: &AudioPlan, media_dir: &str) -> Result<(Vec<AudioEssence>, Vec<String>)> {
+/// A companion file of an export: its path and bytes.
+type CompanionFile = (String, Vec<u8>);
+
+/// Write the prepared companion files; returns their paths.
+fn write_companions(s: &Session, files: Vec<CompanionFile>) -> Result<Vec<String>> {
+    files
+        .into_iter()
+        .map(|(path, bytes)| {
+            s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+            Ok(path)
+        })
+        .collect()
+}
+
+/// Prepare the audio essence of an export; returns the essence and the files still to be written,
+/// so that a media read that fails (or is deferred, on the web) leaves no files behind.
+pub fn prepare_audio(s: &Session, seq: ItemId, plan: &AudioPlan, media_dir: &str) -> Result<(Vec<AudioEssence>, Vec<CompanionFile>)> {
     check_linked_streams(s, seq, plan)?;
     if plan.mode == AudioMode::Linked && !plan.trim && !plan.render_effects {
         return Ok((Vec::new(), Vec::new()));
@@ -340,8 +355,7 @@ pub fn prepare_audio(s: &Session, seq: ItemId, plan: &AudioPlan, media_dir: &str
                     } else {
                         filmcraft_interchange::wav::wav_file(&pcm, n as u16, plan.sample_rate, plan.bits)
                     };
-                    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-                    files.push(path.clone());
+                    files.push((path.clone(), bytes));
                     EssenceData::File { path }
                 }
             };
@@ -416,16 +430,23 @@ pub fn export_aaf(s: &mut Session, p: &Value) -> Result<Value> {
     check_linked_streams(s, seq, &plan)?;
     let (dir, stem) = split(&path);
     let media_dir = join(&dir, &format!("{stem} Media"));
-    let mut files = Vec::new();
+    let (essence, companions) = prepare_audio(s, seq, &plan, &media_dir)?;
     if plan.mode != AudioMode::Embedded || bool_p(p, "mixdownVideo").unwrap_or(false) {
         ensure_dir(s, &media_dir);
     }
-    let (essence, written) = prepare_audio(s, seq, &plan, &media_dir)?;
-    files.extend(written);
+    let mut mixdown_file = None;
     let mixdown_video = if bool_p(p, "mixdownVideo").unwrap_or(false) {
         let ext = if str_p(p, "mixdownFormat") == Some("mxf") { "mxf" } else { "mov" };
-        let m = mixdown(s, seq, &join(&media_dir, &format!("{} Video Mixdown.{ext}", safe_name(&stem))))?;
-        files.push(m.path.clone());
+        let base = format!("{} Video Mixdown", safe_name(&stem));
+        let mut out = join(&media_dir, &format!("{base}.{ext}"));
+        // the audio files are written after the mixdown: it must not take the name of one of them
+        let mut k = 1;
+        while companions.iter().any(|(file, _)| file.eq_ignore_ascii_case(&out)) {
+            k += 1;
+            out = join(&media_dir, &format!("{base} ({k}).{ext}"));
+        }
+        let m = mixdown(s, seq, &out)?;
+        mixdown_file = Some(m.path.clone());
         Some(m)
     } else {
         None
@@ -436,6 +457,8 @@ pub fn export_aaf(s: &mut Session, p: &Value) -> Result<Value> {
         small_sectors: bool_p(p, "smallSectors").unwrap_or(false),
     };
     let (bytes, report) = filmcraft_interchange::aaf::export(&s.project, seq, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    let mut files = write_companions(s, companions)?;
+    files.extend(mixdown_file);
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "mediaFiles": files, "report": report_json(&report)}))
 }
@@ -448,10 +471,7 @@ pub fn export_omf(s: &mut Session, p: &Value) -> Result<Value> {
     let plan = plan_from(s, p, seq, cmd, true)?;
     let (dir, stem) = split(&path);
     let media_dir = join(&dir, &format!("{stem} Audio Files"));
-    if plan.mode == AudioMode::Separate {
-        ensure_dir(s, &media_dir);
-    }
-    let (essence, files) = prepare_audio(s, seq, &plan, &media_dir)?;
+    let (essence, companions) = prepare_audio(s, seq, &plan, &media_dir)?;
     let opts = filmcraft_interchange::omf::OmfOptions {
         name: str_p(p, "title").map(str::to_string).or_else(|| s.project.item(seq).map(|i| i.name.clone())),
         media: MediaOptions { breakout_to_mono: plan.breakout, audio_only: true, essence, mixdown_video: None },
@@ -460,6 +480,10 @@ pub fn export_omf(s: &mut Session, p: &Value) -> Result<Value> {
     if bytes.len() as u64 > i32::MAX as u64 {
         return Err(EngineError::Other("the OMF file would exceed 2 GB; use separate audio files or trim the audio".into()));
     }
+    if plan.mode == AudioMode::Separate {
+        ensure_dir(s, &media_dir);
+    }
+    let files = write_companions(s, companions)?;
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "mediaFiles": files, "report": report_json(&report)}))
 }

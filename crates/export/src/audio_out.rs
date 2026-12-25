@@ -296,6 +296,15 @@ impl AudioOut {
     }
 }
 
+/// A deferred (web) media read leaves its clip silent in the mix: the audio-only writers, which
+/// cannot mix a block again, fail instead of delivering it.
+pub(crate) fn require_loaded() -> Result<()> {
+    if filmcraft_media::pending::take() {
+        return Err(ExportError::Io("media data is still loading; run the export again".into()));
+    }
+    Ok(())
+}
+
 /// Interleave planar samples.
 pub(crate) fn interleave(planar: &[Vec<f32>]) -> Vec<f32> {
     let n = planar.first().map_or(0, Vec::len);

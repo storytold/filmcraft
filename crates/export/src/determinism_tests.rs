@@ -500,3 +500,14 @@ fn max_threads_is_a_setting_of_the_json_interface() {
     assert_eq!(ExportSettings::default().max_threads, 0, "all cores unless asked");
     assert_eq!(serde_json::to_value(&s).unwrap()["maxThreads"], serde_json::json!(2));
 }
+
+#[test]
+fn an_audio_only_export_with_missing_media_fails() {
+    for (format, ext) in [(Format::Wav, "wav"), (Format::Aiff, "aif"), (Format::Flac, "flac"), (Format::Mp3, "mp3")] {
+        let (p, seq, m) = project();
+        let flaky = Flaky::new(&m, 0..usize::MAX);
+        let s = ExportSettings { format, path: tmp(&format!("pending-audio.{ext}")), ..Default::default() };
+        let error = export(&p, seq, &s, &flaky, &Progress::default()).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("still loading"), "{}: {error:?}", format.label());
+    }
+}

@@ -212,6 +212,22 @@ fn aaf_video_mixdown() {
 }
 
 #[test]
+fn aaf_mixdown_and_audio_files_stay_apart() {
+    let dir = tmp_dir("aaf-mixdown-name");
+    // the source's name gives its audio file the name the mixdown would take
+    let movie = dir.join("mix Video Mixdown.mov");
+    make_movie(&movie, filmcraft_media::DemoScene::Aurora, 320, 180, 24);
+    let (mut s, _items, seq) = session_with(&[&movie]);
+    let path = dir.join("mix.aaf").to_string_lossy().into_owned();
+    let args = json!({"path": path, "sequence": seq.0, "audio": "separate", "audioFormat": "mxf", "mixdownVideo": true, "mixdownFormat": "mxf"});
+    let r = s.execute("file.exportAaf", args).unwrap();
+    let files: Vec<String> = r["mediaFiles"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_ascii_lowercase()).collect();
+    assert_eq!(files.len(), 2, "{r}");
+    assert_ne!(files[0], files[1], "{r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn omf_renders_clip_effects_into_embedded_audio() {
     let (mut s, _items, seq, dir) = setup("omf-render");
     // −6.0206 dB on the first audio clip: half amplitude
@@ -404,6 +420,8 @@ mod selected_streams {
     struct Tones {
         info: MediaInfo,
         calls: Calls,
+        /// A stream whose reads fail, as a deferred web read does.
+        unreadable: Option<usize>,
     }
 
     impl Tones {
@@ -419,7 +437,7 @@ mod selected_streams {
             info.kind = MediaKind::AudioOnly;
             info.video = None;
             info.audio_streams = vec![info.audio_streams[0].clone(); streams];
-            Self { info, calls: Arc::default() }
+            Self { info, calls: Arc::default(), unreadable: None }
         }
 
         fn sample(stream: usize, channel: usize, frame: i64, rate: u32) -> f32 {
@@ -440,7 +458,7 @@ mod selected_streams {
             self.audio_stream(0, start, frames, sample_rate)
         }
         fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-            if stream >= self.info.audio_streams.len() {
+            if stream >= self.info.audio_streams.len() || self.unreadable == Some(stream) {
                 return Err(MediaError::NoStream("audio"));
             }
             self.calls.lock().unwrap().push((stream, start, frames, sample_rate));
@@ -577,5 +595,17 @@ mod selected_streams {
             s.execute("file.exportAaf", json!({"path": "must-not-be-written.aaf", "sequence": sequence.0, "audio": "linked", "trimAudio": false})).unwrap_err();
         assert!(error.to_string().contains("embedded") || error.to_string().contains("separate"));
         assert!(files.writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_media_read_leaves_no_companion_files() {
+        let (mut s, item, sequence, _, files) = fixture();
+        place(&mut s, item, 0.0);
+        // the earlier streams read fine, so their audio files are ready before the failure
+        s.media.insert(item, Arc::new(Tones { unreadable: Some(2), ..Tones::new(3) }));
+        for (command, path) in [("file.exportAaf", "out.aaf"), ("file.exportOmf", "out.omf")] {
+            assert!(s.execute(command, json!({"path": path, "sequence": sequence.0, "audio": "separate"})).is_err(), "{command}");
+            assert!(files.writes.lock().unwrap().is_empty(), "{command} left files behind");
+        }
     }
 }
