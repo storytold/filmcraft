@@ -756,6 +756,12 @@ fn more_can_be_queued_while_the_queue_encodes() {
     let jobs = d.app().session.jobs.len();
     d.click("export.button");
     assert_eq!(d.app().session.jobs.len(), jobs, "Export does not start next to the queue");
+    // a backwards range is not why Export waits, so the button does not give it as its reason
+    d.ok("ui.set", json!({"export": {"customEnd": 0.5}}));
+    d.frames(3);
+    let waiting = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Exporting");
+    let why = waiting.accesskit_node().description();
+    assert!(!why.as_ref().is_some_and(|why| why.contains("after Start")), "Export waits for the queue, not the range: {why:?}");
     // an Export locks Send to Queue
     d.app().session.jobs.push(Job::new(902, "Export third.wav".into(), JobKind::Export));
     d.frames(2);
@@ -848,9 +854,18 @@ fn a_custom_range_ending_before_it_starts_cannot_be_exported() {
     let loc = d.dir.to_string_lossy().to_string();
     d.ok(
         "ui.set",
-        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "backwards", "range": "custom", "customStart": 5.0, "customEnd": 2.0}}),
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "backwards", "range": "custom", "customStart": 5.0, "customEnd": 6.0}}),
     );
     d.frames(3);
+    let length_at = d.expect_rect("export.range.duration");
+    let summary_at = d.expect_rect("export.summary");
+    d.ok("ui.set", json!({"export": {"customEnd": 2.0}}));
+    d.frames(3);
+    // the reason stands where the length did, and nothing below the row moves while End is typed
+    let reason_at = d.expect_rect("export.range.duration");
+    assert!((reason_at[0] - length_at[0]).abs() < 1.0, "the reason starts where the length did: {reason_at:?}, {length_at:?}");
+    let moved = d.expect_rect("export.summary");
+    assert!((moved[1] - summary_at[1]).abs() < 1.0, "Summary stays put: {moved:?}, {summary_at:?}");
     let greyed = |d: &mut Driver, id: &str| d.find_element(id).unwrap_or_else(|| panic!("no element {id}"))["enabled"] == json!(false);
     let length = |d: &mut Driver| d.find_element("export.range.duration").expect("the range's length")["label"].as_str().unwrap_or_default().to_string();
     assert!(greyed(&mut d, "export.button"), "Export is greyed out");

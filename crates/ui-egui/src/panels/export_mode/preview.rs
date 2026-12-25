@@ -220,7 +220,8 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                         .least_width(LeastWidth::Points(104))
                         .enabled(!queue_active && (active || range_ok))
                         .automation_key("export.button");
-                    if !active && !range_ok {
+                    // While the queue encodes, the queue is what Export waits for, not the range.
+                    if !queue_active && !active && !range_ok {
                         export_button = export_button.tooltip(range_refused_tooltip());
                     }
                     go.set(clicked(&export_button.show(ui)));
@@ -390,12 +391,15 @@ fn preview_details(
         }
         // A range the export refuses says why in place of its length.
         if is_backwards(ex) {
-            // A live region: the reason appears away from the field being typed in.
-            Notice::new(Tone::Bad, range_refused_why())
-                .layout(NoticeLayout::Inline)
-                .announce(Politeness::Polite)
-                .automation_key("export.range.duration")
-                .show(ui);
+            // A live region: the reason appears away from the field being typed in. A notice takes all the width it is
+            // offered, so its own row keeps it where the length stands.
+            Row::new().show(ui, |ui, _| {
+                Notice::new(Tone::Bad, range_refused_why())
+                    .layout(NoticeLayout::Inline)
+                    .announce(Politeness::Polite)
+                    .automation_key("export.range.duration")
+                    .show(ui);
+            });
         } else {
             let (start, end) = range_ticks(ex, q);
             let span = filmcraft_time::TimeRange::from_bounds(start, end);
