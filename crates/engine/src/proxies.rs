@@ -666,7 +666,9 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     Ok(id)
 }
 
-/// Apply the outputs of finished media jobs (attach proxies, switch to transcodes).
+/// Apply the outputs of finished media jobs (attach proxies, switch to transcodes). Called once per
+/// UI frame from [`Session::poll_persistence`], before each top-level [`Session::execute`]
+/// (headless sessions) and after synchronous runs.
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
     // The flags are read from the last job queued to the first. A job is marked finished before the
