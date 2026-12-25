@@ -223,7 +223,7 @@ fn hann(n: usize) -> Vec<f32> {
 }
 
 /// Magnitude spectra of `x` with frame `n` and `hop` (frames start at `t·hop`).
-fn stft_mag(x: &[f32], n: usize, hop: usize) -> Vec<Vec<f32>> {
+pub(crate) fn stft_mag(x: &[f32], n: usize, hop: usize) -> Vec<Vec<f32>> {
     let fft = Fft::new(n);
     let w = hann(n);
     let frames = if x.len() >= n { (x.len() - n) / hop + 1 } else { 1 };
@@ -244,7 +244,7 @@ fn stft_mag(x: &[f32], n: usize, hop: usize) -> Vec<Vec<f32>> {
 
 /// STFT frame for the onset envelope: the power of two nearest to 46 ms (1024 at 22.05 kHz, 2048
 /// at 44.1/48 kHz).
-fn onset_frame(sr: u32) -> usize {
+pub(crate) fn onset_frame(sr: u32) -> usize {
     // `onset_envelope` is public on its own, so it must remain bounded even outside `analyze`.
     let n = (sr.min(MAX_ANALYSIS_SAMPLE_RATE) as f64 * 0.046).max(256.0);
     1usize << n.log2().round() as u32
