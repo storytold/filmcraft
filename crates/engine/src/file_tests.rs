@@ -477,6 +477,25 @@ fn a_replaced_saved_project_is_listed_from_its_own_directory() {
 }
 
 #[test]
+fn a_snapshot_does_not_make_the_project_folder_again() {
+    let (mut s, d) = snapshot_session("snap-folder-away");
+    let home = d.join("film");
+    std::fs::create_dir_all(&home).unwrap();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.saveAs", json!({"path": home.join("film.fcproj").to_string_lossy()})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    std::fs::rename(&home, d.join("moved")).unwrap();
+    let e = s.execute("file.newProject", json!({"name": "Next"})).unwrap_err().to_string();
+    assert!(e.contains("force"), "{e}");
+    assert!(!home.exists(), "the folder of the project was made again");
+    assert!(s.is_dirty(), "the project is kept");
+    s.execute("file.newProject", json!({"name": "Next", "force": true})).unwrap();
+    assert!(!home.exists(), "the folder of the project was made again");
+    s.shutdown();
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn a_folder_that_snapshots_keep_going_to_stays_listed() {
     let (mut s, d) = snapshot_session("snap-dir-limit");
     // Replaces an edited project saved in folder `n`; returns the folder its snapshot went to.
