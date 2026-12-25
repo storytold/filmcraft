@@ -57,12 +57,17 @@ pub fn encode_png(img: &Rgba8) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Most bytes a PNG may decode to (an 8K RGBA picture is 128 MiB): what its header declares is not trusted.
+const MAX_DECODED_PNG_BYTES: usize = 1 << 30;
+
 /// Decode a PNG (8-bit gray/RGB/RGBA, palette expanded) to RGBA8.
 pub fn decode_png(bytes: &[u8]) -> Result<Rgba8, String> {
     let mut dec = png::Decoder::new(BufReader::new(Cursor::new(bytes)));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut r = dec.read_info().map_err(|e| e.to_string())?;
-    let mut buf = vec![0; r.output_buffer_size().ok_or("PNG too large")?];
+    // the header declares the size: refuse a picture past the limit before its buffer is allocated
+    let size = r.output_buffer_size().filter(|&n| n <= MAX_DECODED_PNG_BYTES).ok_or("PNG too large")?;
+    let mut buf = vec![0; size];
     let info = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let (w, h) = (info.width, info.height);
     let n = w as usize * h as usize;

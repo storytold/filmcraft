@@ -95,6 +95,15 @@ fn device(fill: &mut dyn FnMut(&mut [f32], usize), seconds: f64) -> Run {
     r
 }
 
+/// A sequence name as one file name: a project is untrusted, and its names may hold separators.
+fn file_stem(name: &str) -> String {
+    name.chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
+        .collect::<String>()
+        .trim_matches('.')
+        .to_string()
+}
+
 /// 32-bit float stereo WAV at the device rate.
 fn write_wav(path: &std::path::Path, samples: &[f32]) -> std::io::Result<()> {
     let data = (samples.len() * 4) as u32;
@@ -175,7 +184,7 @@ fn main() {
         for m in &modes {
             let r = play(&s, *id, m, seconds);
             if let Some(d) = &wav_dir
-                && let Err(e) = write_wav(&d.join(format!("{name} - {m}.wav")), &r.heard)
+                && let Err(e) = write_wav(&d.join(format!("{} - {m}.wav", file_stem(name))), &r.heard)
             {
                 eprintln!("{}: {e}", d.display());
             }
