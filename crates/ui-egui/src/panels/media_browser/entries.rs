@@ -70,20 +70,26 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
     let key = FrameKey { target: Target::Item(id), frame, size: width, revision: rev, draft: false };
     let name = format!("mbthumb-{}-{}", id.0, width);
     let tex = if let Some(img) = app.frames.get(&key) {
-        app.frames.drop_queued_scrub_thumbs(key.target, key.size);
+        app.frames.drop_queued_scrub_thumbs(key.target, key.size, crate::frames::SCRUB_VIEW_MEDIA_BROWSER);
         let tid = app.texture_for(ctx, &name, key, &img);
         Some((tid, vec2(img.w as f32, img.h as f32)))
     } else {
         let time = rate.tick_of(frame);
         let scale = width as f32 / src_w.max(1) as f32;
         if scrubbing {
-            app.frames.request_scrub_thumb(key, time, scale, &proj);
+            app.frames.request_scrub_thumb(key, time, scale, &proj, crate::frames::SCRUB_VIEW_MEDIA_BROWSER);
         } else {
             app.frames.request(key, time, scale, &proj, 40);
         }
         if let Some((near_key, img)) = app.frames.nearest_cached(key) {
-            let tid = app.texture_for(ctx, &name, near_key, &img);
-            Some((tid, vec2(img.w as f32, img.h as f32)))
+            if app.texture_key(&name) == Some(near_key) {
+                app.texture_existing(&name)
+            } else {
+                let bounded = (near_key.size != key.size).then(|| img.downscaled_to(width)).flatten();
+                let shown = bounded.as_ref().unwrap_or(&*img);
+                let tid = app.texture_for(ctx, &name, near_key, shown);
+                Some((tid, vec2(shown.w as f32, shown.h as f32)))
+            }
         } else if app.texture_key(&name).is_some_and(|k| k.revision == rev) {
             app.texture_existing(&name)
         } else {

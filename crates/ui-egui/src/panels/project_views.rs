@@ -390,11 +390,11 @@ impl FilmThumbs<'_> {
     fn resolve(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, std::sync::Arc<crate::frames::Rgba>)> {
         let (wanted, time, scale, scrubbing) = self.frame(key, side)?;
         if let Some(image) = self.app.frames.get(&wanted) {
-            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size);
+            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size, crate::frames::SCRUB_VIEW_PROJECT);
             return Some((wanted, image));
         }
         if scrubbing {
-            self.app.frames.request_scrub_thumb(wanted, time, scale, &self.app.session.project);
+            self.app.frames.request_scrub_thumb(wanted, time, scale, &self.app.session.project, crate::frames::SCRUB_VIEW_PROJECT);
         } else {
             self.app.frames.request(wanted, time, scale, &self.app.session.project, 50);
         }
@@ -412,7 +412,14 @@ impl ThumbSource<ProjectKey> for FilmThumbs<'_> {
 
     fn render(&self, key: &ProjectKey, request: &ThumbRequest) -> ThumbRender {
         match self.resolve(key, request.side) {
-            Some((_, image)) => ThumbRender::Ready(image.color_image(false)),
+            Some((shown, image)) => {
+                let color = if shown.size != request.side {
+                    image.downscaled_to(request.side).map_or_else(|| image.color_image(false), |small| small.color_image(false))
+                } else {
+                    image.color_image(false)
+                };
+                ThumbRender::Ready(color)
+            }
             None => ThumbRender::Blank,
         }
     }
