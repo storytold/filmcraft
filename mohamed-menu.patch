@@ -1,0 +1,31 @@
+diff --git a/crates/ui-egui/src/menu_model.rs b/crates/ui-egui/src/menu_model.rs
+index c39de3a..ce48172 100644
+--- a/crates/ui-egui/src/menu_model.rs
++++ b/crates/ui-egui/src/menu_model.rs
+@@ -12,8 +12,8 @@ use crate::FilmcraftApp;
+ use crate::dock::PanelKind;
+ use crate::menus::{self, UI_COMMANDS};
+ 
+-/// The nine menus, left to right.
+-pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics", "View", "Window", "Help"];
++/// The menus, left to right.
++pub const MENUS: [&str; 10] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics", "Mohamed", "View", "Window", "Help"];
+ 
+ /// One item of the bar as `ui.menu.list` and `examples/menu_tree.rs` list it.
+ #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+@@ -136,6 +136,15 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
+     let workspaces = crate::panels::workspaces::workspace_rows(app);
+     let actions = rows.iter().position(|r| r.path == ["Window", "Workspaces"]).unwrap_or(rows.len());
+     rows.splice(actions..actions, workspaces);
++    // The "Mohamed" menu: the caption steps in the order they are used.
++    for (id, label) in [
++        ("transcript.generate", "Transcribe Video"),
++        ("transcript.createCaptions", "Create Captions from Transcript…"),
++        ("captions.import", "Import Captions…"),
++        ("captions.export", "Export Captions…"),
++    ] {
++        rows.push(Row::new(&["Mohamed"], id, translate(label)).english(label));
++    }
+     rows
+ }
+ 
