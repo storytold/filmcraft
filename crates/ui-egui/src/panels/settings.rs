@@ -1005,7 +1005,8 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     // The saved theme selection is the theme store's, kept current while the dialog is open: the
     // draft's copy is the one from when it opened. So is its copy of Home's hidden Demo project card, which no page
     // shows: the trash can on the card (`home.hideDemoProject`), `prefs.set` and a reset of all settings change it.
-    changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
+    // A file dialog opened from here remembers its folder meanwhile as well.
+    changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject" && !key.starts_with("dialogFolders"));
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {
