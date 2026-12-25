@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, ParamValue, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamKind, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -364,14 +364,45 @@ struct Plan {
     cand: Candidate,
 }
 
-/// Keep Motion's Anchor Point on the same spot of the picture when media item `item` changes size
-/// from `from` to `to`. The anchor is measured in source pixels, so a number left as it was would
-/// pin another spot of the new picture to Position: the centre of a 960×540 proxy, (480, 270), is
-/// the top-left quarter of its 1920×1080 original. Scales the static value and every keyframe, in
-/// every clip that shows `item` (through subclips too). An "auto" (NaN) anchor stays auto.
-/// Position (sequence pixels) and Scale (relative to the source) do not depend on the source size
-/// and are left as they are.
-fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
+fn rescale_point_param(param: &mut Param, sx: f64, sy: f64) {
+    param.map_values(|value| match value {
+        ParamValue::Vec2(point) => ParamValue::Vec2(Vec2::new(point.x * sx, point.y * sy)),
+        other => other,
+    });
+}
+
+fn rescale_mask(mask: &mut Mask, sx: f64, sy: f64) {
+    mask.path.map_values(|value| match value {
+        ParamValue::Path(mut path) => {
+            for vertex in &mut path.vertices {
+                vertex.p = Vec2::new(vertex.p.x * sx, vertex.p.y * sy);
+                vertex.t_in = Vec2::new(vertex.t_in.x * sx, vertex.t_in.y * sy);
+                vertex.t_out = Vec2::new(vertex.t_out.x * sx, vertex.t_out.y * sy);
+            }
+            ParamValue::Path(path)
+        }
+        other => other,
+    });
+    // The renderer expresses feather and expansion as scalar clip pixels and applies its
+    // width-derived mask scale. Preserve that established scalar convention on nonuniform relinks.
+    for param in [&mut mask.feather, &mut mask.expansion] {
+        param.map_values(|value| match value {
+            ParamValue::Float(value) => ParamValue::Float(value * sx),
+            other => other,
+        });
+    }
+}
+
+/// Keep source-space effect geometry in the same relative place and size when media item `item`
+/// changes dimensions. Motion Anchor and Transform's Position and Anchor scale per axis. Other
+/// standard-effect point values scale only when the old source has positive read history, avoiding
+/// reinterpretation of interchange placeholders and legacy sources with unknown provenance. Motion
+/// Position is sequence-space and Scale is relative, so neither changes. Mask
+/// path geometry scales per axis.
+/// Scalar mask feather/expansion follow the renderer's width-derived clip-pixel scale. Static
+/// values and all keyframes are transformed in every clip showing the media, including subclips.
+/// Auto (NaN) points remain auto.
+fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32), scale_read_effect_points: bool) {
     if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
         return;
     }
@@ -383,10 +414,34 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
         let Some(q) = proj.sequence_mut(seq) else { continue };
         for clip in q.video_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).filter(|c| shows.contains(&c.item)) {
             if let Some(anchor) = clip.effect_mut("motion").and_then(|m| m.param_mut("anchor")) {
-                anchor.map_values(|v| match v {
-                    ParamValue::Vec2(v) => ParamValue::Vec2(Vec2::new(v.x * tw / fw, v.y * th / fh)),
-                    other => other,
-                });
+                rescale_point_param(anchor, tw / fw, th / fh);
+            }
+            for effect in &mut clip.effects {
+                // The standard Transform effect's Position and Anchor follow the source-sized
+                // layer interaction. Other standard-effect points scale only with positive prior
+                // read history for the old source.
+                if effect.effect == "transform" {
+                    for id in ["position", "anchor"] {
+                        if let Some(param) = effect.param_mut(id) {
+                            rescale_point_param(param, tw / fw, th / fh);
+                        }
+                    }
+                } else if scale_read_effect_points && effect.effect != "motion" && !filmcraft_project::graphic::is_layer(effect) {
+                    let point_ids: Vec<String> = effect
+                        .def()
+                        .filter(|def| !def.intrinsic)
+                        .into_iter()
+                        .flat_map(|def| def.params.iter().filter(|p| matches!(p.kind, ParamKind::Point)).map(|p| p.id.to_string()))
+                        .collect();
+                    for id in point_ids {
+                        if let Some(param) = effect.param_mut(&id) {
+                            rescale_point_param(param, tw / fw, th / fh);
+                        }
+                    }
+                }
+                for mask in &mut effect.masks {
+                    rescale_mask(mask, tw / fw, th / fh);
+                }
             }
         }
     }
@@ -446,6 +501,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             ),
         ));
     }
+    // Tracking jobs hold paths in the source dimensions they captured. Retain the old project
+    // only when jobs exist so a successful relink can invalidate just those whose clip changed.
+    let project_before_relink = (!s.mask_jobs.is_empty()).then(|| s.project.clone());
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
@@ -457,6 +515,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let old_size = proj.source_size(p.item);
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
+            let prior_media_read = m.last_read.is_some();
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
             m.media = MediaRef::File { path: p.cand.path.clone() };
@@ -502,7 +561,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 // frame are not touched: one still "auto" in a saved project renders where it
                 // always did, which resolving it with today's default would move.
                 if let (Some(from), Some(to)) = (old_size, proj.source_size(p.item)) {
-                    rescale_anchors(proj, p.item, from, to);
+                    rescale_anchors(proj, p.item, from, to, prior_media_read);
                 }
                 proj.resolve_placed_anchors(|source| source.id == p.item);
             }
@@ -517,6 +576,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         }
         Ok(())
     })?;
+    if let Some(before) = project_before_relink {
+        cancel_mask_tracking_after_source_size_change(s, &before);
+    }
     // Stop analyses still running for those clips (their result can no longer be stored) and drop
     // the render caches; a failed relink returns before this, leaving them untouched.
     for (_, clip, effect) in &stabilizers {
@@ -1015,4 +1077,60 @@ pub fn on_open(s: &mut Session) -> usize {
         s.toast(format!("{missing} media file(s) are missing; File > Link Media… reconnects them"));
     }
     list.iter().filter(|m| m.status != "proxyStale").count()
+}
+
+/// After a relink or history restore, cancel only mask trackers whose resolved source dimensions changed.
+/// Queued paths use clip pixels; already-applied keyframes remain valid history.
+pub(crate) fn cancel_mask_tracking_after_source_size_change(s: &mut Session, before: &Project) {
+    use std::sync::atomic::Ordering;
+    let mut i = 0;
+    let mut cancelled = 0;
+    while i < s.mask_jobs.len() {
+        let pending = &s.mask_jobs[i];
+        let old_size = before.sequence(pending.seq).and_then(|seq| seq.find_item(pending.target.clip)).and_then(|(_, it)| before.source_size(it.item));
+        let new_size = s.project.sequence(pending.seq).and_then(|seq| seq.find_item(pending.target.clip)).and_then(|(_, it)| s.project.source_size(it.item));
+        if old_size != new_size {
+            if let Some(job) = s.jobs.iter().find(|job| job.id == pending.job) {
+                job.progress.cancel.store(true, Ordering::Relaxed);
+            }
+            s.mask_jobs.remove(i);
+            cancelled += 1;
+        } else {
+            i += 1;
+        }
+    }
+    if cancelled > 0 {
+        s.toast("Source dimensions changed and stopped mask tracking. Start tracking again if needed.");
+    }
+}
+
+#[cfg(test)]
+mod source_space_rescale_tests {
+    use super::{rescale_mask, rescale_point_param};
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{Mask, MaskPath, MaskVertex, Param, ParamValue};
+    use filmcraft_time::Tick;
+
+    #[test]
+    fn source_points_and_animated_mask_geometry_follow_nonuniform_source_resize() {
+        let mut point = Param::new(ParamValue::Vec2(Vec2::new(480.0, 270.0)));
+        point.put_keyframe(Tick(1), ParamValue::Vec2(Vec2::new(240.0, 135.0)));
+        rescale_point_param(&mut point, 2.0, 1.5);
+        assert_eq!(point.value, ParamValue::Vec2(Vec2::new(960.0, 405.0)));
+        assert_eq!(point.keyframes[0].value, ParamValue::Vec2(Vec2::new(480.0, 202.5)));
+
+        let path = MaskPath { vertices: vec![MaskVertex { p: Vec2::new(10.0, 20.0), t_in: Vec2::new(2.0, 3.0), t_out: Vec2::new(4.0, 5.0) }], closed: false };
+        let mut mask = Mask::new("test", path.clone());
+        mask.path.put_keyframe(Tick(1), ParamValue::Path(path));
+        mask.feather.value = ParamValue::Float(8.0);
+        mask.expansion.value = ParamValue::Float(-4.0);
+        rescale_mask(&mut mask, 2.0, 1.5);
+        let ParamValue::Path(static_path) = &mask.path.value else { panic!("path value retained") };
+        assert_eq!(static_path.vertices[0].p, Vec2::new(20.0, 30.0));
+        assert_eq!(static_path.vertices[0].t_in, Vec2::new(4.0, 4.5));
+        let ParamValue::Path(animated_path) = &mask.path.keyframes[0].value else { panic!("keyframed path retained") };
+        assert_eq!(animated_path.vertices[0].t_out, Vec2::new(8.0, 7.5));
+        assert_eq!(mask.feather.value, ParamValue::Float(16.0));
+        assert_eq!(mask.expansion.value, ParamValue::Float(-8.0));
+    }
 }
