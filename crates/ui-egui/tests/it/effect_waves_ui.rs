@@ -127,11 +127,13 @@ fn clips_of_a_multi_camera_source_show_the_camera_they_play() {
         let (first, second) = (d.height(parts[0]), d.height(parts[1]));
         first > 0.3 && second > 0.03 && second < 0.3 * first
     });
-    // with all cameras heard, both show both
+    // with all cameras heard, both show the two together, which is louder than camera 1 alone: its list, borrowed until
+    // theirs is made, does not pass for it
+    let loud = d.height(parts[0]);
     d.change(|p| p.sequence_mut(source).unwrap().multicam.as_mut().unwrap().audio = MulticamAudio::AllCameras);
     d.wait_until("both cameras in both", |d| {
         let (first, second) = (d.height(parts[0]), d.height(parts[1]));
-        second > 0.3 && (first - second).abs() < 0.02
+        first > loud + 0.02 && second > loud + 0.02
     });
 }
 
