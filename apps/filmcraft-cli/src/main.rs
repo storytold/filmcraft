@@ -841,8 +841,10 @@ mod format_tests {
     /// The CLI (and MCP / headless runs, which share its entry point) registers the hardware
     /// decoders at start-up.
     #[test]
-    fn startup_registers_the_hardware_decoders() {
+    fn startup_registers_the_hardware_decoders_and_starts_no_encoder_probe() {
         let hardware = super::register_hardware_decoders();
+        // a run can end while a probe is inside the graphics driver, which then can keep the process from exiting
+        assert!(!filmcraft_platform::encoder_probes_started());
         // always on macOS and Windows; on Linux when a VA-API driver or NVIDIA's driver (NVDEC) is there
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));

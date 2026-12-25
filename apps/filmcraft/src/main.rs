@@ -313,6 +313,8 @@ fn main() -> eframe::Result {
     // OS hardware video decoders (VideoToolbox on macOS) in front of our own; Settings ▸ Playback ▸
     // Hardware decoding switches them off. Unsupported streams and failures use our decoders.
     register_hardware_decoders();
+    // Export's format list asks which hardware encoders work: find out before it is drawn.
+    filmcraft_platform::warm_encoder_probes();
     // Which graphics backends and adapter the window starts with: `--graphics`, else the saved
     // mode, which moves on after starts that died before their window painted (a driver crash),
     // see graphics.rs.
@@ -332,6 +334,7 @@ fn main() -> eframe::Result {
         craft::platform::logs::crash::record(&msg);
         graphics.abandon();
         let _ = rfd::MessageDialog::new().set_title("FilmCraft").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
+        wait_for_encoder_probes();
         std::process::exit(1);
     }
     // The GPU export renderer creates its own wgpu instance with every backend; after a start
@@ -393,7 +396,10 @@ fn main() -> eframe::Result {
         let result = match run {
             Ok(result) => result,
             // After start-up the app's own guards had their chance: as before, the panic goes on.
-            Err(panic) if app_created => std::panic::resume_unwind(panic),
+            Err(panic) if app_created => {
+                wait_for_encoder_probes();
+                std::panic::resume_unwind(panic)
+            }
             // wgpu turns its validation errors into panics: one before the app existed is a
             // failed graphics start, e.g. a GPU that claimed the window's surface and could not
             // configure it (NVIDIA 470 on Wayland, #2553). The crash log has the backtrace.
@@ -407,6 +413,7 @@ fn main() -> eframe::Result {
                 // A relaunched process must be able to acquire the nightly profile lease, so it
                 // is released just before the spawn; a process that does not relaunch keeps it.
                 if let Some(code) = graphics.relaunch_once(&what, || nightly_session::release(&nightly_session)) {
+                    wait_for_encoder_probes();
                     std::process::exit(code);
                 }
                 next_saved = graphics.mode() != previous_mode;
@@ -441,6 +448,7 @@ fn main() -> eframe::Result {
             && inner.downcast_ref::<control_server::ControlServerRequired>().is_some()
         {
             log::error!("{inner}");
+            wait_for_encoder_probes();
             std::process::exit(1);
         }
         let graphics = lock_graphics(&graphics);
@@ -453,7 +461,17 @@ fn main() -> eframe::Result {
         craft::platform::logs::crash::record(&msg);
         let _ = rfd::MessageDialog::new().set_title("FilmCraft").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
     }
+    wait_for_encoder_probes();
     started
+}
+
+/// Before the process exits: let the encoder probes of the start-up end, which takes a moment only if
+/// FilmCraft is closed right after it opened. A quit on macOS ends the process before it gets here.
+/// Ended inside the graphics driver, they can keep the process from exiting (see
+/// `filmcraft_platform::warm_encoder_probes`). A probe that hangs itself delays the exit by five
+/// seconds.
+fn wait_for_encoder_probes() {
+    filmcraft_platform::wait_for_encoder_probes(std::time::Duration::from_secs(5));
 }
 
 /// The message for the status bar (and the log) when a start-up step failed; the launch goes on

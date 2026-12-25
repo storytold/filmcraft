@@ -113,7 +113,7 @@ pub fn hevc_probed() -> bool {
 pub fn warm_hevc_probe() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("filmcraft-hevc-probe".into()).spawn(|| {
+        let spawned = crate::probes::spawn("filmcraft-hevc-probe", || {
             let _ = std::panic::catch_unwind(hevc_available);
         });
         if let Err(why) = spawned {
