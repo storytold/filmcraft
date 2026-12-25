@@ -24,8 +24,9 @@ control channel, the CLI and MCP stay English.
 
 Fonts come from [craft-fonts](https://github.com/storytold/craft-fonts) (`CRAFT_FONTS_DIR`, all
 official releases) or an installed system face; without one, switching to Japanese or Chinese is
-refused with a message. Simplified Chinese is picked for `zh`, `zh-CN`, `zh-SG`, `zh-Hans`, not
-Traditional locales. Ukrainian uses the bundled Cyrillic interface fonts. Vertical text in titles
+refused with a message. Simplified Chinese is picked for `zh`, `zh-CN`, `zh-SG` and `zh-Hans`,
+Traditional Chinese for `zh-TW`, `zh-HK` and `zh-Hant`. Ukrainian uses the bundled Cyrillic
+interface fonts. Vertical text in titles
 is supported. The interface (egui) shapes each font run with harfrust and has Arabic and Hebrew
 fallback fonts, and its text primitive (craft_ui's `TextRun`/`TextLayout`,
 `crates/ui-contract/src/primitives/text.rs` in craft-libs) lays out each paragraph in the caller's
@@ -50,6 +51,7 @@ whole interface, one PR) at ~4–8 h per language for the catalog plus tests.
 |---|---|---|---|---|---|---|---|
 | English | en | 3,593 (100%, source) | yes; no help docs in-app | Latin | n/a | **full** | — |
 | Simplified Chinese | zh-cn | 3,485 (99.6%) | dialogs, Settings, effects, shortcuts, status; engine errors English | CJK font fallback; system IME via winit | not recorded | partial | 6–10 h + review |
+| Traditional Chinese | zh-tw | 3,784 (99.9% of the 3,786 union; every Simplified Chinese entry plus the new font message; measured 2026-12-14) | dialogs, Settings, effects, shortcuts, status; engine errors English | CJK font fallback (refused without a face that draws the script); system IME via winit | AI-assisted, not native-reviewed; welcome | partial | native review: 素材箱, 覆蓋, 所選, 視圖, 監視器, 對話框 |
 | Spanish | es | 3,592 (the reference catalog) | as above | Latin | not recorded | partial | 4–8 h + review |
 | Hindi | hi | 3,784 (every key of the other catalogs; shared with craft-i18n `locales/hi/`) | as Spanish | Devanagari: craft-fonts or an installed system face (Nirmala UI, Noto Sans Devanagari…); refused without one; System Language picks it for `hi` tags | not yet line by line; welcome | partial | native review |
 | Arabic | ar | 0 (0%) | — | **no RTL interface layout**; fallback fonts and shaping in the interface, captions in reading order, other text in egui's left-to-right run order; titles broken (#395) | — | none | 40–70 h |
