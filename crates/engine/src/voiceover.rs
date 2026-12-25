@@ -195,8 +195,14 @@ pub struct VoiceOver {
 }
 
 impl VoiceOver {
+    /// There is a take: being captured, or stopped and waiting for another try to save it.
     pub fn recording(&self) -> bool {
         self.rec.is_some()
+    }
+    /// The take is being captured. One whose save failed has stopped: only an explicit stop or
+    /// discard acts on it, playback has nothing to do with it any more.
+    pub fn capturing(&self) -> bool {
+        self.rec.is_some() && self.pending_stop.is_none()
     }
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
         self.input.get_or_insert_with(|| Box::new(SyntheticInput::clicks()))
@@ -206,7 +212,7 @@ impl VoiceOver {
 /// While recording, post the input's peaks since the last call to the live mixer's input meter
 /// (the UI calls this once per frame before reading the meters).
 pub fn post_input_meter(s: &mut Session) {
-    if !s.voiceover.recording() {
+    if !s.voiceover.capturing() {
         return;
     }
     let Some(input) = s.voiceover.input.as_mut() else { return };
@@ -423,15 +429,40 @@ pub(crate) fn media_dir(s: &Session, p: &Value, fallback: &str) -> Result<String
     Ok(base.join(fallback).to_string_lossy().into_owned())
 }
 
-/// `<dir>/<base> <n>.wav` with the first `n` used by neither a project item nor an existing file;
-/// an error once `n` passes 99 999 (bounded: `file_size` is a filesystem call per try).
-pub(crate) fn unique_wav_path(s: &Session, dir: &str, base: &str) -> Result<String> {
+/// The paths `<dir>/<base> <n>.wav` whose `n` is used by neither a project item nor an existing
+/// file, up to 99 999 (bounded: `file_size` is a filesystem call per try).
+fn free_wav_paths(s: &Session, dir: &str, base: &str) -> impl Iterator<Item = String> {
     let names: std::collections::HashSet<String> = s.project.items.values().map(|i| i.name.clone()).collect();
-    for k in 1..=99_999u32 {
+    (1..=99_999u32).filter_map(move |k| {
         let file = format!("{base} {k}.wav");
         let path = std::path::Path::new(dir).join(&file).to_string_lossy().into_owned();
-        if !names.contains(&file) && s.services.file_size(&path).is_err() {
-            return Ok(path);
+        (!names.contains(&file) && s.services.file_size(&path).is_err()).then_some(path)
+    })
+}
+
+/// Write a take to the next free WAV of the recording folder: its path and the file's bytes.
+fn write_take(s: &Session, p: &Value, samples: &[f32], rate: u32) -> Result<(String, Vec<u8>)> {
+    write_new_wav(s, &record_dir(s, p)?, &s.prefs.voice_over.name, samples, rate)
+}
+
+/// Write `samples` to the first of [`free_wav_paths`]: its path and the file's bytes. A name
+/// that another editor sharing the folder took since it was looked up is passed over: that file
+/// may hold the only copy of a take. (Hosts without exclusive writes, the browser's private
+/// storage, can only replace.)
+pub(crate) fn write_new_wav(s: &Session, dir: &str, base: &str, samples: &[f32], rate: u32) -> Result<(String, Vec<u8>)> {
+    if !cfg!(target_arch = "wasm32") {
+        std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
+    }
+    let bytes = write_wav_f32(samples, rate);
+    if bytes.is_empty() {
+        return Err(EngineError::Other(format!("{dir}: the recording could not be encoded")));
+    }
+    let exclusive = s.services.exclusive_writes(dir);
+    for path in free_wav_paths(s, dir, base) {
+        match if exclusive { s.services.write_file_new(&path, &bytes) } else { s.services.write_file(&path, &bytes) } {
+            Ok(()) => return Ok((path, bytes)),
+            Err(e) if exclusive && e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(EngineError::Other(format!("{path}: {e}"))),
         }
     }
     Err(EngineError::Other(format!("{dir}: no free file name for \"{base} <n>.wav\"")))
@@ -461,9 +492,13 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let end = rec.punch_out.map_or(t_stop, |o| o.min(t_stop)).to_units_floor(sr);
     // read the input up to the end of the take
     let want = end.saturating_sub(c0).max(0) as usize;
-    if want.saturating_mul(usize::from(rec.format.channels).max(1)) > 268_435_456 {
-        return Err(bad("audio.voiceover.stop", "recording exceeds the input buffer limit"));
-    }
+    let limit = 268_435_456 / usize::from(rec.format.channels).max(1);
+    let want = match s.voiceover.input().error() {
+        // a failed input holds no more than the limit, however far the timeline went on
+        Some(_) => want.min(limit),
+        None if want > limit => return Err(bad("audio.voiceover.stop", "recording exceeds the input buffer limit")),
+        None => want,
+    };
     let have = s.voiceover.captured.len();
     s.voiceover.captured.try_reserve(want.saturating_sub(have)).map_err(|e| bad("audio.voiceover.stop", format!("unable to allocate the recording: {e}")))?;
     s.voiceover.pending_stop = Some(t_stop);
@@ -481,14 +516,33 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(c) = got.get(ch).or(got.first()) {
         s.voiceover.captured.extend_from_slice(c);
     }
+    let skip = r0.saturating_sub(c0).clamp(0, want as i64) as usize;
     if let Some(error) = input_error {
+        let failed = format!("input failed: {error}; check Settings > Audio Hardware and select a working input");
+        // What was captured before the failure can't be recorded again: it is saved, without the
+        // silence that would pass it off as the whole take. When that fails the take is kept.
+        let captured = s.voiceover.captured.get(skip..).filter(|samples| !samples.is_empty());
+        let saved = captured.map(|samples| write_take(s, p, samples, sr as u32)).transpose();
+        let saved = saved.map_err(|e| {
+            bad(
+                "audio.voiceover.stop",
+                format!(
+                    "{failed}. The take could not be saved ({e}) and is kept: free space or choose another Captured scratch folder, then stop the recording again to save it, or discard it in Voice-Over Record Settings"
+                ),
+            )
+        })?;
         s.voiceover.rec = None;
         s.voiceover.pending_stop = None;
         s.voiceover.captured.clear();
-        return Err(bad("audio.voiceover.stop", format!("input failed: {error}; check Settings > Audio Hardware and select a working input, then retry")));
+        return Err(bad(
+            "audio.voiceover.stop",
+            match saved {
+                Some((path, _)) => format!("{failed}, then retry. The audio recorded before the failure is saved in {path}"),
+                None => format!("{failed}, then retry"),
+            },
+        ));
     }
     s.voiceover.captured.resize(want, 0.0);
-    let skip = r0.saturating_sub(c0).clamp(0, want as i64) as usize;
     let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
     if samples.is_empty() {
         s.voiceover.rec = None;
@@ -501,16 +555,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     if !sequence.audio_tracks.iter().any(|track| track.id == rec.track && !track.locked) {
         return Err(bad("audio.voiceover.stop", "the record track was deleted or locked; restore it before saving the take"));
     }
-    // write the file
-    let dir = record_dir(s, p)?;
-    let base = s.prefs.voice_over.name.clone();
-    let path = unique_wav_path(s, &dir, &base)?;
-    if !cfg!(target_arch = "wasm32") {
-        std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
-    }
-    let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
-    let bytes = write_wav_f32(samples, sr as u32);
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let (path, bytes) = write_take(s, p, samples, sr as u32)?;
     // import + place as one undo step
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;
