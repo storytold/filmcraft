@@ -96,8 +96,18 @@ fn effect_controls_lut_rows_pick_a_lut() {
 
 #[test]
 fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
+    effect_controls_lut_browse("native", |path, _| Picked::Paths(vec![path.to_path_buf()]));
+}
+
+#[test]
+fn effect_controls_lut_browse_takes_a_browser_pick_in_one_undo_step() {
+    // A browser pick has the file's bytes and name, not a path
+    effect_controls_lut_browse("browser", |_, cube| Picked::Contents(vec![("swap.cube".into(), cube.as_bytes().to_vec())]));
+}
+
+fn effect_controls_lut_browse(kind: &str, answer: impl FnOnce(&std::path::Path, &str) -> Picked) {
     // Browse… imports the picked file into the LUT library and sets the row; one undo takes both back
-    let dir = std::env::temp_dir().join(format!("fc-lut-browse-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fc-lut-browse-{kind}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("swap.cube");
     let mut cube = String::from("LUT_3D_SIZE 2\n");
@@ -108,7 +118,7 @@ fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
             }
         }
     }
-    std::fs::write(&path, cube).unwrap();
+    std::fs::write(&path, &cube).unwrap();
     let mut d = Driver::demo();
     let files = d.scripted_files();
     let clip = select_first_clip(&mut d);
@@ -135,10 +145,10 @@ fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     d.click("effectControls.lumetri.input_lut.browse");
     let requests = files.requests();
     assert_eq!(requests.len(), 1, "one file picker: {requests:?}");
-    assert_eq!(requests[0].kind, PickKind::Open, "it opens an existing file");
+    assert_eq!(requests[0].kind, PickKind::OpenMany, "it accepts one or more LUTs");
     let offered: Vec<&str> = requests[0].filters.iter().flat_map(|f| f.extensions.iter().map(String::as_str)).collect();
     assert!(["cube", "3dl"].iter().all(|ext| offered.contains(ext)), "it offers the LUT formats: {offered:?}");
-    files.answer_next(Picked::Paths(vec![path.clone()])).unwrap();
+    files.answer_next(answer(&path, &cube)).unwrap();
     d.frames(6);
     let status = d.harness.state().ui.status.clone();
     assert_eq!(luts(&mut d), before + 1, "imported into the LUT library: {status}");

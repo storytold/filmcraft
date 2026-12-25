@@ -218,7 +218,11 @@ the result's `sourceInClamped: [ids]` (present with `keepSourceIn`) names the cl
 
 **Colour** (`crates/engine/src/color.rs`): `sequence.colorSettings {workingSpace: rec709|rec2100-pq|
 rec2100-hlg, wideGamut, autoToneMap, hlgSdr?: ootf|bt2446}`, `clip.interpretFootage {items?, colorSpace?: auto|<id>, pixelAspect?: [num, den]|file}`,
-`color.spaces`, `media.colorInfo {item}`; LUTs: `lut.import {path, name?}`, `lut.list`,
+`color.spaces`, `media.colorInfo {item}`. `lut.import {path, name?}` returns a LUT reference.
+For a batch, use `lut.import {paths: [path]}` or supply the text directly with
+`lut.import {files: [{name, text}]}` (the name includes `.cube` or `.3dl`). Both forms validate
+the whole batch before one edit and return `{imported, luts}`, counting only new LUTs.
+Other colour commands include `lut.list`,
 `lut.remove {id}`, `lut.export {lut, path, format?}`, `lumetri.setInputLut` / `lumetri.setLook
 {clip?, lut: lib:<id>|builtin:<id>|"", path?}`, `lumetri.setSection {clip?, section, on?}`,
 `lumetri.applyMatch {clip?, referenceTime|referenceFrame|referenceTimecode, faceDetection?}`,
