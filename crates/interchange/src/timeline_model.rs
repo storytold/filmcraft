@@ -1007,6 +1007,7 @@ fn export_shared(
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
+    warn_saved_notch_width(project, seq, report);
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
@@ -1080,6 +1081,9 @@ fn read_reference_signs(project: &mut film::Project) {
                 if e.effect == "fft_filter" {
                     e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
+                if e.effect == "notch" {
+                    e.params.insert(film::effect::REFERENCE_NOTCH_WIDTH.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
             }
         }
     }
@@ -1096,6 +1100,16 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
     });
     if mono {
         report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+fn warn_saved_notch_width(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq)
+        .into_iter()
+        .filter_map(|id| project.sequence(id))
+        .any(|q| q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| e.effect == "notch" && !e.uses_reference_notch_width()));
+    if legacy {
+        report.warn("A saved Notch Filter will use narrower bandwidths when this file is opened. Use a FilmCraft project or OTIO to keep its original sound.");
     }
 }
 

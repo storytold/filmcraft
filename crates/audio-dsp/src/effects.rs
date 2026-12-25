@@ -23,6 +23,7 @@ pub use dynamics::{Compressor, Limiter};
 pub(crate) use eq::{ParametricEq, SimpleEq};
 pub use essential::DeEsser;
 pub(crate) use essential::{DeReverb, SpeechEnhance, StereoWidth};
+pub use filters::reference_notch_preroll;
 pub(crate) use filters::{FftFilter, FullParametricEq, GraphicEq, NotchFilter, ScientificFilter};
 pub(crate) use modulation::{AnalogDelay, ChorusFlanger, Flanger, MultitapDelay, Phaser};
 pub(crate) use multiband::{DynamicsRack, MultibandCompressor, TubeCompressor};

@@ -495,6 +495,9 @@ impl<'a> Plan<'a> {
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    if i.effect.effect == "notch" {
+                        i.effect.uses_reference_notch_width().hash(&mut h);
+                    }
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
                     }
@@ -510,7 +513,7 @@ impl<'a> Plan<'a> {
 
     /// Longest pre-roll the inserts need for a fresh graph (samples).
     fn preroll(&self, t: Tick, sr: u32) -> usize {
-        let s = self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| (i.map.preroll)(&i.effect, t)).fold(0.0, f64::max);
+        let s = self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| i.map.preroll_seconds(&i.effect, t, sr)).fold(0.0, f64::max);
         (s.min(MAX_PREROLL_S) * sr as f64).ceil() as usize
     }
 }
