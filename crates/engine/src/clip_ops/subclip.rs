@@ -1,4 +1,4 @@
-use super::common::{items_p, media_root};
+use super::common::media_root;
 use super::enabled::{selected_audio_clips, subclip_source};
 use super::{
     AudioChannelMap, AudioChannels, ClipId, EngineError, ItemId, ItemKind, Label, Result, Session, Tick, TimeRange, Value, bad, bool_p, item_p, json,
@@ -146,62 +146,121 @@ fn parse_format(f: &str) -> Option<AudioChannels> {
 }
 
 pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
-    let items: Vec<ItemId> =
-        items_p(s, p).into_iter().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| m.info.has_audio())).collect();
+    let command = "clip.audioChannels";
+    let clips_values = p.get("clips").map(|v| v.as_array().ok_or_else(|| bad(command, "clips must be an array"))).transpose()?;
+    let channels_values = p.get("channels").map(|v| v.as_array().ok_or_else(|| bad(command, "channels must be an array"))).transpose()?;
+    let channels = channels_values
+        .map(|values| {
+            values
+                .iter()
+                .map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()).ok_or_else(|| bad(command, "channels must contain source channel indices")))
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    let explicit_items: Option<Vec<ItemId>> = p
+        .get("items")
+        .map(|values| {
+            values
+                .as_array()
+                .ok_or_else(|| bad(command, "items must be an array"))?
+                .iter()
+                .map(|v| v.as_u64().map(ItemId).ok_or_else(|| bad(command, "items must contain item ids")))
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    let explicit_item = if explicit_items.is_none() {
+        p.get("item").map(|value| value.as_u64().map(ItemId).ok_or_else(|| bad(command, "item must be an item id"))).transpose()?
+    } else {
+        None
+    };
     // `channels` is the only thing the timeline-clip branch below reads, so it alone decides
     // which branch runs: no project item selected used to fall into it too (on the theory that
     // there was nothing else to do), but a `channels`-less call with no item selected (e.g. a
     // stray `format` with an empty project selection, #1845) then reset the selected clips'
     // `source_channels` to `[]` via `unwrap_or_default()` instead of being rejected.
-    if items.is_empty() && p.get("channels").is_none() {
-        return Err(bad("clip.audioChannels", "select a clip with audio, or a project item to set its format"));
-    }
-    if p.get("channels").is_some() {
+    if let Some(chans) = channels {
+        if p.get("format").is_some_and(|format| !format.is_string()) {
+            return Err(bad(command, "format must be a string"));
+        }
         // timeline audio clips: which source channels each plays
-        let clips = match p.get("clips").and_then(Value::as_array) {
-            Some(a) if a.iter().all(Value::is_u64) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
-            _ => selected_audio_clips(s),
+        let clips = if let Some(a) = clips_values {
+            a.iter().map(|v| v.as_u64().map(ClipId).ok_or_else(|| bad(command, "clips must contain clip ids"))).collect::<Result<Vec<_>>>()?
+        } else {
+            selected_audio_clips(s)
         };
-        let chans: Vec<u16> =
-            p.get("channels").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_u64().map(|c| c as u16)).collect()).unwrap_or_default();
         if clips.is_empty() {
-            return Err(bad("clip.audioChannels", "select a clip with audio"));
+            return Err(bad(command, "select a clip with audio"));
+        }
+        let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        for c in &clips {
+            if !q.audio_tracks.iter().any(|t| t.item(*c).is_some()) {
+                return Err(bad(command, "each clip must identify an audio timeline clip"));
+            }
         }
         s.edit_sequence("Modify Audio Channels", |q, _, _| {
             for c in &clips {
-                if let Some((_, it)) = q.find_item_mut(*c) {
-                    it.source_channels = chans.clone();
-                }
+                let Some((_, it)) = q.find_item_mut(*c) else { return Err(bad(command, "no such clip")) };
+                it.source_channels = chans.clone();
             }
             Ok(())
         })?;
         return Ok(json!({"clips": clips.iter().map(|c| c.0).collect::<Vec<_>>(), "channels": chans}));
     }
-    let format = match str_p(p, "format") {
-        Some(f) => Some(parse_format(f).ok_or_else(|| bad("clip.audioChannels", "format is mono, stereo, 5.1 or adaptive"))?),
+    let format = match p.get("format") {
         None => None,
+        Some(Value::String(f)) => Some(parse_format(f).ok_or_else(|| bad(command, "format is mono, stereo, 5.1 or adaptive"))?),
+        Some(_) => return Err(bad(command, "format must be a string")),
     };
-    let custom: Option<Vec<Vec<u16>>> = p
-        .get("clips")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().map(|c| c.as_array().map(|x| x.iter().filter_map(|v| v.as_u64().map(|n| n as u16)).collect()).unwrap_or_default()).collect());
+    let items: Vec<ItemId> = if let Some(items) = explicit_items {
+        items
+    } else if let Some(item) = explicit_item {
+        vec![item]
+    } else {
+        s.state.project_selection.iter().copied().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| m.info.has_audio())).collect()
+    };
+    if items.is_empty() {
+        return Err(bad(command, "select a clip with audio, or a project item to set its format"));
+    }
+    let targets = items
+        .into_iter()
+        .map(|item| {
+            s.project
+                .item(item)
+                .and_then(|it| it.as_media())
+                .and_then(|media| media.info.audio().map(|audio| (item, media, audio.channels)))
+                .ok_or_else(|| bad(command, "each item must identify project media with audio"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let custom: Option<Vec<Vec<u16>>> = clips_values
+        .map(|a| {
+            a.iter()
+                .map(|c| {
+                    let values = c.as_array().ok_or_else(|| bad(command, "each clip mapping must be an array"))?;
+                    values
+                        .iter()
+                        .map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()).ok_or_else(|| bad(command, "each mapping must contain source channel indices")))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
     let mut out = Vec::new();
     let mut maps = Vec::new();
-    for i in &items {
-        let Some(m) = s.project.item(*i).and_then(|it| it.as_media()) else { continue };
-        let n = m.info.audio().map_or(2, |a| a.channels) as u16;
-        let fmt = format.unwrap_or_else(|| m.interpret.audio_channels.as_ref().map_or(AudioChannels::Stereo, |a| a.format));
+    for (item, media, channels) in targets {
+        let source_width = u16::try_from(channels).map_err(|_| bad(command, format!("unsupported project media source channel count: {channels}")))?;
+        let fmt = format.unwrap_or_else(|| media.interpret.audio_channels.as_ref().map_or(AudioChannels::Stereo, |a| a.format));
         let map = match &custom {
             Some(c) => {
-                if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch >= n)) {
-                    return Err(bad("clip.audioChannels", format!("each clip needs source channels between 0 and {}", n - 1)));
+                let last_channel = source_width.checked_sub(1).ok_or_else(|| bad(command, "project media has no known source channels"))?;
+                if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch > last_channel)) {
+                    return Err(bad(command, format!("each clip needs source channels between 0 and {last_channel}")));
                 }
                 AudioChannelMap { format: fmt, clips: c.clone() }
             }
-            None => AudioChannelMap::for_format(fmt, n),
+            None => AudioChannelMap::for_format(fmt, source_width),
         };
-        out.push(json!({"item": i.0, "format": format!("{:?}", map.format), "clips": map.clips}));
-        maps.push((*i, map));
+        out.push(json!({"item": item.0, "format": format!("{:?}", map.format), "clips": map.clips}));
+        maps.push((item, map));
     }
     s.edit("Modify Audio Channels", |pr, _| {
         for (i, map) in maps {

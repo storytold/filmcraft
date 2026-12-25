@@ -849,6 +849,110 @@ fn audio_channels_rejects_a_channel_less_call_with_no_item_selected() {
 }
 
 #[test]
+fn audio_channels_validates_supplied_targets_before_editing() {
+    let mut s = demo();
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    s.execute("project.select", json!({"items": [ocean.0]})).unwrap();
+    let a1 = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    s.state.selection = vec![a1];
+    s.execute("clip.audioChannels", json!({"channels": [1]})).unwrap();
+    let before = s.project.item(ocean).unwrap().as_media().unwrap().interpret.audio_channels.clone();
+    let a1_mapping = clip(&s, a1.0).source_channels.clone();
+    let history = s.history.undo.len();
+    for request in [
+        json!({"format": "mono", "clips": "bad"}),
+        json!({"format": "mono", "clips": [[0, "bad"]]}),
+        json!({"format": "mono", "channels": ["bad"]}),
+        json!({"format": 7}),
+        json!({"clips": [a1.0], "channels": [0], "format": 7}),
+        json!({"items": "bad", "format": "mono"}),
+        json!({"clips": [a1.0], "channels": [0], "items": "bad"}),
+        json!({"items": [ocean.0, "bad"], "format": "mono"}),
+        json!({"item": "bad", "format": "mono"}),
+        json!({"item": 999999, "format": "mono"}),
+    ] {
+        assert!(s.execute("clip.audioChannels", request).is_err());
+        assert_eq!(s.history.undo.len(), history, "rejected input does not create history");
+        assert_eq!(s.project.item(ocean).unwrap().as_media().unwrap().interpret.audio_channels, before);
+        assert_eq!(clip(&s, a1.0).source_channels, a1_mapping, "rejected timeline request leaves its prior mapping intact");
+    }
+    let original = clip(&s, a1.0).source_channels.clone();
+    assert!(s.execute("clip.audioChannels", json!({"clips": [999999], "channels": [1]})).is_err());
+    assert!(s.execute("clip.audioChannels", json!({"clips": [a1.0, 999999], "channels": [1]})).is_err());
+    assert_eq!(clip(&s, a1.0).source_channels, original, "all explicit clip IDs are checked before edit");
+    assert_eq!(s.history.undo.len(), history);
+
+    s.execute("clip.audioChannels", json!({"clips": [a1.0], "channels": []})).unwrap();
+    assert!(clip(&s, a1.0).source_channels.is_empty(), "an explicit empty channel list resets the timeline mapping");
+    assert_eq!(s.history.undo.len(), history + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(clip(&s, a1.0).source_channels, original, "the accepted change is one undo step");
+    let preferred = s.execute("clip.audioChannels", json!({"item": "ignored", "items": [ocean.0], "format": "mono"})).unwrap();
+    assert_eq!(preferred["items"].as_array().unwrap().len(), 1, "items retains precedence over item");
+    assert_eq!(preferred["items"][0]["item"], ocean.0);
+
+    let bars = item_named(&s, "Bars and Tone");
+    s.project = std::sync::Arc::new({
+        let mut project = (*s.project).clone();
+        project.item_mut(bars).and_then(|item| item.as_media_mut()).unwrap().info.audio_streams.clear();
+        project
+    });
+    s.execute("project.select", json!({"items": [ocean.0, bars.0]})).unwrap();
+    let mixed = s.execute("clip.audioChannels", json!({"format": "mono"})).unwrap();
+    assert_eq!(mixed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["items"][0]["item"], ocean.0, "mixed selection filters to audio-bearing media");
+    assert!(s.project.item(ocean).unwrap().as_media().unwrap().interpret.audio_channels.is_some());
+
+    s.execute("project.select", json!({"items": [bars.0]})).unwrap();
+    s.state.selection = vec![a1];
+    s.execute("clip.audioChannels", json!({"channels": [0]})).unwrap();
+    assert_eq!(clip(&s, a1.0).source_channels, vec![0], "timeline editing is independent of Project selection");
+    s.state.selection.clear();
+    s.state.project_selection.clear();
+    s.execute("clip.audioChannels", json!({"clips": [a1.0], "channels": [1], "format": "mono"})).unwrap();
+    assert_eq!(clip(&s, a1.0).source_channels, vec![1], "explicit timeline IDs work with empty selections");
+}
+
+#[test]
+fn project_audio_channels_rejects_unusable_width_without_editing() {
+    let too_wide = u32::from(u16::MAX) + 2;
+    for (width, diagnostic) in [
+        (None, "each item must identify project media with audio"),
+        (Some(0), "project media has no known source channels"),
+        (Some(too_wide), "unsupported project media source channel count"),
+    ] {
+        let mut s = demo();
+        let ocean = item_named(&s, "Ocean_Sunset.mp4");
+        let bars = item_named(&s, "Bars and Tone");
+        let bars_media = std::sync::Arc::make_mut(&mut s.project).item_mut(bars).unwrap().as_media_mut().unwrap();
+        if let Some(width) = width {
+            bars_media.info.audio_streams[0].channels = width;
+        } else {
+            bars_media.info.audio_streams.clear();
+        }
+        let bytes = filmcraft_format::encode(&s.project, false);
+        s.project = std::sync::Arc::new(filmcraft_format::decode(&bytes).unwrap().project);
+        assert_eq!(s.project.item(bars).unwrap().as_media().unwrap().info.audio().map(|audio| audio.channels), width);
+
+        let before = s.project.clone();
+        let history = s.history.undo.len();
+        let params = json!({"items": [ocean.0, bars.0], "format": "mono", "clips": [[0]]});
+        let error = s.execute("clip.audioChannels", params).unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        if width.is_none() || width == Some(too_wide) {
+            let error = s.execute("clip.audioChannels", json!({"items": [bars.0], "format": "mono"})).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&s.project, &before), "rejected mappings do not edit the project");
+        assert_eq!(s.history.undo.len(), history);
+
+        let mapped = s.execute("clip.audioChannels", json!({"items": [ocean.0], "format": "mono", "clips": [[0]]})).unwrap();
+        assert_eq!(mapped["items"][0]["clips"], json!([[0]]));
+        assert_eq!(s.history.undo.len(), history + 1);
+    }
+}
+
+#[test]
 fn modify_timecode_and_reset() {
     let mut s = demo();
     let ocean = item_named(&s, "Ocean_Sunset.mp4");
