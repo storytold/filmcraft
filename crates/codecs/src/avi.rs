@@ -110,6 +110,8 @@ type Piece = (usize, usize, usize);
 struct AudioState {
     decoder: Option<PacketDecoder>,
     packets: HashMap<usize, Arc<Vec<Vec<f32>>>>,
+    /// Packets that did not decode and are heard as a hole ([`crate::audio::leaves_a_hole`]).
+    holes: std::collections::HashSet<usize>,
     order: Vec<usize>,
     last_decoded: Option<usize>,
     /// Bytes of the decoded packets held in `packets`.
@@ -403,7 +405,8 @@ impl AviSource {
                 codec: label,
                 bits_per_sample: (w.bits_per_sample > 0).then_some(u32::from(w.bits_per_sample)),
             });
-            let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
+            let state =
+                Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0, holes: Default::default() });
             audios.push(AviAudio { stream: s, codec, pieces, first, starts, state });
         }
         // the longer of the picture and the sound
@@ -497,6 +500,11 @@ impl AviSource {
                 let start = a.starts.get(i).copied().unwrap_or(0).max(0) as u64;
                 let r = d.decode(&data, start);
                 st.last_decoded = primed.then_some(i);
+                if r.is_err() && crate::audio::leaves_a_hole(i, a.starts.len(), &data) {
+                    st.holes.insert(i);
+                } else {
+                    st.holes.remove(&i);
+                }
                 r.unwrap_or_default()
             }
         };
@@ -597,12 +605,17 @@ impl MediaSource for AviSource {
         let need_i64 = i64::try_from(need).unwrap_or(i64::MAX);
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut silenced = false;
         let mut i = a.starts.partition_point(|&x| x <= s0).saturating_sub(1);
         while let Some(&pk_start) = a.starts.get(i) {
             if pk_start >= s0.saturating_add(need_i64) {
                 break;
             }
             let pk = self.audio_packet(a, &mut st, ainfo, i)?;
+            // a hole lasts until the next packet; the window is a little longer than what was asked for
+            silenced |= st.holes.contains(&i)
+                && a.starts.get(i + 1).is_some_and(|&next| next > s0)
+                && pk_start < s0.saturating_add(i64::try_from(source_frames).unwrap_or(i64::MAX));
             for (c, dst) in src.iter_mut().enumerate() {
                 let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                 for (k, v) in chan.iter().enumerate() {
@@ -615,6 +628,9 @@ impl MediaSource for AviSource {
             i += 1;
         }
         drop(st);
+        if silenced {
+            crate::audio::note_silenced();
+        }
         let mut out = AudioBuffer::silence(sample_rate, ch, frames);
         filmcraft_media::resample_window_into(&src, s0, ainfo.sample_rate, start, sample_rate, &mut out.channels);
         Ok(out)

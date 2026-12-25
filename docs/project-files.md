@@ -906,8 +906,11 @@ destination?, preset?}` (Project Settings ▸ Ingest) acts on media files direct
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;
 - **transcode** writes the preset's format (default ProRes 422 LT) in the background and switches the
-  clip to the result when it is done;
-- **createProxies** makes proxies in the background and attaches them;
+  clip to the result when it is done. A clip whose file has a picture or sound that can't be read
+  or decoded stays on its original: the incomplete copy is deleted, the job's `warnings` say why,
+  and the other clips go on;
+- **createProxies** makes proxies in the background and attaches them (one that lacks pictures or
+  sound of its original is kept, with a warning: exports read the original);
 - **copyAndCreateProxies** does both.
 
 Copied files keep their names when available; collisions receive a numbered suffix before the
@@ -931,7 +934,9 @@ stays attached to its corresponding take.
   subclips), plus their proxies and render previews if asked.
 - **consolidate** writes only the used range of each movie or audio file, plus `handles` frames on
   each side, with a transcode preset (`prores_lt`, `prores_hq`, `h264`). It then re-bases the clips'
-  media time, so every edit, keyframe and marker stays in place. Stills are copied.
+  media time, so every edit, keyframe and marker stays in place. Stills are copied. A file with a
+  picture or sound in that range that can't be read or decoded is copied whole instead, as it is,
+  which can take more space than the estimate; the job's `warnings` say why.
 - **excludeUnused** drops media items and sequences that the chosen sequences don't use.
 - **dryRun** returns the plan and the disk-space estimate (`originalBytes`, `resultBytes`, `files`)
   without writing anything.

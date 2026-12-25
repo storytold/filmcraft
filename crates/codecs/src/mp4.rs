@@ -24,6 +24,8 @@ const MAX_AAC_PROBE_UNIT: usize = 8 * 6144 / 8;
 struct DecodedAudioPacket {
     samples: Vec<Vec<f32>>,
     failed: bool,
+    /// `failed`, and heard as a hole ([`crate::audio::leaves_a_hole`]).
+    hole: bool,
 }
 
 impl crate::audio::PacketBytes for DecodedAudioPacket {
@@ -164,14 +166,13 @@ fn audio_starts(file: &Mp4File, bytes: &crate::Src, ti: usize, rate: u32) -> Vec
 }
 
 /// Return source-rate buffer indices overlapped by a failed packet's concealment span.
-/// Packet positions are audio frames, but duration is raw track-timescale ticks
-/// treated as a frame count here; the span is clipped to the request.
-fn failed_audio_span(packet_start: i64, request_start: i64, duration: u32, request_len: usize) -> std::ops::Range<usize> {
+/// All positions and `duration` are source audio frames; the span is clipped to the request.
+fn failed_audio_span(packet_start: i64, request_start: i64, duration: i64, request_len: usize) -> std::ops::Range<usize> {
     let begin = usize::try_from(packet_start.saturating_sub(request_start).max(0)).unwrap_or(usize::MAX).min(request_len);
-    let end = if duration == 0 {
+    let end = if duration <= 0 {
         begin
     } else {
-        let last = packet_start.saturating_add(i64::from(duration) - 1).saturating_sub(request_start);
+        let last = packet_start.saturating_add(duration - 1).saturating_sub(request_start);
         usize::try_from((i128::from(last) + 1).max(0)).unwrap_or(usize::MAX).min(request_len)
     };
     begin..end
@@ -550,7 +551,8 @@ impl Mp4Source {
                 }
             }
         };
-        let p = Arc::new(DecodedAudioPacket { samples, failed });
+        let hole = failed && crate::audio::leaves_a_hole(i, a.held, &data);
+        let p = Arc::new(DecodedAudioPacket { samples, failed, hole });
         if primed {
             crate::audio::cache_packet(&mut st.packets, &mut st.order, &mut st.bytes, i, &p);
         }
@@ -661,6 +663,7 @@ impl MediaSource for Mp4Source {
         // starting there finds too
         let samples = track.samples.get(..a.held).unwrap_or_default();
         let held_starts = a.starts.get(..a.held.min(a.starts.len())).unwrap_or_default();
+        let mut silenced = false;
         let mut i = held_starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
         while let Some(sample) = samples.get(i) {
             let Some(&pk_start) = a.starts.get(i) else { break };
@@ -669,7 +672,18 @@ impl MediaSource for Mp4Source {
             }
             let pk = self.audio_packet(a, ainfo, &mut st, i)?;
             if pk.failed {
-                let range = failed_audio_span(pk_start, s0, sample.duration, src.first().map_or(0, Vec::len));
+                // until the next packet; the last one for its own duration, which is in units of the
+                // track's timescale and not in audio frames
+                let duration = match a.starts.get(i + 1) {
+                    Some(next) => next.saturating_sub(pk_start),
+                    None => {
+                        let frames = (u64::from(sample.duration) * u64::from(src_rate)).div_ceil(u64::from(track.timescale.max(1)));
+                        i64::try_from(frames).unwrap_or(i64::MAX)
+                    }
+                };
+                let range = failed_audio_span(pk_start, s0, duration, src.first().map_or(0, Vec::len));
+                // the window is a little longer than what was asked for
+                silenced |= pk.hole && !range.is_empty() && range.start < source_frames;
                 for dst in &mut src {
                     if let Some(span) = dst.get_mut(range.clone()) {
                         span.fill(0.0);
@@ -690,6 +704,9 @@ impl MediaSource for Mp4Source {
             i += 1;
         }
         drop(st);
+        if silenced {
+            crate::audio::note_silenced();
+        }
         if src_rate == sample_rate {
             let mut out = AudioBuffer::silence(sample_rate, ch, frames);
             for c in 0..ch {
@@ -1247,14 +1264,14 @@ mod corrupt_audio_tests {
                         .filter(|&position| (0..8).contains(&position))
                         .map(|position| position as usize)
                         .collect();
-                    let range = super::failed_audio_span(start, request, duration, 8);
+                    let range = super::failed_audio_span(start, request, i64::from(duration), 8);
                     let actual: Vec<_> = (0..8).filter(|position| range.contains(position)).collect();
                     let expected: Vec<_> = old.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
                     assert_eq!(actual, expected, "start={start}, request={request}, duration={duration}");
                 }
             }
         }
-        assert_eq!(super::failed_audio_span(0, 0, u32::MAX, 128), 0..128);
+        assert_eq!(super::failed_audio_span(0, 0, i64::MAX, 128), 0..128);
     }
 
     #[test]
@@ -1280,6 +1297,13 @@ mod corrupt_audio_tests {
 
     #[test]
     fn failed_aac_packet_silences_overlap_independent_of_request_boundary() {
+        for samples_per_unit in [1, 8] {
+            failed_packet_silences_overlap(samples_per_unit);
+        }
+    }
+
+    /// The track's timescale counts `per` audio samples a unit.
+    fn failed_packet_silences_overlap(per: u32) {
         let rate = 48_000u32;
         let tone: Vec<f32> = (0..8192).map(|i| 0.3 * (i as f32 * 0.13).sin()).collect();
         let mut encoder = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(rate, 1, 64_000)).unwrap();
@@ -1287,10 +1311,10 @@ mod corrupt_audio_tests {
         units.extend(encoder.flush());
         assert!(units.len() >= 2);
         let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
-        let track = mux.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x88], 1, rate), rate)).unwrap();
-        mux.write_sample(track, WriteSample { data: &units[0], duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
-        mux.write_sample(track, WriteSample { data: &units[1], duration: 400, composition_offset: 0, is_sync: true }).unwrap();
-        mux.write_sample(track, WriteSample { data: &[], duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+        let track = mux.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x88], 1, rate), rate / per)).unwrap();
+        mux.write_sample(track, WriteSample { data: &units[0], duration: 1024 / per, composition_offset: 0, is_sync: true }).unwrap();
+        mux.write_sample(track, WriteSample { data: &units[1], duration: 400 / per, composition_offset: 0, is_sync: true }).unwrap();
+        mux.write_sample(track, WriteSample { data: &[], duration: 1024 / per, composition_offset: 0, is_sync: true }).unwrap();
         let source = super::Mp4Source::open("overlap.m4a", mux.finish().unwrap().into_inner().into()).unwrap();
         // The failed packet starts at 1024 + 400 = 1424, after 124 frames of the crossing read.
         let crossing = source.audio(1300, 256, rate).unwrap();
@@ -1304,7 +1328,7 @@ mod corrupt_audio_tests {
         assert!(prior_packet_len > 400, "valid packet must overlap the failed packet");
         assert!(crossing.channels[0][..124].iter().any(|v| v.abs() > 0.001));
         assert!(isolated.channels[0].iter().all(|&v| v == 0.0));
-        assert_eq!(&crossing.channels[0][124..], &isolated.channels[0]);
+        assert_eq!(&crossing.channels[0][124..], &isolated.channels[0], "{per} samples a unit");
     }
 
     /// A file cut short inside the packet after one whose sound runs past that packet's start: the

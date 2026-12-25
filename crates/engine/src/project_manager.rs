@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_media::MediaKind;
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, str_p, u64_p};
 use crate::media_pool::Identify;
-use crate::proxies::{Preset, preset, unique_path};
+use crate::proxies::{Dest, Preset, ReservedOutput, preset, reserve_unique_path, unique_path};
 use crate::{EngineError, Result, Session};
 
 /// Media time used per item (min, max) across the sequences, following nested sequences.
@@ -280,12 +280,14 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let media = s.media.clone();
     let run = move || {
         let t0 = web_time::Instant::now();
+        let mut notes = Vec::new();
         let r = execute(
             proj,
             work,
             sources,
             previews.map(|d| (d, prev_dst)),
             JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services, media: &media },
+            &mut notes,
         );
         let secs = t0.elapsed().as_secs_f64();
         let r = r.map(|(bytes, warnings)| filmcraft_export::Report {
@@ -299,6 +301,8 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         });
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
+            // what was said about the copies up to the failure or cancel, an unfinished one that stays included
+            *prog.warnings.lock().unwrap_or_else(|x| x.into_inner()) = notes;
         }
         *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = match &r {
             Ok(_) => format!("Done in {secs:.1}s"),
@@ -333,21 +337,98 @@ thread_local! {
     /// A change of a file Collect Files copies, run in the job just before the copy, after the
     /// read that listed its proxy ([`execute`]).
     pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
+    /// Where the job is cancelled, as from another thread.
+    pub(crate) static CANCEL_IN: std::cell::Cell<Option<Copying>> = const { std::cell::Cell::new(None) };
 }
 
+/// What the job copies when it is cancelled.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Copying {
+    LastItem,
+    Trimmed,
+    WholeInsteadOfTrimmed,
+    Previews,
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    /// Handles on the copies about to be removed, kept as another program would: each copy then stays.
+    pub(crate) static HELD: std::cell::RefCell<Option<Vec<std::fs::File>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, windows))]
+fn hold(path: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_WRITE: u32 = 1 | 2;
+    HELD.with_borrow_mut(|held| {
+        if let Some(held) = held {
+            held.push(std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_WRITE).open(path).unwrap());
+        }
+    });
+}
+
+#[cfg(test)]
+fn cancel_in(copying: Copying, prog: &filmcraft_export::Progress) {
+    if CANCEL_IN.get() == Some(copying) {
+        prog.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The file `item` names, as the project stores it.
+fn media_file(item: &filmcraft_project::ProjectItem) -> Option<&str> {
+    match &item.as_media()?.media {
+        MediaRef::File { path } => Some(path),
+        MediaRef::Generator(_) => None,
+    }
+}
+
+/// A new file at the planned name `out`, numbered when that is taken on disk or planned for another
+/// of the job's files. `original`: under this file's extension instead.
+fn reserve(out: &str, original: Option<&str>, work: &[Work]) -> std::result::Result<ReservedOutput, String> {
+    let taken: Vec<String> =
+        work.iter().flat_map(|w| std::iter::once(&w.out).chain(w.proxy.as_ref().map(|(_, to)| to))).filter(|p| *p != out).cloned().collect();
+    let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let path = Path::new(out);
+    let ext = name(original.map_or(path, Path::new).extension());
+    reserve_unique_path(path.parent().unwrap_or(Path::new(".")), &name(path.file_stem()), "", &ext, &taken).map_err(|e| e.to_string())
+}
+
+/// Copy the file at `from` into the new file `to`, until `cancel` is set.
+pub(crate) fn copy_into(from: &str, to: &ReservedOutput, cancel: &AtomicBool) -> std::io::Result<u64> {
+    let file = to.file().ok_or(std::io::ErrorKind::NotFound)?;
+    let mut from = std::fs::File::open(from)?;
+    let mut bytes = 0;
+    // a part at a time: a whole original can be many gigabytes
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        match std::io::copy(&mut std::io::Read::take(&mut from, 16 << 20), &mut &*file)? {
+            0 => break,
+            n => bytes += n,
+        }
+    }
+    // the name can have been given to another file meanwhile, and the project would use that one
+    if !to.in_place() {
+        return Err(std::io::Error::other(format!("{} was replaced while it was written", to.path().display())));
+    }
+    Ok(bytes)
+}
+
+/// `notes`: what is to be said about the copies made, also when the job then fails or is cancelled.
 fn execute(
     mut proj: Project,
     work: Vec<Work>,
     sources: BTreeMap<ItemId, filmcraft_media::SharedSource>,
     previews: Option<(PathBuf, PathBuf)>,
     env: JobEnv<'_>,
+    notes: &mut Vec<String>,
 ) -> std::result::Result<(u64, Vec<String>), String> {
     let JobEnv { project_path, pr, prog, services, media } = env;
     let mut bytes = 0;
     // how many proxies stayed behind, by why
     let mut behind: BTreeMap<&'static str, usize> = BTreeMap::new();
-    // what a trimmed copy's transcode reported (a timecode it couldn't write)
-    let mut notes: Vec<String> = Vec::new();
     let openers = filmcraft_codecs::openers();
     for w in &work {
         if prog.cancel.load(Ordering::Relaxed) {
@@ -362,29 +443,79 @@ fn execute(
         if let Some(why) = w.unlisted {
             *behind.entry(why).or_default() += 1;
         }
+        let mut out = w.out.clone();
         match w.range {
             None => {
+                #[cfg(test)]
+                if std::ptr::eq(w, &work[work.len() - 1]) {
+                    cancel_in(Copying::LastItem, prog);
+                }
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
                 let source = proj.item(w.item).filter(|i| i.as_media().is_some()).cloned().ok_or("item vanished")?;
                 let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{}: no source", source.name))?;
-                let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
-                bytes += rep.bytes;
-                notes.extend(rep.warnings);
-                // the clip now starts at the range start: shift its uses, take the new file's info
-                proj.shift_media_time(w.item, r.start);
-                let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
-                let fname = Path::new(&w.out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
-                if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
-                    mm.info = info;
-                    mm.detach_proxy();
+                let (src, loss) = crate::transcode_loss::watch(src);
+                // Created by this job, and removed again unless kept: whatever else is or comes to
+                // be at a planned name is left alone.
+                let mut output = reserve(&w.out, None, &work)?;
+                #[cfg(test)]
+                cancel_in(Copying::Trimmed, prog);
+                out = output.path().to_string_lossy().into_owned();
+                let made = crate::proxies::transcode_with_file(&source, src, Some(r), Dest { path: &out, file: output.file() }, pr, prog);
+                let rep = match made {
+                    Ok(rep) => rep,
+                    Err(e) => {
+                        #[cfg(all(test, windows))]
+                        hold(output.path());
+                        notes.extend(output.discard().map(|left| format!("{}: {left}", source.name)));
+                        return Err(e);
+                    }
+                };
+                if let Some(why) = loss.first() {
+                    // The copied project may outlive the originals, so a trimmed copy that lost
+                    // some of its original doesn't go in it: the file itself does, as it is, and
+                    // the clip's media time stays the original's.
+                    #[cfg(all(test, windows))]
+                    hold(output.path());
+                    notes.extend(output.discard().map(|left| format!("{}: {left}", source.name)));
+                    let mut whole = reserve(&w.out, media_file(&source), &work)?;
+                    out = whole.path().to_string_lossy().into_owned();
+                    #[cfg(test)]
+                    cancel_in(Copying::WholeInsteadOfTrimmed, prog);
+                    match copy_into(&w.src_path, &whole, &prog.cancel) {
+                        Ok(n) => bytes += n,
+                        Err(e) => {
+                            #[cfg(all(test, windows))]
+                            hold(whole.path());
+                            notes.extend(whole.discard().map(|left| format!("{}: {left}", source.name)));
+                            return Err(if prog.cancel.load(Ordering::Relaxed) {
+                                "cancelled".into()
+                            } else {
+                                format!("copying {}: {e} (its trimmed copy was incomplete: {why})", w.src_path)
+                            });
+                        }
+                    }
+                    whole.preserve();
+                    notes.push(format!("{}: copied whole, not trimmed: {why}", source.name));
+                } else {
+                    output.preserve();
+                    bytes += rep.bytes;
+                    notes.extend(rep.warnings);
+                    // the clip now starts at the range start: shift its uses, take the new file's info
+                    proj.shift_media_time(w.item, r.start);
+                    let b = std::fs::read(&out).map_err(|e| format!("{out}: {e}"))?;
+                    let fname = Path::new(&out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{out}: {e}"))?.info().clone();
+                    if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
+                        mm.info = info;
+                        mm.detach_proxy();
+                    }
                 }
             }
         }
-        let record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
+        let record = crate::media_pool::read_record(&out, services, Identify::IfReadable).ok();
         // A proxy listed by a read of its original goes along only while the source stayed that
         // file across the copy and the copy is that file; its copy then records the original's
         // copy as what it was made from.
@@ -409,7 +540,7 @@ fn execute(
                 .map_err(|e| format!("copying {from}: {e}"))?;
         }
         if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
-            mm.media = MediaRef::File { path: w.out.clone() };
+            mm.media = MediaRef::File { path: out };
             mm.offline = false;
             mm.identity = record.as_ref().and_then(|r| r.identity);
             mm.last_read = record;
@@ -422,13 +553,20 @@ fn execute(
         }
     }
     if let Some((from, to)) = previews {
+        #[cfg(test)]
+        cancel_in(Copying::Previews, prog);
         bytes += copy_dir(&from, &to).map_err(|e| format!("copying previews: {e}"))?;
+    }
+    // cancelled during the last item or the previews: no project, as when cancelled between items
+    if prog.cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
     }
     let stored = crate::doc_path::project_for_document(&proj, Some(project_path), |p| media.follow(p));
     let data = filmcraft_format::encode(&stored, false);
     filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
-    let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(notes).collect();
+    let warnings =
+        behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(std::mem::take(notes)).collect();
     Ok((bytes + data.len() as u64, warnings))
 }
 
