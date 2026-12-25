@@ -333,6 +333,13 @@ pub(crate) fn str_p<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
 pub(crate) fn f64_p(p: &Value, k: &str) -> Option<f64> {
     p.get(k).and_then(Value::as_f64)
 }
+/// A finite number parameter: None when absent or null, an error when present but not a number.
+pub(crate) fn finite_p(p: &Value, k: &str, cmd: &str) -> crate::Result<Option<f64>> {
+    match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => f64_p(p, k).filter(|v| v.is_finite()).map(Some).ok_or_else(|| bad(cmd, format!("`{k}` must be a number"))),
+    }
+}
 /// `fps` as a sequence frame rate; zero or negative rates are refused (all frame maths divides by them).
 fn fps_p(p: &Value, cmd: &str) -> Result<Option<FrameRate>> {
     let Some(fps) = f64_p(p, "fps") else { return Ok(None) };

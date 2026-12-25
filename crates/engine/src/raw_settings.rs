@@ -21,7 +21,7 @@ use filmcraft_media::raw::{self, DemosaicQuality, Highlights, OutputSpace, RawSe
 use filmcraft_project::{ItemId, ItemKind};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, NamedKeys, always, bad, bool_p, f64_p, item_p, str_p};
+use crate::commands::{CommandSpec, NamedKeys, always, bad, bool_p, finite_p, item_p, str_p};
 use crate::{Result, Session};
 
 const CMD: &str = "clip.sourceSettings";
@@ -99,12 +99,8 @@ pub fn settings_json(r: &RawSettings) -> Value {
     })
 }
 
-/// A finite number parameter (None when absent; an error when present but not a number).
 fn num(p: &Value, k: &str) -> Result<Option<f64>> {
-    match p.get(k) {
-        None | Some(Value::Null) => Ok(None),
-        Some(_) => f64_p(p, k).filter(|v| v.is_finite()).map(Some).ok_or_else(|| bad(CMD, format!("`{k}` must be a number"))),
-    }
+    finite_p(p, k, CMD)
 }
 
 /// A string parameter (None when absent; an error when present but not a string).

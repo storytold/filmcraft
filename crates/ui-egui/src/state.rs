@@ -518,13 +518,29 @@ pub struct RangeDraft {
     pub revision: u64,
 }
 
-/// The colour parameter an armed eyedropper fills (`effects.setParam` arguments).
+/// The effect an armed eyedropper fills, and what of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Eyedropper {
     pub clip: u64,
     pub effect: usize,
-    pub param: String,
-    pub mask: Option<usize>,
+    pub fills: EyedropperFills,
+}
+
+/// What a pick fills in the armed effect.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EyedropperFills {
+    /// A colour parameter, of an effect mask when `mask` is set (`effects.setParam`).
+    Param { param: String, mask: Option<usize> },
+    /// Color Grading ▸ HSL Secondary ▸ Key ▸ Set / Add / Remove color: the clicked point sets the key
+    /// (`lumetri.hslKey`).
+    HslKey(filmcraft_render::lumetri_hsl::HslKeyPick),
+}
+
+impl Eyedropper {
+    /// Whether a pick sets Color Grading's HSL Secondary key rather than a colour parameter.
+    pub fn is_key_pick(&self) -> bool {
+        matches!(self.fills, EyedropperFills::HslKey(_))
+    }
 }
 
 /// A keyframe selected in the Effect Controls keyframe lane: clip, effect index, parameter (of an

@@ -566,3 +566,336 @@ fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
     assert!(s.execute("lumetri.exportCube", json!({"path": other})).is_err());
     assert!(files.read_file(other).is_err());
 }
+
+/// Park the playhead in the middle of `clip` (past the fade from black).
+fn playhead_mid(s: &mut Session, clip: ClipId) {
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    s.execute("playhead.set", json!({"time": (it.start + filmcraft_time::Tick(it.duration.0 / 2)).0})).unwrap();
+}
+
+/// The linear colour of `clip` at the playhead around `(x, y)`, as the Program monitor shows it.
+fn sample_at(s: &Session, clip: ClipId, x: f64, y: f64) -> [f32; 3] {
+    let seq = s.state.active_sequence.unwrap();
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let opts = filmcraft_render::RenderOptions { scale: 0.5, working_output: true, ..Default::default() };
+    let img = filmcraft_render::render_clip(&s.project, seq, clip, s.playhead(), opts, &provider).unwrap();
+    super::color::sample_linear(&img, x, y).unwrap()
+}
+
+/// The demo's first clip showing its Color Matte in `color`, the playhead in its middle (past the
+/// fade from black), Lumetri applied; returns the clip and the Lumetri's index.
+fn matte_clip_with_lumetri(s: &mut Session, color: &str) -> (ClipId, usize) {
+    let clip = pick_clip(s);
+    let matte = *s.project.items.iter().find(|(_, i)| i.name == "Color Matte").unwrap().0;
+    s.execute("project.matteColor", json!({"item": matte.0, "color": color})).unwrap();
+    s.edit_sequence("test", |q, _, _| {
+        q.find_item_mut(clip).unwrap().1.item = matte;
+        Ok(())
+    })
+    .unwrap();
+    playhead_mid(s, clip);
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
+    let idx = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    (clip, idx)
+}
+
+#[test]
+fn hsl_key_color_pickers_set_add_and_remove_the_picked_point() {
+    let mut s = demo();
+    let (clip, idx) = matte_clip_with_lumetri(&mut s, "#d06020");
+    let set = |s: &mut Session, k: &str, v: serde_json::Value| {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": k, "value": v})).unwrap();
+    };
+    // HSL Secondary's own correction does not move the pick: it is read before the key
+    set(&mut s, "hsl_hue_shift", json!(120.0));
+    let (x, y) = (0.4, 0.5);
+    let r = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": x, "y": y})).unwrap();
+    let hue = r["hsl_hue"].as_f64().unwrap();
+    assert!((10.0..35.0).contains(&hue), "an orange hue: {r}");
+    let steps = s.history.undo.len();
+    let again = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": x, "y": y})).unwrap();
+    assert_eq!(r, again, "picking the same spot again keeps the key");
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "remove", "color": [0.05, 0.1, 0.8]})).unwrap();
+    assert_eq!(s.history.undo.len(), steps, "a pick that keeps the key (or removes a colour it never had) is no edit");
+    // the picked point is in the key (White/Black view)
+    set(&mut s, "hsl_show_mask", json!(3));
+    let key_at = |s: &Session| sample_at(s, clip, x, y)[1];
+    assert!(key_at(&s) > 0.95, "keyed: {}", key_at(&s));
+    let param = |s: &Session, k: &str| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects[idx].param(k).and_then(|p| p.value.as_f64());
+    assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.effects[idx].param("hsl_on").and_then(|p| p.value.as_bool()), Some(true));
+    // Remove takes it out again, Add brings it back
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "remove", "x": x, "y": y})).unwrap();
+    assert!(key_at(&s) < 0.05, "removed: {}", key_at(&s));
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "add", "x": x, "y": y})).unwrap();
+    assert!(key_at(&s) > 0.95, "added: {}", key_at(&s));
+    // a given colour: a blue moves the hue there
+    let b = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "color": [0.05, 0.1, 0.8]})).unwrap();
+    assert!((200.0..250.0).contains(&b["hsl_hue"].as_f64().unwrap()), "{b}");
+    // one undo step per pick
+    for _ in 0..3 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(param(&s, "hsl_hue"), r["hsl_hue"].as_f64());
+    // the Show Mask change and the Set pick
+    for _ in 0..2 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(param(&s, "hsl_hue"), Some(0.0), "back to the default key");
+    // hostile parameters are refused, nothing changes
+    for p in [
+        json!({"clip": clip.0, "color": [0.2, 0.2, 0.2]}),
+        json!({"clip": clip.0, "mode": "invert", "color": [0.2, 0.2, 0.2]}),
+        json!({"clip": clip.0, "mode": 3}),
+        json!({"clip": clip.0, "mode": "set", "color": [0.2, 0.2]}),
+        json!({"clip": clip.0, "mode": "set", "color": ["a", 0.2, 0.2]}),
+        json!({"clip": clip.0, "mode": "set", "color": "red"}),
+        json!({"clip": clip.0, "mode": "set", "color": [0.2, 1e300, 0.2]}),
+        json!({"clip": clip.0, "mode": "set", "x": "left"}),
+        // a `clip` that is not a clip id is refused, not read as the selected clip
+        json!({"clip": "invalid", "mode": "set", "color": [0.2, 0.2, 0.2]}),
+        json!({"clip": {"id": clip.0}, "mode": "set", "color": [0.2, 0.2, 0.2]}),
+        json!({"clip": clip.0 as f64 + 0.7, "mode": "set", "color": [0.2, 0.2, 0.2]}),
+    ] {
+        assert!(s.execute("lumetri.hslKey", p.clone()).is_err(), "{p}");
+    }
+    assert_eq!(param(&s, "hsl_hue"), Some(0.0));
+}
+
+#[test]
+fn hsl_key_color_picker_keyframes_an_animated_slider() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
+    let idx = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "hsl_hue", "value": 300.0, "keyframe": true})).unwrap();
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "color": [0.05, 0.6, 0.05]})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let it = q.find_item(clip).unwrap().1;
+    let hue = it.effects[idx].param("hsl_hue").unwrap();
+    assert_eq!(hue.keyframes.len(), 1, "the keyframe at the playhead takes the new value");
+    assert!((90.0..150.0).contains(&hue.f64_at(it.source_time_at(s.playhead()))), "a green hue");
+}
+
+#[test]
+fn hsl_key_color_picker_samples_where_motion_places_the_clip() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let matte = *s.project.items.iter().find(|(_, i)| i.name == "Color Matte").unwrap().0;
+    // a picture whose hue changes across the frame: a 4-Color Gradient of four saturated colours
+    let mut grad = filmcraft_project::find_effect("four_color_gradient").unwrap().instance();
+    for (k, c) in [("c1", [0.8, 0.1, 0.1, 1.0]), ("c2", [0.1, 0.8, 0.1, 1.0]), ("c3", [0.1, 0.1, 0.8, 1.0]), ("c4", [0.8, 0.8, 0.1, 1.0])] {
+        grad.params.get_mut(k).unwrap().value = ParamValue::Color(c);
+    }
+    let (w, h) = {
+        let q = s.active_sequence().unwrap();
+        (q.settings.width as f64, q.settings.height as f64)
+    };
+    s.edit_sequence("test", |q, _, _| {
+        let it = q.find_item_mut(clip).unwrap().1;
+        it.item = matte;
+        it.effects.insert(0, grad);
+        // Motion: half size, in the top left quarter of the frame
+        let m = it.effects.iter_mut().find(|e| e.effect == "motion").unwrap();
+        m.params.insert("scale".into(), filmcraft_project::Param::new(ParamValue::Float(50.0)));
+        m.params.insert("position".into(), filmcraft_project::Param::new(ParamValue::Vec2(filmcraft_geom::Vec2::new(w / 4.0, h / 4.0))));
+        Ok(())
+    })
+    .unwrap();
+    playhead_mid(&mut s, clip);
+    // Lumetri goes at the end of the stack, after the gradient and the intrinsic Motion (#1879);
+    // the renderer still applies Motion after it
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
+    let effects = &s.active_sequence().unwrap().find_item(clip).unwrap().1.effects;
+    let idx = effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    assert_eq!(idx + 1, effects.len(), "Lumetri ends the stack");
+    // the colour the Program monitor shows at a point on the placed clip (default Lumetri: neutral)
+    let (x, y) = (0.15, 0.2);
+    let shown = sample_at(&s, clip, x, y);
+    // picking that point keys the same hue as picking the colour shown there
+    let by_point = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": x, "y": y})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let by_color = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "color": shown})).unwrap();
+    let picked: Vec<f64> = by_point["color"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    for (p, s) in picked.iter().zip(shown) {
+        assert!((p - f64::from(s)).abs() < 0.01, "sampled where it was clicked: {picked:?} vs {shown:?}");
+    }
+    let (a, b) = (by_point["hsl_hue"].as_f64().unwrap(), by_color["hsl_hue"].as_f64().unwrap());
+    let d = (a - b).rem_euclid(360.0);
+    assert!(d.min(360.0 - d) < 1.0, "the same key: {by_point} vs {by_color}");
+    // outside the placed clip there is nothing to pick
+    assert!(s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.8, "y": 0.8})).is_err(), "nothing to pick outside the placed clip");
+}
+
+#[test]
+fn hsl_key_color_picker_needs_the_playhead_on_the_clip() {
+    let mut s = demo();
+    let (clip, idx) = matte_clip_with_lumetri(&mut s, "#d06020");
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let param = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects[idx].param("hsl_hue").and_then(|p| p.value.as_f64());
+    let before = param(&s);
+    // past the clip's last frame (and at its end, which is outside it) a point pick is refused,
+    // rather than sampling the clip's last frame, which is not the picture clicked
+    for t in [it.end(), it.end() + filmcraft_time::Tick(it.duration.0 / 2)] {
+        s.execute("playhead.set", json!({"time": t.0})).unwrap();
+        let r = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.4, "y": 0.5}));
+        assert!(r.is_err(), "playhead at {t:?}: {r:?}");
+        assert_eq!(param(&s), before, "nothing changes");
+    }
+    // a given colour needs no picture
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "color": [0.05, 0.1, 0.8]})).unwrap();
+    // and back on the clip the point pick works
+    playhead_mid(&mut s, clip);
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.4, "y": 0.5})).unwrap();
+}
+
+#[test]
+fn hsl_key_color_picker_refused_leaves_no_lumetri_behind() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let (w, h) = {
+        let q = s.active_sequence().unwrap();
+        (q.settings.width as f64, q.settings.height as f64)
+    };
+    // a clip without Lumetri, at half size in the top left quarter: the bottom right is empty
+    s.edit_sequence("test", |q, _, _| {
+        let it = q.find_item_mut(clip).unwrap().1;
+        it.effects.retain(|e| e.effect != "lumetri");
+        let m = it.effects.iter_mut().find(|e| e.effect == "motion").unwrap();
+        m.params.insert("scale".into(), filmcraft_project::Param::new(ParamValue::Float(50.0)));
+        m.params.insert("position".into(), filmcraft_project::Param::new(ParamValue::Vec2(filmcraft_geom::Vec2::new(w / 4.0, h / 4.0))));
+        Ok(())
+    })
+    .unwrap();
+    playhead_mid(&mut s, clip);
+    let effects = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.clone();
+    let (before, undo) = (effects(&s), s.history.undo.len());
+    // a transparent point is refused before Lumetri is applied: no revision of the project with it
+    // exists for autosave to write
+    s.saved_revision = s.revision;
+    let revision = s.revision;
+    for mode in ["set", "add", "remove"] {
+        assert!(s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": mode, "x": 0.8, "y": 0.8})).is_err(), "{mode}");
+        assert_eq!(effects(&s), before, "no Lumetri added: {mode}");
+        assert_eq!(s.history.undo.len(), undo, "no undo step: {mode}");
+        assert!(s.revision == revision && !s.is_dirty(), "a refused pick never edits the project: {mode}");
+    }
+    // a point on the placed picture applies Lumetri where effects.apply puts it, at the end
+    s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.15, "y": 0.2})).unwrap();
+    let after = effects(&s);
+    let idx = after.iter().position(|e| e.effect == "lumetri").expect("Lumetri applied");
+    assert_eq!(idx + 1, after.len(), "Lumetri ends the stack");
+    assert_eq!(after[idx].param("hsl_on").map(|p| &p.value), Some(&ParamValue::Bool(true)));
+    // applying Lumetri and setting the key is one undo step: one Undo leaves no Lumetri behind
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step for the first pick");
+    assert_eq!(s.undo().as_deref(), Some("HSL Key Color"));
+    assert_eq!(effects(&s), before, "Undo removes the key and the Lumetri it applied");
+}
+
+/// A mask on the Color Grading effect mixes the graded picture back towards the original after the
+/// key, so the pick samples the clip without it: a point outside the mask keys the graded colour.
+#[test]
+fn hsl_key_color_picker_samples_without_the_grades_own_mask() {
+    let mut s = demo();
+    let (clip, idx) = matte_clip_with_lumetri(&mut s, "#d06020");
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "exposure", "value": 2.0})).unwrap();
+    let pick = |s: &mut Session| {
+        let r = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.8, "y": 0.8})).unwrap();
+        r["color"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<f64>>()
+    };
+    let unmasked = pick(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    // a small mask in the top left corner, away from the picked point
+    s.execute("masks.add", json!({"clip": clip.0, "effect": idx, "shape": "ellipse", "center": [100, 100], "size": [80, 80]})).unwrap();
+    let masked = pick(&mut s);
+    for (a, b) in masked.iter().zip(&unmasked) {
+        assert!((a - b).abs() < 1e-3, "the mask does not change the sample: {masked:?} vs {unmasked:?}");
+    }
+}
+
+/// Color Grading on an adjustment layer keys the picture it grades: the tracks below it, graded up
+/// to HSL Secondary. A point pick there reads that composite instead of failing on the layer's own
+/// empty picture.
+#[test]
+fn hsl_key_color_picker_on_an_adjustment_layer_reads_the_tracks_below() {
+    let mut s = demo();
+    let (clip, _) = matte_clip_with_lumetri(&mut s, "#d06020");
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let item = s.execute("file.newAdjustmentLayer", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap();
+    let layer = s.execute("timeline.place", json!({"item": item, "track": "V3", "time": start.0})).unwrap()["clips"][0].as_u64().unwrap();
+    s.execute("effects.apply", json!({"clips": [layer], "effect": "lumetri"})).unwrap();
+    playhead_mid(&mut s, ClipId(layer));
+    let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.5, "y": 0.5})).unwrap();
+    let hue = r["hsl_hue"].as_f64().unwrap();
+    assert!((10.0..35.0).contains(&hue), "the orange matte below is keyed: {r}");
+}
+
+/// A hidden track below the adjustment layer is not in the picture it grades, so the pick must not
+/// read it.
+#[test]
+fn hsl_key_color_picker_on_an_adjustment_layer_skips_hidden_tracks_below() {
+    let mut s = demo();
+    let (clip, _) = matte_clip_with_lumetri(&mut s, "#d06020");
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let item = s.execute("file.newAdjustmentLayer", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap();
+    let place = |s: &mut Session, item: u64, track: &str| {
+        s.execute("timeline.place", json!({"item": item, "track": track, "time": start.0})).unwrap()["clips"][0].as_u64().unwrap()
+    };
+    let cover = s.active_sequence().unwrap().find_item(clip).unwrap().1.item.0;
+    let cover = place(&mut s, cover, "V2");
+    s.execute("effects.apply", json!({"clips": [cover], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": cover, "effect": "lumetri", "param": "exposure", "value": -3.0})).unwrap();
+    let layer = place(&mut s, item, "V3");
+    playhead_mid(&mut s, ClipId(layer));
+    let pick = |s: &mut Session| {
+        let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.5, "y": 0.5})).unwrap();
+        r["color"][0].as_f64().unwrap()
+    };
+    let covered = pick(&mut s);
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[1].enabled = false;
+    let hidden = pick(&mut s);
+    assert!(hidden > covered * 4.0, "V2 hidden, the bright V1 is read: {hidden} against {covered}");
+}
+
+/// The pick on an adjustment layer reads the grade before anything mixes it with the picture below
+/// (Opacity, its blend mode, a switched-off layer or track, a small or moved frame, a dissolve):
+/// Color Grading keys the whole graded picture, so none of them may make it sample the ungraded colour.
+#[test]
+fn hsl_key_color_picker_on_an_adjustment_layer_reads_the_grade_before_its_mix() {
+    let mut s = demo();
+    let (clip, _) = matte_clip_with_lumetri(&mut s, "#406080");
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let item = s.execute("file.newAdjustmentLayer", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap();
+    let layer = s.execute("timeline.place", json!({"item": item, "track": "V3", "time": start.0})).unwrap()["clips"][0].as_u64().unwrap();
+    s.execute("effects.apply", json!({"clips": [layer], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "lumetri", "param": "exposure", "value": 2.0})).unwrap();
+    playhead_mid(&mut s, ClipId(layer));
+    let pick = |s: &mut Session| -> Vec<f64> {
+        let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.1, "y": 0.1})).unwrap();
+        r["color"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+    };
+    let graded = pick(&mut s);
+    let same = |what: &str, c: Vec<f64>| assert!(graded.iter().zip(&c).all(|(a, b)| (a - b).abs() < 1e-3), "{what}: graded {graded:?}, picked {c:?}");
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "opacity", "param": "opacity", "value": 10.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "opacity", "param": "blend", "value": 4})).unwrap();
+    same("faint, other blend mode", pick(&mut s));
+    // a small layer moved off the frame: the click is where its frame would not reach
+    s.execute("effects.setParam", json!({"clip": layer, "effect": "motion", "param": "position", "value": [-100000.0, -100000.0]})).unwrap();
+    if let Some(filmcraft_project::ItemKind::AdjustmentLayer { width, height, .. }) =
+        std::sync::Arc::make_mut(&mut s.project).item_mut(filmcraft_project::ItemId(item)).map(|pi| &mut pi.kind)
+    {
+        (*width, *height) = (32, 18);
+    }
+    same("small and moved", pick(&mut s));
+    let seq = s.state.active_sequence.unwrap();
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    q.find_item_mut(ClipId(layer)).unwrap().1.enabled = false;
+    q.video_tracks[2].enabled = false;
+    same("switched off", pick(&mut s));
+    // (the demo's first clip fades in from black, so the layer fades out)
+    s.execute("sequence.applyVideoTransition", json!({"clip": layer, "edge": "out", "frames": 24})).unwrap();
+    let end = s.active_sequence().unwrap().find_item(ClipId(layer)).unwrap().1.end();
+    s.execute("playhead.set", json!({"time": (end - filmcraft_time::Tick(1)).0})).unwrap();
+    assert!(!s.active_sequence().unwrap().video_tracks[2].transitions.is_empty(), "the layer fades out");
+    same("fading out", pick(&mut s));
+}

@@ -5,8 +5,9 @@
 //! HDR Specular and Curves shows HDR Range (cd/m²): the sliders and curves then span 0 … that
 //! many nits (see `filmcraft_color::grade`). Automation ids for those and HSL Secondary ▸ Refine:
 //! `lumetri.param.<id>` (`hdr_white`, `hdr_specular`, `curves_hdr_range`, `hsl_denoise`,
-//! `hsl_blur`); Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's
-//! Comparison View, whose reference frame Apply Match then uses).
+//! `hsl_blur`, `hsl_invert`); HSL Secondary ▸ Key's eyedroppers: `lumetri.hslKey.<set|add|remove>`;
+//! Color Match: `lumetri.match.comparisonView` (toggles the Program monitor's Comparison View, whose
+//! reference frame Apply Match then uses).
 
 use egui::{Color32, Rect};
 use filmcraft_project::{ClipId, EffectInstance, ParamValue};
@@ -199,6 +200,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         });
         grade_section(ui, app, &e, ("HSL Secondary", "hsl_on", "hsl"), clip, |ui, app| {
             subheading(ui, tl!("Key"));
+            key_pickers(ui, app, (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_hue", tl!("Hue"), Some(Ramp::Hue), (clip, idx));
             for (id, label) in [
                 ("hsl_hue_range", tl!("Hue Range")),
@@ -222,6 +224,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 mask,
                 &[tl!("Off").into(), tl!("Color/Gray").into(), tl!("Color/Black").into(), tl!("White/Black").into()],
             );
+            let inverted = e.param("hsl_invert").and_then(|p| p.value.as_bool()) == Some(true);
+            check(ui, app, (clip, idx), "hsl_invert", tl!("Invert Mask"), inverted);
             subheading(ui, tl!("Refine"));
             for (id, label) in [("hsl_denoise", tl!("Denoise")), ("hsl_blur", tl!("Blur"))] {
                 param_slider(ui, app, (&e, mt), id, label, None, (clip, idx));
@@ -297,6 +301,57 @@ fn grade_section(
     }
     if on != original_on
         && let Err(err) = app.session.execute("lumetri.setSection", json!({"clip": clip.0, "section": engine_name}))
+    {
+        app.ui.status = err.to_string();
+    }
+}
+
+/// HSL Secondary ▸ Key: the Set / Add / Remove color eyedroppers (`lumetri.hslKey.<set|add|remove>`). An armed one
+/// keys the colour clicked in the Program monitor (`lumetri.hslKey`); Escape disarms it.
+fn key_pickers(ui: &mut egui::Ui, app: &mut FilmcraftApp, target: (ClipId, usize)) {
+    use craft::behavior::IconId;
+    use craft::ui::buttons::ToggleButton;
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::form::Field;
+    use craft::ui::layout_components::Row;
+    use craft::ui::primitives::IconSpec;
+    use filmcraft_render::lumetri_hsl::HslKeyPick;
+
+    let (clip, idx) = target;
+    Field::new(tl!("Key Color")).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            for mode in HslKeyPick::ALL {
+                let (label, tip) = match mode {
+                    HslKeyPick::Set => (tl!("Set"), tl!("Set color: key the color you click in the Program monitor")),
+                    HslKeyPick::Add => (tl!("Add"), tl!("Add color: widen the key to take in the color you click")),
+                    HslKeyPick::Remove => (tl!("Remove"), tl!("Remove color: narrow the key to leave out the color you click")),
+                };
+                let armed_for = crate::state::Eyedropper { clip: clip.0, effect: idx, fills: crate::state::EyedropperFills::HslKey(mode) };
+                let armed = app.ui.eyedropper.as_ref() == Some(&armed_for);
+                let toggle = ToggleButton::new(label, Bind::given(armed))
+                    .icon(IconSpec::svg(IconId::new("eyedropper")))
+                    .tooltip(tip)
+                    .automation_key(format!("lumetri.hslKey.{}", mode.id()))
+                    .show(ui);
+                match toggle.value().copied() {
+                    Some(true) => crate::panels::eyedropper::arm(app, armed_for),
+                    Some(false) => crate::panels::eyedropper::disarm(app),
+                    None => {}
+                }
+            }
+        });
+    });
+}
+
+/// A checkbox row for a Color Grading switch (`lumetri.param.<id>`).
+fn check(ui: &mut egui::Ui, app: &mut FilmcraftApp, target: (ClipId, usize), id: &str, label: &str, on: bool) {
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::{Bind, Props as _, Show as _};
+
+    let (clip, idx) = target;
+    let response = Checkbox::new(Bind::given(on)).label(label.to_string()).automation_key(format!("lumetri.param.{id}")).show(ui);
+    if let Some(value) = response.value().copied()
+        && let Err(err) = app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}))
     {
         app.ui.status = err.to_string();
     }
