@@ -36,9 +36,14 @@ impl Drop for Scratch {
 
 /// A `w`×`h` 24 fps sequence: a colour matte (1 s) and optionally a 440 Hz tone at `tone_db`.
 fn matte(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>) -> (Arc<Project>, ItemId, SourceMap) {
+    matte_of(color, w, h, tone_db, 1)
+}
+
+/// [`matte`] lasting `seconds` (its media is one second longer).
+fn matte_of(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>, seconds: i64) -> (Arc<Project>, ItemId, SourceMap) {
     let mut p = Project::new("m");
     let r = FrameRate::FPS_24;
-    let dur = Tick(2 * TICKS_PER_SECOND);
+    let dur = Tick((seconds + 1) * TICKS_PER_SECOND);
     let mut m = SourceMap::default();
     let mut add = |p: &mut Project, g: GeneratorSource| {
         let info = g.info().clone();
@@ -66,10 +71,10 @@ fn matte(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>) -> (Arc<Project>
     let v = add(&mut p, GeneratorSource::new(Generator::ColorMatte { color }, w, h, r, dur));
     let a = tone_db.map(|db| add(&mut p, GeneratorSource::new(Generator::Tone { hz: 440.0, db }, w, h, r, dur)));
     let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: r, ..Default::default() }, 1, 1, None);
-    let vi = p.make_track_item(v, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    let vi = p.make_track_item(v, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24 * seconds)), r).unwrap();
     p.sequence_mut(seq).unwrap().video_tracks[0].items.push(vi);
     if let Some(a) = a {
-        let ai = p.make_track_item(a, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+        let ai = p.make_track_item(a, TrackKind::Audio, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24 * seconds)), r).unwrap();
         p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(ai);
     }
     (Arc::new(p), seq, m)
@@ -2368,4 +2373,20 @@ fn uncompressed_quicktime_settings_and_names() {
             .unwrap_or_else(|| panic!("no preset for {layout:?}"));
         assert!(preset.name.starts_with("Uncompressed"), "{}", preset.name);
     }
+}
+
+/// At a very low frame rate one interleave group of frames is far more than ten seconds of
+/// sound: it is mixed and written in windows, and the file still holds all of it.
+#[test]
+fn a_group_of_frames_longer_than_the_audio_window_is_written_whole() {
+    let (p, seq, m) = matte_of([0.0, 0.0, 1.0, 1.0], 64, 36, Some(-12.0), 40);
+    let dir = Scratch::new("long-group");
+    let path = dir.path("slow.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_rate: Some(FrameRate::new(1, 1)), ..Default::default() };
+    let r = export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    assert_eq!(r.frames, 40, "40 s at 1 fps");
+    let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+    let src = filmcraft_codecs::open_bytes("slow.mp4", bytes).unwrap();
+    assert!(src.info().audio().is_some(), "the sound was written");
+    assert!((src.info().duration.seconds() - 40.0).abs() < 1.0, "all 40 s: {}", src.info().duration.seconds());
 }
