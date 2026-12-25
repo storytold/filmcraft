@@ -22,8 +22,10 @@ use crate::frames::{FrameKey, Target};
 /// size decodes.
 const WARM_SIDE: u32 = 160;
 
-/// At most this many hover-grid samples per clip, whatever its length.
-const MAX_WARM_SAMPLES: i64 = 32;
+/// At most this many hover-grid samples per clip, whatever its length. The decode walk
+/// through the clip is paid once either way; each extra sample is one cheap decimation
+/// and cache insert inside it (~7 MB of thumbnails per clip at the warm size).
+const MAX_WARM_SAMPLES: i64 = 128;
 
 /// How long to wait before retrying items the warm budgets refused.
 const REFUSED_RETRY: Duration = Duration::from_secs(1);
