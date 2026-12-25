@@ -660,6 +660,9 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
+        if wait {
+            crate::export_tools::waited_job_error(s, id)?;
+        }
     } else {
         crate::export_tools::spawn_job(s, id, "filmcraft-proxies", run)?;
     }

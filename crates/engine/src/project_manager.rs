@@ -314,6 +314,9 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         crate::export_tools::spawn_job(s, id, "filmcraft-project-manager", run)?;
     }
+    if bool_p(p, "wait").unwrap_or(false) {
+        crate::export_tools::waited_job_error(s, id)?;
+    }
     let mut out = summary;
     out["job"] = json!(id);
     Ok(out)

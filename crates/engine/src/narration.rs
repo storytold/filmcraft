@@ -386,6 +386,9 @@ pub(crate) fn spawn(s: &mut Session, job: crate::Job, wait: bool, name: &str, ru
     s.jobs.push(job);
     if wait || cfg!(target_arch = "wasm32") {
         run();
+        if wait {
+            crate::export_tools::waited_job_error(s, id)?;
+        }
     } else {
         crate::export_tools::spawn_job(s, id, name, run)?;
     }
