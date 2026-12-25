@@ -3813,6 +3813,9 @@ fn build() -> Vec<CommandSpec> {
                     Some(Value::String(n)) if n.is_empty() || n.eq_ignore_ascii_case("none") => Some(None),
                     Some(v) => Some(Some(v.as_str().and_then(Label::from_name).ok_or_else(|| bad("timeline.setTrack", format!("unknown label {v}")))?)),
                 };
+                if let Some(v) = bool_p(p, "muted") {
+                    crate::voiceover::note_explicit_record_mute(s, tr, v);
+                }
                 let p = p.clone();
                 s.edit_sequence("Track Settings", |q, _, _| {
                     let t = q.track_mut(tr).ok_or(filmcraft_edit::EditError::NoTrack(tr))?;
@@ -5880,7 +5883,12 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let view = s.project_view();
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
-    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    let mut stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    // A save during a voice-over take writes the record track's pre-take mute, not the
+    // temporary recording mute (#6502).
+    if let Some((seq_id, track, prev)) = crate::voiceover::record_mute_prior(s) {
+        crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+    }
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     let written = (|| -> Result<()> {
@@ -6180,7 +6188,13 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
     // Media paths are stored for the auto-save folder the way the auto-save worker stores them, so the
     // snapshot opens with its media wherever the project file is (#3621).
     let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
-    let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
+    // As in `write_project`: a snapshot taken during a voice-over take carries the record
+    // track's pre-take mute, not the temporary recording mute (#6502).
+    let mut stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+    if let Some((seq_id, track, prev)) = crate::voiceover::record_mute_prior(s) {
+        crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+    }
+    let bytes = filmcraft_format::encode(&stored, false);
     let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
     // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
     // barrier), and with a short version limit its rotation could remove the snapshot just written. So the
