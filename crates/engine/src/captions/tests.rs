@@ -557,7 +557,7 @@ fn mcc_packets(path: &std::path::Path) -> usize {
 
 /// The frames an export of `range` writes at MCC's 29.97 fps.
 fn mcc_frames(range: filmcraft_time::TimeRange) -> usize {
-    let (f0, f1) = filmcraft_export::frame_span(filmcraft_captions::mcc::RATE, range);
+    let (f0, f1) = filmcraft_export::frame_span(filmcraft_captions::mcc::RATE, filmcraft_captions::mcc::RATE, range);
     usize::try_from(f1 - f0).unwrap()
 }
 
