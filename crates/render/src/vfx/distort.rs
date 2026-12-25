@@ -237,41 +237,118 @@ pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
+/// The share of a second Transform's shutter is open for.
+fn transform_span(e: &EffectInstance, cx: &FxCtx) -> f64 {
+    (fv(e, "shutter_angle", cx) as f64 / 360.0) / cx.frame_rate.max(1.0)
+}
+
+/// How Transform places `im` at one time.
+struct Placed {
+    m: Affine,
+    opacity: f32,
+    /// Rotation in degrees, whole turns included, and the point it turns about in the picture.
+    rotation: f64,
+    anchor: Vec2,
+}
+
+/// Transform's placement and opacity of `im` at `k` of the shutter's time, −0.5 (open) to 0.5 (close).
+fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> Placed {
+    let span = transform_span(e, cx);
+    let cx2 = FxCtx {
+        t: cx.t + Tick::from_seconds_f64(k * span),
+        px_scale: cx.px_scale,
+        mask_scale: cx.mask_scale,
+        seconds: cx.seconds + k * span,
+        timecode: cx.timecode,
+        clip_name: cx.clip_name,
+        project: cx.project,
+        env: cx.env,
+        frame_rate: cx.frame_rate,
+        working: cx.working,
+    };
+    let anchor = crate::effects::point(e, "anchor", &cx2, im);
+    let pos = crate::effects::point(e, "position", &cx2, im);
+    let sh = crate::effects::f(e, "scale_height", &cx2) as f64 / 100.0;
+    let sw = if crate::effects::b(e, "uniform_scale") { sh } else { crate::effects::f(e, "scale_width", &cx2) as f64 / 100.0 };
+    let rot = crate::effects::f(e, "rotation", &cx2) as f64;
+    let skew = (crate::effects::f(e, "skew", &cx2) as f64).to_radians().tan();
+    let skew_axis = crate::effects::f(e, "skew_axis", &cx2) as f64;
+    let op = crate::effects::f(e, "opacity", &cx2) / 100.0;
+    let sk = Affine::rotate_deg(skew_axis).then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 }).then_apply(&Affine::rotate_deg(-skew_axis));
+    let m = Affine::translate(pos.x, pos.y)
+        .then_apply(&Affine::rotate_deg(rot))
+        .then_apply(&sk)
+        .then_apply(&Affine::scale(sw, sh))
+        .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+    Placed { m, opacity: op, rotation: rot, anchor }
+}
+
+/// The motion-blur samples Transform takes of a picture the size of `im` (its pixels are not read): one a pixel of the
+/// way a corner goes while the shutter is open, at the speed of its fastest part, so the samples read as one smear. A
+/// picture that only changes its opacity takes a few, and one that does not change takes one.
+pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> usize {
+    /// Samples that average a changing opacity, or a move too short to tell its speed.
+    const FEWEST: usize = 7;
+    const PIECES: usize = crate::transitions::SHUTTER_PIECES;
+    if !bv(e, "shutter_override") || fv(e, "shutter_angle", cx) <= 0.5 {
+        return 1;
+    }
+    let (w, h) = (im.w as f64, im.h as f64);
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)];
+    let distance = |a: Vec2, b: Vec2| (b.x - a.x).hypot(b.y - a.y);
+    /// In a piece shorter than this share of the shutter, a move under `LEAST` pixels can be rounding, and says nothing
+    /// of the speed: it is measured with the piece after it.
+    const SHORT: f64 = 1.0 / 512.0;
+    const LEAST: f64 = 0.5;
+    // even steps, and the keyframes between them: a move that comes back between two steps shows only there
+    let mut times: Vec<f64> = (0..=PIECES).map(|i| i as f64 / PIECES as f64 - 0.5).collect();
+    let span = transform_span(e, cx);
+    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / span);
+    times.extend(keys.filter(|k| (-0.5..0.5).contains(k)));
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let at = |k: f64| transform_at(im, e, cx, k);
+    let (mut from, mut since) = (at(times[0]), times[0]);
+    // pixels a whole shutter at the speed of the fastest piece, which are not all as long
+    let (mut travel, mut varies) = (0.0f64, false);
+    for &k in &times[1..] {
+        let to = at(k);
+        let turn = (to.rotation - from.rotation).to_radians().abs();
+        // along the arc: after a whole turn the corner is back where it was
+        let arc = |c: Vec2| turn * distance(to.m.apply(to.anchor), to.m.apply(c));
+        let moved = corners.iter().map(|&c| distance(from.m.apply(c), to.m.apply(c)).max(arc(c))).fold(0.0, f64::max);
+        varies |= (to.opacity - from.opacity).abs() > 1e-4;
+        let length = k - since;
+        if length < SHORT && moved < LEAST {
+            varies |= moved > 1e-3;
+            continue;
+        }
+        travel = travel.max(moved / length);
+        (from, since) = (to, k);
+    }
+    let moving = if travel < 1e-3 { 1 } else { crate::transitions::samples_for(travel as f32) };
+    if varies { moving.max(FEWEST) } else { moving }
+}
+
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let fps = cx.frame_rate.max(1.0);
-    let angle = fv(e, "shutter_angle", cx);
-    let n = if bv(e, "shutter_override") && angle > 0.5 { 7 } else { 1 };
-    let span = (angle as f64 / 360.0) / fps;
-    motion_blurred(img, n, |im, k| {
-        let t = cx.t + Tick::from_seconds_f64(k * span);
-        let cx2 = FxCtx {
-            t,
-            px_scale: cx.px_scale,
-            mask_scale: cx.mask_scale,
-            seconds: cx.seconds + k * span,
-            timecode: cx.timecode,
-            clip_name: cx.clip_name,
-            project: cx.project,
-            env: cx.env,
-            frame_rate: cx.frame_rate,
-            working: cx.working,
-        };
-        let anchor = crate::effects::point(e, "anchor", &cx2, im);
-        let pos = crate::effects::point(e, "position", &cx2, im);
-        let sh = crate::effects::f(e, "scale_height", &cx2) as f64 / 100.0;
-        let sw = if crate::effects::b(e, "uniform_scale") { sh } else { crate::effects::f(e, "scale_width", &cx2) as f64 / 100.0 };
-        let rot = crate::effects::f(e, "rotation", &cx2) as f64;
-        let skew = (crate::effects::f(e, "skew", &cx2) as f64).to_radians().tan();
-        let skew_axis = crate::effects::f(e, "skew_axis", &cx2) as f64;
-        let op = crate::effects::f(e, "opacity", &cx2) / 100.0;
-        let sk =
-            Affine::rotate_deg(skew_axis).then_apply(&Affine { a: 1.0, b: 0.0, c: skew, d: 1.0, e: 0.0, f: 0.0 }).then_apply(&Affine::rotate_deg(-skew_axis));
-        let m = Affine::translate(pos.x, pos.y)
-            .then_apply(&Affine::rotate_deg(rot))
-            .then_apply(&sk)
-            .then_apply(&Affine::scale(sw, sh))
-            .then_apply(&Affine::translate(-anchor.x, -anchor.y));
+    let n = transform_samples(img, e, cx);
+    // Capped samples can land over a pixel apart: each few are spread over the way the picture goes from one to the
+    // next at their time, so a fast move is one smear and a fine pattern averages out. Each few on its own: a move
+    // that lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the few around it.
+    let half = 0.5 / n.saturating_sub(1).max(1) as f64;
+    let spread = |part: &Image, k: f64| {
+        let [open, close] = [k - half, k + half].map(|k| transform_at(part, e, cx, k.clamp(-0.5, 0.5)).m);
+        let step = close.then_apply(&open.inverse()?);
+        Some(crate::transitions::smear(part, |x, y| {
+            let at = Vec2::new(f64::from(x), f64::from(y));
+            let gap = step.apply(at) - at;
+            (gap.x as f32, gap.y as f32)
+        }))
+    };
+    let capped = n >= crate::transitions::MAX_BLUR_SAMPLES;
+    motion_blurred(img, n, capped.then_some(&spread as &Spread), |im, k| {
+        let Placed { m, opacity: op, .. } = transform_at(im, e, cx, k);
         affine_warp(im, &m);
         if op < 1.0 - 1e-5 {
             im.px.par_chunks_mut(4).for_each(|p| {
@@ -292,23 +369,48 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     place(img, c, Vec2::ZERO, s.max(1e-4), 0.0);
 }
 
-/// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (simple motion blur).
-fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync) {
+/// A batch of samples' sum, and the time in the middle of them, to the same sum spread over their move.
+type Spread<'a> = dyn Fn(&Image, f64) -> Option<Image> + 'a;
+
+/// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (motion blur). The renders are made
+/// a few at a time and summed in order, so many samples do not hold many pictures. `spread`, if
+/// given, changes each few's sum before it is added.
+fn motion_blurred(img: &mut Image, n: usize, spread: Option<&Spread>, f: impl Fn(&mut Image, f64) + Sync) {
+    /// Pictures alive at once.
+    const BATCH: usize = 8;
     if n <= 1 {
         f(img, 0.0);
         return;
     }
     let src = img.clone();
-    let parts: Vec<Image> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let mut c = src.clone();
-            f(&mut c, i as f64 / (n - 1) as f64 - 0.5);
-            c
-        })
-        .collect();
+    let mut sum = vec![0.0f32; img.px.len()];
+    for first in (0..n).step_by(BATCH) {
+        let parts: Vec<Image> = (first..(first + BATCH).min(n))
+            .into_par_iter()
+            .map(|i| {
+                let mut c = src.clone();
+                f(&mut c, i as f64 / (n - 1) as f64 - 0.5);
+                c
+            })
+            .collect();
+        let k = |i: usize| i as f64 / (n - 1) as f64 - 0.5;
+        let spread = spread.and_then(|spread| {
+            let mut part = Image::new(src.w, src.h);
+            for p in &parts {
+                part.px.par_iter_mut().zip(p.px.par_iter()).for_each(|(s, v)| *s += *v);
+            }
+            spread(&part, (k(first) + k(first + parts.len() - 1)) / 2.0)
+        });
+        let parts = match &spread {
+            Some(spread) => std::slice::from_ref(spread),
+            None => &parts[..],
+        };
+        for part in parts {
+            sum.par_iter_mut().zip(part.px.par_iter()).for_each(|(s, v)| *s += *v);
+        }
+    }
     let inv = 1.0 / n as f32;
-    img.px.par_iter_mut().enumerate().for_each(|(i, v)| *v = parts.iter().map(|p| p.px[i]).sum::<f32>() * inv);
+    img.px.par_iter_mut().zip(sum.par_iter()).for_each(|(v, s)| *v = *s * inv);
 }
 
 /// Move: the layer slides from Offset From to Offset To across the clip.
@@ -320,7 +422,7 @@ pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let span = cx.env.map_or(0.0, |env| 1.0 / (env.frame_rate() * env.clip_seconds()).max(1.0));
     let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
     let n = if blur > 0.0 && span > 0.0 { 5 } else { 1 };
-    motion_blurred(img, n, |im, k| {
+    motion_blurred(img, n, None, |im, k| {
         let q = ease(kind, p + k * blur * span);
         place(im, c, a + (b - a) * q, 1.0, 0.0);
     });
@@ -372,7 +474,7 @@ pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
     let t0 = cx.seconds;
     let n = if blur > 0.0 { 5 } else { 1 };
-    motion_blurred(img, n, |im, k| {
+    motion_blurred(img, n, None, |im, k| {
         let t = t0 + k * blur / fps;
         let off = Vec2::new(shake(t, 0) * amt, shake(t, 1) * amt);
         // zoom in a little with the shake so edges stay covered
