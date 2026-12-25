@@ -820,7 +820,10 @@ fn keyers_known_values() {
 
 #[test]
 fn colour_replace_and_cineon() {
-    let o = run("color_replace", &inst("color_replace"), &solid(2, 2, [1.0, 0.0, 0.0]), &cx());
+    // an instance saved before #6385 (no `reference_selection` flag) paints the flat replace colour
+    let mut saved = inst("color_replace");
+    saved.params.remove("reference_selection");
+    let o = run("color_replace", &saved, &solid(2, 2, [1.0, 0.0, 0.0]), &cx());
     let p = enc_px(&o, 0, 0);
     assert!(p[2] > 0.9 && p[0] < 0.1, "{p:?}");
     // Cineon: code 685 → white, 95 → black; log→lin→log round trip
@@ -840,6 +843,295 @@ fn colour_replace_and_cineon() {
         let back = color::cineon_value(l, &color::CineonParams { mode: 1, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 });
         assert!(close(back, v, 2e-3), "{v} → {l} → {back}");
     }
+}
+
+/// One row of patches, 8-bit display colours, with their alphas (premultiplied in the image).
+fn patches(cs: &[([f32; 3], f32)]) -> Image {
+    let mut img = Image::new(cs.len(), 1);
+    for (x, (c, a)) in cs.iter().enumerate() {
+        let l = dec(c.map(|v| v / 255.0));
+        img.px[x * 4..x * 4 + 4].copy_from_slice(&[l[0] * a, l[1] * a, l[2] * a, *a]);
+    }
+    img
+}
+
+/// Rec.601 luma of an 8-bit display colour, 0..1.
+fn y601(c: [f32; 3]) -> f32 {
+    (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255.0
+}
+
+/// #6385: a new Color Pass keeps exactly the colours whose largest channel difference from the
+/// key, on 8-bit display values, is at most 2 × Similarity, and greys the others to the Rec.601
+/// luma of their display values; Reverse greys the kept side instead. Alpha is unchanged. An
+/// instance saved before (no `reference_selection` flag) keeps its round, wider selection.
+#[test]
+fn color_pass_selects_by_the_largest_channel_difference_on_new_instances_only() {
+    // key (200, 120, 60) at Similarity 10: at most 20 in every channel
+    // (patch, alpha, kept by a new instance)
+    let cs: [([f32; 3], f32, bool); 6] = [
+        ([200.0, 120.0, 60.0], 1.0, true),
+        ([220.0, 120.0, 60.0], 1.0, true),  // on the limit: kept
+        ([221.0, 120.0, 60.0], 1.0, false), // just outside
+        ([175.0, 120.0, 60.0], 1.0, false), // red alone decides
+        ([180.0, 100.0, 40.0], 0.5, true),  // darker by 20 in every channel, half transparent
+        ([60.0, 120.0, 200.0], 1.0, false),
+    ];
+    let img = patches(&cs.map(|(c, a, _)| (c, a)));
+    let mut new = inst("color_pass");
+    set(&mut new, "color", ParamValue::Color([200.0 / 255.0, 120.0 / 255.0, 60.0 / 255.0, 1.0]));
+    let mut saved = new.clone();
+    saved.params.remove("reference_selection");
+    let kept = |o: &Image, x: usize| {
+        let p = enc_px(o, x, 0);
+        (0..3).all(|k| close(p[k], cs[x].0[k] / 255.0, 1e-3))
+    };
+    for reverse in [false, true] {
+        set(&mut new, "reverse", ParamValue::Bool(reverse));
+        let o = run("color_pass", &new, &img, &cx());
+        for (x, (c, a, inside)) in cs.iter().enumerate() {
+            let p = enc_px(&o, x, 0);
+            assert!(close(p[3], *a, 1e-6), "patch {x}: alpha {}", p[3]);
+            if inside != &reverse {
+                assert!(kept(&o, x), "patch {x} {c:?} (reverse {reverse}) should be kept: {p:?}");
+            } else {
+                let y = y601(*c);
+                assert!((0..3).all(|k| close(p[k], y, 1.0 / 255.0)), "patch {x} {c:?} (reverse {reverse}) should be grey {y}: {p:?}");
+            }
+        }
+    }
+    // the saved instance keeps the two near reds just outside the limit and greys the darker patch
+    let o = run("color_pass", &saved, &img, &cx());
+    assert!(kept(&o, 0) && kept(&o, 2) && kept(&o, 3) && !kept(&o, 4), "saved: {:?}", (0..6).map(|x| enc_px(&o, x, 0)).collect::<Vec<_>>());
+    // a super-white red greys as the clipped red does
+    set(&mut new, "reverse", ParamValue::Bool(false));
+    let o = run("color_pass", &new, &super_white_red(), &cx());
+    let (hot, red) = (enc_px(&o, 0, 0), enc_px(&o, 1, 0));
+    assert!((0..3).all(|k| close(hot[k], red[k], 1e-4)), "super-white {hot:?}, red {red:?}");
+}
+
+/// Two patches: a super-white red (linear 1.6, 0, 0) and the red it clips to (1, 0, 0).
+fn super_white_red() -> Image {
+    let mut img = Image::new(2, 1);
+    img.px.copy_from_slice(&[1.6, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
+    img
+}
+
+/// #6385: a new Color Replace selects as Color Pass does. Without Solid Colors it paints the
+/// replace colour at the selected pixel's Rec.601 brightness, with Solid Colors the replace colour
+/// itself; other pixels and alpha are unchanged.
+#[test]
+fn color_replace_keeps_the_pixels_brightness_on_new_instances() {
+    // red to blue at Similarity 10: at most 20 in every channel from (255, 0, 0)
+    let cs: [([f32; 3], f32, bool); 4] =
+        [([255.0, 0.0, 0.0], 1.0, true), ([240.0, 15.0, 10.0], 0.5, true), ([230.0, 0.0, 0.0], 1.0, false), ([0.0, 200.0, 0.0], 1.0, false)];
+    let img = patches(&cs.map(|(c, a, _)| (c, a)));
+    let mut e = inst("color_replace");
+    for solid in [false, true] {
+        set(&mut e, "solid", ParamValue::Bool(solid));
+        let o = run("color_replace", &e, &img, &cx());
+        for (x, (c, a, inside)) in cs.iter().enumerate() {
+            let p = enc_px(&o, x, 0);
+            assert!(close(p[3], *a, 1e-6), "patch {x}: alpha {}", p[3]);
+            let want = match (inside, solid) {
+                (false, _) => c.map(|v| v / 255.0),
+                (true, false) => [0.0, 0.0, y601(*c)],
+                (true, true) => [0.0, 0.0, 1.0],
+            };
+            assert!((0..3).all(|k| close(p[k], want[k], 1.0 / 255.0)), "patch {x} {c:?} (solid {solid}): {p:?}, want {want:?}");
+        }
+    }
+    // a super-white red is replaced as the clipped red is: no brighter than the replace colour
+    set(&mut e, "solid", ParamValue::Bool(false));
+    let o = run("color_replace", &e, &super_white_red(), &cx());
+    let (hot, red) = (enc_px(&o, 0, 0), enc_px(&o, 1, 0));
+    assert!((0..3).all(|k| close(hot[k], red[k], 1e-4)), "super-white {hot:?}, red {red:?}");
+}
+
+/// A row of `n` pixels: key green (0, 177, 64) on the left `half` of them, skin (224, 172, 140) on
+/// the rest, as 8-bit display colours.
+fn green_then_skin(n: usize, half: usize) -> Image {
+    let cs: Vec<([f32; 3], f32)> = (0..n).map(|x| (if x < half { [0.0, 177.0, 64.0] } else { [224.0, 172.0, 140.0] }, 1.0)).collect();
+    patches(&cs)
+}
+
+fn color_key_at(tol: f64, thin: f64, feather: f64, saved: bool) -> EffectInstance {
+    let mut e = inst("color_key");
+    set(&mut e, "color", ParamValue::Color([0.0, 177.0 / 255.0, 64.0 / 255.0, 1.0]));
+    setf(&mut e, "tolerance", tol);
+    setf(&mut e, "thin", thin);
+    setf(&mut e, "feather", feather);
+    if saved {
+        e.params.remove(filmcraft_project::effect::REFERENCE_KEY);
+    }
+    e
+}
+
+fn alphas(o: &Image) -> Vec<f32> {
+    (0..o.w).map(|x| o.get(x, 0)[3]).collect()
+}
+
+/// #6388: on a new Color Key the matte is hard (a pixel is keyed or kept), Edge Feather softens
+/// the edge into the kept side and the keyed side, and a wider Feather softens over more pixels.
+/// A saved instance (no `reference_key` flag) keeps its earlier edge.
+#[test]
+fn color_key_feather_softens_the_edge_on_new_instances() {
+    let img = green_then_skin(64, 32);
+    let hard = alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, false), &img, &cx()));
+    assert!(hard.iter().all(|&a| a == 0.0 || a == 1.0), "a new Color Key's matte is hard: {hard:?}");
+    let soft = |f: f64| alphas(&run("color_key", &color_key_at(50.0, 0.0, f, false), &img, &cx()));
+    let (a, b) = (soft(5.0), soft(20.0));
+    let count = |v: &[f32]| v.iter().filter(|&&a| a > 0.01 && a < 0.99).count();
+    assert!(count(&a) >= 2, "Feather 5 leaves no soft edge: {a:?}");
+    assert!(count(&b) > count(&a), "Feather 20 is not softer than 5: {} against {}", count(&b), count(&a));
+    assert!(a[31] > 0.0 && a[32] < 1.0, "the feather reaches both sides of the edge: {a:?}");
+    // the earlier model had its own soft edge between keyed and kept, so a gradient from the key to
+    // skin has fractional alphas on a saved instance and none on a new one
+    let n = 200;
+    let ramp = patches(
+        &(0..n)
+            .map(|x| {
+                let t = x as f32 / (n - 1) as f32;
+                ([224.0 * t, 177.0 - 5.0 * t, 64.0 + 76.0 * t], 1.0)
+            })
+            .collect::<Vec<_>>(),
+    );
+    let partial = |v: &[f32]| v.iter().any(|&a| a > 0.01 && a < 0.99);
+    assert!(!partial(&alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, false), &ramp, &cx()))));
+    assert!(partial(&alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, true), &ramp, &cx()))), "a saved Color Key renders as before");
+}
+
+/// #6388: Edge Thin erodes the kept matte by that many whole pixels, a negative value grows it;
+/// a saved instance ignores Edge Thin as it always did.
+#[test]
+fn color_key_negative_thin_grows_the_matte_on_new_instances() {
+    let img = green_then_skin(64, 32);
+    let kept = |thin: f64, saved: bool| alphas(&run("color_key", &color_key_at(50.0, thin, 0.0, saved), &img, &cx())).iter().filter(|&&a| a > 0.5).count();
+    let (grown, plain, thinned) = (kept(-3.0, false), kept(0.0, false), kept(3.0, false));
+    assert!(grown > plain && plain > thinned, "kept pixels: grown {grown}, plain {plain}, thinned {thinned}");
+    assert_eq!(plain - thinned, 3, "Edge Thin 3 takes three pixels off the kept side");
+    assert_eq!(grown - plain, 3, "Edge Thin -3 gives three pixels back");
+    let a = alphas(&run("color_key", &color_key_at(50.0, 3.0, 0.0, true), &img, &cx()));
+    let b = alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, true), &img, &cx()));
+    assert_eq!(a, b, "a saved Color Key does not read Edge Thin");
+}
+
+#[test]
+fn transparent_borders_do_not_grow_or_feather_into_keyed_pixels() {
+    let mut img = green_then_skin(2, 2);
+    img.px[..4].fill(0.0);
+    for (thin, feather) in [(-1.0, 0.0), (0.0, 5.0)] {
+        let out = run("color_key", &color_key_at(50.0, thin, feather, false), &img, &cx());
+        assert_eq!(alphas(&out), [0.0, 0.0]);
+    }
+}
+
+#[test]
+fn color_key_edge_controls_stop_at_their_limits_before_scaling() {
+    let img = green_then_skin(64, 32);
+    let ctx = FxCtx { px_scale: 0.5, ..cx() };
+    let matte = |thin, feather| alphas(&run("color_key", &color_key_at(50.0, thin, feather, false), &img, &ctx));
+    assert_eq!(matte(8.0, 0.0), matte(5.0, 0.0));
+    assert_eq!(matte(-8.0, 0.0), matte(-5.0, 0.0));
+    assert_eq!(matte(0.0, 70.0), matte(0.0, 50.0));
+}
+
+/// #6388: Color Tolerance is a Euclidean distance in 8-bit RGB: a colour 40 from the key in one
+/// channel is keyed at Tolerance 50, a lighter one 30 off in every channel (about 52) and one 40
+/// off in two channels (about 57) are not, and Tolerance 100 keys them.
+#[test]
+fn color_key_tolerance_is_an_rgb_distance_on_new_instances() {
+    let img = patches(&[([0.0, 177.0, 64.0], 1.0), ([0.0, 177.0, 104.0], 1.0), ([30.0, 207.0, 94.0], 1.0), ([0.0, 137.0, 104.0], 1.0)]);
+    let at = |tol: f64| alphas(&run("color_key", &color_key_at(tol, 0.0, 0.0, false), &img, &cx()));
+    assert_eq!(at(50.0), vec![0.0, 0.0, 1.0, 1.0]);
+    // 55 keys the 52 patch but not the 57 one: Euclidean, not the sum of differences (which keys
+    // neither) or the largest (which keys both)
+    assert_eq!(at(55.0), vec![0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(at(100.0), vec![0.0, 0.0, 0.0, 0.0]);
+}
+
+fn ultra_green_picture() -> Image {
+    // key green, then teal, dark green, light green, skin and mid grey
+    patches(&[
+        ([0.0, 177.0, 64.0], 1.0),
+        ([0.0, 140.0, 120.0], 1.0),
+        ([20.0, 90.0, 40.0], 1.0),
+        ([120.0, 200.0, 120.0], 1.0),
+        ([224.0, 172.0, 140.0], 1.0),
+        ([128.0, 128.0, 128.0], 1.0),
+    ])
+}
+
+fn ultra_at(set_values: &[(&str, f64)], saved: bool) -> EffectInstance {
+    let mut e = inst("ultra_key");
+    set(&mut e, "key_color", ParamValue::Color([0.0, 177.0 / 255.0, 64.0 / 255.0, 1.0]));
+    for (k, v) in set_values {
+        setf(&mut e, k, *v);
+    }
+    if saved {
+        e.params.remove(filmcraft_project::effect::REFERENCE_KEY);
+    }
+    e
+}
+
+/// #6388: on a new Ultra Key Pedestal acts at Setting Default and takes opacity away from the
+/// colours near the key (not from the key's far colours), and the key itself and far colours stay
+/// as they were. A saved instance (no `reference_key` flag) still ignores Pedestal at Setting
+/// Default, where the preset's value wins.
+#[test]
+fn ultra_key_pedestal_reduces_near_green_alpha_at_setting_default() {
+    let img = ultra_green_picture();
+    let at = |ped: f64, saved: bool| alphas(&run("ultra_key", &ultra_at(&[("pedestal", ped)], saved), &img, &cx()));
+    let (low, high) = (at(0.0, false), at(50.0, false));
+    for x in [1, 2, 3] {
+        assert!(high[x] < low[x] - 0.02, "patch {x}: Pedestal 50 {} is not below Pedestal 0 {}", high[x], low[x]);
+    }
+    assert!(high[0] < 0.01 && high[4] > 0.99 && high[5] > 0.99, "key stays keyed, far colours opaque: {high:?}");
+    assert_eq!(at(0.0, true), at(50.0, true), "a saved Ultra Key keeps the Default preset's Pedestal");
+}
+
+/// #6388: Transparency scales how much of the matte is open (a lower value opens the near-green
+/// colours more), and Shadow and Highlight open darker and brighter colours than the key.
+#[test]
+fn ultra_key_transparency_shadow_and_highlight_move_the_matte_on_new_instances() {
+    let img = ultra_green_picture();
+    let at = |k: &str, v: f64| alphas(&run("ultra_key", &ultra_at(&[(k, v)], false), &img, &cx()));
+    let (lo, hi) = (at("transparency", 20.0), at("transparency", 80.0));
+    assert!(lo[1] > hi[1] && lo[3] > hi[3], "Transparency 20 {lo:?} should be more opaque than 80 {hi:?}");
+    // dark green is darker than the key, light green brighter
+    assert!(at("shadow", 100.0)[2] > at("shadow", 0.0)[2] + 0.2, "Shadow opens dark green");
+    assert!(at("highlight", 50.0)[3] > at("highlight", 0.0)[3] + 0.05, "Highlight opens light green");
+    assert!((at("shadow", 100.0)[3] - at("shadow", 0.0)[3]).abs() < 1e-6, "Shadow leaves brighter colours alone");
+    assert!((at("highlight", 50.0)[2] - at("highlight", 0.0)[2]).abs() < 1e-6, "Highlight leaves darker colours alone");
+}
+
+/// #6388: a new Extract's Softness ramps across each level, centred on it, so a grey at the Black
+/// level is half way, a grey inside the band is white and one beyond the White ramp is black; the
+/// band is wider for the same Softness when Black and White are further apart. Softness 0 is hard,
+/// a grey at Black in and a grey at White out. A saved instance keeps its one-sided ramp.
+#[test]
+fn extract_softness_ramps_across_the_levels_on_new_instances() {
+    let grey = |g: &[f32]| patches(&g.iter().map(|&v| ([v; 3], 1.0)).collect::<Vec<_>>());
+    let img = grey(&[30.0, 64.0, 128.0, 192.0, 226.0]);
+    let extract = |soft: f64, saved: bool| {
+        let mut e = inst("extract");
+        for (k, v) in [("black", 64.0), ("white", 192.0), ("softness", soft)] {
+            setf(&mut e, k, v);
+        }
+        if saved {
+            e.params.remove(filmcraft_project::effect::REFERENCE_LUMA);
+        }
+        let o = run("extract", &e, &img, &cx());
+        (0..5).map(|x| enc_px(&o, x, 0)[0]).collect::<Vec<_>>()
+    };
+    let hard = extract(0.0, false);
+    assert_eq!(hard.iter().map(|v| v.round()).collect::<Vec<_>>(), [0.0, 1.0, 1.0, 0.0, 0.0], "hard band: {hard:?}");
+    let soft = extract(25.0, false);
+    assert!(close(soft[1], 0.5, 0.01) && close(soft[3], 0.5, 0.01), "half way at both levels: {soft:?}");
+    assert!(soft[0] < 0.01 && soft[2] > 0.99 && soft[4] < 0.01, "outside and inside the ramps: {soft:?}");
+    let wide = extract(75.0, false);
+    assert!(wide[0] > soft[0] && wide[4] > soft[4], "a larger Softness reaches further out: {wide:?}");
+    let saved = extract(25.0, true);
+    assert!(saved[1] < 0.01, "a saved Extract keeps its ramp above the level, so Black itself is 0: {saved:?}");
 }
 
 #[test]
@@ -2306,6 +2598,14 @@ mod hostile_work {
         let o = run(id, e, &img, c);
         assert!(t.elapsed() < Duration::from_secs(20), "{id} took {:?}", t.elapsed());
         assert!(o.px.iter().all(|v| v.is_finite()), "{id}");
+    }
+
+    #[test]
+    fn color_key_out_of_range_edges_do_not_overflow_the_blur() {
+        let img = green_then_skin(64, 32);
+        let matte = |thin, feather| alphas(&run("color_key", &color_key_at(50.0, thin, feather, false), &img, &cx()));
+        assert_eq!(matte(0.0, 1e5), matte(0.0, 50.0));
+        assert_eq!(matte(f64::INFINITY, f64::INFINITY), matte(0.0, 0.0));
     }
 
     #[test]

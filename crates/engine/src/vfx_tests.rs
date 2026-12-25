@@ -223,6 +223,38 @@ fn new_effect_params_are_settable_and_keyframable() {
     assert!(img.px.iter().all(|v| v.is_finite()));
 }
 
+/// #6388: on a new Ultra Key (`reference_key`) Setting Default leaves the sliders alone and Relaxed
+/// writes the reference's rows; a saved instance (no flag) still gets the earlier rows.
+#[test]
+fn ultra_key_setting_follows_the_reference_rows_on_new_instances_only() {
+    let param = |s: &Session, clip: u64, id: &str| {
+        s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effect("ultra_key").unwrap().param(id).unwrap().value.as_f64()
+    };
+    let set = |s: &mut Session, clip: u64, id: &str, v: i64| {
+        s.execute("effects.setParam", json!({"clip": clip, "effect": "ultra_key", "param": id, "value": v})).unwrap();
+    };
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "ultra_key"})).unwrap();
+    set(&mut s, clip, "pedestal", 30);
+    set(&mut s, clip, "setting", 0);
+    assert_eq!(param(&s, clip, "pedestal"), Some(30.0), "Default leaves Pedestal alone on a new instance");
+    set(&mut s, clip, "setting", 1);
+    for (id, v) in filmcraft_project::effect::reference_ultra_key_setting(1).unwrap() {
+        assert_eq!(param(&s, clip, id), Some(*v), "Relaxed {id}");
+    }
+    // an instance saved before: no flag, so Default writes the earlier rows, Pedestal 10
+    s.edit_sequence("Old Ultra Key", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects.iter_mut().find(|e| e.effect == "ultra_key").unwrap().params.remove(filmcraft_project::effect::REFERENCE_KEY);
+        Ok(())
+    })
+    .unwrap();
+    set(&mut s, clip, "pedestal", 30);
+    set(&mut s, clip, "setting", 0);
+    assert_eq!(param(&s, clip, "pedestal"), Some(10.0));
+}
+
 #[test]
 fn ultra_key_setting_writes_aggressive_parameters() {
     let mut s = demo();
