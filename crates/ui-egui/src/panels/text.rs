@@ -88,6 +88,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     use craft::ui::layout_components::Stack;
     use craft::ui::tabs::{Tab, TabKind, TabStrip, TextTabLook};
 
+    if app.ui.text_tab != "Captions" {
+        app.ui.caption_text_focus = None;
+    }
     let shown = tab_of(&app.ui.text_tab);
     let current = TEXT_TABS.iter().position(|tab| *tab == shown).unwrap_or(2);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));

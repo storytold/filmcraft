@@ -1226,15 +1226,15 @@ fn route_command(
             return Ok(json!({"dialog": "markerProperties"}));
         }
         "mode.home" => {
-            app.ui.mode = Mode::Home;
+            app.set_mode(Mode::Home);
             return Ok(Value::Null);
         }
         "mode.import" => {
-            app.ui.mode = Mode::Import;
+            app.set_mode(Mode::Import);
             return Ok(Value::Null);
         }
         "mode.edit" => {
-            app.ui.mode = Mode::Edit;
+            app.set_mode(Mode::Edit);
             return Ok(Value::Null);
         }
         "mode.export" => {

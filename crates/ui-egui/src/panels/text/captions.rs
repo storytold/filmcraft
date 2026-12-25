@@ -52,6 +52,17 @@ impl ItemSource<filmcraft_project::ClipId> for CaptionRows<'_> {}
 
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let project = app.session.project.clone();
+    if app.ui.caption_text_focus.is_some_and(|(epoch, sequence, track, caption)| {
+        epoch != app.session.document_epoch
+            || Some(sequence) != app.session.state.active_sequence
+            || app.session.state.caption_selection.as_slice() != [caption]
+            || !project
+                .sequence(sequence)
+                .and_then(|seq| seq.caption_tracks.iter().find(|candidate| candidate.id == track))
+                .is_some_and(|candidate| !candidate.locked && candidate.caption(caption).is_some())
+    }) {
+        app.ui.caption_text_focus = None;
+    }
     let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         crate::panels::empty_state(tl!("Open a sequence to work with captions")).show(&mut child);
@@ -78,6 +89,17 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let track_idx = sel.first().and_then(|c| seq.caption_tracks.iter().position(|tr| tr.caption(*c).is_some())).unwrap_or(0);
     let track_idx = app.ui.caption_track.and_then(|id| seq.caption_tracks.iter().position(|track| track.id == id)).unwrap_or(track_idx);
     let track = &seq.caption_tracks[track_idx];
+    let focus_target = app.ui.caption_text_focus.filter(|(epoch, sequence, track_id, caption)| {
+        *epoch == app.session.document_epoch
+            && Some(*sequence) == app.session.state.active_sequence
+            && *track_id == track.id
+            && sel.as_slice() == [*caption]
+            && !track.locked
+            && track.caption(*caption).is_some()
+    });
+    if app.ui.caption_text_focus.is_some() && focus_target.is_none() {
+        app.ui.caption_text_focus = None;
+    }
 
     let ph = app.session.playhead();
     let styles = StyleMenu {
@@ -145,7 +167,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if current.is_none() {
                 app.ui.caption_followed = None;
             }
-            let reveal = current.filter(|id| app.ui.caption_followed != Some(*id) && !crate::framework::field_focused(ui.ctx(), None));
+            let reveal = focus_target
+                .map(|(_, _, _, id)| id)
+                .or_else(|| current.filter(|id| app.ui.caption_followed != Some(*id) && !crate::framework::field_focused(ui.ctx(), None)));
             if let Some(id) = reveal {
                 app.ui.caption_followed = Some(id);
             }
@@ -156,6 +180,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             // Graphics and Transcript tabs do). The list is built in the well's body, so each run of the body shows
             // the whole list, its reveal included.
             let mut shown = None;
+            let focus_ctx = ui.ctx().clone();
+            let focused = std::rc::Rc::new(std::cell::Cell::new(false));
             Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
                 let mut list = List::new(tl!("Captions"))
                     // Production set the captions on one well and lifted every second caption on a band (row 1780).
@@ -194,6 +220,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                     let actions = pending.clone();
                     let caption = c.id;
+                    let focus_ctx = focus_ctx.clone();
+                    let focused = focused.clone();
                     let selected = sel.contains(&caption);
                     let original = c.text.clone();
                     let field = TextField::new(tl!("Caption text"), Bind::given(original.clone()))
@@ -207,6 +235,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .lead_key(format!("text.captions.{}.goto", c.id.0))
                         .automation_key(format!("text.captions.{}.row", c.id.0))
                         .label_field(field, move |out| {
+                            if focus_target.is_some_and(|(_, _, _, target)| target == caption)
+                                && craft::ui::runtime::focus::request(&focus_ctx, craft::ui::runtime::focus::FocusTarget::Id(out.response.id))
+                            {
+                                focused.set(true);
+                            }
                             if out.response.gained_focus() && !selected {
                                 actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
                             }
@@ -224,6 +257,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     row
                 }));
             });
+            if focused.get() {
+                app.ui.caption_text_focus = None;
+            }
             let Some(output) = shown else { return };
             let lead_clicked = output.events.iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::LeadClicked { .. })));
             for event in output.events {

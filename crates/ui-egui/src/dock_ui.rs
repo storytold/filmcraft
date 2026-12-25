@@ -280,6 +280,7 @@ impl FilmcraftApp {
         }
         self.ui.dock = layout;
         self.ui.closed_floating = closed_floating;
+        self.cancel_hidden_caption_text_focus();
         // As in production, an applied Activate brings its panel forward: for a panel in a
         // floating window the next dock pass raises that window once. A docked panel's tab is
         // already in front. Either way key focus stays where it was: production's raised window
@@ -480,6 +481,7 @@ impl FilmcraftApp {
             self.raise_program_for_timeline();
         }
         crate::sequence_tabs::apply(self, &ctx, seq_events);
+        self.cancel_hidden_caption_text_focus();
     }
 
     /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,

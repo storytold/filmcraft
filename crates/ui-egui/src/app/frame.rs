@@ -131,6 +131,7 @@ impl FilmcraftApp {
             )
             .body(|ui, _, app: &mut FilmcraftApp| {
                 panels::dialogs::windows(app, ui);
+                app.cancel_hidden_caption_text_focus();
                 if app.ui.fullscreen_program {
                     // The backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the framework shell's full-screen mode; the body draws the monitor only.
                     let full = ui.max_rect();
@@ -173,6 +174,23 @@ impl FilmcraftApp {
         }
         if surface_clicked {
             self.ui.status.clear();
+        }
+    }
+
+    /// Consume a one-shot caption-focus request if the UI route that owns its field is no longer drawn.
+    /// `show_panel(Text)` has already activated the panel when a command creates a request, so body dispatch keeps
+    /// that first frame and dock completion cancels a close or tab change applied during the pass.
+    pub(crate) fn cancel_hidden_caption_text_focus(&mut self) {
+        if self.ui.caption_text_focus.is_none() {
+            return;
+        }
+        use crate::dock::LayoutExt as _;
+        let text_is_drawn = self.ui.mode == state::Mode::Edit
+            && !self.ui.fullscreen_program
+            && self.ui.dock.is_visible(crate::dock::PanelKind::Text)
+            && self.ui.keys.maximized.is_none_or(|panel| panel == crate::dock::PanelKind::Text);
+        if !text_is_drawn {
+            self.ui.caption_text_focus = None;
         }
     }
 
@@ -303,5 +321,71 @@ impl FilmcraftApp {
         if out.closed.is_some() {
             self.ui_error = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod caption_focus_lifecycle_tests {
+    use super::FilmcraftApp;
+    use crate::{dock::PanelKind, state::Mode};
+
+    fn pending(app: &mut FilmcraftApp) {
+        app.ui.caption_text_focus = Some((0, filmcraft_project::ItemId(1), filmcraft_project::TrackId(2), filmcraft_project::ClipId(3)));
+    }
+
+    #[test]
+    fn hidden_edit_dock_cancels_pending_caption_focus_without_replaying_it_on_reopen() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.ui.mode = Mode::Edit;
+        app.show_panel(PanelKind::Text);
+        pending(&mut app);
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_some(), "a newly opened, visible Text panel keeps its request");
+
+        app.set_mode(Mode::Home);
+        assert!(app.ui.caption_text_focus.is_none(), "leaving Edit cancels the pending request");
+        app.set_mode(Mode::Edit);
+        app.show_panel(PanelKind::Text);
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_none(), "reopening Text does not replay the old request");
+
+        pending(&mut app);
+        app.apply_dock(craft::behavior::dock::Action::close(PanelKind::Text)).unwrap();
+        assert!(app.ui.caption_text_focus.is_none(), "the close mutation cancels its request immediately");
+        app.show_panel(PanelKind::Text);
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_none(), "restoring Text does not replay the closed request");
+    }
+
+    #[test]
+    fn switching_to_a_workspace_without_text_cancels_caption_focus_at_replacement() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.ui.mode = Mode::Edit;
+        app.show_panel(PanelKind::Text);
+        let mut layout = app.ui.dock.clone();
+        layout.apply(craft::behavior::dock::Action::close(PanelKind::Text)).unwrap();
+        app.workspaces = craft::behavior::dock::WorkspaceSet::new(vec![craft::behavior::dock::NamedWorkspace::new(
+            "textless",
+            "Textless",
+            craft::behavior::dock::Workspace::new(layout),
+        )]);
+        pending(&mut app);
+
+        app.show_current_workspace();
+
+        assert!(app.ui.caption_text_focus.is_none(), "workspace layout replacement cancels the hidden request");
+    }
+
+    #[test]
+    fn closing_to_home_cancels_caption_focus_at_the_mode_transition() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.ui.mode = Mode::Edit;
+        app.show_panel(PanelKind::Text);
+        pending(&mut app);
+
+        app.show_home_without_project();
+
+        assert_eq!(app.ui.mode, Mode::Home);
+        assert!(app.ui.caption_text_focus.is_none(), "the close-to-Home route cancels before the next frame");
     }
 }
