@@ -78,9 +78,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         })
         .show(ui);
     if let Some(cmd) = card_action {
-        if let Err(e) = crate::menus::invoke(app, &ctx, cmd, json!({})) {
-            app.status(e);
+        match crate::menus::invoke(app, &ctx, cmd, json!({})) {
+            // Browse files… only opened the file dialog: this page stays until files are chosen (`app/files.rs`).
+            Ok(answer) if answer["dialog"] == "open" => {}
+            Ok(_) => app.ui.mode = crate::state::Mode::Edit,
+            Err(e) => app.status(e),
         }
-        app.ui.mode = crate::state::Mode::Edit;
     }
 }
