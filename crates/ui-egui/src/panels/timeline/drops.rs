@@ -10,7 +10,7 @@ use craft::timeline::{TrackId as LaneId, TrackKind as LaneKind};
 use craft::ui::runtime::drag::{DropMark, DropTarget, OsFiles};
 use egui::{Pos2, Rect};
 use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackKind};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -83,6 +83,43 @@ fn destination(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, so
     (has && carries(kind)).then_some(Dest::New(kind))
 }
 
+/// Which kinds of stream a drop of `item` has to place, as `(video, audio)`. A sequence dropped as its
+/// clips (the nest toggle off) has the kinds it has clips of.
+fn carried(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (bool, bool) {
+    let (_, range) = spans(app, seq, item, source);
+    let (video, audio) = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
+    (video > 0, audio > 0)
+}
+
+/// Which kinds of stream a drop on `dest` of an item that has these ([`carried`]) may place (#4916):
+/// the kind of the row it is dropped on always, and the other kind only while one of its tracks
+/// carries the source patch (the A1 / V1 button is on). A sequence with no track of the other kind
+/// has no patch to turn off, and an item with no stream of the row's kind keeps both, so the drop
+/// never places nothing.
+fn streams(app: &FilmcraftApp, seq: &Sequence, dest: &Dest, (has_video, has_audio): (bool, bool)) -> (bool, bool) {
+    let tg = app.session.targeting();
+    let video_patched = tg.video_dest.is_some() || seq.video_tracks.is_empty();
+    let audio_patched = tg.audio_dest.is_some() || seq.audio_tracks.is_empty();
+    match dest {
+        Dest::Row { kind: TrackKind::Video, .. } | Dest::New(TrackKind::Video) if has_video => (true, audio_patched),
+        Dest::Row { kind: TrackKind::Audio, .. } | Dest::New(TrackKind::Audio) if has_audio => (video_patched, true),
+        _ => (true, true),
+    }
+}
+
+/// The items of a drop on `dest` that have something to place, each with the kinds of stream it may
+/// place ([`streams`]): an item with nothing to place is left out, the rest go on.
+fn kept(app: &FilmcraftApp, seq: &Sequence, dest: &Dest, items: &[ItemId], source: Option<SourceDrag>) -> Vec<(ItemId, bool, bool)> {
+    items
+        .iter()
+        .filter_map(|&item| {
+            let (has_video, has_audio) = carried(app, seq, item, source);
+            let (with_video, with_audio) = streams(app, seq, dest, (has_video, has_audio));
+            ((with_video && has_video) || (with_audio && has_audio)).then_some((item, with_video, with_audio))
+        })
+        .collect()
+}
+
 /// The `(video, audio)` destination track ids of a drop on the row `index` of `kind`: the other kind
 /// goes on the track of the same number, else the first.
 fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value) {
@@ -93,8 +130,8 @@ fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value
 }
 
 /// #1887: the rows a Project drop fills, as bands named `dropPreview.<V or A><n>`: the picture from
-/// the video destination up, the sound from the audio destination down. Of several dropped files,
-/// the `file`th (counted from 0) names its bands `dropPreview.<V or A><n>.<file + 1>`, so no two
+/// the video destination up, the sound from the audio destination down. Of several dropped items or
+/// files, the `file`th (counted from 0) names its bands `dropPreview.<V or A><n>.<file + 1>`, so no two
 /// bands share an automation key.
 fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: TimeRange, cmd: bool, file: usize) -> Vec<DropBand> {
     let part = |letter: char, number: usize| {
@@ -115,8 +152,7 @@ fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: T
                     let at = i.saturating_add(lane);
                     seq.tracks(kind).get(at).map(|t| DropBand::new(range, part(letter, at.saturating_add(1))).track(lane_id(t.id)))
                 }
-                None => (lane == 0 && matches!(dest, Dest::New(k) if *k == kind))
-                    .then(|| DropBand::new(range, part(letter, seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
+                None => (lane == 0).then(|| DropBand::new(range, part(letter, seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
             };
             if let Some(band) = band {
                 bands.push(if bands.is_empty() && cmd { band.tag(tl!("Insert").to_string()) } else { band });
@@ -137,23 +173,51 @@ pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<Drop
         .collect()
 }
 
-/// The duration the item takes as a drop, and the source range placement counts lanes over.
+/// The duration the item takes as a drop, and the source range placement counts lanes over. A
+/// Project clip goes in from its In mark to its Out mark, as `timeline.place` takes it; an empty
+/// sequence has no length ([`landed`] gives it its one frame).
 fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
     let rate = seq.settings.frame_rate;
     let still = app.session.prefs.timeline.still_duration(rate);
-    let is_still = app.session.project.item(item).and_then(|i| i.as_media()).is_some_and(|m| m.info.kind == filmcraft_media::MediaKind::Still);
-    let dur = source
-        .map(|s| s.range.duration)
-        .unwrap_or_else(|| app.session.project.item(item).map(|i| i.duration()).filter(|d| d.0 > 0 && !is_still).unwrap_or(still));
-    (dur, source.map_or(TimeRange::new(Tick::ZERO, dur), |s| s.range))
+    if let Some(source) = source {
+        return (source.range.duration, source.range);
+    }
+    let media = app.session.project.item(item).and_then(|i| i.as_media());
+    let is_still = media.is_some_and(|m| m.info.kind == filmcraft_media::MediaKind::Still);
+    let full = app.session.project.item(item).map(|i| i.duration()).filter(|d| !is_still && (d.0 > 0 || media.is_none())).unwrap_or(still);
+    let start = media.and_then(|m| m.mark_in).unwrap_or(Tick::ZERO);
+    let end = media.and_then(|m| filmcraft_project::marked_end(m.mark_out, m.frame_rate())).unwrap_or(full);
+    let range = TimeRange::from_bounds(start, end.max(start));
+    (range.duration, range)
 }
 
-fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, source: Option<SourceDrag>) -> Option<DropPreview> {
-    let dest = destination(app, seq, spot, item, source)?;
-    let (dur, range) = spans(app, seq, item, source);
-    let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
-    let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd, 0);
-    (!bands.is_empty()).then_some(DropPreview::Bands(bands))
+/// Where `timeline.place` puts a clip of `dur` dropped at `at`: its start and its end each snap to
+/// the frame grid, and it fills at least one frame.
+fn landed(rate: FrameRate, at: Tick, dur: Tick) -> TimeRange {
+    let start = rate.snap_nearest(at);
+    TimeRange::from_bounds(start, rate.snap_nearest(at + dur).max(start + rate.frame_duration()))
+}
+
+/// Previews every track each dropped item fills, laid out end to end as [`place_items`] places them.
+fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId], source: Option<SourceDrag>) -> Option<DropPreview> {
+    let dest = destination(app, seq, spot, *items.first()?, source)?;
+    let rate = seq.settings.frame_rate;
+    let mut cursor = spot.at;
+    let mut all_bands = Vec::new();
+    for (n, (item, video, audio)) in kept(app, seq, &dest, items, source).into_iter().enumerate() {
+        let (dur, range) = spans(app, seq, item, source);
+        let (video, audio) = (video && source.is_none_or(|s| s.video), audio && source.is_none_or(|s| s.audio));
+        let lanes = app.session.placement_lanes(item, range, video, audio);
+        // the next item starts where the previous clip ended: a sequence dropped as its clips may end
+        // before its own end, when what runs longest is left out, and between two frames
+        let clips = app.session.placed_clips_duration(item, range, video, audio);
+        let whole = landed(rate, cursor, dur);
+        let range = clips.map_or(whole, |clips| landed(rate, cursor, clips.min(dur)));
+        cursor = clips.map_or(whole.end(), |clips| whole.start + clips.min(whole.duration));
+        // one Insert tag for the whole drop
+        all_bands.extend(bands(seq, &dest, lanes, range, spot.cmd && all_bands.is_empty(), n));
+    }
+    (!all_bands.is_empty()).then_some(DropPreview::Bands(all_bands))
 }
 
 /// The video track under the drop, for a template.
@@ -269,8 +333,8 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
         let seq = app.session.active_sequence()?;
         let spot = Spot::of_hover(hover);
         match hover.payload {
-            DragPayload::Item(items) => item_preview(app, seq, &spot, *items.first()?, None),
-            DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
+            DragPayload::Item(items) => items_preview(app, seq, &spot, items, None),
+            DragPayload::Source(source) => items_preview(app, seq, &spot, &[source.item], Some(*source)),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
             DragPayload::Files(paths) if !paths.is_empty() => {
@@ -423,12 +487,10 @@ fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[Strin
         let Some((lanes, dur)) = file_lanes_and_duration(app, seq, path, reuse_known) else {
             continue;
         };
-        // `timeline.place` snaps each clip's start and end to the frame grid, and the next file
-        // starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
-        let start = rate.snap_nearest(cursor);
-        let end = rate.snap_nearest(start + dur);
-        cursor = end;
-        all_bands.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), false, file));
+        // The next file starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
+        let range = landed(rate, cursor, dur);
+        cursor = range.end();
+        all_bands.extend(bands(seq, &dest, lanes, range, false, file));
     }
     if all_bands.is_empty() { files_placeholder(seq, spot, paths.len()) } else { DropPreview::Bands(all_bands) }
 }
@@ -496,18 +558,45 @@ fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: 
             Dest::New(TrackKind::Audio) => (seq.video_tracks.get(seq.audio_tracks.len()).map_or(json!("new"), |t| json!(t.id.0)), json!("new")),
         };
         let mut params = json!({"track": video, "audioTrack": audio, "time": spot.at.0, "insert": spot.cmd});
-        match items {
-            [one] => params["item"] = json!(one.0),
-            many => params["items"] = json!(many.iter().map(|i| i.0).collect::<Vec<_>>()),
-        }
-        if let Some(source) = source {
-            params["sourceIn"] = json!(source.range.start.0);
-            params["duration"] = json!(source.range.duration.0);
-            params["video"] = json!(source.video);
-            params["audio"] = json!(source.audio);
+        let kept = kept(app, seq, &dest, items, source);
+        match kept[..] {
+            [] => return,
+            [(only, with_video, with_audio)] => {
+                params["item"] = json!(only.0);
+                if let Some(source) = source {
+                    params["sourceIn"] = json!(source.range.start.0);
+                    params["duration"] = json!(source.range.duration.0);
+                    params["video"] = json!(source.video && with_video);
+                    params["audio"] = json!(source.audio && with_audio);
+                } else {
+                    // a stream the patch leaves out is named off; the other keeps the engine's default
+                    for (key, on) in [("video", with_video), ("audio", with_audio)] {
+                        if !on {
+                            params[key] = json!(false);
+                        }
+                    }
+                }
+            }
+            // an entry names a stream off only where the patch leaves it out
+            _ => {
+                let entry = |&(item, video, audio): &(ItemId, bool, bool)| {
+                    let mut e = json!({"item": item.0});
+                    for (key, on) in [("video", video), ("audio", audio)] {
+                        if !on {
+                            e[key] = json!(false);
+                        }
+                    }
+                    if video && audio { json!(item.0) } else { e }
+                };
+                params["items"] = json!(kept.iter().map(entry).collect::<Vec<_>>());
+            }
         }
         params
     };
+    finish_place(app, ctx, params);
+}
+
+fn finish_place(app: &mut FilmcraftApp, ctx: &egui::Context, params: Value) {
     if let Err(e) = crate::panels::clip_mismatch::execute(app, ctx, "timeline.place", params) {
         fail(app, e);
     }
