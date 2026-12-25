@@ -172,6 +172,10 @@ pub struct CommandSpec {
   queries such as `project.inspect`, `sequence.inspect`, `effects.list`, `jobs.list`). Ids follow
   the menu structure: `file.*`, `edit.*`, `clip.*`, `sequence.*`, `markers.*`, `timeline.*`,
   `effects.*`…
+  `effects.list {"search": "crop"}` searches effect names and IDs across folders,
+  including Legacy. The case-insensitive substring search combines with `kind`
+  and `folder`; an omitted or blank search leaves the listing unchanged.
+  `detail` still includes parameter information for matching effects.
 - `Session::execute(id, params)` finds the spec, checks `enabled`, runs it and appends it to the
   journal.
 - **Undo.** Edits go through `Session::edit(label, |project, state| …)` or

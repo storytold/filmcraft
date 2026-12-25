@@ -1986,3 +1986,34 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+#[test]
+fn effects_list_search_composes_with_existing_filters() {
+    let mut s = demo();
+    let all = s.execute("effects.list", json!({})).unwrap();
+    assert_eq!(s.execute("effects.list", json!({"search": "  "})).unwrap(), all);
+    let crop = s.execute("effects.list", json!({"search": "  CrOp  ", "detail": true})).unwrap();
+    let crop = crop.as_array().unwrap().iter().find(|e| e["id"] == "crop").unwrap();
+    assert_eq!(crop["name"], "Crop");
+    assert_eq!(crop["category"][0], "Legacy");
+    assert!(crop["paramInfo"].is_array());
+
+    let by_id = s.execute("effects.list", json!({"search": "horizontal_flip"})).unwrap();
+    let by_name = s.execute("effects.list", json!({"search": "Horizontal Flip"})).unwrap();
+    assert_eq!(by_id, by_name);
+    assert!(by_id.as_array().unwrap().iter().any(|e| e["id"] == "horizontal_flip"));
+    let filtered = s.execute("effects.list", json!({"search": "crop", "kind": "Video", "folder": "Legacy"})).unwrap();
+    assert!(filtered.as_array().unwrap().iter().any(|e| e["id"] == "crop"));
+    let excluded = s.execute("effects.list", json!({"search": "crop", "kind": "Audio"})).unwrap();
+    assert!(excluded.as_array().unwrap().is_empty());
+    assert!(s.execute("effects.list", json!({"search": "no-such-effect-1545"})).unwrap().as_array().unwrap().is_empty());
+
+    let ordered: Vec<_> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| ["id", "name"].iter().any(|k| e[k].as_str().is_some_and(|v| v.to_lowercase().contains("flip"))))
+        .cloned()
+        .collect();
+    assert_eq!(s.execute("effects.list", json!({"search": "flip"})).unwrap(), Value::Array(ordered));
+}
