@@ -319,7 +319,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             }
             let height = StyleCx::of_env(ui.ctx(), &Env::of(ui)).scroll_bar_of(ScrollBarKind::Docked).thickness;
             let bar = Rect::from_x_y_ranges(lanes.x_range(), egui::Rangef::point(row.output.rect.center().y).expand(height / 2.0));
-            TimelineView::new(tl!("Time"), Bind::bound(&mut view), format, end)
+            TimelineView::new(tl!("Time"), Bind::bound(&mut view), format, area.content_end())
                 .strip()
                 .bar()
                 .fit_origin(start)
@@ -329,7 +329,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             keyframes.set(Some(Keyframes { area, shown, view, lanes, playhead }));
         })
         .show_at(ui, rect, |ui, _| {
-            let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list);
+            let area = zoom::KeyframeArea::new(*clip, range, ui.available_width() - list, 2.0 * ui.spacing().scroll.bar_width);
             let shown = area.view(app);
             let mut view = shown;
             let lane_playhead = area.playhead(playhead);
@@ -363,7 +363,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();
-                                app.session.set_playhead(*time);
+                                // the ruler runs a margin past the clip's end (#5706); the playhead stays inside it
+                                app.session.set_playhead((*time).clamp(range.start, range.end()));
                             }
                         }
                         ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
