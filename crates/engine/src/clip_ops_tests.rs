@@ -584,6 +584,41 @@ fn duplicate_copies_an_items_metadata_and_split_marks_but_not_its_freeform_card(
     assert_eq!(s.project.item(ocean), Some(&before));
 }
 
+/// What the project keeps by an item's id goes with a copy of the item: the layers of a source graphic, a transcript
+/// and the script of a narration.
+#[test]
+fn a_duplicate_has_the_layers_the_transcript_and_the_script_of_its_source() {
+    let duplicate = |s: &mut Session, id: ItemId| {
+        s.execute("project.select", json!({"items": [id.0]})).unwrap();
+        ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap())
+    };
+    let mut s = demo();
+    let text = s.execute("graphics.newText", json!({"text": "Title"})).unwrap()["clip"].as_u64().unwrap();
+    let title = ItemId(s.execute("graphics.upgradeToSourceGraphic", json!({"clip": text})).unwrap()["item"].as_u64().unwrap());
+    let copy = duplicate(&mut s, title);
+    assert!(crate::project_panel::listed(&s.project, s.project.item(copy).unwrap()), "the copy is in the Project panel");
+    assert_eq!(s.project.source_graphics[&copy], s.project.source_graphics[&title]);
+    let r = s.execute("timeline.place", json!({"item": copy.0, "track": "V1", "seconds": 700})).unwrap();
+    let placed = clip(&s, r["clips"][0].as_u64().unwrap());
+    assert_eq!(filmcraft_project::graphic::layer_indices(&placed.effects).len(), 1, "a clip of the copy has the text");
+
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    let words = json!({"language": "en", "words": [{"text": "hello", "start": 0, "end": TICKS_PER_SECOND}]});
+    s.execute("transcript.set", json!({"item": ocean.0, "transcript": words})).unwrap();
+    let script = filmcraft_project::Narration {
+        text: "Hello.".into(),
+        language: "en-US".into(),
+        voice: "voice".into(),
+        pitch: Default::default(),
+        pace: 1.0,
+        speech_duration: Tick(TICKS_PER_SECOND),
+    };
+    std::sync::Arc::make_mut(&mut s.project).narrations.insert(ocean, script.clone());
+    let copy = duplicate(&mut s, ocean);
+    assert_eq!(s.project.transcripts.get(&copy).map(|t| t.text()), Some("hello".to_string()));
+    assert_eq!(s.project.narrations.get(&copy), Some(&script));
+}
+
 #[test]
 fn a_duplicates_edl_events_carry_its_tape_name_as_their_reel() {
     let mut s = demo();
