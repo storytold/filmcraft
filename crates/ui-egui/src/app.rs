@@ -14,6 +14,7 @@ mod playback;
 mod prefs;
 mod textures;
 mod window;
+pub(crate) use files::show_import_errors;
 
 impl FilmcraftApp {
     /// Build the app around one shared `FrameServer`, falling back to the default language on an unparsable preference and loading workspaces from the prefs

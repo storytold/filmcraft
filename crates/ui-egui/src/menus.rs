@@ -1419,6 +1419,7 @@ fn route_command(
             saved_status(app, id, &path);
         }
     }
+    crate::app::show_import_errors(app, id, &r);
     if r.is_ok() && id == "playhead.set" {
         // A playhead move while playback runs continues from the new position (the pump would
         // otherwise overwrite it on the next tick: #1622). Use the playback clock: a control
