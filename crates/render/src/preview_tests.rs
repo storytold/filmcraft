@@ -5,7 +5,7 @@ use filmcraft_media::{DemoScene, Generator, MediaSource};
 use filmcraft_project::{ClipId, ItemId, ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::preview::{Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
+use crate::preview::{NEST_WALKS, Need, Segment, audio_segments, effect_cost_ms, segment_at, video_segments};
 
 fn add_gen(p: &mut Project, g: GeneratorSource) -> ItemId {
     let info = g.info().clone();
@@ -302,6 +302,52 @@ fn a_nests_audio_previews_follow_the_sound_of_its_sequence() {
     assert_ne!(by_frame(&video_segments(&p, outer), 30), by_frame(&picture, 30));
     assert_eq!(audio_hashes(&p, outer), audio, "a video effect inside the nest");
     assert_eq!(audio_hashes(&p, top), deep);
+}
+
+/// An imported multi-camera or compound edit: every cut shows the same nested sequence, itself cut
+/// from another one. The clips in there are walked once for all the cuts of the timeline, not once
+/// for each (#3530), and every cut still follows them.
+#[test]
+fn nested_sequences_are_walked_once_for_all_the_cuts_that_show_them() {
+    // `top` is `cuts` pieces of `mid`, which is `cuts` pieces of `inner`; both picture and sound
+    let nested = |cuts: i64| {
+        let (mut p, matte, ocean, inner) = setup();
+        let pic = place_kind(&mut p, inner, TrackKind::Video, matte, 0, 48);
+        let snd = place_kind(&mut p, inner, TrackKind::Audio, ocean, 0, 48);
+        let settings = p.sequence(inner).unwrap().settings.clone();
+        let mid = p.new_sequence("mid", settings.clone(), 1, 1, None);
+        let top = p.new_sequence("top", settings, 1, 1, None);
+        for (into, from) in [(mid, inner), (top, mid)] {
+            for n in 0..cuts {
+                place_kind(&mut p, into, TrackKind::Video, from, n * 10, 10);
+                place_kind(&mut p, into, TrackKind::Audio, from, n * 10, 10);
+            }
+        }
+        (p, inner, top, pic, snd)
+    };
+    let walks = |p: &Project, top: ItemId| {
+        let before = NEST_WALKS.get();
+        let segments = (video_segments(p, top).len(), audio_segments(p, top).len());
+        (NEST_WALKS.get() - before, segments)
+    };
+    let ((few, _, few_top, ..), (mut many, inner, top, pic, snd)) = (nested(2), nested(12));
+    let ((few_walks, few_segments), (many_walks, many_segments)) = (walks(&few, few_top), walks(&many, top));
+    assert_eq!((few_segments, many_segments), ((2, 2), (12, 12)), "a segment for each cut");
+    assert!(few_walks > 0);
+    assert_eq!(many_walks, few_walks, "more cuts of the same nests are no more walks");
+
+    // an edit two nests down reaches every cut, and only of its kind
+    let hashes = |p: &Project| (video_segments(p, top).into_iter().map(|s| s.hash).collect::<Vec<_>>(), audio_hashes(p, top));
+    let all_differ = |a: &[String], b: &[String]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a != b);
+    let (picture, sound) = hashes(&many);
+    add_fx(&mut many, inner, pic, "tint");
+    let (tinted, same_sound) = hashes(&many);
+    assert!(all_differ(&tinted, &picture), "a picture edit in the inner nest");
+    assert_eq!(same_sound, sound);
+    many.sequence_mut(inner).unwrap().find_item_mut(snd).unwrap().1.gain_db = -12.0;
+    let (same_picture, quieter) = hashes(&many);
+    assert!(all_differ(&quieter, &sound), "a sound edit in the inner nest");
+    assert_eq!(same_picture, tinted);
 }
 
 #[test]
