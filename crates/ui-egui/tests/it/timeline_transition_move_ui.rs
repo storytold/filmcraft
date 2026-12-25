@@ -236,7 +236,12 @@ fn a_volume_line_drag_previews_without_another_pointer_move() {
     for i in 1..=6 {
         d.pointer(pos2(press.x, press.y - 2.0 * i as f32), None);
     }
-    // pointer stopped, button still down: the repainted frame shows the line at the pointer
+    // pointer stopped, button still down: the drag update requested a repaint, and that frame shows the line at the pointer
+    assert_eq!(
+        d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+        std::time::Duration::ZERO,
+        "a running value-line drag must request a repaint"
+    );
     d.frames(1);
     let moved = d.rect(&key);
     assert!(moved.min.y < line.min.y - 8.0, "the line {line:?} -> {moved:?} did not follow the last move");
@@ -258,6 +263,7 @@ fn an_escaped_clip_drag_draws_back_home_in_the_cancel_pass() {
     for i in 1..=6 {
         d.pointer(pos2(x0 + 10.0 * i as f32, y), None);
     }
+    assert_ne!(d.rect(&key), home, "premise: the drag moved the clip before Escape");
     d.harness.input_mut().events.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
     d.frames(1);
     assert_eq!(d.rect(&key), home, "the cancel pass already draws the clip back home");
