@@ -182,6 +182,9 @@ fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let clips = selected_clips(app);
     let has_clip = !clips.is_empty();
+    // Register the panel's click sense underneath the body so right-clicks open the panel context
+    // menu without intercepting clicks or drags on child controls.
+    let menu_response = ui.interact(rect, ui.scope_id().with("effect_controls.contextMenu"), egui::Sense::click());
     let shown = DropAction::<crate::drag::DragPayload>::new(move |payload| {
         let crate::drag::DragPayload::Effect(effect) = payload else { return false };
         has_clip
@@ -196,6 +199,25 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
         drop_effect(app, &effect, &clips);
     }
+    // Right-clicking the panel copies the selected clip's effects, or pastes the copied ones onto it
+    // (Edit ▸ Copy / Paste Effects), so a look can be carried across clips without the Timeline menu.
+    let target: Vec<u64> = clips.iter().map(|(c, _, _)| c.0).collect();
+    menu_response.context_menu(|ui| {
+        if ui.button(tl!("Copy Effects")).clicked() {
+            let clips: Vec<u64> = target.clone();
+            if let Err(e) = app.session.execute("edit.copy", json!({"clips": clips})) {
+                app.ui.status = e.to_string();
+            }
+            ui.close();
+        }
+        if ui.button(tl!("Paste Effects")).clicked() {
+            let clips: Vec<u64> = target.clone();
+            if let Err(e) = app.session.execute("edit.pasteEffects", json!({"clips": clips})) {
+                app.ui.status = e.to_string();
+            }
+            ui.close();
+        }
+    });
 }
 
 /// Warp Stabilizer's Stabilize row: the button (Stop while the analysis runs) and, when the flag is
