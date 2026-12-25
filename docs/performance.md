@@ -72,6 +72,15 @@ to a 12 GB footprint, 10.8 GB of it live heap in three piles.
    VideoToolbox path decode into them, so steady-state decoding allocates no planes.
    `perf.stats` reports `decode.planePoolMB` and `decode.planesReused`.
 
+5. **Clips an export has passed (#1443).** An export reads its own copy of every file and keeps
+   them open to the end, so it filled the pool's limits (four decoders, 1 GiB of frames) with clips
+   it had already written. After each batch it now tells its copies how much of the timeline was
+   rendered (`SourceProvider::rendered`): a clip without a request for 2 s of timeline gives up the
+   frames behind it, for 5 s everything, its decoder included. A clip that comes back sooner carries
+   on decoding where it was. A decoder more than 600 samples past its keyframe, or one that took
+   over from a failed hardware decoder, stays, within the pool's cap on live decoders: a new one would
+   decode all the way from the keyframe again, or try the hardware again. The monitors' sources are never told.
+
 The same session showed that the desktop app never used hardware decoding: `register()` was an
 argument of a `log::info!` that no logger evaluated (fixed under HW1; `decode.hardware.sessions`
 was 0 with every frame decoded in software).
