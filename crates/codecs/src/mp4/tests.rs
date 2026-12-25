@@ -151,6 +151,72 @@ fn an_edit_rounded_to_the_movie_timescale_keeps_the_last_frame() {
     assert_eq!(frames(&open(5, past)), 4);
 }
 
+/// A four-frame 25 fps ProRes MP4 (64×32) in two movie fragments.
+fn fragmented_mp4() -> Vec<u8> {
+    let fr = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+    let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&fr).expect("encode");
+    let mut mux = filmcraft_isobmff::FragmentedWriter::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4));
+    let t = mux.add_track(TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 25)).expect("track");
+    for k in 0..4 {
+        mux.write_sample(t, WriteSample { data: &data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+        if k == 1 {
+            mux.flush_fragment().expect("fragment");
+        }
+    }
+    mux.finish().expect("finish").into_inner()
+}
+
+/// `movie` (one track; `moov` after anything an offset points into, or fragments placed from
+/// their `moof`) with its `mdhd` rewritten as version 1 (ISO/IEC 14496-12 §8.4.2) with `duration`.
+fn with_media_duration(movie: &[u8], duration: u64) -> Vec<u8> {
+    let size_at = |b: &[u8], k: usize| u32::from_be_bytes(b[k - 4..k].try_into().expect("4 bytes")) as usize;
+    let k = movie.windows(4).position(|x| x == b"mdhd").expect("mdhd");
+    let body = &movie[k + 4..k - 4 + size_at(movie, k)];
+    // version 0: version/flags, creation, modification, timescale, duration, language + quality
+    assert_eq!(body[0], 0, "a version 0 mdhd to rewrite");
+    let mut v1 = vec![1, body[1], body[2], body[3]];
+    v1.extend_from_slice(&[0; 16]);
+    v1.extend_from_slice(&body[12..16]);
+    v1.extend_from_slice(&duration.to_be_bytes());
+    v1.extend_from_slice(&body[20..]);
+    let grown = v1.len() - body.len();
+    let mut b = movie[..k + 4].to_vec();
+    b.extend_from_slice(&v1);
+    b.extend_from_slice(&movie[k + 4 + body.len()..]);
+    // the box and the boxes it is in, each the last of its kind that starts before it
+    for parent in [b"mdia", b"trak", b"moov"] {
+        let p = b[..k].windows(4).rposition(|x| x == parent).expect("parent box");
+        let size = u32::try_from(size_at(&b, p) + grown).expect("size");
+        b[p - 4..p].copy_from_slice(&size.to_be_bytes());
+    }
+    let size = u32::try_from(size_at(&b, k) + grown).expect("size");
+    b[k - 4..k].copy_from_slice(&size.to_be_bytes());
+    b
+}
+
+/// A media duration (`mdhd`) that is no length doesn't set the clip's: all ones (the duration is
+/// not known) and lengths longer than the clip's time holds, from a damaged 64-bit header, opened
+/// fragmented and unedited MP4s of a few frames as clips of no length (negative) or of years.
+/// They last as long as their samples now, as the undamaged file does.
+#[test]
+fn a_media_duration_that_is_no_length_gives_way_to_the_samples() {
+    let info = |b: Vec<u8>| {
+        let s = Mp4Source::open("damaged.mp4", b.into()).expect("open");
+        (s.info().duration, s.info().video.as_ref().and_then(|v| v.bitrate))
+    };
+    for (name, movie) in [("fragmented", fragmented_mp4()), ("unedited", mov_with_edits(Vec::new()).to_vec())] {
+        let undamaged = info(movie.clone());
+        assert!(undamaged.0 > Tick::ZERO && undamaged.1.is_some(), "{name}: {undamaged:?}");
+        for duration in [u64::MAX, 1 << 63, 1 << 62, 1 << 48] {
+            assert_eq!(info(with_media_duration(&movie, duration)), undamaged, "{name}, mdhd v1 duration {duration:#x}");
+        }
+        // mdhd v0: version/flags, creation, modification, timescale, then the duration
+        let mut unknown = movie.clone();
+        patch_u32(&mut unknown, b"mdhd", 16, u32::MAX);
+        assert_eq!(info(unknown), undamaged, "{name}, mdhd v0 duration all ones");
+    }
+}
+
 /// A file cut short before the part its edit list plays (a stream copy that starts at a later
 /// point, cut early) holds nothing to play. It opened as a clip of no length, placed like a still
 /// (review on #5818), or of the sliver the picture before that part runs into it; it fails to open
@@ -246,7 +312,13 @@ fn damaged_track_headers_never_panic() {
     // stsd: version/flags, then entry_count
     let mut no_entries = rotated_mov(identity).to_vec();
     patch_u32(&mut no_entries, b"stsd", 4, 0);
-    for (name, b) in [("ts0.mov", zero_timescale), ("stsd0.mov", no_entries)] {
+    // the largest timescale, and a sample of 4 GiB in the first fragment (trun: version/flags,
+    // count, data offset, then duration, size, flags and offset per sample): the bit rate's
+    // product overflowed ("attempt to multiply with overflow")
+    let mut huge_rate = fragmented_mp4();
+    patch_u32(&mut huge_rate, b"mdhd", 12, u32::MAX);
+    patch_u32(&mut huge_rate, b"trun", 12 + 16 + 4, u32::MAX);
+    for (name, b) in [("ts0.mov", zero_timescale), ("stsd0.mov", no_entries), ("rate.mov", huge_rate)] {
         if let Ok(s) = Mp4Source::open(name, b.into()) {
             let _ = s.video_frame(FrameRequest::full(Tick::ZERO));
             let _ = s.audio(0, 1024, 48_000);
