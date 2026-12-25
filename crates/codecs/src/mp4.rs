@@ -630,7 +630,8 @@ impl MediaSource for Mp4Source {
             .iter()
             .filter_map(|&i| {
                 let i = i as usize;
-                (i < self.video_held).then(|| Tick::from_rational((t.samples[i].pts.saturating_add(t.edit_offset)).max(0), 1, i64::from(t.timescale)))
+                let pts = t.samples.get(i)?.pts.saturating_add(t.edit_offset);
+                (i < self.video_held && pts >= 0).then(|| Tick::from_rational(pts, 1, i64::from(t.timescale)))
             })
             .collect()
     }
