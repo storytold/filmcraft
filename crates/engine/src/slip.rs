@@ -13,7 +13,7 @@ use filmcraft_edit as edit;
 use filmcraft_project::{ClipId, ItemId, Sequence, TrackKind};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
-use crate::commands::{slip_linked, with_links};
+use crate::commands::{slip_linked, slip_step, with_links};
 use crate::trim::side_json;
 use crate::{EngineError, Result, Session};
 
@@ -39,6 +39,8 @@ pub fn preview(s: &Session, clip: ClipId, delta: Tick) -> Result<Value> {
     slip_linked(&mut q, &mut ctx, &clips, delta)?;
 
     let applied = q.find_item(clip).map(|(_, it)| it.source_in - before.source_in).unwrap_or_default();
+    // with picture the request goes to whole frames first: only a media end holds it back further
+    let wanted = slip_step(seq, &clips, delta);
     let on_video = |c: &ClipId| seq.find_item(*c).and_then(|(tid, _)| seq.track(tid)).is_some_and(|t| t.kind == TrackKind::Video);
     let shown = if on_video(&clip) { clip } else { clips.iter().copied().find(on_video).unwrap_or(clip) };
     let (prev, next) = neighbours(&q, shown);
@@ -58,7 +60,7 @@ pub fn preview(s: &Session, clip: ClipId, delta: Tick) -> Result<Value> {
         "requested": delta.0,
         "delta": applied.0,
         "offsetFrames": rate.frame_at(rate.snap_nearest(applied)),
-        "atLimit": applied != delta,
+        "atLimit": applied != wanted,
         "previous": side(prev, true),
         "in": side(Some(shown), false),
         "out": side(Some(shown), true),
