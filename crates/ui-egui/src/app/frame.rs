@@ -157,6 +157,7 @@ impl FilmcraftApp {
         panels::keyboard::apply_pending_monitor_fullscreen(self, &ctx);
 
         let notices = NoticeCenter::new().show(ui);
+        crate::other_media_notice::ends(self, &notices.ends);
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
         crate::notices::ends(self, &ctx, &notices.ends);
         panels::shortcuts::ends(self, &notices.ends);
