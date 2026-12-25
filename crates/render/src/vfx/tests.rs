@@ -14,6 +14,7 @@ fn cx() -> FxCtx<'static> {
         px_scale: 1.0,
         mask_scale: 1.0,
         seconds: 0.0,
+        before_start: 0.0,
         timecode: "01:00:00:00",
         clip_name: "clip",
         project: None,
@@ -1965,6 +1966,61 @@ mod pipeline {
             ti.effects.insert(i, e);
         }
         p.sequence_mut(seq).unwrap().video_tracks[track].items.push(ti);
+    }
+
+    /// A razor cut must not show: the piece after it goes on where the uncut clip would be.
+    #[test]
+    fn self_moving_effects_run_on_over_a_razor_cut() {
+        let mut p = Project::new("vfx");
+        let mut map = SourceMap::default();
+        let ocean = add(&mut p, &mut map, GeneratorSource::demo(DemoScene::OceanSunset));
+        let seq = p.new_sequence("s", SequenceSettings { width: 64, height: 36, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+        let r = FrameRate::FPS_24;
+        for (id, param) in [
+            ("strobe", None),
+            ("wave_warp", None),
+            ("wiggle", None),
+            ("camera_shake", None),
+            ("light_leaks", None),
+            ("lightning", None),
+            ("vr_digital_glitch", Some(("amplitude", 80.0))),
+        ] {
+            let mut e = inst(id);
+            if let Some((k, v)) = param {
+                setf(&mut e, k, v);
+            }
+            // the last two put a frame on a whole second or tick, where the clock must not round apart
+            for (speed, reverse, cut, shown) in [
+                (1.0, false, 20, [21, 26, 33]),
+                (2.0, false, 20, [21, 26, 33]),
+                (0.5, true, 20, [21, 26, 33]),
+                (1.33, false, 37, [37, 48, 72]),
+                (1.25, false, 25, [25, 36, 48]),
+            ] {
+                p.sequence_mut(seq).unwrap().video_tracks[0].items.clear();
+                place(&mut p, seq, 0, ocean, vec![e.clone()]);
+                let item = |p: &mut Project, f: &dyn Fn(&mut TrackItem)| f(&mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0]);
+                item(&mut p, &|it| (it.speed, it.reverse) = (speed, reverse));
+                let frames = |p: &Project| shown.map(|f| render_sequence(p, seq, r.tick_of(f), RenderOptions::default(), &map));
+                let whole = frames(&p);
+                let cut = r.tick_of(cut);
+                item(&mut p, &|it| {
+                    it.start = cut;
+                    it.duration -= cut;
+                    if !reverse {
+                        it.source_in = Tick((cut.0 as f64 * speed) as i64);
+                    }
+                });
+                for (a, b) in whole.iter().zip(&frames(&p)) {
+                    assert!(max_diff(a, b) < 0.01, "{id} at {speed}× (reversed: {reverse}) jumps at the cut");
+                }
+            }
+            // a clip that all but stands still has run for longer than a number can count
+            for it in &mut p.sequence_mut(seq).unwrap().video_tracks[0].items {
+                (it.speed, it.source_in) = (1e-20, r.tick_of(24));
+            }
+            render_sequence(&p, seq, r.tick_of(30), RenderOptions::default(), &map);
+        }
     }
 
     #[test]

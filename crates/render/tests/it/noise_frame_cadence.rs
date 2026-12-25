@@ -15,6 +15,7 @@ fn render_noise(effect_id: &str, rate: FrameRate, frame: i64, amount: f64) -> Ve
         px_scale: 1.0,
         mask_scale: 1.0,
         seconds: tick.seconds(),
+        before_start: 0.0,
         timecode: "00:00:00:00",
         clip_name: "generated matte",
         project: None,

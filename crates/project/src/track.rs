@@ -216,6 +216,18 @@ impl TrackItem {
             self.source_in + scaled
         }
     }
+    /// How long the source ran, at the item's speed, before the item's first frame: 0 for a forward
+    /// clip that starts with its source. The two sides of a cut count on from each other; reversed,
+    /// the source ends at 0 and this is negative.
+    pub fn seconds_before_start(&self) -> f64 {
+        let speed = self.speed.abs();
+        if !(speed.is_finite() && speed > 0.0) {
+            return 0.0;
+        }
+        let first = if self.reverse { -self.source_out().seconds() } else { self.source_in.seconds() };
+        // a speed next to nothing: far enough, and still a number the effects can count with
+        (first / speed).clamp(-1e9, 1e9)
+    }
     /// Media time consumed by the item (the source out point).
     pub fn source_out(&self) -> Tick {
         self.source_in + Tick((self.duration.0 as f64 * self.speed.abs()).round() as i64)

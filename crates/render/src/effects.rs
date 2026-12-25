@@ -22,8 +22,10 @@ pub struct FxCtx<'a> {
     /// [`px_scale`](Self::px_scale) without the cap on effect sizes: mask outlines are placed in the
     /// working image by the true ratio, however far the stored width is off the decoded one.
     pub mask_scale: f32,
-    /// Seconds since the clip start (for animated generators such as Noise/Strobe).
+    /// Seconds since the clip start.
     pub seconds: f64,
+    /// Seconds of the clip's source before its first frame (`TrackItem::seconds_before_start`).
+    pub before_start: f64,
     /// Formatted sequence timecode (for the Timecode effect).
     pub timecode: &'a str,
     pub clip_name: &'a str,
@@ -37,6 +39,16 @@ pub struct FxCtx<'a> {
     /// The sequence's working colour space: Color Grading grades HDR (PQ / HLG) working spaces in their
     /// own signal, normalised to HDR White ([`filmcraft_color::GradeSpace`]).
     pub working: filmcraft_color::WorkingSpace,
+}
+
+impl FxCtx<'_> {
+    /// The clock of effects that move by themselves (Wave Warp, Strobe, Camera Shake…). It counts from
+    /// the source, not from the clip start, so that such an effect runs on over a razor cut. Whole
+    /// nanoseconds: the two parts round differently on each side of a cut, which must not put a frame
+    /// on the other side of a flash.
+    pub(crate) fn running_seconds(&self) -> f64 {
+        ((self.before_start + self.seconds) * 1e9).round() / 1e9
+    }
 }
 
 pub(crate) fn f(e: &EffectInstance, id: &str, cx: &FxCtx) -> f32 {
@@ -228,7 +240,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         "strobe" => {
             let period = f(e, "period", cx).max(0.001) as f64;
             let dur = f(e, "duration", cx) as f64;
-            if (cx.seconds % period) < dur {
+            if cx.running_seconds().rem_euclid(period) < dur {
                 let c = color(e, "color", cx);
                 let blend = f(e, "blend", cx) / 100.0;
                 let lc = dec([c[0], c[1], c[2]]);
@@ -255,7 +267,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let hgt = f(e, "height", cx) as f64 * cx.px_scale as f64;
             let wid = (f(e, "width", cx) as f64 * cx.px_scale as f64).max(1.0);
             let dir = (f(e, "direction", cx) as f64).to_radians();
-            let phase = cx.seconds * f(e, "speed", cx) as f64 * std::f64::consts::TAU;
+            let phase = cx.running_seconds() * f(e, "speed", cx) as f64 * std::f64::consts::TAU;
             let (ux, uy) = (dir.sin(), -dir.cos());
             warp(img, |x, y| {
                 let along = x * ux + y * uy;
@@ -1040,6 +1052,7 @@ mod tests {
             px_scale: 1.0,
             mask_scale: 1.0,
             seconds: 0.0,
+            before_start: 0.0,
             timecode: "00:00:01:00",
             clip_name: "x",
             project: None,
@@ -1909,6 +1922,7 @@ mod lumetri_cpu_parity_tests {
             px_scale: 1.0,
             mask_scale: 1.0,
             seconds: 0.0,
+            before_start: 0.0,
             timecode: "",
             clip_name: "",
             project: None,
@@ -1950,6 +1964,7 @@ mod lumetri_cpu_parity_tests {
             px_scale: 1.0,
             mask_scale: 1.0,
             seconds: 0.0,
+            before_start: 0.0,
             timecode: "",
             clip_name: "",
             project: None,
