@@ -1605,6 +1605,14 @@ impl Session {
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
+        // with no sequence shown, one that comes back is shown, as when it was made
+        if self.state.active_sequence.is_none()
+            && let Some(id) = self.project.sequences().map(|i| i.id).find(|id| cur.sequence(*id).is_none())
+        {
+            self.state.active_sequence = Some(id);
+            self.state.open_sequences.push(id);
+            self.events.push(Event::OpenSequence(id));
+        }
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)
     }
@@ -1661,12 +1669,23 @@ impl Session {
         {
             self.state.selected_effect = None;
         }
+        self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
+        // an earlier step of a jump in the History panel may have shown one that is gone again
+        let queued = self.events.len();
+        self.events.retain(|e| !matches!(e, Event::OpenSequence(s) if p.sequence(*s).is_none()));
+        let opens = self.events.len() < queued;
         if let Some(s) = self.state.active_sequence
             && p.sequence(s).is_none()
         {
-            self.state.active_sequence = p.sequences().next().map(|i| i.id);
+            // the last tab left, as when a tab is closed; with none left, the project's first sequence gets one
+            self.state.active_sequence = self.state.open_sequences.last().copied().or_else(|| p.sequences().next().map(|i| i.id));
+            if self.state.open_sequences.is_empty() {
+                self.state.open_sequences.extend(self.state.active_sequence);
+            }
+            if opens {
+                self.events.extend(self.state.active_sequence.map(Event::OpenSequence));
+            }
         }
-        self.state.open_sequences.retain(|s| p.sequence(*s).is_some());
         self.state.timeline_views.retain(|s, _| p.sequence(*s).is_some());
         if let Some(s) = self.state.source_item
             && p.item(s).is_none()
