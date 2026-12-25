@@ -1,4 +1,5 @@
-use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, builtin_presets, is_export_busy, json, preset_key};
+use super::settings::drop_mp4_pcm;
+use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, Value, builtin_presets, is_export_busy, json, preset_key};
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::host::PickRequest;
@@ -60,6 +61,21 @@ fn quick_file(app: &FilmcraftApp, default_dir: std::path::PathBuf, seq_name: &st
     (Some(dir.join(file).to_string_lossy().into_owned()), uses_default)
 }
 
+/// The engine parameters of the chosen preset. A stored PCM choice for MP4 goes as Auto, as the
+/// Export window applies it, so an older preset is not refused.
+fn quick_params(app: &FilmcraftApp) -> Value {
+    let name = &app.ui.export.quick_preset;
+    let mut params = json!({"preset": name});
+    if let Some(mut preset) = app.session.export_presets.find(name) {
+        let stored = preset.settings.audio.codec;
+        drop_mp4_pcm(&mut preset.settings);
+        if preset.settings.audio.codec != stored {
+            params["settings"] = json!({"audio": {"codec": preset.settings.audio.codec}});
+        }
+    }
+    params
+}
+
 struct Rows<'a>(&'a [String]);
 impl DisplayOrder<String> for Rows<'_> {
     fn len(&self) -> usize {
@@ -103,11 +119,8 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     let path = std::path::Path::new(&app.ui.export.quick_path);
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let folder = path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
-    let est = app
-        .session
-        .execute("export.resolve", json!({"preset": app.ui.export.quick_preset}))
-        .ok()
-        .and_then(|v| v["summary"]["estimated_size"].as_str().map(str::to_owned));
+    let params = quick_params(app);
+    let est = app.session.execute("export.resolve", params).ok().and_then(|v| v["summary"]["estimated_size"].as_str().map(str::to_owned));
     let presets = quick_presets(app);
     let busy = is_export_busy(app);
     let selection = Selection::single(app.ui.export.quick_preset.clone());
@@ -212,7 +225,9 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         });
     }
     if go && !busy {
-        match app.session.execute("export.quick", json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path})) {
+        let mut params = quick_params(app);
+        params["path"] = json!(app.ui.export.quick_path);
+        match app.session.execute("export.quick", params) {
             Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
             Err(e) => app.ui.status = e.to_string(),
         }
