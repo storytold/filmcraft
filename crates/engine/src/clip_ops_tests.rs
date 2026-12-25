@@ -1169,6 +1169,32 @@ fn replace_from_source_match_frame_on_a_reversed_clip() {
     assert_ne!(got.source_time_at(rate.tick_of(20)), rate.tick_of(69));
 }
 
+/// The look stays with the clip on the timeline: a fade keeps its place there when the replacement starts at
+/// another time of its media.
+#[test]
+fn replace_with_clip_keeps_keyframes_where_they_are_in_the_clip() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    let (forest, dunes) = (item_named(&s, "Misty_Forest.mp4"), item_named(&s, "Desert_Dunes.mp4"));
+    s.execute("file.newSequence", json!({"name": "Fade"})).unwrap();
+    s.execute("timeline.place", json!({"item": forest.0, "time": 0, "sourceIn": rate.tick_of(30).0, "duration": rate.tick_of(24).0})).unwrap();
+    let c = v1(&s)[0].id.0;
+    for (frame, value) in [(0, 0.0), (12, 100.0)] {
+        let key = json!({"clip": c, "effect": "opacity", "param": "opacity", "value": value, "time": rate.tick_of(frame).0, "keyframe": true});
+        s.execute("effects.setParam", key).unwrap();
+    }
+    let opacity = |s: &Session| {
+        let it = clip(s, c);
+        [0, 6, 12].map(|f| it.effect("opacity").unwrap().param("opacity").unwrap().value_at(it.effect_time_at(rate.tick_of(f))))
+    };
+    let before = opacity(&s);
+    select(&mut s, &[c]);
+    s.execute("clip.replaceFromBin", json!({"item": dunes.0})).unwrap();
+    assert_ne!(clip(&s, c).source_in, rate.tick_of(30));
+    assert_eq!(opacity(&s), before);
+}
+
 /// Replace With Clip ▸ From Bin restarts the clip at the new item's In point (as Premiere does);
 /// `keepSourceIn` keeps the clip's place in the media instead.
 #[test]
