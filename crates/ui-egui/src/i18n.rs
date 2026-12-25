@@ -288,6 +288,27 @@ pub fn pref_lang(value: &str, hooks: &crate::HostHooks) -> Lang {
 pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: &str) {
     let wanted = pref_lang(code, &app.hooks);
     let wanted_code = self::code(wanted);
+    // A newer choice supersedes a web font still on its way (see `needs_web_font`).
+    app.pending_web_font = None;
+    if needs_web_font(app, wanted_code)
+        && let Some(request) = app.hooks.request_language_font.as_mut()
+    {
+        // At launch only the framework's own fonts are installed. Put the app's English stack in
+        // first, so a failed download leaves a complete stack. A later choice keeps the stack it has.
+        if !app.fonts_ready {
+            app.font_source.fonts(&I18nScripts, "en").install(ctx);
+        }
+        app.web_font_request_id = app.web_font_request_id.wrapping_add(1);
+        let id = app.web_font_request_id;
+        app.pending_web_font = Some(WebFontRequest { code: code.to_owned(), id });
+        request(wanted_code, id);
+        app.ui.status = tl!("Loading language font…").into();
+        // The interface stays in the language it had until the font arrives (`complete_web_font`).
+        // At launch `App::new` has already put the saved code in `ui.language`, so name the language
+        // actually shown: `ui.language` always matches what is drawn.
+        app.ui.language = self::code(lang()).to_owned();
+        return;
+    }
     let fonts = app.font_source.fonts(&I18nScripts, wanted_code);
     let covered = if wanted_code == "zh-tw" {
         let covered = covers_traditional_chinese(&fonts.stack());
@@ -314,6 +335,27 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     set_lang(ctx, shown);
     crate::dock::retitle(&mut app.workspaces);
     crate::graphics_notice::retranslate(app, ctx);
+}
+
+/// A web font the host is fetching for the saved language code `code`, identified by `id` so a
+/// late answer to an earlier request is ignored.
+#[derive(Clone, Debug)]
+pub(crate) struct WebFontRequest {
+    pub(crate) code: String,
+    pub(crate) id: u64,
+}
+
+/// Whether `code` (a language code of [`LANGUAGES`]) needs a font the host fetches on demand: the
+/// web build embeds no Simplified Chinese face (its CJK faces are kept out of the served set), so
+/// Chinese waits for the host's fetch unless the fonts already draw it. Japanese (embedded) and
+/// Korean (served by `served_faces`) do not come through here.
+pub(crate) fn needs_web_font(app: &crate::FilmcraftApp, code: &str) -> bool {
+    code == "zh-cn" && app.hooks.request_language_font.is_some() && !app.font_source.has_web_chinese()
+}
+
+/// Whether a host font request for a language is pending (the interface has not changed yet).
+pub(crate) fn web_font_pending(app: &crate::FilmcraftApp) -> bool {
+    app.pending_web_font.is_some()
 }
 
 /// Chinese regional stacks share Han glyphs, so also probe glyphs used by the Taiwan interface.
