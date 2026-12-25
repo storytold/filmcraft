@@ -113,6 +113,8 @@ impl FilmcraftApp {
             FirePhase::Repeat if is_transport(id) => return true,
             // A held Ctrl+V pastes once: a repeat would paste the same clips again.
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
+            // Opening/revealing files or replacing clips runs once per press, not on OS key repeat.
+            FirePhase::Repeat if matches!(id, "file.reveal" | "edit.editOriginal" | "clip.replaceFromBin") => return true,
             _ => {}
         }
         // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.

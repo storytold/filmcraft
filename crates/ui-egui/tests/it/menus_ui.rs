@@ -590,6 +590,41 @@ fn reveal_in_finder_opens_an_imported_clip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn reveal_in_finder_from_timeline_prefers_selected_timeline_clip() {
+    let dir = std::env::temp_dir().join(format!("fc-ui-reveal-tl-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tl_path = dir.join("timeline_clip.png");
+    let bin_path = dir.join("bin_clip.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255])).save(&tl_path).unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 50, 60, 255])).save(&bin_path).unwrap();
+
+    let mut d = Driver::new();
+    let tl_item = d.exec("file.import", json!({"paths": [tl_path.to_string_lossy()]}))["items"][0].as_u64().unwrap();
+    let bin_item = d.exec("file.import", json!({"paths": [bin_path.to_string_lossy()]}))["items"][0].as_u64().unwrap();
+    d.exec("file.newSequence", json!({"name": "Seq"}));
+    d.exec("source.open", json!({"item": tl_item}));
+    let clip = d.exec("source.overwrite", json!({}))["clips"][0].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("project.select", json!({"items": [bin_item]}));
+
+    // With the Timeline focused, Reveal in Finder reveals the selected timeline clip even though the Project panel has a selection.
+    d.app().ui.focused = filmcraft_ui_egui::dock::PanelKind::Timeline;
+    let r = d.ok("ui.menu.invoke", json!({"id": "file.reveal"}));
+    let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
+    assert_eq!(r["paths"][0], tl_path.to_string_lossy().as_ref());
+    assert!(opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Reveal(p) if *p == tl_path)));
+
+    // With the Project panel focused, Reveal in Finder still reveals the Project panel selection.
+    d.app().ui.focused = filmcraft_ui_egui::dock::PanelKind::Project;
+    let r = d.ok("ui.menu.invoke", json!({"id": "file.reveal"}));
+    let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
+    assert_eq!(r["paths"][0], bin_path.to_string_lossy().as_ref());
+    assert!(opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Reveal(p) if *p == bin_path)));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A project saved for the first time is listed at the top of Home's Recent list and of File ▸
 /// Open Recent, both of which reopen it; Clear Recent Files empties the list (#1461).
 #[test]
