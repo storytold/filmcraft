@@ -216,6 +216,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             apply: |d, e, t| {
                 direct(d, e, t);
                 set_if_changed(d, filmcraft_project::effect::FFT_LINEAR_HZ, if e.uses_linear_fft_hz() { 1.0 } else { 0.0 });
+                set_if_changed(d, filmcraft_project::effect::FFT_SPLINE_HZ, if e.uses_fft_spline() { 1.0 } else { 0.0 });
             },
         },
         "surround_reverb" => {
@@ -375,6 +376,7 @@ fn structure_hash(item: &TrackItem) -> u64 {
         }
         if e.effect == "fft_filter" {
             e.uses_linear_fft_hz().hash(&mut h);
+            e.uses_fft_spline().hash(&mut h);
         }
     }
     h.finish()
@@ -554,7 +556,10 @@ mod tests {
     /// An old linear curve still measures its intervals on a logarithmic axis.
     #[test]
     fn fft_filter_new_linear_curve_interpolates_in_hertz() {
-        use filmcraft_project::{ParamValue, effect::FFT_LINEAR_HZ};
+        use filmcraft_project::{
+            ParamValue,
+            effect::{FFT_LINEAR_HZ, FFT_SPLINE_HZ},
+        };
 
         let mut effect = filmcraft_project::find_effect("fft_filter").unwrap().instance();
         effect.param_mut("p4_gain").unwrap().value = ParamValue::Float(6.0);
@@ -567,10 +572,90 @@ mod tests {
 
         let mut saved = effect.clone();
         saved.params.remove(FFT_LINEAR_HZ);
+        saved.params.remove(FFT_SPLINE_HZ);
         assert!(gain(&saved, 1500.0) < midpoint - 2.0);
         effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
+        effect.params.remove(FFT_SPLINE_HZ);
         saved.params.remove("interp");
         assert_eq!(gain(&saved, 1500.0), gain(&effect, 1500.0), "saved instances missing Interpolation keep the earlier Smooth default");
+    }
+
+    #[test]
+    fn fft_filter_spline_rounds_a_tight_peak_and_keeps_two_peaks_distinct() {
+        use filmcraft_project::{ParamValue, effect::FFT_SPLINE_HZ};
+
+        let definition = filmcraft_project::find_effect("fft_filter").unwrap();
+        let curve = |points: [(f64, f64); 8]| {
+            let mut effect = definition.instance();
+            effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
+            for (i, (hz, db)) in points.into_iter().enumerate() {
+                effect.param_mut(&format!("p{}_freq", i + 1)).unwrap().value = ParamValue::Float(hz);
+                effect.param_mut(&format!("p{}_gain", i + 1)).unwrap().value = ParamValue::Float(db);
+            }
+            effect
+        };
+        let configured_curve = |effect: &EffectInstance| configured(effect, Tick::ZERO, 48_000).unwrap();
+        let mut tight_effect = curve([(20.0, 0.0), (20.0, 0.0), (1950.0, 0.0), (2000.0, 12.0), (2050.0, 0.0), (20000.0, 0.0), (20000.0, 0.0), (20000.0, 0.0)]);
+        let tight = configured_curve(&tight_effect);
+        let peak = tight.response_db(2000.0).unwrap();
+        let skirt = tight.response_db(3000.0).unwrap();
+        // A23 established the rounded peak and broad skirt on generated noise. In this model,
+        // a +12 dB point at weight 2/3 gives about +7.52 dB; the range allows fitting tolerance.
+        assert!(peak > 6.0 && peak < 10.0, "tight peak was {peak} dB");
+        assert!(skirt > 3.0 && skirt < peak, "upper skirt was {skirt} dB");
+        assert!(tight.response_db(8000.0).unwrap() < skirt);
+        tight_effect.params.remove(FFT_SPLINE_HZ);
+        let saved = configured_curve(&tight_effect);
+        assert!(saved.response_db(2000.0).unwrap() > peak);
+        assert!(saved.response_db(3000.0).unwrap().abs() < 0.01);
+
+        let pair = configured_curve(&curve([
+            (20.0, 0.0),
+            (1000.0, 0.0),
+            (2000.0, 12.0),
+            (3000.0, 0.0),
+            (4000.0, 12.0),
+            (5000.0, 0.0),
+            (20000.0, 0.0),
+            (20000.0, 0.0),
+        ]));
+        let valley = pair.response_db(3000.0).unwrap();
+        // At the valley the two boost points contribute 1/6 each, predicting about +3.56 dB.
+        assert!(valley > 2.0);
+        for hz in [2000.0, 4000.0] {
+            assert!(pair.response_db(hz).unwrap() > valley + 2.0, "no distinct peak at {hz} Hz");
+        }
+    }
+
+    #[test]
+    fn fft_filter_spline_softens_a_deep_cut_and_keeps_a_flat_curve() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+        let frequencies = [20.0, 20.0, 1000.0, 2000.0, 3000.0, 20000.0, 20000.0, 20000.0];
+        for (i, hz) in frequencies.into_iter().enumerate() {
+            effect.param_mut(&format!("p{}_freq", i + 1)).unwrap().value = ParamValue::Float(hz);
+        }
+        effect.param_mut("p4_gain").unwrap().value = ParamValue::Float(-24.0);
+        let linear = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        let linear_cut = linear.response_db(2000.0).unwrap();
+
+        effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
+        let spline = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        let spline_cut = spline.response_db(2000.0).unwrap();
+        // A25 and A27 motivated the deep-cut compression. The model predicts about 0.585 of
+        // the cut magnitude here; the interval excludes a spline weighted directly in dB (2/3).
+        assert!(spline_cut > linear_cut * 0.64 && spline_cut < linear_cut * 0.5, "Spline cut {spline_cut} against linear cut {linear_cut}");
+        let skirt = spline.response_db(4000.0).unwrap();
+        assert!(skirt < -3.0 && skirt > spline_cut);
+
+        for i in 1..=8 {
+            effect.param_mut(&format!("p{i}_gain")).unwrap().value = ParamValue::Float(-24.0);
+        }
+        let flat = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        for hz in [20.0, 1500.0, 4000.0, 24000.0] {
+            assert!((flat.response_db(hz).unwrap() - linear_cut).abs() < 0.05, "flat gain changed at {hz} Hz");
+        }
     }
 
     #[test]
