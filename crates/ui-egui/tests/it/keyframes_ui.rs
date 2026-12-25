@@ -739,6 +739,51 @@ fn the_zoom_bar_zooms_and_scrolls_the_keyframes() {
     assert!((d.key_x(&ids[0]) - first).abs() < 1.0);
 }
 
+/// #6548: the toggle hides the keyframe area, whose width the rows take, and brings it back as it was.
+#[test]
+fn the_keyframe_area_hides_and_comes_back_as_it_was() {
+    let (mut d, clip) = Driver::demo();
+    let refs = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", 2.0)]);
+    select_keys(&mut d, &refs[..1]);
+    let id = key_id(&mut d, &refs[0]);
+    let playhead = d.seek(0.5);
+    d.drag_zoom_handle(1.0, 0.4);
+    let divider = d.rect("effectControls.divider");
+    let y = divider[1] + divider[3] / 2.0;
+    d.ok("ui.drag", json!({"from": {"x": divider[0] + divider[2] / 2.0, "y": y}, "to": {"x": divider[0] - 40.0, "y": y}, "steps": 8}));
+    d.frames(4);
+    let state = |d: &mut Driver| {
+        let ui = &d.harness.state().ui;
+        (ui.effect_controls_split, ui.keyframe_zoom, ui.keyframe_selection.clone())
+    };
+    let (before, keys, undo) = (state(&mut d), d.scale(&clip), d.undo_len());
+    assert_eq!(before.2.len(), 1);
+    let (key, row) = (d.rect(&id), d.rect("effectControls.motion.scale"));
+    d.shot("effect-controls-keyframes-shown");
+
+    d.click("effectControls.showKeyframes");
+    for part in ["effectControls.ruler", ZOOM_BAR, id.as_str()] {
+        assert!(d.find(part).is_none(), "{part} is hidden with the keyframe area");
+    }
+    let wide = d.rect("effectControls.motion.scale");
+    assert!(wide[0] > row[0], "the value moves into the freed width: {row:?} to {wide:?}");
+    d.shot("effect-controls-keyframes-hidden");
+    d.ok("ui.scroll", json!({"x": wide[0], "y": wide[1] + wide[3] / 2.0, "dx": -60.0}));
+    d.frames(10);
+    assert_eq!(d.rect("effectControls.motion.scale"), wide, "the rows fit: nothing scrolls sideways");
+    // the keys stay selected, and the shortcuts that delete selected keys must not reach what nobody sees
+    for key in ["Delete", "Backspace", "Shift+Delete"] {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+        assert_eq!((d.scale(&clip), d.undo_len()), (keys.clone(), undo), "{key} deletes no hidden keyframe");
+    }
+
+    d.click("effectControls.showKeyframes");
+    assert_eq!(d.rect(&id), key);
+    assert_eq!(state(&mut d), before, "the divider, zoom and selection");
+    assert_eq!((d.playhead(), d.scale(&clip), d.undo_len()), (playhead, keys, undo));
+}
+
 /// #1533: with the keyframe area in use, Zoom In and Zoom Out zoom it, about the playhead, and leave the Timeline alone.
 #[test]
 fn zoom_in_and_out_zoom_the_keyframes_about_the_playhead() {

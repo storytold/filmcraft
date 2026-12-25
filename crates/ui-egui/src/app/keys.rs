@@ -143,7 +143,12 @@ impl FilmcraftApp {
             // Select All from a heading leaves focus outside the keyframe lane. Consume the
             // press even if pruning drops every stale key, so it cannot remove the effect.
             if !self.ui.keyframe_selection.is_empty() {
-                crate::panels::effect_controls::keys::delete_selection(self);
+                // With the keyframe area hidden, nobody sees which keyframes this would delete (#6548).
+                if self.ui.effect_controls_keyframes {
+                    crate::panels::effect_controls::keys::delete_selection(self);
+                } else {
+                    self.ui.status = tl!("Show the keyframe area to delete the selected keyframes.").into();
+                }
                 return true;
             }
             // the clips the panel shows: the selected video clip and its linked audio clip
