@@ -202,7 +202,8 @@ impl Project {
             }
         }
         self.search_bins.iter().for_each(|b| see(b.id.0));
-        // deleting an item leaves these entries behind: a new item taking that id would inherit them
+        // a project saved before `remove_item` took these entries along can have them without their item: a new item
+        // taking that id would inherit them
         self.transcripts.keys().chain(self.source_graphics.keys()).chain(self.narrations.keys()).for_each(|i| see(i.0));
         // `lut.import` names LUTs `lut<id>`
         self.luts.iter().filter_map(|l| l.id.strip_prefix("lut")?.parse().ok()).for_each(&mut see);
@@ -287,6 +288,16 @@ impl Project {
             self.root.children.push(BinEntry::Item(id));
         }
         id
+    }
+
+    /// Take item `id` out of its bin and the project, with what the project keeps by its id: its transcript, the layers of
+    /// a source graphic and the script of a narration.
+    pub fn remove_item(&mut self, id: ItemId) {
+        self.root.remove_item(id);
+        self.items.remove(&id);
+        self.transcripts.remove(&id);
+        self.source_graphics.remove(&id);
+        self.narrations.remove(&id);
     }
 
     pub fn add_bin(&mut self, name: &str, parent: Option<BinId>) -> BinId {

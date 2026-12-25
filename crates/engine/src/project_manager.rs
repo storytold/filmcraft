@@ -170,8 +170,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             .collect();
         let drop: Vec<ItemId> = proj.items.keys().filter(|i| !keep.contains(i)).copied().collect();
         for i in drop {
-            proj.items.remove(&i);
-            proj.root.remove_item(i);
+            proj.remove_item(i);
         }
     }
     // ---- work list and estimate

@@ -4408,8 +4408,7 @@ fn build() -> Vec<CommandSpec> {
                     }
                 }
                 for i in &gone {
-                    pr.items.remove(i);
-                    pr.root.remove_item(*i);
+                    pr.remove_item(*i);
                 }
                 let invalid_take_sources: std::collections::HashSet<ItemId> = pr
                     .items
