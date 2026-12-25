@@ -16,9 +16,12 @@ impl FilmcraftApp {
         // a failure there only sends effects to the CPU.
         let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = broken.clone();
+        let wake = self.frames.waker();
         rs.device.on_uncaptured_error(std::sync::Arc::new(move |e: eframe::wgpu::Error| {
             log::error!("GPU error, switching to the CPU compositor: {e}");
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            // the error can arrive after this pass has looked at the flag
+            wake();
         }));
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&rs.device, &rs.queue)));
         match made {
@@ -52,6 +55,8 @@ impl FilmcraftApp {
     fn disable_gpu(&mut self, why: &str) {
         log::error!("GPU compositor disabled: {why}");
         self.frames.set_raw_16bit(false);
+        self.frames.clear_plan_handoff();
+        self.playback.preroll_ready = false;
         if let Some(g) = self.gpu.take()
             && let Some(id) = g.texture
         {
@@ -60,12 +65,16 @@ impl FilmcraftApp {
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
     }
 
+    /// A repaint can reuse a texture without ever entering `gpu_present`.
+    pub(crate) fn disable_broken_gpu(&mut self) {
+        if self.gpu.as_ref().is_some_and(|g| g.broken.load(std::sync::atomic::Ordering::Relaxed)) {
+            self.disable_gpu("device error");
+        }
+    }
+
     /// Composite a plan on the GPU and return the egui texture showing it.
     pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan) -> Option<(egui::TextureId, (u32, u32))> {
-        if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
-            self.disable_gpu("device error");
-            return None;
-        }
+        self.disable_broken_gpu();
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
             && let Some(t) = g.texture
