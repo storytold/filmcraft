@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::{ClipId, EffectInstance, Keyframe, Mask, MaskPath, Param, ParamValue, TrackItem, TrackKind};
-use filmcraft_time::{TICKS_PER_SECOND, Tick};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -731,6 +731,54 @@ pub fn retime(rel: Tick, mode: KeyframeMode, source_len: Tick, target: &TrackIte
     }
 }
 
+/// The media time of the sequence frame nearest to where `target` shows media time `m`, so a
+/// re-timed keyframe sits on a frame the playhead can park on (Add/Remove Keyframe finds it).
+fn snap_to_frame(m: Tick, target: &TrackItem, rate: FrameRate) -> Tick {
+    let speed = target.speed.abs().max(1e-6);
+    let offset = if target.reverse { target.source_out() - m - Tick(1) } else { m - target.source_in };
+    let t = target.start + Tick((offset.0 as f64 / speed).round() as i64);
+    let mut snapped = rate.snap_nearest(t);
+    // a key inside the clip's media stays on one of its frames: the nearest boundary can be the clip's end, and so can
+    // a reversed offset rounded at another speed. Judged on the media time, before that rounding.
+    if (target.source_in..target.source_out()).contains(&m) {
+        snapped = snapped.clamp(target.start, rate.snap(target.end() - Tick(1)).max(target.start));
+    }
+    target.moving_source_time_at(snapped)
+}
+
+/// Where a preset keyframe at `rel` lands on `target`, and whether that is exactly the held time: re-timed per the
+/// preset's mode, and a *Scale* time (a proportion of the clip, so usually between frames) moved to the nearest frame.
+/// A clip that holds its filters evaluates effects only at the held time, so a key exactly there stays there.
+fn place_keyframe(rel: Tick, p: &EffectPreset, target: &TrackItem, rate: FrameRate) -> (Tick, bool) {
+    let m = retime(rel, p.keyframes, p.source_duration, target);
+    let held = target.hold_filters && target.frame_hold == Some(m);
+    (if p.keyframes == KeyframeMode::Scale && !held { snap_to_frame(m, target, rate) } else { m }, held)
+}
+
+/// Places preset keyframes on `target` ([`place_keyframe`]) and sorts them by time. Keys that land on one time keep
+/// the later one, so the value the preset reaches from there on survives (Scale onto a much shorter clip can put
+/// several keys on one frame), except over a key exactly at the held time of a clip holding its filters: that time is
+/// the only one evaluated, and a later key only snapped onto it would change the value the preset has there.
+fn place_keyframes(keys: &mut Vec<Keyframe>, p: &EffectPreset, target: &TrackItem, rate: FrameRate) {
+    let mut placed: Vec<(Keyframe, bool)> = keys
+        .drain(..)
+        .map(|mut k| {
+            let (time, held) = place_keyframe(k.time, p, target, rate);
+            k.time = time;
+            (k, held)
+        })
+        .collect();
+    placed.sort_by_key(|(k, _)| k.time);
+    placed.dedup_by(|later, kept| {
+        let same = later.0.time == kept.0.time;
+        if same && (later.1 || !kept.1) {
+            std::mem::swap(later, kept);
+        }
+        same
+    });
+    keys.extend(placed.into_iter().map(|(k, _)| k));
+}
+
 /// Scale geometric parameter values to fit target sequence dimensions.
 fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
     match v {
@@ -740,8 +788,9 @@ fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
     }
 }
 
-/// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled).
-pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Vec<EffectInstance> {
+/// The preset's effects prepared for `target` (keyframes re-timed onto frames of a sequence at
+/// `rate`, geometry scaled).
+pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), rate: FrameRate) -> Vec<EffectInstance> {
     let sx = size.0 as f64 / p.source_size.0.max(1) as f64;
     let sy = size.1 as f64 / p.source_size.1.max(1) as f64;
     let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
@@ -755,11 +804,7 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
             .map(|d| d.params.iter().filter(|q| matches!(q.kind, filmcraft_project::ParamKind::Point)).map(|q| q.id.to_string()).collect())
             .unwrap_or_default();
         for (id, prm) in e.params.iter_mut() {
-            for k in &mut prm.keyframes {
-                k.time = retime(k.time, p.keyframes, p.source_duration, target);
-            }
-            prm.keyframes.sort_by_key(|k| k.time);
-            prm.keyframes.dedup_by_key(|k| k.time);
+            place_keyframes(&mut prm.keyframes, p, target, rate);
             if geometric && point_ids.contains(id) {
                 scale_value(&mut prm.value, sx, sy);
                 for k in &mut prm.keyframes {
@@ -769,11 +814,7 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
         }
         for m in &mut e.masks {
             for prm in m.params_mut() {
-                for k in &mut prm.keyframes {
-                    k.time = retime(k.time, p.keyframes, p.source_duration, target);
-                }
-                prm.keyframes.sort_by_key(|k| k.time);
-                prm.keyframes.dedup_by_key(|k| k.time);
+                place_keyframes(&mut prm.keyframes, p, target, rate);
                 if geometric {
                     scale_value(&mut prm.value, sx, sy);
                     for k in &mut prm.keyframes {
@@ -976,6 +1017,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let n = s.edit_sequence(&label, |q, _, _| {
         let mut n = 0;
         let frame = (q.settings.width, q.settings.height);
+        let rate = q.settings.frame_rate;
         for t in q.all_tracks_mut() {
             let is_audio_track = t.kind == TrackKind::Audio;
             if (is_audio_track && !has_audio) || (!is_audio_track && !has_video) {
@@ -983,7 +1025,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let mut fx: Vec<_> = instantiate(&preset, it, size)
+                let mut fx: Vec<_> = instantiate(&preset, it, size, rate)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
@@ -1033,11 +1075,11 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| bad("presets.applyEffect", "index must be a nonnegative integer"))?;
     let preset = s.presets.find(name).ok_or_else(|| bad("presets.applyEffect", format!("no preset `{name}`")))?;
-    let (target, is_audio_track, frame) = {
+    let (target, is_audio_track, frame, rate) = {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
         let (track, it) = seq.find_item(clip).ok_or_else(|| bad("presets.applyEffect", "no such clip"))?;
         let is_audio = seq.track(track).is_some_and(|t| t.kind == TrackKind::Audio);
-        (it.clone(), is_audio, (seq.settings.width, seq.settings.height))
+        (it.clone(), is_audio, (seq.settings.width, seq.settings.height), seq.settings.frame_rate)
     };
     let current = target.effects.get(index).ok_or_else(|| bad("presets.applyEffect", "no such effect on the clip"))?;
     let effect = current.effect.clone();
@@ -1047,7 +1089,7 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
     // the type clicked and let the rest be added like `presets.apply`
     // An imported preset can carry effects of the other kind (audio on a video clip): drop them
     // exactly as `presets.apply` does, so they are neither stored nor counted as extras.
-    let mut effects: Vec<_> = instantiate(&preset, &target, size)
+    let mut effects: Vec<_> = instantiate(&preset, &target, size, rate)
         .into_iter()
         .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
         .collect();
