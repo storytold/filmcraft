@@ -464,7 +464,9 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         bb = union(bb, [bb[0] + shadow_dev.0 - grow, bb[1] + shadow_dev.1 - grow, bb[2] + shadow_dev.0 + grow, bb[3] + shadow_dev.1 + grow]);
     }
     // clip to the canvas, keeping enough margin for blur to read content just outside it
-    let margin = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + shadow_dev.0.abs().max(shadow_dev.1.abs()) + 2.0);
+    // (a template sets the shadow, so the margin it asks for is bounded by the canvas it is drawn
+    // on: a blur or offset past a canvas length leaves the same picture on it as one of a length)
+    let margin = ap.shadow.as_ref().map_or(2.0, |sh| (sh.blur + sh.size) * s + shadow_dev.0.abs().max(shadow_dev.1.abs()) + 2.0).min(cw.max(ch).max(1) as f32);
     let x0 = bb[0].floor().max(-margin) as i32;
     let y0 = bb[1].floor().max(-margin) as i32;
     let x1 = bb[2].ceil().min(cw as f32 + margin) as i32;
@@ -554,6 +556,29 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
 
 type Cache = Mutex<HashMap<u64, (u64, Option<Arc<LayerRaster>>)>>;
 
+/// The most bytes of pictures the raster cache keeps (besides its 96 entries): a few large
+/// rasters of different titles must not add up to gigabytes.
+const CACHE_BYTES: usize = 512 << 20;
+
+fn raster_bytes(r: &Option<Arc<LayerRaster>>) -> usize {
+    r.as_ref().map_or(0, |r| r.img.px.len().saturating_mul(std::mem::size_of::<f32>()))
+}
+
+/// Make room in `cache` for an entry of `incoming` bytes: the least recently used entries go
+/// until it has fewer than 96 and its pictures, with the new one, fit `budget`. `false` when
+/// the entry alone is over the budget (it is not kept).
+fn make_room(cache: &mut HashMap<u64, (u64, Option<Arc<LayerRaster>>)>, incoming: usize, budget: usize) -> bool {
+    if incoming > budget {
+        return false;
+    }
+    let mut held: usize = cache.values().map(|v| raster_bytes(&v.1)).sum();
+    while cache.len() >= 96 || held + incoming > budget {
+        let Some(k) = cache.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k) else { break };
+        held -= cache.remove(&k).map_or(0, |v| raster_bytes(&v.1));
+    }
+    true
+}
+
 fn raster_cache() -> &'static Cache {
     static C: OnceLock<Cache> = OnceLock::new();
     C.get_or_init(Default::default)
@@ -575,12 +600,9 @@ pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) ->
     }
     let r = raster_layer(spec, m, cw, ch).map(Arc::new);
     let mut c = raster_cache().lock().unwrap_or_else(|e| e.into_inner());
-    if c.len() >= 96
-        && let Some(k) = c.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k)
-    {
-        c.remove(&k);
+    if make_room(&mut c, raster_bytes(&r), CACHE_BYTES) {
+        c.insert(key, (now, r.clone()));
     }
-    c.insert(key, (now, r.clone()));
     r
 }
 
