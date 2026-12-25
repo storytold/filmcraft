@@ -4046,7 +4046,8 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
-                    if !e.param_applies(&pid) {
+                    // a mask's own parameters are not the effect's: its `feather` is not Edge Feather
+                    if mask_arg.is_none() && !e.param_applies(&pid) {
                         return Err(bad("effects.setParam", why_ignored(e, &pid)));
                     }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
@@ -4166,7 +4167,7 @@ fn build() -> Vec<CommandSpec> {
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
                     // keyframes a file holds for a Color Key setting that does nothing can still be switched off
                     let removes_keys = e.effect == "color_key" && e.params.get(&pid).is_some_and(filmcraft_project::Param::is_animated);
-                    if !e.param_applies(&pid) && !removes_keys {
+                    if u64_p(p, "mask").is_none() && !e.param_applies(&pid) && !removes_keys {
                         return Err(bad("effects.toggleAnimation", why_ignored(e, &pid)));
                     }
                     // a parameter an older instance lacks (added to the effect later) starts from the

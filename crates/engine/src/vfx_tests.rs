@@ -462,6 +462,20 @@ fn color_key_refuses_edge_thin_and_feather_while_remove_fringe_is_on() {
     s.execute("effects.toggleAnimation", toggle("thin")).unwrap();
     assert!(!param(&s, "thin").is_animated());
 
+    // a mask on the key has its own `feather`, which the switch leaves alone
+    s.execute("masks.add", json!({"clip": clip, "effect": idx, "shape": "ellipse"})).unwrap();
+    let mask_feather =
+        |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].masks[0].param("feather").unwrap().clone();
+    let at = json!({"clip": clip, "effect": idx, "mask": 0, "param": "feather", "value": 25.0, "time": 0});
+    s.execute("effects.setParam", at.clone()).unwrap();
+    assert_eq!(mask_feather(&s).value, ParamValue::Float(25.0));
+    s.execute("effects.toggleAnimation", at.clone()).unwrap();
+    assert!(mask_feather(&s).is_animated());
+    s.execute("effects.toggleAnimation", at.clone()).unwrap();
+    assert!(!mask_feather(&s).is_animated());
+    s.execute("effects.addKeyframe", at).unwrap();
+    assert!(mask_feather(&s).is_animated());
+
     s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
     assert_eq!(param(&s, "fringe").value, ParamValue::Bool(false));
     for id in ["thin", "feather"] {

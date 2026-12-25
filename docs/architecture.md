@@ -343,8 +343,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   first matte from the picked colour and Tolerance says what is surely kept and surely removed,
   their colours are gathered on a coarse grid, and near both a pixel's coverage is where its colour
   lies between the two, with the removed colour's share taken out of it. Edge Thin and Edge Feather
-  do not apply then. It runs on the CPU. A narrow part (a dozen pixels wide or less) between the
-  screen and a much brighter part can come out partly see-through.
+  do not apply then. It runs on the CPU. It solves soft edges up to about a dozen pixels wide; from
+  about 24 pixels on the middle of an edge comes out much too solid and keeps the screen's colour. A
+  thin part, also with the screen on both sides, can come out partly see-through when something much
+  brighter is in the frame, even hundreds of pixels away.
 - **Compositor.** `render` is the reference for monitors, thumbnails and export. `render::plan`
   turns a frame into GPU layers, each with its opacity and blend mode. All 27 blend modes run on the
   GPU (`filmcraft-gpu`): Normal and Dissolve with fixed-function "over" blending, the others by

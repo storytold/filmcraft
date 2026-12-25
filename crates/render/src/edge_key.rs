@@ -6,9 +6,13 @@
 //! the two in linear light, and the share of B is taken out of its colour. Values above white are
 //! never clamped. A pixel the solve leaves fully solid keeps its colour.
 //!
-//! F comes from a whole neighbourhood, so a narrow part (a dozen pixels wide or less) between the
-//! screen and a much brighter one can be solved against the brighter colour and turn partly
-//! see-through.
+//! This solves a narrow soft edge, up to about a dozen pixels of the source. A wider one is only
+//! partly solved: from about 24 pixels on, its middle comes out much too solid and keeps the
+//! screen's colour.
+//!
+//! F is filled in from a coarse grid, so a thin part, also one with the screen on both sides, can
+//! be solved against a brighter thing elsewhere in the frame and turn partly see-through. The
+//! nearer and the thinner, the more; it can still happen hundreds of pixels away.
 
 use std::sync::OnceLock;
 
