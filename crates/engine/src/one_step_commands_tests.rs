@@ -298,3 +298,24 @@ fn unstacking_cards() {
         json!({"items": [ids[0]]})
     });
 }
+
+/// The first caption of a sequence comes with its track.
+#[test]
+fn the_first_caption() {
+    one_step("Add Caption", "captions.add", |_| json!({"text": "Hello"}));
+    fails_whole("captions.add", |_| json!({"track": 999_999}));
+}
+
+/// A caption refused because there is one at that time leaves a saved project saved.
+#[test]
+fn a_refused_caption_does_not_mark_the_project_edited() {
+    let mut s = demo();
+    let track = s.active_sequence().unwrap().caption_tracks.first().map(|t| t.id.0);
+    assert!(track.is_none(), "the demo sequence has no captions");
+    run(&mut s, "captions.add", json!({"text": "Hello"}));
+    let file = std::path::Path::new(&dir("refused-caption")).join("p.fcraft");
+    run(&mut s, "file.saveAs", json!({"path": file}));
+    assert!(!s.is_dirty());
+    s.execute("captions.add", json!({"text": "Again"})).expect_err("there is a caption at the playhead");
+    assert!(!s.is_dirty(), "nothing was edited");
+}
