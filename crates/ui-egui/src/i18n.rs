@@ -51,29 +51,9 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ko", "한국어"),
 ];
 
-/// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
-/// embedded catalogs (no shared catalog yet).
-pub static EMBEDDED: &Embedded = &[
-    ("bs", "", include_str!("i18n/bs.tsv")),
-    ("cs", "", include_str!("i18n/cs.tsv")),
-    ("de", "", include_str!("i18n/de.tsv")),
-    ("es", "", include_str!("i18n/es.tsv")),
-    ("fr", "", include_str!("i18n/fr.tsv")),
-    ("hi", "", include_str!("i18n/hi.tsv")),
-    ("id", "", include_str!("i18n/id.tsv")),
-    ("it", "", include_str!("i18n/it.tsv")),
-    ("ja", "", include_str!("i18n/ja.tsv")),
-    ("ko", "", include_str!("i18n/ko.tsv")),
-    ("pl", "", include_str!("i18n/pl.tsv")),
-    ("pt-br", "", include_str!("i18n/pt-br.tsv")),
-    ("ru", "", include_str!("i18n/ru.tsv")),
-    ("sv", "", include_str!("i18n/sv.tsv")),
-    ("tr", "", include_str!("i18n/tr.tsv")),
-    ("uk", "", include_str!("i18n/uk.tsv")),
-    ("zh-cn", "", include_str!("i18n/zh-cn.tsv")),
-    #[cfg(not(target_arch = "wasm32"))]
-    ("zh-tw", "", include_str!("i18n/zh-tw.tsv")),
-];
+// Shared and app catalogs plus unchanged local app fallback rows, generated from the optional
+// CRAFT_I18N_DIR provider input at build time.
+include!(concat!(env!("OUT_DIR"), "/i18n_catalogs.rs"));
 
 /// The app's translations, built on first use; a locale craft-i18n cannot use is logged and its
 /// strings show in English.
@@ -424,7 +404,9 @@ mod feature_name_tests {
                 assert!(I18N.get(lang, "", key).is_some_and(|text| !text.is_empty()), "{code}: missing {key}");
             }
         }
-        for (code, _, catalog) in EMBEDDED {
+        for (code, _, _) in EMBEDDED {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n").join(format!("{code}.tsv"));
+            let catalog = std::fs::read_to_string(path).expect("local catalog is readable");
             let rows = catalog.lines().filter(|line| !line.starts_with('#'));
             assert!(!rows.into_iter().any(|row| row.contains("Lumetri")), "{code}: old display mark");
         }
