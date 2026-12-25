@@ -170,6 +170,53 @@ fn microphone_button_records_onto_its_track() {
 }
 
 #[test]
+fn the_take_grows_on_its_track_from_the_record_point_while_it_records() {
+    use filmcraft_time::Tick;
+    const TAKE: &str = "timeline.voiceover.take";
+    let mut d = Driver::demo();
+    let second = Tick::from_seconds_f64(1.0);
+    d.exec("audio.voiceover.start", json!({"track": "A2", "time": 2 * second.0, "preroll": 0.5}));
+    let (start, track) = d.harness.state().session.voiceover.rec.as_ref().map(|r| (r.record_start, r.track)).unwrap();
+    let at = |d: &mut Driver, t: Tick| {
+        d.harness.state_mut().session.set_playhead(t);
+        d.frames(2);
+        d.element(TAKE)
+    };
+    // Where the Timeline puts time `t` on the take's row, to check the block's edges against.
+    let x_of = |d: &mut Driver, t: Tick| {
+        let tl = &d.app().tl;
+        let row = tl.rows.iter().find(|r| r.track.0 == track.0).unwrap();
+        tl.axis.as_ref().unwrap().x_of(t, row.lane_left)
+    };
+    // The pre-roll shows nothing on the track.
+    assert_eq!(at(&mut d, start - Tick::from_seconds_f64(0.25)), None);
+    for secs in [1.0, 2.0] {
+        let block = at(&mut d, start + Tick::from_seconds_f64(secs)).expect("the take shows once capture passes the record point");
+        // The playhead as the session placed it.
+        let now = d.harness.state().session.playhead();
+        let (x0, x1) = (x_of(&mut d, start), x_of(&mut d, now));
+        // Within a point: the pre-roll's half second is several points wide at the zoom the demo opens with.
+        assert!((block[0] - x0).abs() < 1.0, "it starts at the record point, x {x0}: {block:?}");
+        assert!((block[0] + block[2] - x1).abs() < 1.0, "it ends at the playhead, x {x1}: {block:?}");
+    }
+    // On the take's track: the row whose header holds A2's microphone button.
+    let (block, mic) = (d.element(TAKE).unwrap(), d.element("timeline.track.A2.voiceover").unwrap());
+    let mid = mic[1] + mic[3] / 2.0;
+    assert!(block[1] <= mid && mid <= block[1] + block[3], "on A2: {block:?} {mic:?}");
+    // A stop whose save fails ends the capture: the take waits for a retry, and the block goes.
+    crate::support::allow_host_error_text(&d.harness.ctx);
+    let blocker = std::env::temp_dir().join(format!("filmcraft-voiceover-take-blocker-{}", std::process::id()));
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let failure = d.call("engine.execute", json!({"command": "audio.voiceover.stop", "params": {"dir": blocker}}));
+    assert_eq!(failure["ok"], false);
+    assert!(d.harness.state().session.voiceover.recording(), "the take is kept for a retry");
+    d.frames(2);
+    assert_eq!(d.element(TAKE), None, "a take whose capture stopped leaves no block");
+    d.exec("audio.voiceover.stop", json!({"discard": true}));
+    std::fs::remove_file(blocker).unwrap();
+}
+
+#[test]
 fn recording_past_the_end_of_the_timeline_starts_there_not_at_the_beginning() {
     let mut d = Driver::demo();
     let dir = std::env::temp_dir().join(format!("filmcraft-vo-ui-end-{}", std::process::id()));
