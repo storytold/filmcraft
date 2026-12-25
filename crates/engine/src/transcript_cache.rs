@@ -96,27 +96,45 @@ fn real_dir(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir())
 }
 
-/// The cached transcript for `key`, if there is a sound one.
-pub fn load(cache: &Path, key: &Key) -> Option<Transcript> {
-    let dir = dir(cache);
-    if !real_dir(&dir) {
+/// The bytes of the entry `name` of the cache folder `dir`, if it is a plain file of at most `max` bytes.
+pub(crate) fn read_entry(dir: &Path, name: &str, max: u64) -> Option<Vec<u8>> {
+    if !real_dir(dir) {
         return None;
     }
-    let path = dir.join(file_name(key)?);
+    let path = dir.join(name);
     // Only a plain file: opening a named pipe would wait for a writer, and a link leads elsewhere.
     if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
         return None;
     }
     let file = std::fs::File::open(&path).ok()?;
-    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_ENTRY_BYTES) {
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= max) {
         return None;
     }
     let mut bytes = Vec::new();
     // The length can change after the check; never read past the cap.
-    file.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_ENTRY_BYTES {
-        return None;
+    file.take(max + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max).then_some(bytes)
+}
+
+/// Writes the entry `name` of the cache folder `dir` through a temporary file renamed into place, making the folder if
+/// it is missing. Nothing is left behind on failure.
+pub(crate) fn write_entry(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(dir)?;
+    if !real_dir(dir) {
+        return Err(std::io::Error::other(format!("{} is not a folder", dir.display())));
     }
+    let tmp = dir.join(format!(".{name}.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let written = std::fs::File::create_new(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// The cached transcript for `key`, if there is a sound one.
+pub fn load(cache: &Path, key: &Key) -> Option<Transcript> {
+    let bytes = read_entry(&dir(cache), &file_name(key)?, MAX_ENTRY_BYTES)?;
     let entry: StoredEntry = serde_json::from_slice(&bytes).ok()?;
     if entry.version != VERSION || entry.key != *key {
         return None;
@@ -133,22 +151,11 @@ pub fn load(cache: &Path, key: &Key) -> Option<Transcript> {
 /// An entry larger than [`MAX_ENTRY_BYTES`], which [`load`] would never read back, is refused
 /// before anything is written, so an existing entry of that name stays as it was.
 pub fn store(cache: &Path, key: &Key, t: &Transcript) -> std::io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = file_name(key).ok_or_else(|| std::io::Error::other("the cache key cannot be encoded"))?;
     let entry = Entry { version: VERSION, key, transcript: t };
     let bytes = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
     if bytes.len() as u64 > MAX_ENTRY_BYTES {
         return Err(std::io::Error::other(format!("the entry is {} bytes, over the {MAX_ENTRY_BYTES}-byte limit", bytes.len())));
     }
-    let dir = dir(cache);
-    std::fs::create_dir_all(&dir)?;
-    if !real_dir(&dir) {
-        return Err(std::io::Error::other(format!("{} is not a folder", dir.display())));
-    }
-    let tmp = dir.join(format!(".{name}.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let written = std::fs::File::create_new(&tmp).and_then(|mut f| f.write_all(&bytes)).and_then(|()| std::fs::rename(&tmp, dir.join(&name)));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    write_entry(&dir(cache), &name, &bytes)
 }
