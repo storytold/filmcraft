@@ -455,6 +455,33 @@ fn toggle_animation_seeds_a_key_with_explicit_interpolation() {
     assert_eq!(motion_scale_keys(&s, c)[0].interp, Interpolation::Linear);
 }
 
+/// An interpolation name FilmCraft does not know used to become linear without a word.
+#[test]
+fn an_unknown_interpolation_name_is_refused() {
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    s.execute("effects.setParam", json!({"clip":c,"param":"scale","value":80.0,"keyframe":true,"time":0,"interp":"hold"})).unwrap();
+    let at = motion_scale_keys(&s, c)[0].time.0;
+    let before = s.project.clone();
+    for name in [json!("easeInOut"), json!(""), json!(3)] {
+        for (command, params) in [
+            ("effects.setParam", json!({"clip":c,"param":"scale","value":10.0,"keyframe":true,"interp":name})),
+            ("effects.addKeyframe", json!({"clip":c,"param":"scale","interp":name})),
+            ("effects.toggleAnimation", json!({"clip":c,"param":"rotation","interp":name})),
+            ("effects.setInterpolation", json!({"clip":c,"param":"scale","mediaTime":at,"interpolation":name})),
+            ("effects.setInterpolation", json!({"keyframes":[{"clip":c,"effect":0,"param":"scale","time":at}],"interpolation":name})),
+        ] {
+            let e = s.execute(command, params).unwrap_err().to_string();
+            assert!(e.contains("easeOut"), "{command} lists the names: {e}");
+        }
+    }
+    assert_eq!(*s.project, *before);
+    s.execute("effects.setInterpolation", json!({"clip":c,"param":"scale","mediaTime":at,"interpolation":"LINEAR"})).unwrap();
+    assert_eq!(motion_scale_keys(&s, c)[0].interp, filmcraft_project::Interpolation::Linear);
+    // A command that takes no interpolation doesn't look at one.
+    s.execute("effects.deleteKeyframe", json!({"clip":c,"param":"scale","mediaTime":at,"interpolation":"easeInOut"})).unwrap();
+}
+
 /// `effects.addKeyframe` is the keyframe diamond of Effect Controls and Properties: it adds a
 /// keyframe at the playhead or removes the one there, and the value then follows the keyframes
 /// that are left (Premiere's Add/Remove Keyframe), unlike the stopwatch, which drops them all.

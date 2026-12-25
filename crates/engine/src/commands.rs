@@ -3986,7 +3986,7 @@ fn build() -> Vec<CommandSpec> {
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
-                let interp = str_p(p, "interp").map(parse_interpolation);
+                let interp = interpolation_p(p, "interp", "effects.setParam")?;
                 // an explicit `time` outside the clip keeps its keyframe there, before the start as after
                 // the end, so a ramp across a cut keeps its slope (#1055); the playhead is pinned to the clip
                 let at = time_p(s, p, "");
@@ -4156,7 +4156,7 @@ fn build() -> Vec<CommandSpec> {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleAnimation", "need `clip`"))?;
                 let pid = str_p(p, "param").ok_or_else(|| bad("effects.toggleAnimation", "need `param`"))?.to_string();
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
-                let interp = str_p(p, "interp").map(parse_interpolation);
+                let interp = interpolation_p(p, "interp", "effects.toggleAnimation")?;
                 let ph = s.playhead();
                 s.edit_sequence("Toggle Animation", |q, _, _| {
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
@@ -4658,21 +4658,20 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     any
 }
 
-/// The `interpolation` parameter; a missing or unknown name is linear.
-pub(crate) fn interpolation_p(p: &Value) -> filmcraft_project::Interpolation {
-    str_p(p, "interpolation").map(parse_interpolation).unwrap_or_default()
-}
-
-fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
-    match name.to_ascii_lowercase().as_str() {
+/// The keyframe interpolation parameter `k` names, in any case; `None` when it is left out. An
+/// unknown name is an error of `cmd`.
+pub(crate) fn interpolation_p(p: &Value, k: &str, cmd: &str) -> Result<Option<filmcraft_project::Interpolation>> {
+    let Some(v) = p.get(k).filter(|v| !v.is_null()) else { return Ok(None) };
+    Ok(Some(match v.as_str().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "linear" => filmcraft_project::Interpolation::Linear,
         "bezier" => filmcraft_project::Interpolation::Bezier,
         "autobezier" => filmcraft_project::Interpolation::AutoBezier,
         "continuousbezier" => filmcraft_project::Interpolation::ContinuousBezier,
         "hold" => filmcraft_project::Interpolation::Hold,
         "easein" => filmcraft_project::Interpolation::EaseIn,
         "easeout" => filmcraft_project::Interpolation::EaseOut,
-        _ => filmcraft_project::Interpolation::Linear,
-    }
+        _ => return Err(bad(cmd, format!("`{k}` must be linear, bezier, autoBezier, continuousBezier, hold, easeIn or easeOut, got {v}"))),
+    }))
 }
 
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
@@ -4688,6 +4687,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let playhead = s.playhead();
     let mtime = p.get("mediaTime").and_then(Value::as_i64).map(Tick);
     let to = p.get("to").and_then(Value::as_i64).map(Tick);
+    let interp = match op {
+        "add" => interpolation_p(p, "interp", "keyframe")?,
+        "interp" => interpolation_p(p, "interpolation", "keyframe")?,
+        _ => None,
+    };
     let label = match op {
         "add" => "Add Keyframe",
         "delete" => "Delete Keyframe",
@@ -4731,7 +4735,6 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 if added {
                     prm.add_keyframe(mt_now);
                     let value = p.get("value");
-                    let interp = str_p(p, "interp").map(parse_interpolation);
                     if (value.is_some() || interp.is_some())
                         && let Ok(i) = prm.keyframes.binary_search_by_key(&mt_now, |k| k.time)
                     {
@@ -4786,7 +4789,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => {
                 let at = mtime.unwrap_or(mt_now);
                 let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
-                k.interp = interpolation_p(p);
+                k.interp = interp.unwrap_or_default();
             }
         }
         Ok(reply)
