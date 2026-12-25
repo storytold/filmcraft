@@ -10,11 +10,22 @@ use std::sync::Arc;
 use filmcraft_geom::Vec2;
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::{Image, RenderOptions, SourceProvider};
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick};
+use image::ImageDecoder;
+use image::metadata::Orientation;
 use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
-use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame, take_frame_renderer};
+use crate::{
+    ExportError, ExportSettings, FrameRenderer, GpuRendering, GpuRgba8Frame, GpuRgba8Render, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
+    take_frame_renderer,
+};
+
+/// A finished encoder input. Host pixels are straight RGBA8 or encoded HDR R'G'B' floats.
+pub(crate) enum Frame {
+    Pixels(Vec<u8>, Vec<f32>),
+    Resident(Box<dyn GpuRgba8Frame>),
+}
 
 /// Image overlays originate outside the project and are expanded to f32 working images. This
 /// admits ordinary 4K artwork while keeping both source decode and resampling bounded.
@@ -290,13 +301,70 @@ impl Pipeline {
         // an export, a proxy or a render preview (#6446).
         let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
         let t = self.rate.tick_of(f);
+        self.pixels(t, sources, self.gpu_pool(t))
+    }
+
+    /// Recover a picture without taking a renderer from the next render batch.
+    pub(crate) fn cpu_frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
+        let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
+        self.pixels(self.rate.tick_of(f), sources, None)
+    }
+
+    pub(crate) fn frame_for_encoder(&self, f: i64, sources: &dyn SourceProvider, accepts_gpu: bool) -> Frame {
+        let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
+        let t = self.rate.tick_of(f);
+        let pool = self.gpu_pool(t);
+        if accepts_gpu
+            && self.rgba8_direct
+            && !self.effects.video_limiter.enabled
+            && let Some(pool) = pool
+        {
+            let asked = web_time::Instant::now();
+            // One renderer, one lock wait: a renderer that declines the resident picture draws
+            // the host picture while it is still held.
+            let (frame, host) = pool
+                .with(|r| {
+                    crate::note_lock_wait(asked.elapsed());
+                    match r.render_gpu_rgba8(&self.project, self.seq, t, self.opts, sources) {
+                        Some(frame) => (Some(frame), None),
+                        None => (None, r.render_rgba8(&self.project, self.seq, t, self.opts, sources)),
+                    }
+                })
+                .unwrap_or((None, None));
+            match frame {
+                Some(GpuRgba8Render::Resident(frame)) if frame.dimensions() == (self.w, self.h) => return Frame::Resident(frame),
+                // already rendered on the CPU while planning: use it, do not render it again
+                Some(GpuRgba8Render::Host(w, h, rgba)) => {
+                    if let Some(rgba) = self.direct_rgba8(Some((w, h, rgba))) {
+                        return Frame::Pixels(rgba, Vec::new());
+                    }
+                }
+                Some(GpuRgba8Render::Resident(_)) => {}
+                None => {
+                    if let Some(rgba) = self.direct_rgba8(host) {
+                        return Frame::Pixels(rgba, Vec::new());
+                    }
+                    // no renderer drew it: the CPU reference does, without taking a renderer again
+                    let (rgba, hdr) = self.pixels(t, sources, None);
+                    return Frame::Pixels(rgba, hdr);
+                }
+            }
+        }
+        let (rgba, hdr) = self.pixels(t, sources, pool);
+        Frame::Pixels(rgba, hdr)
+    }
+
+    fn gpu_pool(&self, t: Tick) -> Option<&RendererPool> {
         // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
         // draw, any internal error) falls back to the CPU reference renderer below. A frame the
         // planner hands back as one CPU image anyway (an adjustment layer the GPU can't run, a
         // complex transition, HDR) does not take a pooled renderer: it would render on the CPU
         // inside the pool, as many frames at a time as there are renderers instead of one per
         // export thread.
-        let pool = self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps));
+        self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps))
+    }
+
+    fn pixels(&self, t: Tick, sources: &dyn SourceProvider, pool: Option<&RendererPool>) -> (Vec<u8>, Vec<f32>) {
         if self.rgba8_direct
             && let Some(pool) = pool
         {
@@ -309,13 +377,7 @@ impl Pipeline {
                     r.render_rgba8(&self.project, self.seq, t, self.opts, sources)
                 })
                 .flatten();
-            let (w, h) = (self.w as usize, self.h as usize);
-            if let Some((_, _, mut rgba)) = got.filter(|(gw, gh, px)| (*gw, *gh) == (w, h) && px.len() == w.saturating_mul(h).saturating_mul(4)) {
-                note_gpu_frame();
-                let lim = &self.effects.video_limiter;
-                if lim.enabled {
-                    limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
-                }
+            if let Some(rgba) = self.direct_rgba8(got) {
                 return (rgba, Vec::new());
             }
             // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
@@ -346,6 +408,19 @@ impl Pipeline {
             }
         };
         self.finish(img, t)
+    }
+
+    /// The 8-bit picture a renderer returned for an export that does nothing else to it, if it has
+    /// the output size: counted as a GPU frame and limited to the video-limiter range.
+    fn direct_rgba8(&self, got: Option<(usize, usize, Vec<u8>)>) -> Option<Vec<u8>> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let (_, _, mut rgba) = got.filter(|(gw, gh, px)| (*gw, *gh) == (w, h) && px.len() == w.saturating_mul(h).saturating_mul(4))?;
+        note_gpu_frame();
+        let lim = &self.effects.video_limiter;
+        if lim.enabled {
+            limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
+        }
+        Some(rgba)
     }
 
     /// The rest of [`frame`](Self::frame) for a rendered picture: fitted into the output frame,
@@ -496,14 +571,8 @@ fn composite(dst: &mut Image, src: &Image, x: i64, y: i64, opacity: f32) {
 /// Load a PNG / JPEG overlay as premultiplied linear light, `width` pixels wide.
 fn load_overlay(path: &str, width: f32) -> Result<Image> {
     let bytes = filmcraft_media::reader::read_regular_file(std::path::Path::new(path)).map_err(|e| ExportError::Io(format!("image overlay {path}: {e}")))?;
-    let mut reader = image::ImageReader::new(Cursor::new(bytes));
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some((MAX_OVERLAY_PIXELS * 4) as u64);
-    reader.limits(limits);
-    let reader = reader.with_guessed_format().map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?;
-    let rgba = reader.decode().map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?.to_rgba8();
+    let decoded = decode_overlay(bytes).map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?;
+    let rgba = decoded.into_rgba8();
     let (iw, ih) = (rgba.width() as usize, rgba.height() as usize);
     bounded_overlay_dimensions(iw, ih)?;
     let mut img = Image::new(iw, ih);
@@ -521,6 +590,34 @@ fn load_overlay(path: &str, width: f32) -> Result<Image> {
     let nh = ((ih as f64 * nw as f64 / iw.max(1) as f64).round() as usize).max(1);
     bounded_overlay_dimensions(nw, nh)?;
     Ok(if (nw, nh) == (iw, ih) { img } else { resample(&img, nw, nh) })
+}
+
+/// Decode an overlay file and turn it upright by its EXIF Orientation, as a still is when it is
+/// imported. One decoder reads the orientation and the pixels, so the file is opened once. A
+/// missing or unreadable orientation means no transform: a damaged tag never fails an export.
+fn decode_overlay(bytes: Vec<u8>) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = overlay_limits();
+    let mut reader = image::ImageReader::new(Cursor::new(bytes));
+    reader.limits(limits.clone());
+    let mut decoder = reader.with_guessed_format()?.into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // `ImageReader::decode` charges the decoded picture to the allocation limit; a decoder taken
+    // from the reader does not, so charge it here.
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
+/// What reading an overlay file may cost: the side lengths and the allocation the pixel budget
+/// allows.
+fn overlay_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some((MAX_OVERLAY_PIXELS * 4) as u64);
+    limits
 }
 
 /// Separable resample of a premultiplied image with a triangle filter widened by the reduction
@@ -650,6 +747,8 @@ fn limit_px(c: &mut [f32; 3], lo: f32, hi: f32) {
 
 #[cfg(test)]
 mod overlay_budget_tests {
+    use image::ImageEncoder;
+
     use super::*;
 
     #[test]
@@ -657,6 +756,78 @@ mod overlay_budget_tests {
         assert!(bounded_overlay_dimensions(4096, 4096).is_ok());
         assert!(bounded_overlay_dimensions(4097, 4096).is_err());
         assert!(bounded_overlay_dimensions(usize::MAX, 2).is_err());
+    }
+
+    #[test]
+    fn overlay_stored_sideways_is_drawn_upright() {
+        let dir = std::env::temp_dir().join(format!("fc-export-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |name: &str, exif: Option<Vec<u8>>, width: f32| {
+            let path = dir.join(name);
+            std::fs::write(&path, wide_png(exif)).unwrap();
+            load_overlay(&path.to_string_lossy(), width).unwrap()
+        };
+        let stored = load("stored.png", None, 3.0);
+        // Orientation 6: the stored picture is the upright one turned a quarter turn, so its
+        // bottom-left pixel is the upright picture's top-left.
+        let upright = load("sideways.png", Some(orientation_exif(6)), 2.0);
+
+        assert_eq!((stored.w, stored.h), (3, 2));
+        assert_eq!((upright.w, upright.h), (stored.h, stored.w));
+        assert_eq!(upright.px[..4], stored.px[stored.w * 4..stored.w * 4 + 4]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jpeg_overlay_stored_sideways_is_drawn_upright() {
+        // Stored 16 x 8, dark left half and bright right half, one 8 x 8 block each.
+        let pixels: Vec<u8> = (0..8).flat_map(|_| (0..16).map(|x| if x < 8 { 20 } else { 230 })).collect();
+        let jpeg = |exif: Option<Vec<u8>>| {
+            let mut out = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new(&mut out);
+            if let Some(exif) = exif {
+                enc.set_exif_metadata(exif).unwrap();
+            }
+            enc.write_image(&pixels, 16, 8, image::ExtendedColorType::L8).unwrap();
+            out
+        };
+        let dir = std::env::temp_dir().join(format!("fc-export-overlay-jpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |name: &str, bytes: Vec<u8>, width: f32| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            load_overlay(&path.to_string_lossy(), width).unwrap()
+        };
+        let stored = load("stored.jpg", jpeg(None), 16.0);
+        // Orientation 6: the stored left edge is the upright picture's top edge.
+        let upright = load("sideways.jpg", jpeg(Some(orientation_exif(6))), 8.0);
+
+        assert_eq!((upright.w, upright.h), (stored.h, stored.w));
+        let (top, bottom) = (upright.px[0], upright.px[(upright.h - 1) * upright.w * 4]);
+        assert!(top < bottom, "the dark stored left half is on top: {top} < {bottom}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlay_decode_keeps_its_side_and_allocation_limits() {
+        let grey = |w: u32, h: u32| {
+            let mut out = Vec::new();
+            let mut enc = image::codecs::png::PngEncoder::new(&mut out);
+            enc.set_exif_metadata(orientation_exif(6)).unwrap();
+            enc.write_image(&vec![0; w as usize * h as usize], w, h, image::ExtendedColorType::L8).unwrap();
+            out
+        };
+        let limits = overlay_limits();
+        let widest = limits.max_image_width.unwrap();
+        // The widest strip decodes, and is turned; one pixel wider is refused.
+        let turned = decode_overlay(grey(widest, 1)).unwrap();
+        assert_eq!((turned.width(), turned.height()), (1, widest));
+        assert!(decode_overlay(grey(widest + 1, 1)).is_err());
+        // Inside the side limits, a picture one row past the allocation limit is refused before
+        // its pixels are decoded.
+        let rows = (limits.max_alloc.unwrap() / u64::from(widest)) as u32;
+        assert!(rows < limits.max_image_height.unwrap());
+        assert!(decode_overlay(grey(widest, rows + 1)).is_err());
     }
 
     #[test]
@@ -678,5 +849,31 @@ mod overlay_budget_tests {
         let out = resample(&src, 6000, 1);
         assert_eq!((out.w, out.h), (6000, 1));
         assert!(out.px.iter().all(|v| (v - 0.5).abs() < 1e-4));
+    }
+    /// A 3 x 2 PNG whose six pixels all differ, carrying `exif` in an eXIf chunk.
+    fn wide_png(exif: Option<Vec<u8>>) -> Vec<u8> {
+        let pixels: Vec<u8> = (0..6u8).flat_map(|i| [40 * i, 255 - 40 * i, 90]).collect();
+        let mut out = Vec::new();
+        let mut enc = image::codecs::png::PngEncoder::new(&mut out);
+        if let Some(exif) = exif {
+            enc.set_exif_metadata(exif).unwrap();
+        }
+        enc.write_image(&pixels, 3, 2, image::ExtendedColorType::Rgb8).unwrap();
+        out
+    }
+
+    /// A little-endian EXIF block (TIFF header, one IFD) holding only Orientation `o`
+    /// (tag 0x0112, SHORT, count 1).
+    fn orientation_exif(o: u16) -> Vec<u8> {
+        let mut out = b"II*\0".to_vec();
+        out.extend(8u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(0x0112u16.to_le_bytes());
+        out.extend(3u16.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(o.to_le_bytes());
+        out.extend([0, 0]);
+        out.extend(0u32.to_le_bytes());
+        out
     }
 }

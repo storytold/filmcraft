@@ -442,12 +442,12 @@ impl ScientificFilter {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("type", "Type", SCI_TYPES, 1),
         ParamSpec::choice("mode", "Mode", SCI_MODES, 0),
-        ParamSpec::new("order", "Order", 1.0, design::MAX_ORDER as f32, 6.0, Unit::None),
-        ParamSpec::log("cutoff", "Cutoff", 20.0, 20000.0, 1000.0, Unit::Hertz),
+        ParamSpec::new("order", "Order", 1.0, design::MAX_ORDER as f32, 10.0, Unit::None),
+        ParamSpec::log("cutoff", "Cutoff", 20.0, 20000.0, 1323.0, Unit::Hertz),
         ParamSpec::log("high_cutoff", "High Cutoff", 20.0, 20000.0, 4000.0, Unit::Hertz),
         ParamSpec::new("ripple", "Passband Ripple", 0.01, 6.0, 1.0, Unit::Decibels),
         ParamSpec::new("stop_atten", "Stopband Attenuation", 20.0, 120.0, 60.0, Unit::Decibels),
-        ParamSpec::new("gain", "Master Gain", -30.0, 30.0, 0.0, Unit::Decibels),
+        ParamSpec::new("gain", "Master Gain", -30.0, 30.0, 1.0, Unit::Decibels),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
