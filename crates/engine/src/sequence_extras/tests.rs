@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_asr::transcribe::FixedTranscriber;
-use filmcraft_project::{ItemKind, MarkerKind, Transcript, Word};
+use filmcraft_project::{ClipId, ItemKind, MarkerKind, Transcript, Word};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -374,6 +374,35 @@ fn simplify_moves_clips_down_where_they_fit() {
     assert_eq!(r["movedClips"], 1);
     assert!(q.video_tracks[0].item(ov.id).is_some() && q.video_tracks[1].items.is_empty());
     q.check().unwrap();
+}
+
+/// The lowest track a clip fits on may lie under a clip it covers, or not be shown at all: there it would be hidden.
+#[test]
+fn simplify_leaves_a_clip_where_it_is_seen() {
+    let s = demo();
+    let o = crate::sequence_extras::SimplifyOptions::from_params(&json!({"moveClipsDown": true})).unwrap();
+    let mut q = s.active_sequence().unwrap().clone();
+    let covered = q.video_tracks[1].items[0].clone();
+    let half = Tick(covered.duration.0 / 2);
+    // V1 has something under the first half of V2's clip only, V3 covers the second half
+    let base = filmcraft_project::TrackItem { id: ClipId(9_000_001), duration: half, ..covered.clone() };
+    let top = filmcraft_project::TrackItem { id: ClipId(9_000_002), start: covered.start + half, duration: half, ..covered.clone() };
+    for (t, it) in q.video_tracks.iter_mut().zip([base, covered.clone(), top.clone()]) {
+        t.items = vec![it];
+        t.transitions.clear();
+    }
+    let mut hidden = q.clone();
+    crate::sequence_extras::simplify_sequence(&s.project, &mut q, &o);
+    let track_of = |q: &filmcraft_project::Sequence, id: ClipId| q.video_tracks.iter().position(|t| t.item(id).is_some()).unwrap();
+    assert!(track_of(&q, top.id) > track_of(&q, covered.id));
+
+    // nothing in the way, but the output of V1 and V2 is off
+    for t in &mut hidden.video_tracks[..2] {
+        t.items.clear();
+        t.enabled = false;
+    }
+    crate::sequence_extras::simplify_sequence(&s.project, &mut hidden, &o);
+    assert!(hidden.video_tracks[track_of(&hidden, top.id)].enabled);
 }
 
 #[test]
