@@ -434,3 +434,68 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     d.click("mixer.A1.send.3");
     assert!(d.harness.query_by_label("Fill the slots above first").is_some());
 }
+
+/// With Mute automation that the strip plays (Read), the Track Mixer's M and the Timeline header's M both show what is
+/// heard at the playhead, and a click on either changes that: the mixer's M used to stay lit while each click flipped
+/// the hidden own Mute, and the header showed that own Mute instead of what was heard.
+#[test]
+fn mute_buttons_agree_under_mute_automation() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    let sec = |s: f64| filmcraft_time::Tick::from_seconds_f64(s).0;
+    // A1 heard until 1 s, then muted by its automation; its own Mute stays off
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Read"}));
+    for (t, value) in [(0.0, 0.0), (1.0, 1.0)] {
+        d.exec("mixer.setKeyframe", json!({"strip": "A1", "lane": "mute", "time": sec(t), "value": value}));
+    }
+    d.exec("playhead.set", json!({"seconds": 2.0}));
+    d.frames(3);
+    let heard_muted = |d: &mut Driver| d.strip("A1")["at"]["mute"].as_bool().expect("mixer.inspect says whether A1 is muted at the playhead");
+    let shown = |d: &mut Driver, id: &str| {
+        let element = d.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
+        element["toggled"].as_bool().unwrap_or_else(|| panic!("{id} shows no on/off state: {element}"))
+    };
+    let start = heard_muted(&mut d);
+    assert!(start, "premise: the automation mutes A1 at the playhead");
+    assert_eq!(d.strip("A1")["muted"], false, "premise: A1's own Mute is off");
+    let (mixer, header) = ("mixer.A1.mute", "timeline.track.A1.muted");
+    assert_eq!((shown(&mut d, mixer), shown(&mut d, header)), (start, start), "both M buttons show what is heard");
+    for id in [mixer, header] {
+        let before = heard_muted(&mut d);
+        let undo = d.undo_len();
+        // pressed where it is drawn, on the upper part (the header's switch row), as a pointer would
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3}));
+        d.frames(4);
+        let after = heard_muted(&mut d);
+        assert_ne!(after, before, "a click on {id} changes whether A1 is heard");
+        assert_eq!(d.undo_len(), undo + 1, "one undo step for the click on {id}");
+        assert_eq!((shown(&mut d, mixer), shown(&mut d, header)), (after, after), "after a click on {id} both M buttons show what is heard");
+    }
+    // while playback runs an automation pass (Read writes nothing), a click still keys Mute and it stays
+    d.exec("mixer.recordStart", json!({"time": sec(2.0)}));
+    for id in [mixer, header] {
+        let before = heard_muted(&mut d);
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3}));
+        d.frames(4);
+        assert_ne!(heard_muted(&mut d), before, "during a pass, a click on {id} changes whether A1 is heard");
+    }
+    let during = heard_muted(&mut d);
+    d.exec("mixer.recordStop", json!({}));
+    d.frames(2);
+    assert_eq!(heard_muted(&mut d), during, "the clicks made during the pass are kept");
+    // in a Latch pass the Track Mixer's M records and holds; the header's M then records over that hold, as a second
+    // click on the mixer's M would
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Latch"}));
+    d.exec("mixer.recordStart", json!({"time": sec(2.0)}));
+    for id in [mixer, header, mixer] {
+        let before = heard_muted(&mut d);
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3}));
+        d.frames(4);
+        assert_ne!(heard_muted(&mut d), before, "in a Latch pass, a click on {id} changes whether A1 is heard");
+    }
+    d.exec("mixer.recordStop", json!({}));
+}

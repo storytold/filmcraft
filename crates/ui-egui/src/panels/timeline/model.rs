@@ -397,7 +397,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         targeted: Some(self.storage.targeted.contains(&pid)),
                         sync_lock: Some(tr.sync_lock),
                         enabled: video.then_some(tr.enabled),
-                        muted: (!video).then_some(tr.muted),
+                        // what is heard at the playhead, as the mixers' M shows it (Mute automation included)
+                        muted: (!video).then(|| crate::panels::mixer::mute_shown(self.app, tr, self.app.session.playhead())),
                         solo: (!video).then_some(tr.solo),
                         // Every track has its patch slot: an unpatched one stays a target a click patches.
                         source_patch: Some(ct::SourcePatch::new(&row.name, dest == Some(pid))),
