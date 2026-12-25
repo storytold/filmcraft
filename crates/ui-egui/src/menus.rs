@@ -63,6 +63,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     #[cfg(not(target_arch = "wasm32"))]
     uic!("app.language.traditionalChinese", "繁體中文（台灣）", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
+    uic!("app.language.georgian", "ქართული", ["Edit", "Language"], None),
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
     uic!("source.playback.stop", "Stop Source", [], None),
@@ -250,6 +251,7 @@ pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.polish", "pl"),
     ("app.language.swedish", "sv"),
     ("app.language.turkish", "tr"),
+    ("app.language.georgian", "ka"),
 ];
 
 pub(crate) fn panel_menu_label(p: PanelKind) -> &'static str {

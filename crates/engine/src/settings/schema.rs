@@ -259,6 +259,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     #[cfg(not(target_arch = "wasm32"))]
                     ("zh-tw", "繁體中文（台灣）"),
                     ("ko", "한국어"),
+                    ("ka", "ქართული"),
                 ]),
                 true,
             ),
