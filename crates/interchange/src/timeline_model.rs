@@ -620,7 +620,17 @@ fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::
     Ok(out)
 }
 
-struct FilmCatalog;
+// XML files written before the new profile used the name "Vignette". The updated effect uses
+// its own filter identity because FCPXML finds an effect by name and only reads static floats.
+const VIGNETTE_MASK_ID: &str = "vignette_mask";
+const VIGNETTE_MASK_NAME: &str = "FilmCraft Vignette Mask";
+
+#[derive(Clone, Copy)]
+enum FilmCatalog {
+    Standard,
+    Xml,
+}
+
 impl FilmCatalog {
     fn convert(def: &film::effect::EffectDef) -> Option<shared::EffectDef> {
         use film::effect::EffectKind as F;
@@ -647,10 +657,25 @@ impl FilmCatalog {
 }
 impl shared::Catalog for FilmCatalog {
     fn effect(&self, id: &str) -> Option<shared::EffectDef> {
+        if matches!(self, Self::Xml) {
+            match id {
+                "vignette" => return Self::convert(film::effect::saved_vignette()),
+                VIGNETTE_MASK_ID => {
+                    let mut def = Self::convert(film::find_effect("vignette")?)?;
+                    def.id = VIGNETTE_MASK_ID.into();
+                    def.name = VIGNETTE_MASK_NAME.into();
+                    return Some(def);
+                }
+                _ => {}
+            }
+        }
         film::find_effect(id).and_then(Self::convert)
     }
     fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
-        film::effect::find_effect_by_name(name).and_then(Self::convert)
+        if matches!(self, Self::Xml) && (name.eq_ignore_ascii_case(VIGNETTE_MASK_NAME) || name.eq_ignore_ascii_case(VIGNETTE_MASK_ID)) {
+            return self.effect(VIGNETTE_MASK_ID);
+        }
+        film::effect::find_effect_by_name(name).and_then(|d| self.effect(d.id))
     }
     fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
         let scene = filmcraft_media::DemoScene::ALL.iter().find(|scene| scene.file_name().eq_ignore_ascii_case(name))?;
@@ -917,7 +942,7 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     normalize_otio_clips(&mut value, film::TrackKind::Video, false, report);
     let normalized = serde_json::to_string(&value).map_err(|e| crate::Error::Other(e.to_string()))?;
     drop(value);
-    let catalog = FilmCatalog;
+    let catalog = FilmCatalog::Standard;
     let shared_opts =
         craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog: &catalog, namespace: "filmcraft" };
     let mut shared_report = craft_timeline::Report::default();
@@ -933,7 +958,7 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
 }
 pub(crate) fn export_otio(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     let project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
-    let catalog = FilmCatalog;
+    let catalog = FilmCatalog::Standard;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
         name: opts.name.as_deref(),
@@ -970,20 +995,20 @@ fn import_shared(
     let mut shared_report = craft_timeline::Report::default();
     let result = import(text, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
-    into_film(result.map_err(convert_error)?, report)
+    into_film(result.map_err(convert_error)?, report, FilmCatalog::Xml)
 }
 
 /// Convert a shared reader's result into FilmCraft's model, reporting what it has no place for.
-fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
+fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report, catalog: FilmCatalog) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
-    read_reference_signs(&mut project);
+    read_effect_profiles(&mut project, catalog);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
 
 /// Read a Premiere Pro project (gzip or plain XML bytes) with `craft-prproj` into FilmCraft's model.
 pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    let catalog = FilmCatalog;
+    let catalog = FilmCatalog::Standard;
     let shared_opts =
         craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog: &catalog, namespace: "filmcraft" };
     let mut shared_report = craft_timeline::Report::default();
@@ -993,7 +1018,7 @@ pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &
         craft_prproj::Error::Parse { format, message } => crate::Error::Parse { format, message },
         craft_prproj::Error::Empty => crate::Error::Empty,
     })?;
-    into_film(imported, report)
+    into_film(imported, report, catalog)
 }
 
 /// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.
@@ -1011,8 +1036,8 @@ fn export_shared(
     warn_saved_light_leaks(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
-    write_reference_signs(&mut project);
-    let catalog = FilmCatalog;
+    write_effect_profiles(&mut project);
+    let catalog = FilmCatalog::Xml;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
         name: opts.name.as_deref(),
@@ -1034,11 +1059,20 @@ fn export_shared(
 /// Distortion is written with Fill Alpha off, as it renders. The flag
 /// itself is not written: these formats carry declared parameters only. OTIO keeps the whole
 /// instance, flag and all, and does not come through here.
-fn write_reference_signs(project: &mut shared::Project) {
+fn write_effect_profiles(project: &mut shared::Project) {
     for item in project.items.values_mut() {
         let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
         for track in seq.video_tracks.iter_mut().chain(seq.audio_tracks.iter_mut()) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if e.effect == "vignette" && matches!(e.params.get(film::effect::REFERENCE_VIGNETTE).map(|p| &p.value), Some(shared::ParamValue::Bool(true))) {
+                    e.effect = VIGNETTE_MASK_ID.into();
+                    if let Some(p) = e.params.get("center")
+                        && !p.is_animated()
+                        && matches!(p.value, shared::ParamValue::Vec2(pt) if pt.x.is_nan() && pt.y.is_nan())
+                    {
+                        e.params.remove("center");
+                    }
+                }
                 if matches!(e.params.get(film::effect::REFERENCE_SIGN).map(|p| &p.value), Some(shared::ParamValue::Bool(true))) {
                     continue;
                 }
@@ -1058,10 +1092,10 @@ fn write_reference_signs(project: &mut shared::Project) {
     }
 }
 
-/// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
-/// reference's directions, so every instance read from them carries the flag. Convolution Reverb
-/// and Light Leaks also load with their current processing model.
-fn read_reference_signs(project: &mut film::Project) {
+/// The other half of [`write_effect_profiles`]: FCP7 XML, FCPXML and Premiere projects hold the
+/// reference's directions, so every instance read from them carries the flag (and a Convolution
+/// Reverb the true-stereo flag; its mono sum has no values to turn round on the way out).
+fn read_effect_profiles(project: &mut film::Project, catalog: FilmCatalog) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
         for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
@@ -1079,6 +1113,10 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
                 if e.effect == "fft_filter" {
                     e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if e.effect == VIGNETTE_MASK_ID || (e.effect == "vignette" && matches!(catalog, FilmCatalog::Standard)) {
+                    e.effect = "vignette".into();
+                    e.params.insert(film::effect::REFERENCE_VIGNETTE.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
@@ -1428,16 +1466,16 @@ impl FcpxmlCatalog {
 }
 impl shared::Catalog for FcpxmlCatalog {
     fn effect(&self, id: &str) -> Option<shared::EffectDef> {
-        FilmCatalog.effect(id).map(Self::toggles_as_numbers)
+        FilmCatalog::Xml.effect(id).map(Self::toggles_as_numbers)
     }
     fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
-        FilmCatalog.effect_by_name(name).map(Self::toggles_as_numbers)
+        FilmCatalog::Xml.effect_by_name(name).map(Self::toggles_as_numbers)
     }
     fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
-        FilmCatalog.generator_by_name(name)
+        FilmCatalog::Xml.generator_by_name(name)
     }
     fn intrinsic(&self, kind: shared::TrackKind) -> Vec<shared::EffectInstance> {
-        FilmCatalog.intrinsic(kind)
+        FilmCatalog::Xml.intrinsic(kind)
     }
 }
 
@@ -1570,6 +1608,16 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
 }
 
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    let vignette_loses_values = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.video_tracks.iter().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| e.effect == "vignette").any(|e| {
+            e.params.values().any(film::Param::is_animated)
+                || e.param("center").and_then(|p| p.value.as_vec2()).is_some_and(|p| p.x.is_finite() || p.y.is_finite())
+                || e.param("color").and_then(|p| p.value.as_color()).is_some_and(|c| c[..3] != [0.0; 3])
+        })
+    });
+    if vignette_loses_values {
+        report.warn("FCPXML retains the Vignette shape and its static numeric controls. Custom centers, custom colors and parameter keyframes are lost.");
+    }
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
@@ -1582,7 +1630,7 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
 }
 
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    import_shared(text, opts, report, &FilmCatalog, craft_timeline::fcp7::import_with_report_limit)
+    import_shared(text, opts, report, &FilmCatalog::Xml, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);

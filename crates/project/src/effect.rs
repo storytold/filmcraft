@@ -17,7 +17,9 @@ use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
 mod vfx;
-pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, ultra_key_setting};
+pub use vfx::{
+    EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, saved_vignette, ultra_key_setting,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectKind {
@@ -103,6 +105,9 @@ impl EffectDef {
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "vignette" && self.param("width").is_some() {
+            params.insert(REFERENCE_VIGNETTE.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -132,6 +137,9 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
 
+/// New standalone Vignettes use a mask with independent axes. Saved instances without this
+/// flag keep their original circular falloff and parameter definitions, including on Reset.
+pub const REFERENCE_VIGNETTE: &str = "reference_vignette";
 /// Hidden flag that applies Room Size to the generated Convolution Reverb tail (#6466).
 pub const CONVOLUTION_ROOM_DECAY: &str = "convolution_room_decay";
 
@@ -251,6 +259,9 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
 
 impl EffectInstance {
     pub fn def(&self) -> Option<&'static EffectDef> {
+        if self.effect == "vignette" && !self.param(REFERENCE_VIGNETTE).and_then(|p| p.value.as_bool()).unwrap_or(false) {
+            return Some(vfx::saved_vignette());
+        }
         find_effect(&self.effect)
     }
     pub fn param(&self, id: &str) -> Option<&Param> {
@@ -1226,7 +1237,8 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_VIGNETTE]
+                    .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
