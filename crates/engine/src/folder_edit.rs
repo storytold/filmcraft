@@ -24,14 +24,19 @@ impl OpenFolder {
         for (id, item) in &current.items {
             let Some(media) = item.as_media() else { continue };
             let old = self.project.item(*id).and_then(|i| i.as_media());
-            let mut store = |file: &MediaRef, proxy: bool| {
+            let mut store = |file: &MediaRef, proxy: bool, changed: bool| {
                 let MediaRef::File { path } = file else { return };
-                let (stored, absolute) = crate::doc_path::store_with_absolute(path, manifest, |p| pool.follow(p));
+                // An unchanged path needs only its last known place, which a file that came back
+                // has made out of date.
+                if !changed && !matches!(current.missing_media.get(path), Some(Some(_))) {
+                    return;
+                }
+                let (stored, absolute) = crate::doc_path::store_media_path(current, path, manifest, |p| pool.follow(p));
                 if stored == *path && absolute.is_none() {
                     return;
                 }
                 let p = out.to_mut();
-                if let Some(m) = p.item_mut(*id).and_then(|i| i.as_media_mut()) {
+                if changed && let Some(m) = p.item_mut(*id).and_then(|i| i.as_media_mut()) {
                     let value = MediaRef::File { path: stored };
                     if proxy {
                         m.proxy = Some(value);
@@ -48,13 +53,9 @@ impl OpenFolder {
                     }
                 }
             };
-            if old.is_none_or(|m| m.media != media.media) {
-                store(&media.media, false);
-            }
-            if let Some(proxy) = &media.proxy
-                && old.and_then(|m| m.proxy.as_ref()) != Some(proxy)
-            {
-                store(proxy, true);
+            store(&media.media, false, old.is_none_or(|m| m.media != media.media));
+            if let Some(proxy) = &media.proxy {
+                store(proxy, true, old.and_then(|m| m.proxy.as_ref()) != Some(proxy));
             }
         }
         out

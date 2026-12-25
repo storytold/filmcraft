@@ -631,6 +631,7 @@ pub fn export_edl_per_track(project: &Project, sequence: ItemId, opts: &ExportOp
 /// top-level sequences.
 pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) -> Vec<ItemId> {
     let Imported { project: frag, sequences } = fragment;
+    target.merge_missing_media(&frag);
     for color in &frag.custom_colors {
         if !target.custom_colors.contains(color) {
             if target.custom_colors.len() >= 64 {

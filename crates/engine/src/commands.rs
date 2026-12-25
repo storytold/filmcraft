@@ -1168,6 +1168,7 @@ fn import_source(
     let path_s = path.to_string();
     s.media.allow(path);
     let id = s.edit(&format!("Import {name}"), |p, _| {
+        crate::doc_path::note_found(p, &path_s);
         let id = p.add_item(
             &name,
             label,

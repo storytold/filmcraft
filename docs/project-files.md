@@ -619,7 +619,9 @@ are recorded as this build reads their files.
   (#5568). Settings ▸ Media ▸ Find media picks the order (`media.findMedia`:
   `relativeFirst`, the default, or `savedLocationFirst`). It matters only when both paths name a
   file, for example a template folder copied whole while the original is still in place:
-  relative first uses the copy's media. Both paths follow the rules above. The field is
+  relative first uses the copy's media. Both paths follow the rules above. With a file at neither,
+  saving writes the saved location back unchanged until the item is linked or its file turns up, so a
+  project saved while a drive is unplugged finds its media once the drive is back. The field is
   optional and needs no schema step: a build that does not know it opens the file and only
   loses the fallback. Files saved by v0.21.0 have relative paths only; a copy of one that has
   lost its media needs Link Media once, and saving it again stores both.
