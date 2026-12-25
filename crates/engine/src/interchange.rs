@@ -237,7 +237,9 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
                 }
                 match r {
                     Ok((src, record)) => {
-                        let token = s.services.file_token(&file).ok().flatten();
+                        // the token of the file the record names: the retained check asks for it by that
+                        // spelling (symbolic links and Windows short names resolved), not the one followed
+                        let token = s.services.file_token(&record.file).ok().flatten();
                         Opened::File(src, record, token)
                     }
                     Err(_) => Opened::Unopened,
@@ -290,7 +292,7 @@ fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, b
         s.media.add_stored_paths(std::iter::once(written_path.clone()), Some(path));
         match s.media.open_file_recorded(&written_path, &*s.services, crate::media_pool::Identify::IfReadable) {
             Ok((src, record)) => {
-                let token = s.services.file_token(&written_path).ok().flatten();
+                let token = s.services.file_token(&record.file).ok().flatten();
                 opened.insert(written_path, Opened::File(src, record, token));
             }
             Err(e) => {

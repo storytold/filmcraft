@@ -2025,3 +2025,9 @@ fn an_export_publishes_through_the_host_write_token() {
     s.execute("file.exportMedia", json!({"format": "wav", "path": "/exports/token.wav", "wait": true})).unwrap();
     assert_eq!(*files.0.lock().unwrap(), [("/exports/token.wav".to_owned(), 42)]);
 }
+
+#[test]
+fn a_sink_hosts_virtual_paths_keep_their_forward_slashes() {
+    assert_eq!(crate::export_tools::expand_home_as("/exports/a.wav", false), "/exports/a.wav");
+    assert_eq!(crate::export_tools::expand_home_as("/exports/a.wav", true), "\\exports\\a.wav");
+}

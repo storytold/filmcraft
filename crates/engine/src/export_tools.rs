@@ -501,11 +501,17 @@ fn with_extension(path: &str, settings: &ExportSettings) -> String {
 /// `~/` expanded to the home directory (`USERPROFILE` on Windows). On Windows `/` becomes `\`:
 /// after a `\\?\` prefix (what `canonicalize` returns) `/` is not a separator.
 pub fn expand_home(p: &str) -> String {
+    expand_home_as(p, cfg!(windows))
+}
+
+/// [`expand_home`] with the Windows separator rewrite chosen by the caller: a host that publishes
+/// through its own sink (the browser) names files by virtual `/` paths that must stay as given.
+pub(crate) fn expand_home_as(p: &str, backslashes: bool) -> String {
     let p = match (p.strip_prefix("~/"), crate::media_browser::std_home_dir()) {
         (Some(rest), Some(h)) => format!("{h}/{rest}"),
         _ => p.to_string(),
     };
-    if cfg!(windows) { p.replace('/', "\\") } else { p }
+    if backslashes { p.replace('/', "\\") } else { p }
 }
 
 /// `x` names a folder: it ends in a separator or already exists as one.
@@ -517,7 +523,7 @@ fn is_folder(x: &str) -> bool {
 /// `<default dir>/<sequence name>.<ext>`; `suffix` distinguishes several items.
 fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, suffix: Option<usize>) -> String {
     let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
-    let base = match str_p(p, "path").map(expand_home) {
+    let base = match str_p(p, "path").map(|x| expand_home_as(x, cfg!(windows) && !s.services.export_in_memory())) {
         Some(x) if is_folder(&x) => Path::new(&x).join(file_safe(&name)).to_string_lossy().to_string(),
         Some(x) => x,
         None => default_export_dir(s).join(file_safe(&name)).to_string_lossy().to_string(),
