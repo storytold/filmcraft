@@ -70,6 +70,7 @@ pub mod sequence_tools;
 pub mod settings;
 pub mod shortcut_presets;
 pub mod shortcuts;
+pub mod shot_codes;
 pub mod slip;
 pub mod source_monitor;
 pub mod speech_models;
