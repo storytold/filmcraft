@@ -1156,7 +1156,7 @@ impl FrameServer {
         if !q.is_empty() {
             self.prune_queued_scrub_thumbs_locked(&mut q, target, size, view, keep);
         }
-        self.cancel_running_scrub_thumbs_locked(&running, target, size, view, keep);
+        self.cancel_running_scrub_thumbs_locked(&running, target, size, view, keep, 0);
     }
 
     fn cancel_running_scrub_thumbs_locked(
@@ -1166,11 +1166,19 @@ impl FrameServer {
         size: u32,
         view: u32,
         keep: Option<FrameKey>,
+        min_distance: u64,
     ) {
         for (k, c, _, v, running_scrub, _, _) in running.iter() {
-            if *running_scrub && *v == view && k.target == target && k.size == size && keep != Some(*k) {
-                c.store(true, Ordering::Relaxed);
+            if !(*running_scrub && *v == view && k.target == target && k.size == size && keep != Some(*k)) {
+                continue;
             }
+            if let Some(keep_key) = keep
+                && min_distance > 0
+                && k.frame.abs_diff(keep_key.frame) <= min_distance
+            {
+                continue;
+            }
+            c.store(true, Ordering::Relaxed);
         }
     }
 
@@ -1366,10 +1374,13 @@ impl FrameServer {
         let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
         if scrub_thumb {
             // A hover position the pointer has already left: cancel its running decode so the
-            // background slot is not spent finishing a frame nobody will see. The exact frame
-            // being asked for now, and jobs owned by another view or shared across views, are
-            // never cancelled by this.
-            self.cancel_running_scrub_thumbs_locked(&running, key.target, key.size, view, Some(key));
+            // background slot is not spent finishing a frame nobody will see. A nearby position
+            // is exempt: during a slow sweep each step would cancel the previous decode before it
+            // lands and the thumbnail would freeze on the stand-in for seconds, while letting it
+            // land costs one frame interval of lag and the next decode continues from there. The
+            // exact frame asked for now, and jobs owned by another view or shared across views,
+            // are never cancelled.
+            self.cancel_running_scrub_thumbs_locked(&running, key.target, key.size, view, Some(key), 120);
         }
         let running_hit = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed));
         let in_progress = running_hit.is_some();
@@ -1817,11 +1828,15 @@ fn thumbnail_wait(sh: &Shared) -> Option<Duration> {
 /// and none is already decoding the same target (one decoder per source at a time).
 fn take_ready_job(queue: &mut VecDeque<Job>, slots: Option<&(AtomicUsize, usize)>, running_bg: &[Target], defer: bool) -> Option<Job> {
     let (running, cap) = slots.map_or((0, usize::MAX), |(n, cap)| (n.load(Ordering::Acquire), *cap));
+    // While a hover scrub waits, background lanes work on its clip only: warming other
+    // clips first is exactly the lag the user feels at the cursor.
+    let scrub_target = queue.iter().find(|j| j.scrub_thumb).map(|j| (j.key.target, j.key.size));
     let ready = |job: &Job| {
         if !is_background(job) {
             return true;
         }
-        !defer && running < cap && !running_bg.contains(&job.key.target)
+        let focused = scrub_target.is_none_or(|(t, s)| !job.warm || (job.key.target == t && job.key.size == s));
+        focused && !defer && running < cap && !running_bg.contains(&job.key.target)
     };
     let (index, _) = queue.iter().enumerate().filter(|(_, job)| ready(job)).min_by_key(|(index, job)| (job.prio, *index))?;
     let job = queue.remove(index)?;
@@ -1935,10 +1950,23 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         // skipped between them (catch-up to each sample's time). The chunk
                         // requeues its remainder so scrubs interleave; a cancelled chunk
                         // drops the rest (the warm-up controller re-enqueues what is missing).
-                        let end = (job.strip_at + STRIP_CHUNK).min(strip.samples.len());
+                        let mut end = (job.strip_at + STRIP_CHUNK).min(strip.samples.len());
                         let mut pv_any = false;
-                        for (key, time, scale) in &strip.samples[job.strip_at..end] {
+                        for (idx, (key, time, scale)) in strip.samples[job.strip_at..end].iter().enumerate() {
                             if job.cancel.load(Ordering::Relaxed) {
+                                end = job.strip_at + idx;
+                                break;
+                            }
+                            // A scrub for this clip is waiting: yield the lane now (the
+                            // remainder requeues below) instead of finishing the chunk.
+                            if sh
+                                .queue
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .iter()
+                                .any(|j| j.scrub_thumb && j.key.target == job.key.target && j.key.size == job.key.size)
+                            {
+                                end = job.strip_at + idx;
                                 break;
                             }
                             let sub = Job {
@@ -2926,7 +2954,7 @@ mod tests {
     }
 
     #[test]
-    fn scrub_thumb_cancels_stale_running_scrub_jobs_but_not_the_asked_frame() {
+    fn scrub_thumb_cancels_far_running_scrub_jobs_but_lets_nearby_ones_land() {
         use super::{FrameKey, FrameServer};
         use std::sync::{
             Arc,
@@ -2940,30 +2968,72 @@ mod tests {
         let stale = Arc::new(AtomicBool::new(false));
         let other = Arc::new(AtomicBool::new(false));
         let other_view = Arc::new(AtomicBool::new(false));
-        let exact = Arc::new(AtomicBool::new(false));
+        let near = Arc::new(AtomicBool::new(false));
         fs.shared.in_flight.lock().unwrap().push((key(1, 10), stale.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, false));
         fs.shared.in_flight.lock().unwrap().push((key(2, 10), other.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, false));
         fs.shared.in_flight.lock().unwrap().push((key(1, 12), other_view.clone(), false, super::SCRUB_VIEW_MEDIA_BROWSER, true, true, false));
-        fs.shared.in_flight.lock().unwrap().push((key(1, 40), exact.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, false));
-        fs.request_scrub_thumb(key(1, 40), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
-        assert!(stale.load(Ordering::Relaxed), "the abandoned hover position's decode is cancelled");
+        fs.shared.in_flight.lock().unwrap().push((key(1, 1000), near.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, false));
+        fs.request_scrub_thumb(key(1, 1040), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        assert!(stale.load(Ordering::Relaxed), "a far abandoned hover position's decode is cancelled");
         assert!(!other.load(Ordering::Relaxed), "another clip's scrub decode is left alone");
         assert!(!other_view.load(Ordering::Relaxed), "another panel's scrub decode is left alone");
-        assert!(!exact.load(Ordering::Relaxed), "the exact frame now asked for is not cancelled");
+        assert!(!near.load(Ordering::Relaxed), "a nearby running decode is left to land so a slow sweep keeps updating");
 
         // An ordinary request joining a running hover job clears running_scrub so a later hover
         // cannot cancel the shared decode.
         let joined = Arc::new(AtomicBool::new(false));
         fs.shared.in_flight.lock().unwrap().push((key(1, 60), joined.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, false));
         fs.request(key(1, 60), filmcraft_time::Tick::ZERO, 0.25, &p, 50);
-        fs.request_scrub_thumb(key(1, 80), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
+        fs.request_scrub_thumb(key(1, 1040), filmcraft_time::Tick::ZERO, 0.25, &p, super::SCRUB_VIEW_PROJECT);
         assert!(!joined.load(Ordering::Relaxed), "ordinary request claiming a hover job clears running_scrub");
 
         // Cache-hit cleanup cancels obsolete running hover-only decodes even with an empty queue.
         let stale_hit = Arc::new(AtomicBool::new(false));
         fs.shared.in_flight.lock().unwrap().push((key(1, 70), stale_hit.clone(), false, super::SCRUB_VIEW_PROJECT, true, true, false));
-        fs.drop_queued_scrub_thumbs(Target::Item(ItemId(1)), 160, super::SCRUB_VIEW_PROJECT, Some(key(1, 40)));
+        fs.drop_queued_scrub_thumbs(Target::Item(ItemId(1)), 160, super::SCRUB_VIEW_PROJECT, Some(key(1, 1040)));
         assert!(stale_hit.load(Ordering::Relaxed), "cache-hit cleanup cancels stale running hover decode");
+    }
+
+    #[test]
+    fn a_queued_scrub_focuses_background_lanes_on_its_clip() {
+        use super::{FrameKey, Job, take_ready_job};
+        use std::{
+            collections::VecDeque,
+            sync::{Arc, atomic::AtomicUsize},
+        };
+
+        let make = |item: u64, prio: u32, scrub: bool, warm: bool| Job {
+            key: FrameKey { target: Target::Item(ItemId(item)), frame: 0, size: 112, revision: 0, draft: false },
+            queued: std::time::Instant::now(),
+            cancel: Default::default(),
+            prefetch: false,
+            catch_up: None,
+            time: filmcraft_time::Tick::ZERO,
+            scale: 0.1,
+            project: Arc::new(filmcraft_project::Project::new("Tiles")),
+            prio,
+            view: 0,
+            scrub_thumb: scrub,
+            warm,
+            strip: None,
+            strip_at: 0,
+        };
+        let slots = (AtomicUsize::new(0), 2usize);
+        let mut q = VecDeque::from([make(1, 60, false, true), make(2, 40, true, false)]);
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(2)), "the scrub itself goes first");
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(1)), "with no scrub queued, warm work resumes");
+        // While a scrub waits behind a running background job for its own clip, warm
+        // work for other clips is held back instead of taking the free lane.
+        let slots = (AtomicUsize::new(0), 2usize);
+        let mut q = VecDeque::from([make(2, 40, true, false), make(1, 60, false, true), make(2, 60, false, true)]);
+        let running = [Target::Item(ItemId(2))];
+        assert!(take_ready_job(&mut q, Some(&slots), &running, false).is_none(), "the other clip's warm job is held while a scrub waits");
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target,
+            Target::Item(ItemId(2)),
+            "once its clip frees up, the scrub goes first"
+        );
+>>>>>>> bddcf384a (#5866: Frames: yield strip chunks to scrubs, focus lanes on the hovered clip)
     }
 
     #[test]
