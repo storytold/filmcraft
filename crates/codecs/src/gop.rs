@@ -315,6 +315,16 @@ struct Taken {
     raw: bool,
 }
 
+/// Parameters for one [`GopCache::decode_until_pass`] walk.
+#[derive(Clone, Copy)]
+struct DecodePass {
+    sample: usize,
+    want_pts: i64,
+    late_before: Option<i64>,
+    drop_before: Option<i64>,
+    draft: bool,
+}
+
 thread_local! {
     /// Caches whose lock this thread holds while decoding (see [`GopCache::frame`]).
     static DECODING: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1082,6 +1092,30 @@ impl GopCache {
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
     fn decode_until(&self, st: &mut State, s: &dyn VideoSamples, i: usize, want_pts: i64, late_before: Option<i64>, draft: bool) -> crate::Result<Taken> {
+        // When catching up (not exact export), intermediate pictures strictly before `late`
+        // need not be downloaded from a hardware decoder: reference surfaces stay on the GPU
+        // while only wanted frames are synced and read back.
+        let drop_before = if filmcraft_media::cancel::exact() { None } else { late_before.map(|l| l.min(want_pts)) };
+        let pass = DecodePass { sample: i, want_pts, late_before, drop_before, draft };
+        let (taken, dropped_any) = self.decode_until_pass(st, s, pass)?;
+        if let Some(t) = taken {
+            return Ok(t);
+        }
+        // A damaged or quirky stream might not emit `want_pts` itself, so the nearest picture
+        // before it was dropped above: retry once with full readback to preserve fallback parity.
+        if dropped_any && drop_before.is_some() {
+            let (fallback, _) = self.decode_until_pass(st, s, DecodePass { drop_before: None, ..pass })?;
+            if let Some(t) = fallback {
+                return Ok(t);
+            }
+        }
+        Err(CodecError::Decode("frame not produced".into()))
+    }
+
+    /// One pass of [`Self::decode_until`]; returns the taken frame (if any) and whether the
+    /// decoder dropped any intermediate output picture before `pass.drop_before`.
+    fn decode_until_pass(&self, st: &mut State, s: &dyn VideoSamples, pass: DecodePass) -> crate::Result<(Option<Taken>, bool)> {
+        let DecodePass { sample: i, want_pts, late_before, drop_before, draft } = pass;
         let n = s.count();
         let mut key = decode_start(s, i);
         // Continue the running decoder when it has passed the wanted sample's sync sample and
@@ -1111,8 +1145,11 @@ impl GopCache {
             return Err(CodecError::Decode("no video decoder".into()));
         };
         decoder.set_draft(draft);
+        decoder.set_drop_output_before(drop_before);
+        let _ = decoder.take_dropped_pts();
         // what this decode produced, kept apart from the cache: eviction may drop the only eligible fallback
         let mut mine: Option<Taken> = None;
+        let mut dropped_any = false;
         let keep = |mine: &mut Option<Taken>, t: Option<Taken>| {
             if let Some(t) = t
                 && mine.as_ref().is_none_or(|m| t.pts > m.pts)
@@ -1140,6 +1177,10 @@ impl GopCache {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
             let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            if let Some(p) = decoder.take_dropped_pts() {
+                st.out_max = st.out_max.max(p);
+                dropped_any = true;
+            }
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
             keep(&mut mine, self.store_output(st, out, want_pts));
@@ -1148,18 +1189,35 @@ impl GopCache {
             }
         }
         if st.cached(want_pts, draft).is_none() {
-            let out = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
+            let out = st
+                .decoder
+                .as_mut()
+                .map(|d| {
+                    let out = timed(|| d.flush());
+                    if let Some(p) = d.take_dropped_pts() {
+                        st.out_max = st.out_max.max(p);
+                        dropped_any = true;
+                    }
+                    out
+                })
+                .unwrap_or_default();
             keep(&mut mine, self.store_output(st, out, want_pts));
             st.next = usize::MAX;
         }
+        // If `want_pts` was not produced and intermediate frames were dropped, report `None`
+        // so the caller can fall back to full readback instead of returning a distant stale frame.
+        if dropped_any && st.cached(want_pts, draft).is_none() && mine.as_ref().is_none_or(|m| m.pts < want_pts) {
+            return Ok((None, true));
+        }
         // nearest decoded frame at or before the wanted pts (robust to decoder pts quirks); a closer
         // frame of this decode beats an older cached one, and covers the cache having evicted it
-        match (st.at_or_before(want_pts, draft), mine) {
-            (Some(c), Some(m)) if m.pts > c.pts => Ok(m),
-            (Some(c), _) => Ok(c),
-            (None, Some(m)) => Ok(m),
-            (None, None) => Err(CodecError::Decode("frame not produced".into())),
-        }
+        let best = match (st.at_or_before(want_pts, draft), mine) {
+            (Some(c), Some(m)) if m.pts > c.pts => Some(m),
+            (Some(c), _) => Some(c),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        };
+        Ok((best, dropped_any))
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,

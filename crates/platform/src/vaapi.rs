@@ -188,6 +188,8 @@ mod linux {
         name: String,
         fed: u64,
         fail_after: Option<u64>,
+        drop_before: Option<i64>,
+        vp8_dropped_max: Option<i64>,
     }
 
     /// The first parameter set of NAL unit type `ty` among `sets`, without its header (`header`
@@ -271,7 +273,7 @@ mod linux {
                 },
             };
             let name = format!("VA-API {codec} ({vendor})");
-            Ok(Self { front, info, name, fed: 0, fail_after: None })
+            Ok(Self { front, info, name, fed: 0, fail_after: None, drop_before: None, vp8_dropped_max: None })
         }
 
         /// A decoder for a frame-coded VP9 stream: its session waits for the first key frame.
@@ -302,7 +304,15 @@ mod linux {
             // and select the session from its own header, so a supported Profile 2 stream
             // stays in hardware instead of being declined from the defaults.
             let front = Front::Vp9Pending(Box::new(PendingVp9 { info: info.clone() }));
-            Ok(Self { front, info: StreamInfo::Frame(info.clone()), name: "VA-API VP9".into(), fed: 0, fail_after: None })
+            Ok(Self {
+                front,
+                info: StreamInfo::Frame(info.clone()),
+                name: "VA-API VP9".into(),
+                fed: 0,
+                fail_after: None,
+                drop_before: None,
+                vp8_dropped_max: None,
+            })
         }
 
         /// The front end and session for a frame-coded AV1 stream.
@@ -377,7 +387,8 @@ mod linux {
                 // The key frame's own header is authoritative when the sample entry carries
                 // defaults.
                 info.absorb_keyframe(sample);
-                let (front, name) = Self::vp9_session(&info).map_err(CodecError::Decode)?;
+                let (mut front, name) = Self::vp9_session(&info).map_err(CodecError::Decode)?;
+                front.set_drop_output_before(self.drop_before);
                 self.info = StreamInfo::Frame(info);
                 self.name = name;
                 self.front = Front::Vp9(front);
@@ -387,7 +398,11 @@ mod linux {
                 Front::Hevc(f) => f.decode(sample, pts),
                 Front::Av1(f) => f.decode(sample, pts),
                 Front::Vp8 { front, session } => {
-                    let frame = front.decode_frame(session.as_mut(), sample).map_err(CodecError::Decode)?;
+                    let read_output = !self.drop_before.is_some_and(|cut| pts < cut);
+                    let frame = front.decode_frame_opt(session.as_mut(), sample, read_output).map_err(CodecError::Decode)?;
+                    if !read_output {
+                        self.vp8_dropped_max = Some(self.vp8_dropped_max.map_or(pts, |m| m.max(pts)));
+                    }
                     Ok(frame.into_iter().map(|frame| DecodedFrame { frame, pts, draft: false }).collect())
                 }
                 Front::Vp9(f) => f.decode(sample, pts),
@@ -414,6 +429,7 @@ mod linux {
         }
 
         fn reset(&mut self) {
+            self.vp8_dropped_max = None;
             match &mut self.front {
                 Front::H264(f) => f.reset(),
                 Front::Hevc(f) => f.reset(),
@@ -421,6 +437,28 @@ mod linux {
                 Front::Vp8 { front, .. } => front.reset(),
                 Front::Vp9(f) => f.reset(),
                 Front::Vp9Pending(_) => {}
+            }
+        }
+
+        fn set_drop_output_before(&mut self, pts: Option<i64>) {
+            self.drop_before = pts;
+            match &mut self.front {
+                Front::H264(f) => f.set_drop_output_before(pts),
+                Front::Hevc(f) => f.set_drop_output_before(pts),
+                Front::Av1(f) => f.set_drop_output_before(pts),
+                Front::Vp9(f) => f.set_drop_output_before(pts),
+                Front::Vp8 { .. } | Front::Vp9Pending(_) => {}
+            }
+        }
+
+        fn take_dropped_pts(&mut self) -> Option<i64> {
+            match &mut self.front {
+                Front::H264(f) => f.take_dropped_pts(),
+                Front::Hevc(f) => f.take_dropped_pts(),
+                Front::Av1(f) => f.take_dropped_pts(),
+                Front::Vp9(f) => f.take_dropped_pts(),
+                Front::Vp8 { .. } => self.vp8_dropped_max.take(),
+                Front::Vp9Pending(_) => None,
             }
         }
 

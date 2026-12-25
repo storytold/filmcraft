@@ -45,6 +45,18 @@ pub trait VideoDecoder: Send {
     /// shortcuts that only change pictures nothing references, which come out flagged
     /// [`DecodedFrame::draft`]. Decoders without such a mode ignore it.
     fn set_draft(&mut self, _on: bool) {}
+    /// Output pictures with a presentation timestamp strictly before `pts` need not be read back
+    /// or returned; the decoder still decodes and keeps any reference pictures needed for later
+    /// output. `None` restores full output. Used during seeks and thumbnail warm-up strips so
+    /// hardware decoders do not synchronously stall and download intermediate GOP frames nobody
+    /// will show. Decoders that do not benefit from skipping readback ignore this.
+    fn set_drop_output_before(&mut self, _pts: Option<i64>) {}
+    /// Highest presentation timestamp of a picture dropped by
+    /// [`VideoDecoder::set_drop_output_before`] since the last call, so a cache tracking in-flight
+    /// pictures knows those timestamps have already left the decoder.
+    fn take_dropped_pts(&mut self) -> Option<i64> {
+        None
+    }
     /// The decoder has not made its session yet and takes its parameters from the first key
     /// frame (a lazily set-up hardware VP9 decoder). False once it is running, and for decoders
     /// set up from the sample entry up front.
@@ -226,6 +238,12 @@ impl VideoDecoder for WithTolerance {
     }
     fn set_draft(&mut self, on: bool) {
         self.0.set_draft(on);
+    }
+    fn set_drop_output_before(&mut self, pts: Option<i64>) {
+        self.0.set_drop_output_before(pts);
+    }
+    fn take_dropped_pts(&mut self) -> Option<i64> {
+        self.0.take_dropped_pts()
     }
     fn thread_limited(&self) -> bool {
         self.0.thread_limited()

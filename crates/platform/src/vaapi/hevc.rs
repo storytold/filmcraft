@@ -69,6 +69,13 @@ pub(crate) struct Front<A: Accel> {
     first_picture: bool,
     skip_rasl: bool,
     after_eos: bool,
+    /// Round-robin cursor over `accel.surfaces()` so a freshly released surface is not
+    /// immediately reused as the next decode target while the GPU pipeline is busy.
+    next_surface: usize,
+    /// Skip GPU→CPU readback for output pictures with `pts < drop_before`.
+    drop_before: Option<i64>,
+    /// Highest `pts` of an output picture skipped by `drop_before` since the last poll.
+    dropped_max: Option<i64>,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -98,12 +105,20 @@ impl<A: Accel> Front<A> {
             first_picture: true,
             skip_rasl: false,
             after_eos: false,
+            next_surface: 0,
+            drop_before: None,
+            dropped_max: None,
         };
         let mut frames = Vec::new();
         for nal in parameter_sets {
             f.handle_nal(nal, 0, &mut frames)?;
         }
         Ok(f)
+    }
+
+    #[cfg(test)]
+    pub fn accel(&self) -> &A {
+        &self.accel
     }
 
     /// Decode one access unit; pictures that left the DPB come back in output order.
@@ -138,11 +153,26 @@ impl<A: Accel> Front<A> {
         self.first_picture = true;
         self.skip_rasl = false;
         self.after_eos = false;
+        self.dropped_max = None;
+    }
+
+    pub fn set_drop_output_before(&mut self, pts: Option<i64>) {
+        self.drop_before = pts;
+    }
+
+    pub fn take_dropped_pts(&mut self) -> Option<i64> {
+        self.dropped_max.take()
     }
 
     /// Read back the pictures the DPB output, right away: a surface leaving the DPB is reused.
+    /// Pictures strictly before `drop_before` skip the synchronous GPU readback while keeping
+    /// their surfaces in the DPB as long as references need them.
     fn read_out(&mut self, outs: Vec<Output<Surface>>, frames: &mut Vec<DecodedFrame>) -> Result<()> {
         for o in outs {
+            if self.drop_before.is_some_and(|cut| o.meta.pts < cut) {
+                self.dropped_max = Some(self.dropped_max.map_or(o.meta.pts, |m| m.max(o.meta.pts)));
+                continue;
+            }
             let frame = self.accel.read(o.frame.index).map_err(decode_err)?;
             frames.push(DecodedFrame { pts: o.meta.pts, frame, draft: false });
         }
@@ -266,7 +296,12 @@ impl<A: Accel> Front<A> {
         }
         self.read_out(outs, frames)?;
         let surfaces = self.accel.surfaces();
-        let target = (0..surfaces.len()).find(|&i| !self.dpb.entries.iter().any(|e| e.frame.index == i)).ok_or_else(|| decode_err("no free surface"))?;
+        let n = surfaces.len();
+        let target = (0..n)
+            .map(|k| (self.next_surface + k) % n)
+            .find(|&i| !self.dpb.entries.iter().any(|e| e.frame.index == i))
+            .ok_or_else(|| decode_err("no free surface"))?;
+        self.next_surface = (target + 1) % n;
         let target_id = surfaces.get(target).copied().ok_or_else(|| decode_err("surface out of range"))?;
         let mut pic = picture_params(sps, pps, sh)?;
         pic.CurrPic = VAPictureHEVC { picture_id: target_id, pic_order_cnt: poc, flags: 0, va_reserved: [0; ffi::VA_PADDING_LOW] };

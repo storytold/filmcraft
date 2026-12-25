@@ -1695,3 +1695,114 @@ fn bench_4k_multi_clip_scrub_across_ram_tiers() {
         drop(c);
     }
 }
+
+#[test]
+fn drop_output_before_skips_readbacks_tracks_out_max_on_cancel_and_falls_back_on_missing() {
+    use std::sync::atomic::AtomicBool;
+
+    struct SkipReadDec {
+        drop_before: Option<i64>,
+        dropped_max: Option<i64>,
+        reads: Arc<AtomicUsize>,
+        resets: Arc<AtomicUsize>,
+        omit_pts: Option<i64>,
+        cancel_at: Option<(i64, Arc<AtomicBool>)>,
+    }
+
+    impl VideoDecoder for SkipReadDec {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<crate::video::DecodedFrame>> {
+            if let Some((at, flag)) = &self.cancel_at
+                && pts == *at
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+            if self.omit_pts == Some(pts) {
+                return Ok(Vec::new());
+            }
+            if self.drop_before.is_some_and(|cut| pts < cut) {
+                self.dropped_max = Some(self.dropped_max.map_or(pts, |m| m.max(pts)));
+                return Ok(Vec::new());
+            }
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            let _ = sample;
+            Ok(vec![picture((pts, false))])
+        }
+        fn flush(&mut self) -> Vec<crate::video::DecodedFrame> {
+            Vec::new()
+        }
+        fn reset(&mut self) {
+            self.dropped_max = None;
+            self.resets.fetch_add(1, Ordering::Relaxed);
+        }
+        fn name(&self) -> &str {
+            "skip-read"
+        }
+        fn set_drop_output_before(&mut self, pts: Option<i64>) {
+            self.drop_before = pts;
+        }
+        fn take_dropped_pts(&mut self) -> Option<i64> {
+            self.dropped_max.take()
+        }
+    }
+
+    struct SkipSamples {
+        reads: Arc<AtomicUsize>,
+        resets: Arc<AtomicUsize>,
+        omit_pts: Option<i64>,
+        cancel_at: Option<(i64, Arc<AtomicBool>)>,
+    }
+
+    impl VideoSamples for SkipSamples {
+        fn count(&self) -> usize {
+            20
+        }
+        fn pts(&self, i: usize) -> i64 {
+            i as i64 * 1000
+        }
+        fn sync_before(&self, _i: usize) -> usize {
+            0
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            let i = (t / 1000) as usize;
+            (i < self.count()).then_some(i)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            Ok((i as u32).to_le_bytes().to_vec())
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Ok(Box::new(SkipReadDec {
+                drop_before: None,
+                dropped_max: None,
+                reads: self.reads.clone(),
+                resets: self.resets.clone(),
+                omit_pts: self.omit_pts,
+                cancel_at: self.cancel_at.clone(),
+            }))
+        }
+    }
+
+    // 1. Catch-up seek to frame 10 only reads back frame 10, not frames 0..9.
+    let s = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: None, cancel_at: None };
+    let c = GopCache::new(None);
+    let f = c.frame_late(&s, 10_000, Some(10_000)).unwrap();
+    assert_eq!(index_of(&f), 10);
+    assert_eq!(s.reads.load(Ordering::Relaxed), 1, "intermediate frames before want_pts skipped readback");
+
+    // 2. Cancelling mid-seek after dropping 0..=4 records out_max so asking for frame 3 re-seeks.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let s2 = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: None, cancel_at: Some((4_000, cancel.clone())) };
+    let c2 = GopCache::new(None);
+    let err = filmcraft_media::cancel::with_cancel(&cancel, || c2.frame_late(&s2, 15_000, Some(15_000)));
+    assert!(matches!(err, Err(CodecError::Cancelled)));
+    assert_eq!(s2.reads.load(Ordering::Relaxed), 0);
+    cancel.store(false, Ordering::Relaxed);
+    let f3 = c2.frame_late(&s2, 3_000, Some(3_000)).unwrap();
+    assert_eq!(index_of(&f3), 3);
+    assert_eq!(s2.resets.load(Ordering::Relaxed), 2, "dropped frame 3 triggered a re-seek instead of missing");
+
+    // 3. When the wanted sample emits no picture, retry with full readback returns the nearest prior frame.
+    let s3 = SkipSamples { reads: Default::default(), resets: Default::default(), omit_pts: Some(10_000), cancel_at: None };
+    let c3 = GopCache::new(None);
+    let f9 = c3.frame_late(&s3, 10_000, Some(10_000)).unwrap();
+    assert_eq!(index_of(&f9), 9, "fallback to full readback returned the nearest prior picture");
+}
