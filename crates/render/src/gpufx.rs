@@ -9,7 +9,9 @@
 //! op to the GPU when [`FxOp::gpu_ok`] says the shader covers it (finite numbers, no minifying
 //! resample), otherwise the clip is rendered on the CPU as before.
 
-use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
+use std::sync::Arc;
+
+use filmcraft_color::{Lut, hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
@@ -217,6 +219,9 @@ pub enum FxOp {
         vround: f32,
         vfeather: f32,
         aspect: f32,
+        input_lut: Option<Arc<Lut>>,
+        look_lut: Option<Arc<Lut>>,
+        look_intensity: f32,
         gpu_capable: bool,
     },
 }
@@ -292,6 +297,53 @@ impl FxOp {
 
     /// Evaluate `e` at `cx.t` for a `w`×`h` working image. None for effects without a GPU
     /// implementation (and for disabled effects).
+    /// [`FxOp::eval`] for the GPU compositor: the op when the shader covers it, or for a Color
+    /// Grading grade the shader can't run (HSL Secondary, curves, wheels, looks), the same grade
+    /// as one 3D table ([`crate::lumetri_cube::grade_cube`]) on an otherwise neutral op that keeps
+    /// the vignette. None: the clip is rendered on the CPU.
+    ///
+    /// Only the planner calls this: the CPU render keeps the exact grade, and sampling the table
+    /// runs that CPU grade.
+    pub fn eval_gpu(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<FxOp> {
+        let op = FxOp::eval(e, cx, w, h)?;
+        if op.gpu_ok() {
+            return Some(op);
+        }
+        let FxOp::Lumetri { st, ht, vignette_on, va, vmid, vround, vfeather, aspect, look_lut, .. } = &op else { return None };
+        // the CPU grade runs the look after the vignette; the table holds the look, so it would
+        // come first: keep that combination on the CPU
+        if look_lut.is_some() && *vignette_on && va.abs() > 1e-4 {
+            return None;
+        }
+        let lut = crate::lumetri_cube::grade_cube(e, cx, crate::lumetri_cube::GRADE_CUBE_SIZE)?;
+        let cube = FxOp::Lumetri {
+            gains: [1.0; 3],
+            exposure: 1.0,
+            contrast: 0.0,
+            hl: 0.0,
+            sh: 0.0,
+            wh: 0.0,
+            bl: 0.0,
+            sat: 1.0,
+            creative_on: false,
+            faded: 0.0,
+            vib: 0.0,
+            st: *st,
+            ht: *ht,
+            vignette_on: *vignette_on,
+            va: *va,
+            vmid: *vmid,
+            vround: *vround,
+            vfeather: *vfeather,
+            aspect: *aspect,
+            input_lut: Some(lut),
+            look_lut: None,
+            look_intensity: 0.0,
+            gpu_capable: true,
+        };
+        cube.gpu_ok().then_some(cube)
+    }
+
     pub fn eval(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<FxOp> {
         if !e.enabled {
             return None;
@@ -590,9 +642,10 @@ impl FxOp {
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
                 let gs = grade_space(e, cx, "hdr_white");
                 let is_hdr = gs.is_hdr();
-                let has_input_lut = basic_on && !text(e, "input_lut").is_empty();
-                let has_look_lut = creative_on && !text(e, "look_lut").is_empty();
-                let look = if creative_on && !has_look_lut { choice(e, "look") } else { 0 };
+                let input_lut = if basic_on { crate::luts::resolve(cx.project, text(e, "input_lut")) } else { None };
+                let look_lut = if creative_on { crate::luts::resolve(cx.project, text(e, "look_lut")) } else { None };
+                let look_intensity = f(e, "look_intensity", cx) / 100.0;
+                let look = if creative_on && look_lut.is_none() { choice(e, "look") } else { 0 };
                 let sharpen = if creative_on { f(e, "sharpen", cx) / 100.0 } else { 0.0 };
 
                 let curves_on = on(e, "curves_on");
@@ -612,8 +665,9 @@ impl FxOp {
                 };
 
                 let hsl_on = b(e, "hsl_on");
+                let luts_ok = input_lut.as_deref().is_none_or(gpu_lut_ok) && look_lut.as_deref().is_none_or(gpu_lut_ok);
 
-                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
+                let gpu_capable = !is_hdr && luts_ok && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
@@ -656,6 +710,9 @@ impl FxOp {
                     vround,
                     vfeather,
                     aspect,
+                    input_lut,
+                    look_lut,
+                    look_intensity,
                     gpu_capable,
                 }
             }
@@ -706,10 +763,31 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
-            FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
+            FxOp::Lumetri {
+                gains,
+                exposure,
+                contrast,
+                hl,
+                sh,
+                wh,
+                bl,
+                sat,
+                faded,
+                vib,
+                st,
+                ht,
+                va,
+                vmid,
+                vround,
+                vfeather,
+                aspect,
+                look_intensity,
+                gpu_capable,
+                ..
+            } => {
                 *gpu_capable
                     && fin(gains)
-                    && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
+                    && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib, *look_intensity])
                     && fin(st)
                     && fin(ht)
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
@@ -1062,14 +1140,21 @@ impl FxOp {
                 vround,
                 vfeather,
                 aspect,
+                input_lut,
+                look_lut,
+                look_intensity,
                 ..
             } => {
                 let gains = *gains;
                 let (exposure, contrast, hl, sh, wh, bl, sat) = (*exposure, *contrast, *hl, *sh, *wh, *bl, *sat);
                 let (creative_on, faded, vib, st, ht) = (*creative_on, *faded, *vib, *st, *ht);
-                let (vignette_on, va, vmid, vround, vfeather, aspect) = (*vignette_on, *va, *vmid, *vround, *vfeather, *aspect);
+                let (vignette_on, va, vmid, vround, vfeather, aspect, look_k) = (*vignette_on, *va, *vmid, *vround, *vfeather, *aspect, *look_intensity);
                 let (w, h) = (img.w as f32, img.h as f32);
                 img.map_rgb(|c, x, y| {
+                    let c = match input_lut {
+                        Some(l) => dec(l.apply(enc(c).map(|q| q.clamp(0.0, 1.0)))),
+                        None => c,
+                    };
                     // white balance + exposure in linear light
                     let lin = [c[0] * gains[0] * exposure, c[1] * gains[1] * exposure, c[2] * gains[2] * exposure];
                     let mut v = enc(lin);
@@ -1120,11 +1205,34 @@ impl FxOp {
                         let k = 1.0 + va * 0.2 * e2;
                         v = v.map(|q| if va < 0.0 { q * k.max(0.0) } else { q + (1.0 - q) * (k - 1.0) });
                     }
-                    dec(v)
+                    let out = dec(v);
+                    match look_lut {
+                        Some(l) => {
+                            let ve = enc(out);
+                            let lk = l.apply(ve.map(|q| q.clamp(0.0, 1.0)));
+                            dec([ve[0] + (lk[0] - ve[0]) * look_k, ve[1] + (lk[1] - ve[1]) * look_k, ve[2] + (lk[2] - ve[2]) * look_k])
+                        }
+                        None => out,
+                    }
                 });
             }
         }
     }
+}
+
+/// Whether `lut` is a pure 3D cube with valid positive finite domain widths (2 ≤ N ≤ 129;
+/// tiled 2D layout is at most 1548 × 1419, fitting inside wgpu's 2048 texture dimension floor).
+fn gpu_lut_ok(lut: &Lut) -> bool {
+    lut.shaper.is_none()
+        && lut.cube.as_ref().is_some_and(|c| {
+            (2..=129).contains(&c.size)
+                && c.data.len() == c.size * c.size * c.size
+                && c.domain_min.iter().chain(&c.domain_max).all(|v| v.is_finite())
+                && (0..3).all(|k| {
+                    let w = c.domain_max[k] - c.domain_min[k];
+                    w > 0.0 && (1.0 / w).is_finite()
+                })
+        })
 }
 
 /// Horizontal scale of the Color Grading vignette's coordinates for a Roundness of `vround`
@@ -1299,5 +1407,102 @@ mod tests {
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
         assert!(on_gpu(&e), "the angle counts only with the override");
+    }
+
+    fn grade_cx() -> FxCtx<'static> {
+        FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            mask_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 25.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        }
+    }
+
+    fn graded(params: &[(&str, ParamValue)]) -> EffectInstance {
+        let mut e = find_effect("lumetri").unwrap().instance();
+        for (k, v) in params {
+            e.params.get_mut(*k).unwrap_or_else(|| panic!("no param {k}")).value = v.clone();
+        }
+        e
+    }
+
+    /// A frame of every hue, saturation and level (skin tones included), in linear light.
+    fn swatch(w: usize, h: usize) -> Image {
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let hue = x as f32 / w as f32;
+                let (sat, lum) = ((y % 6) as f32 / 5.0, 0.08 + 0.84 * (y / 6) as f32 / ((h / 6).max(2) - 1) as f32);
+                let c = hsl_to_rgb(hue, sat, lum);
+                let l = dec(c);
+                px.extend_from_slice(&[l[0], l[1], l[2], 1.0]);
+            }
+        }
+        Image { w, h, px }
+    }
+
+    /// The grades the shader can't run reach the GPU as one table, and the table renders what the
+    /// CPU grade renders: HSL Secondary (the Sangeet skin-tone boost), basic corrections, the
+    /// vignette kept as its own step.
+    #[test]
+    fn a_grade_the_shader_cannot_run_goes_to_the_gpu_as_a_table() {
+        let cx = grade_cx();
+        let e = graded(&[
+            ("exposure", ParamValue::Float(0.08)),
+            ("contrast", ParamValue::Float(12.0)),
+            ("saturation", ParamValue::Float(101.4)),
+            ("hsl_on", ParamValue::Bool(true)),
+            ("hsl_hue", ParamValue::Float(25.0)),
+            ("hsl_hue_range", ParamValue::Float(30.0)),
+            ("hsl_sat", ParamValue::Float(66.4)),
+            ("hsl_hue_shift", ParamValue::Float(-8.5)),
+            ("vignette_amount", ParamValue::Float(-1.5)),
+        ]);
+        let (w, h) = (96, 60);
+        assert!(!FxOp::eval(&e, &cx, w, h).is_some_and(|op| op.gpu_ok()), "HSL Secondary is not in the shader");
+        let op = FxOp::eval_gpu(&e, &cx, w, h).expect("the grade as a table");
+        assert!(op.gpu_ok());
+        let mut cpu = swatch(w, h);
+        crate::effects::apply(&mut cpu, &e, &cx);
+        let mut gpu = swatch(w, h);
+        op.apply(&mut gpu);
+        let (mut sum, mut worst) = (0.0f32, 0.0f32);
+        for (a, b) in cpu.px.as_chunks::<4>().0.iter().zip(gpu.px.as_chunks::<4>().0) {
+            let (ea, eb) = (enc([a[0], a[1], a[2]]), enc([b[0], b[1], b[2]]));
+            for k in 0..3 {
+                let d = (ea[k] - eb[k]).abs() * 255.0;
+                sum += d;
+                worst = worst.max(d);
+            }
+        }
+        let mean = sum / (w * h * 3) as f32;
+        assert!(mean < 0.5 && worst < 4.0, "table vs CPU grade: mean {mean:.3}, worst {worst:.2} (8-bit levels)");
+    }
+
+    /// What a table can't hold stays on the CPU: sharpen needs neighbours, and a look LUT the
+    /// CPU runs after the vignette.
+    #[test]
+    fn a_grade_a_table_cannot_hold_stays_on_the_cpu() {
+        let cx = grade_cx();
+        let sharp = graded(&[("hsl_on", ParamValue::Bool(true)), ("sharpen", ParamValue::Float(40.0))]);
+        assert!(FxOp::eval_gpu(&sharp, &cx, 8, 8).is_none());
+        let blur = graded(&[("hsl_on", ParamValue::Bool(true)), ("hsl_blur", ParamValue::Float(20.0))]);
+        assert!(FxOp::eval_gpu(&blur, &cx, 8, 8).is_none());
+    }
+
+    /// The same grade is sampled once: later frames reuse the table.
+    #[test]
+    fn a_grade_table_is_sampled_once() {
+        let cx = grade_cx();
+        let e = graded(&[("hsl_on", ParamValue::Bool(true)), ("hsl_sat", ParamValue::Float(41.0))]);
+        let a = crate::lumetri_cube::grade_cube(&e, &cx, 9).expect("table");
+        let b = crate::lumetri_cube::grade_cube(&e.clone(), &cx, 9).expect("table");
+        assert!(Arc::ptr_eq(&a, &b));
     }
 }
