@@ -194,18 +194,23 @@ fn missing_audio_tracks_are_cloned_from_the_destination() {
     assert_eq!(again, ids);
 }
 
-/// #823: a container with two PCM tracks imports both streams, and overwrite places linked clips.
-#[test]
-fn import_keeps_every_audio_stream_and_places_linked_clips() {
+/// A movie with a mono PCM track, 0.1 s long and of one level, for each `(sample rate, level)`.
+fn pcm_movie(tracks: &[(u32, i16)]) -> Vec<u8> {
     use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
     let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
-    for (rate, value) in [(48_000u32, 8192i16), (24_000, -16384)] {
+    for &(rate, value) in tracks {
         let entry = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: rate as f64 });
         let track = mux.add_track(TrackConfig::new(entry, rate)).unwrap();
         let data: Vec<u8> = (0..rate / 10).flat_map(|_| value.to_le_bytes()).collect();
         mux.write_sample(track, WriteSample { data: &data, duration: rate / 10, composition_offset: 0, is_sync: true }).unwrap();
     }
-    let bytes = mux.finish().unwrap().into_inner();
+    mux.finish().unwrap().into_inner()
+}
+
+/// #823: a container with two PCM tracks imports both streams, and overwrite places linked clips.
+#[test]
+fn import_keeps_every_audio_stream_and_places_linked_clips() {
+    let bytes = pcm_movie(&[(48_000, 8192), (24_000, -16384)]);
     let mut s = Session::default();
     let item = crate::commands::import_bytes(&mut s, "/two-audio.mov", bytes.into(), None).unwrap();
     let streams = s.project.item(item).unwrap().as_media().unwrap().info.audio_streams.len();
@@ -218,6 +223,43 @@ fn import_keeps_every_audio_stream_and_places_linked_clips() {
     assert_eq!((a.audio_stream, b.audio_stream), (0, 1));
     assert_eq!(a.link, b.link);
     assert!(a.link.is_some());
+}
+
+/// A clip of the second audio stream of its file, replaced by a file with one, plays that one; replaced together with the
+/// linked clip of the first stream, the two don't play it twice.
+#[test]
+fn a_replaced_clip_plays_an_audio_stream_that_the_new_file_has() {
+    let mut s = Session::default();
+    let mut import = |name: &str, tracks: &[(u32, i16)]| crate::commands::import_bytes(&mut s, name, pcm_movie(tracks).into(), None).unwrap().0;
+    let two = import("/two-audio.mov", &[(48_000, 0), (24_000, -16384)]);
+    let one = import("/one-audio.mov", &[(48_000, 4096)]);
+    let level = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        let mix = filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, 4_800, &provider);
+        mix.channels[0].iter().fold(0f32, |loudest, x| loudest.max(x.abs()))
+    };
+    s.execute("file.newSequence", json!({"name": "New file", "fromItem": one})).unwrap();
+    let new_file = level(&s);
+    assert!(new_file > 0.0);
+    s.execute("file.newSequence", json!({"name": "Old file", "fromItem": two})).unwrap();
+    let clips = |s: &Session| s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| t.items.clone()).collect::<Vec<_>>();
+    let [first, second] = [0, 1].map(|n| clips(&s)[n].id);
+    // the clip of the first stream stays, is replaced too, and is replaced while it is not heard
+    for (linked, off, on_track) in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
+        s.state.linked_selection = linked;
+        s.edit_sequence("Off", |q, _, _| {
+            q.find_item_mut(first).unwrap().1.enabled = !off;
+            q.audio_tracks[0].muted = on_track;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("clip.replaceFromBin", json!({"clips": [second.0], "item": one})).unwrap();
+        let case = format!("linked selection {linked}, the first clip off: {off}, its track muted: {on_track}");
+        assert_eq!(clips(&s).iter().map(|c| c.item.0 == one).collect::<Vec<_>>(), [linked, true], "{case}");
+        assert!((level(&s) - new_file).abs() < 1e-4, "{case}: {} instead of {new_file}", level(&s));
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+    }
 }
 
 #[test]
