@@ -806,11 +806,15 @@ fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)
             Ok(made.map_or_else(|| clip.original().map(std::borrow::Cow::into_owned), |o| Some(o.origin.clone())))
         })
         .collect::<Result<Vec<_>>>()?;
+    // `force` also attaches a file that isn't there: where it was last known to be is then kept.
+    let there: Vec<bool> = proxies.iter().map(|(_, p, _)| !force || s.media.follow(p).is_ok_and(|file| s.services.file_size(&file).is_ok())).collect();
     s.edit("Attach Proxies", |proj, _| {
-        for ((i, p, _), origin) in proxies.iter().zip(origins) {
+        for (((i, p, _), origin), there) in proxies.iter().zip(origins).zip(there) {
             if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
                 m.attach_proxy(MediaRef::File { path: p.to_string() }, origin);
-                proj.missing_media.remove(*p);
+                if there {
+                    crate::doc_path::note_found(proj, p);
+                }
             }
         }
         Ok(())

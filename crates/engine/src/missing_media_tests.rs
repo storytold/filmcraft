@@ -215,6 +215,41 @@ fn a_project_imported_while_its_media_is_away_keeps_where_it_was() {
     assert_eq!(a.found(&target), [true, true]);
 }
 
+/// The imported project may not look on another computer, and its word is not taken for it here.
+#[test]
+fn an_import_does_not_bring_a_place_its_project_may_not_look_at() {
+    let share = r"\\192.0.2.1\share\a.mov";
+    let mut a = Away::with(|doc| {
+        let saved = doc["project"]["saved_media_paths"].as_object_mut().unwrap();
+        saved.values_mut().next().unwrap()["media"] = json!(share);
+    });
+    let copy = a.at("copy/cut.fcproj");
+    let target = a.at("target.fcproj");
+    a.s = Session::default();
+    a.run("file.import", json!({"paths": [copy]}));
+    a.run("file.saveAs", json!({"path": target}));
+    let kept: Vec<_> = decoded(&target).saved_media_paths.into_values().filter_map(|s| s.media).collect();
+    assert!(!kept.iter().any(|k| k.contains("192.0.2.1")), "{kept:?}");
+    assert!(kept.iter().any(|k| Path::new(k) == a.at("film/media/b.mov")), "{kept:?}");
+}
+
+/// Two projects copied from a share, one imported into the other: both know the place already.
+#[test]
+fn an_import_does_not_cost_a_place_on_a_share_both_projects_have() {
+    let share = r"\\192.0.2.1\films\media\a.mov";
+    let mut a = Away::with(|doc| {
+        for saved in doc["project"]["saved_media_paths"].as_object_mut().unwrap().values_mut() {
+            saved["media"] = json!(share);
+        }
+    });
+    let (copy, other) = (a.at("copy/cut.fcproj"), a.at("copy/other.fcproj"));
+    std::fs::copy(&copy, &other).unwrap();
+    a.run("file.import", json!({"paths": [other]}));
+    a.run("file.save", json!({}));
+    let kept: Vec<_> = decoded(&copy).saved_media_paths.into_values().map(|s| s.media).collect();
+    assert_eq!(kept, vec![Some(share.to_string()); 2 * CLIPS.len()]);
+}
+
 /// Another system's path is written back letter by letter, whatever it would name here. A document
 /// without absolute paths gets the ones it always got.
 #[test]
@@ -292,20 +327,63 @@ fn a_rooted_path_of_an_aaf_survives() {
 /// then on, also once it is gone.
 #[test]
 fn a_file_linked_where_the_project_looked_for_it_replaces_the_old_place() {
-    for command in ["media.relink", "file.import"] {
+    // imported in another spelling of the path too
+    for (command, given) in [("media.relink", "media/a.mov"), ("file.import", "media/a.mov"), ("file.import", "media/./a.mov")] {
         let mut a = Away::new();
         let copy = a.at("copy/cut.fcproj");
         let beside = a.at("copy/media/a.mov");
         std::fs::create_dir_all(beside.parent().unwrap()).unwrap();
         std::fs::copy(a.at("unplugged/media/a.mov"), &beside).unwrap();
-        let params = if command == "file.import" { json!({"paths": [beside]}) } else { json!({"item": a.items[0].0, "path": beside, "relinkOthers": false}) };
+        let named = format!("{}/{given}", a.at("copy").display());
+        let params = if command == "file.import" { json!({"paths": [named]}) } else { json!({"item": a.items[0].0, "path": named, "relinkOthers": false}) };
         a.run(command, params);
         a.s.media.clear(); // closes the file
         std::fs::remove_file(&beside).unwrap();
         a.change();
         a.run("file.save", json!({}));
-        assert_eq!(a.kept(&copy, 0).as_deref(), beside.to_str(), "{command}");
-        assert_eq!(a.kept(&copy, 1).as_deref(), a.at("film/media/b.mov").to_str(), "{command}");
+        let kept = a.kept(&copy, 0).unwrap();
+        assert_eq!(std::path::absolute(kept).unwrap(), beside, "{command} {given}");
+        assert_eq!(a.kept(&copy, 1).as_deref(), a.at("film/media/b.mov").to_str(), "{command} {given}");
+    }
+}
+
+/// A project folder writes only what changed: also there a file that came back is saved where it is,
+/// and one still away where it was.
+#[test]
+fn a_project_folder_saves_the_place_of_a_file_that_came_back() {
+    use filmcraft_format::project_folder::{FolderSnapshot, ROOT, pack};
+    let mut a = Away::new();
+    let manifest = a.at("copy/folder").join(ROOT);
+    pack(&a.at("copy/cut.fcproj"), &a.at("copy/folder"), filmcraft_format::atomic_write_new).unwrap();
+    a.s = Session::local_folder_editor();
+    a.run("file.open", json!({"path": manifest}));
+    let back = PathBuf::from(path_of(&a.s.project.item(a.items[0]).unwrap().as_media().unwrap().media));
+    std::fs::create_dir_all(back.parent().unwrap()).unwrap();
+    std::fs::copy(a.at("unplugged/media/a.mov"), &back).unwrap();
+    a.change();
+    a.run("file.save", json!({}));
+    let saved = FolderSnapshot::open(&manifest).unwrap().1.project.saved_media_paths;
+    let places = [0, 1].map(|i| saved[&a.items[i]].media.clone().unwrap());
+    assert_eq!(places.map(PathBuf::from), [back, a.at("film/media/b.mov")]);
+    // and a save without a change writes nothing
+    assert_eq!(a.run("file.save", json!({}))["bytes"], 0);
+}
+
+/// Undoing that link brings the old place back, and redoing it ends it again.
+#[test]
+fn undo_and_redo_of_a_link_switch_between_the_places() {
+    let mut a = Away::new();
+    let copy = a.at("copy/cut.fcproj");
+    let (was, beside) = (a.at("film/media/a.mov"), a.at("copy/media/a.mov"));
+    std::fs::create_dir_all(beside.parent().unwrap()).unwrap();
+    std::fs::copy(a.at("unplugged/media/a.mov"), &beside).unwrap();
+    a.run("media.relink", json!({"item": a.items[0].0, "path": beside, "relinkOthers": false}));
+    a.s.media.clear(); // closes the file
+    std::fs::remove_file(&beside).unwrap();
+    for (command, place) in [("edit.undo", &was), ("edit.redo", &beside), ("edit.undo", &was)] {
+        a.run(command, json!({}));
+        a.run("file.save", json!({}));
+        assert_eq!(a.kept(&copy, 0).as_deref(), place.to_str(), "{command}");
     }
 }
 
@@ -330,6 +408,31 @@ fn an_import_does_not_give_its_place_to_a_clip_with_the_same_path() {
         a.run("file.save", json!({}));
         assert_eq!([0, 1].map(|i| a.kept(&own, i)), here.map(Some));
     }
+}
+
+/// A deleted clip, or one linked elsewhere, has no say in the place of an imported clip.
+#[test]
+fn a_clip_that_is_gone_does_not_cost_an_import_its_place() {
+    let mut a = Away::new();
+    let (copy, other) = (a.at("copy/cut.fcproj"), a.at("copy/other.fcproj"));
+    let place = |i: usize| a.at("elsewhere").join(CLIPS[i]).to_string_lossy().into_owned();
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
+    for (i, id) in a.items.iter().enumerate() {
+        doc["project"]["saved_media_paths"][id.0.to_string()]["media"] = json!(place(i));
+    }
+    std::fs::write(&other, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let places = [0, 1].map(place);
+    let ids = [a.items[0].0, a.items[1].0];
+    a.run("media.relink", json!({"item": ids[0], "path": a.at("unplugged/media/a.mov"), "force": true, "relinkOthers": false}));
+    // with the sequence: a clip still in use is only made offline
+    let sequences: Vec<u64> = a.s.project.sequences().map(|i| i.id.0).collect();
+    a.run("project.delete", json!({"items": sequences}));
+    a.run("project.delete", json!({"items": [ids[1]]}));
+    assert!(a.s.project.item(a.items[1]).is_none());
+    a.run("file.import", json!({"paths": [other]}));
+    a.run("file.save", json!({}));
+    let kept: Vec<_> = decoded(&copy).saved_media_paths.into_values().filter_map(|s| s.media).collect();
+    assert!(places.iter().all(|p| kept.contains(p)), "{kept:?}");
 }
 
 /// The same between two clips of one project: one of them was last known at that very path.
@@ -405,8 +508,13 @@ fn a_proxy_attached_where_the_project_looked_for_it_replaces_the_old_place() {
     a.change();
     a.run("file.save", json!({}));
     assert_eq!(kept(&a).as_deref(), Some(old));
+    // attached by force while it isn't there: nothing was found
+    let attach = json!({"item": a.items[0].0, "path": proxy, "force": true});
+    a.run("media.attachProxies", attach.clone());
+    a.run("file.save", json!({}));
+    assert_eq!(kept(&a).as_deref(), Some(old));
     std::fs::copy(a.at("unplugged/media/a.mov"), &proxy).unwrap();
-    a.run("media.attachProxies", json!({"item": a.items[0].0, "path": proxy, "force": true}));
+    a.run("media.attachProxies", attach);
     a.s.media.clear(); // closes the file
     std::fs::remove_file(&proxy).unwrap();
     a.run("file.save", json!({}));
@@ -451,6 +559,18 @@ fn a_refused_path_is_not_looked_at() {
     let asked = asked.into_inner();
     assert!(asked.contains(&was) && !asked.iter().any(|f| f.contains("192.0.2.1")), "{asked:?}");
     assert_eq!(p.missing_media[share], Some(was));
+}
+
+/// A file on a share named in another spelling is not the clip there that the project may not open.
+#[test]
+fn another_spelling_of_a_refused_path_is_not_found() {
+    let mut p = Project::new("t");
+    let refused = r"\\192.0.2.1\films\a.mov";
+    p.note_missing_media(refused.into(), Some("/one/a.mov".into()));
+    crate::doc_path::note_found(&mut p, r"\\192.0.2.1\films\.\a.mov");
+    assert!(p.missing_media.contains_key(refused));
+    crate::doc_path::note_found(&mut p, refused);
+    assert!(p.missing_media.is_empty());
 }
 
 /// Two documents that disagree about one path: neither place is given to the other's clip.

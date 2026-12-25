@@ -488,7 +488,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             }
             if p.cand.record.is_some() {
                 // The file was read at its path, so whatever was missing there has been found.
-                proj.missing_media.remove(&p.cand.path);
+                crate::doc_path::note_found(proj, &p.cand.path);
             }
             proj.shift_media_time(p.item, shift);
             for item in proj.items.values_mut() {

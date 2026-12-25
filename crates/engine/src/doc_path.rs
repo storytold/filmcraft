@@ -284,6 +284,19 @@ pub(crate) fn store_media_path(p: &Project, path: &str, document: &Path, follow:
     (stored, last_known_place(p, path, follow).or(absolute))
 }
 
+/// The file at `path`, as a command names it, was found: no older place counts for it any more
+/// ([`Project::missing_media`]). The entry has the path as [`resolve`] spells it.
+pub(crate) fn note_found(p: &mut Project, path: &str) {
+    if p.missing_media.is_empty() || p.missing_media.remove(path).is_some() {
+        return;
+    }
+    let Some(whole) = std::path::absolute(path).ok().and_then(|f| f.into_os_string().into_string().ok()) else { return };
+    // A path on a share is found only as it is spelled: the clip with the plain spelling may be one
+    // the project may not open, and that stays missing.
+    let Ok(spelled) = resolve(&whole, None) else { return };
+    p.missing_media.remove(&spelled);
+}
+
 /// Where the file at `path` of `p` was last known to be ([`Project::missing_media`]), while it is
 /// still missing. A path `follow` refuses is not looked at.
 fn last_known_place(p: &Project, path: &str, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> Option<String> {
