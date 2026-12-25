@@ -494,6 +494,117 @@ pub(crate) fn text_keeps_enabled(id: &str, field: bool) -> bool {
     }
 }
 
+/// Effect Controls keyframe Copy (#6443): remember the lane selection, each reference's
+/// effect/mask identity and the document epoch at copy time, so Paste can refuse a
+/// clipboard whose indices have since shifted onto a different effect or mask, or whose
+/// document was replaced.
+pub(crate) fn copy_selected_keyframes(app: &mut FilmcraftApp) {
+    app.ui.keyframe_clipboard = app.ui.keyframe_selection.clone();
+    app.ui.keyframe_clipboard_epoch = Some(app.session.document_epoch);
+    let identity_of = |r: &crate::state::KeyframeRef| -> crate::state::KeyframeClipboardIdentity {
+        let missing = crate::state::KeyframeClipboardIdentity { effect: String::new(), mask: None, effect_count: 0, mask_count: 0 };
+        let Some(seq) = app.session.active_sequence() else { return missing };
+        let Some((_, it)) = seq.find_item(ClipId(r.clip)) else { return missing };
+        let eff = it.effects.get(r.effect);
+        crate::state::KeyframeClipboardIdentity {
+            effect: eff.map(|e| e.effect.clone()).unwrap_or_default(),
+            mask: r.mask.and_then(|m| eff.and_then(|e| e.masks.get(m))).map(|mask| mask.name.clone()),
+            effect_count: it.effects.len(),
+            mask_count: eff.map(|e| e.masks.len()).unwrap_or(0),
+        }
+    };
+    app.ui.keyframe_clipboard_identity = app.ui.keyframe_clipboard.iter().map(identity_of).collect();
+}
+
+/// The selected mask's clip when the panel is actually showing it: the mask still resolves in
+/// the active sequence, and its clip is selected or nothing else is (a mask-only selection).
+/// A mask retained from another clip is not shown.
+fn active_mask_clip(app: &FilmcraftApp) -> Option<u64> {
+    let sel = app.session.state.selected_mask?;
+    let seq = app.session.active_sequence()?;
+    let (_, it) = seq.find_item(sel.clip)?;
+    it.effects.get(sel.effect)?.masks.get(sel.mask)?;
+    let st = &app.session.state;
+    (st.selection.contains(&sel.clip) || (st.selection.is_empty() && st.caption_selection.is_empty())).then_some(sel.clip.0)
+}
+
+/// Whether Effect Controls is currently displaying the clip the keyframe clipboard came from:
+/// the timeline selection (a video clip and its linked audio), the selected effect's clip, or
+/// the active selected mask's clip. Paste refuses when it is not, so copied keys never land on
+/// a clip the panel does not show (#6443 review).
+fn keyframe_clip_shown(app: &FilmcraftApp) -> bool {
+    let Some(source) = app.ui.keyframe_clipboard.first().map(|k| k.clip) else {
+        return false;
+    };
+    crate::panels::effect_controls::selected_clips(app).iter().any(|(id, _, _)| id.0 == source)
+        || app.session.state.selected_effect.as_ref().is_some_and(|e| e.clip.0 == source)
+        || active_mask_clip(app) == Some(source)
+}
+
+/// The timeline delta that lands the earliest copied keyframe on `playhead`: keyframe
+/// times are source-media times, so each is converted to its timeline position first
+/// and the earliest of those (not the smallest media time — a reversed clip displays
+/// its media-latest key first) anchors the paste (#6443 review).
+pub(crate) fn keyframe_paste_delta(it: &filmcraft_project::TrackItem, times: &[filmcraft_time::Tick], playhead: filmcraft_time::Tick) -> i64 {
+    let first = times.iter().map(|t| crate::panels::effect_controls::timeline_time_of(it, *t)).min().unwrap_or_default();
+    (playhead - first).0
+}
+
+/// Effect Controls keyframe Paste (#6443): duplicate the copied keyframes at the playhead
+/// through the same copy path as an Alt-drag in the lane, and select the copies. Refuses
+/// (with a status message, via the returned error) when the panel now shows another clip
+/// than the copied keyframes' clip, or when their effect/mask identity no longer resolves:
+/// pasting either way would silently land keys on a clip or effect they were not copied from.
+pub(crate) fn paste_copied_keyframes(app: &mut FilmcraftApp) -> Result<Value, String> {
+    let clipboard = app.ui.keyframe_clipboard.clone();
+    let source = clipboard.first().map(|k| k.clip).ok_or("nothing copied")?;
+    if !clipboard.iter().all(|k| k.clip == source) {
+        return Err("the copied keyframes come from more than one clip".into());
+    }
+    if app.ui.keyframe_clipboard_epoch != Some(app.session.document_epoch) {
+        return Err("the copied keyframes are from another project — copy them again".into());
+    }
+    // The source clip must be what the panel displays (timeline selection, selected effect or
+    // active mask): pasting onto a clip it does not show would land the copies out of sight.
+    if !keyframe_clip_shown(app) {
+        return Err("the copied keyframes belong to another clip — select that clip to paste them".into());
+    }
+    if app.ui.keyframe_clipboard_identity.len() != clipboard.len() {
+        return Err("the copied keyframes are stale — copy them again".into());
+    }
+    let seq = app.session.active_sequence().ok_or("no sequence is open")?;
+    let (_, it) = seq.find_item(ClipId(source)).ok_or("the clip the keyframes were copied from no longer exists")?;
+    for (key, identity) in clipboard.iter().zip(app.ui.keyframe_clipboard_identity.iter()) {
+        let eff = it.effects.get(key.effect);
+        let same_mask = match (key.mask, identity.mask.as_deref()) {
+            (None, _) => true,
+            (Some(m), Some(name)) => eff.and_then(|e| e.masks.get(m)).is_some_and(|mask| mask.name == name),
+            (Some(_), None) => false,
+        };
+        let same_effect = eff.is_some_and(|e| e.effect == identity.effect && it.effects.len() == identity.effect_count && e.masks.len() == identity.mask_count);
+        if !same_effect || !same_mask {
+            return Err("the copied effect or mask no longer exists — copy the keyframes again".into());
+        }
+    }
+    let times: Vec<filmcraft_time::Tick> = clipboard.iter().map(|k| k.time).collect();
+    let delta = keyframe_paste_delta(it, &times, app.session.playhead());
+    match app.session.execute("effects.moveKeyframes", json!({"keyframes": clipboard, "delta": delta, "copy": true})) {
+        Ok(result) => {
+            if result["delta"].as_i64() == Some(0) {
+                // A zero engine delta from a zero request is an in-place paste (the
+                // playhead already sits on the earliest copied key), not a clamp.
+                app.ui.status =
+                    if delta == 0 { "Copied keyframes are already at the playhead".into() } else { "Pasted keyframes would fall outside the clip".into() };
+            }
+            if let Ok(selection) = serde_json::from_value::<Vec<crate::state::KeyframeRef>>(result["keyframes"].clone()) {
+                app.ui.keyframe_selection = selection;
+            }
+            Ok(result)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Whether the command `id` can run now, and its check mark when it is a toggle or a choice.
 pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
     let st = &app.session.state;
@@ -530,6 +641,13 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
+        // Effect Controls copies/pastes its selected keyframes (`route_command` below); the
+        // engine's clip clipboard says nothing about either, and a disabled Paste would be
+        // declined before it ever reached the panel's paste (#6443).
+        "edit.copy" if app.ui.focused == PanelKind::EffectControls => !app.ui.keyframe_selection.is_empty(),
+        "edit.paste" | "edit.pasteInsert" if app.ui.focused == PanelKind::EffectControls => {
+            !app.ui.keyframe_clipboard.is_empty() && app.ui.keyframe_clipboard_epoch == Some(app.session.document_epoch) && keyframe_clip_shown(app)
+        }
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)
@@ -805,6 +923,9 @@ fn route_command(
     // Undo and Redo from a menu or a key undo Help's practice edits while Help shows, never the project's.
     if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
+    }
+    if let Some(result) = route_effect_controls_clipboard(app, ctx, id) {
+        return result;
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
@@ -1438,6 +1559,26 @@ fn route_command(
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+// Copy/Paste in Effect Controls act on the selected keyframes, from every entry point
+// (menu, palette, automation invoke, shortcut): the lane's clipboard, not the clip under
+// it (#6443). A text field holding the keyboard keeps its own Copy/Paste (the chord
+// block above for Copy; the framework's field paste for Paste).
+fn route_effect_controls_clipboard(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Option<Result<Value, String>> {
+    // An explicit `engine.execute` keeps the engine's Copy/Paste (clip clipboard);
+    // only menu, palette, shortcut and `ui.menu.invoke` calls act on keyframes.
+    if app.engine_call || app.ui.focused != PanelKind::EffectControls || ctx.text_edit_focused() {
+        return None;
+    }
+    if id == "edit.copy" && !app.ui.keyframe_selection.is_empty() {
+        copy_selected_keyframes(app);
+        return Some(Ok(json!({"copied": app.ui.keyframe_clipboard.len()})));
+    }
+    if matches!(id, "edit.paste" | "edit.pasteInsert") && !app.ui.keyframe_clipboard.is_empty() {
+        return Some(paste_copied_keyframes(app));
+    }
+    None
 }
 
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes
