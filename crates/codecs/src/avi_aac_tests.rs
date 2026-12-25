@@ -417,9 +417,9 @@ fn chunks_smaller_than_a_header_are_not_read_over_and_over() {
 }
 
 /// A read that starts at a packet whose packet before is still being fetched fails and leaves the
-/// fetch for the caller to retry, without disturbing the decoder: the packets after the last one
-/// decoded still follow on from it. Once the bytes are there the read plays primed with that
-/// packet, as a file read whole does, not the unprimed start the failed read would have made.
+/// fetch for the caller to retry. The next read, wherever it is, starts primed with the packet before
+/// it, and once the bytes are there so does this one: both play as in a file read whole, not from
+/// the unprimed start the failed read would have made.
 #[test]
 fn a_packet_waits_for_the_packet_before_it_being_fetched() {
     let (asc, units) = aac(48_000);
@@ -432,7 +432,7 @@ fn a_packet_waits_for_the_packet_before_it_being_fetched() {
     let _ = filmcraft_media::pending::take();
     assert!(read(&src, 20).is_err(), "the packet before is still being fetched");
     assert!(filmcraft_media::pending::take(), "the fetch is left for the caller to retry");
-    assert_eq!(read(&src, 6).unwrap(), read(&whole, 6).unwrap(), "the decoder follows on from the last packet decoded");
+    assert_eq!(read(&src, 6).unwrap(), read(&whole, 6).unwrap(), "a read elsewhere is primed anew after the failed one");
     assert_eq!(read(&src, 20).unwrap(), read(&whole, 20).unwrap(), "primed with the packet before");
 }
 

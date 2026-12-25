@@ -71,27 +71,11 @@ fn video_codec(b: &BitmapInfo) -> (VCodec, String) {
     }
 }
 
-/// Whether a failed read is of bytes still being fetched (`WouldBlock`): nothing made without them
-/// is kept, and the read is tried again once they are there.
-fn deferred(e: &craft_media::avi::Error) -> bool {
-    matches!(e, craft_media::avi::Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
-}
-
-/// A chunk read at open: `None` when it fails, but a read still being fetched fails the open,
-/// which is tried again once the bytes are there ([`deferred`]).
-fn read_at_open(read: Result<Vec<u8>, craft_media::avi::Error>) -> crate::Result<Option<Vec<u8>>> {
-    match read {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if deferred(&e) => Err(CodecError::Container(e.to_string())),
-        Err(_) => Ok(None),
-    }
-}
-
 /// Appends the `len` bytes at `from` in chunk `k` of stream `s` to `stream`, the chunks read at open
-/// ([`read_at_open`]) as the one stream they hold. A chunk that can't be read stands in as zeros,
+/// ([`crate::audio::read_preroll`]) as the one stream they hold. A chunk that can't be read stands in as zeros,
 /// which start no frame, so every byte after it keeps its place. Whether it was read.
 fn extend_at_open(stream: &mut Vec<u8>, file: &AviFile, bytes: &crate::Src, s: usize, (k, from, len): Piece) -> crate::Result<bool> {
-    let read = read_at_open(file.read_chunk_range(bytes, s, k, from, len))?;
+    let read = crate::audio::read_preroll(|| file.read_chunk_range(bytes, s, k, from, len).map_err(|e| CodecError::Container(e.to_string())))?;
     let ok = read.is_some();
     stream.extend(read.unwrap_or_else(|| vec![0; len]));
     Ok(ok)
@@ -808,16 +792,19 @@ impl AviSource {
         self.file.read_chunk(&self.bytes, stream, chunk).map_err(|e| CodecError::Container(e.to_string()))
     }
 
-    /// The bytes of audio packet `k`; a read still being fetched fails as [`deferred`].
-    fn packet(&self, a: &AviAudio, k: usize) -> std::result::Result<Vec<u8>, craft_media::avi::Error> {
+    fn packet(&self, a: &AviAudio, k: usize) -> crate::Result<Vec<u8>> {
         let (from, to) = (
-            a.first.get(k).copied().ok_or_else(|| craft_media::avi::Error::Invalid("audio packet out of range".into()))?,
+            a.first.get(k).copied().ok_or_else(|| CodecError::Container("audio packet out of range".into()))?,
             a.first.get(k + 1).copied().unwrap_or(a.pieces.len()),
         );
         let mut out = Vec::new();
         for &(c, off, len) in a.pieces.get(from..to).unwrap_or_default() {
             // only the piece: a packet that is a small part of one big chunk must not read the whole chunk
-            out.extend_from_slice(&self.file.read_chunk_range(&self.bytes, a.stream, c, off, len)?);
+            let piece = self
+                .file
+                .read_chunk_range(&self.bytes, a.stream, c, off, len)
+                .map_err(|_| CodecError::Container("audio chunk shorter than its index".into()))?;
+            out.extend_from_slice(&piece);
         }
         Ok(out)
     }
@@ -826,8 +813,7 @@ impl AviSource {
         if let Some(p) = st.packets.get(&i) {
             return Ok(p.clone());
         }
-        let read = |k| self.packet(a, k).map_err(|e| CodecError::Container(e.to_string()));
-        let data = read(i)?;
+        let data = self.packet(a, i)?;
         // false when an ordinary I/O pre-roll read failed: the packet is concealed for this request
         // without caching, while a deferred web read stops the request immediately (#5014)
         let mut primed = true;
@@ -845,7 +831,7 @@ impl AviSource {
                     st.last_decoded = None;
                     d.reset();
                     if let Some(j) = i.checked_sub(1) {
-                        match crate::audio::read_preroll(|| read(j))? {
+                        match crate::audio::read_preroll(|| self.packet(a, j))? {
                             Some(prev) => {
                                 if let Err(e) = codec.decode(d, &prev, 0) {
                                     log::debug!("audio stream {}: priming packet {j} failed: {e:?}", a.stream);

@@ -767,9 +767,9 @@ impl Drop for RestorePending {
     }
 }
 
-/// Read a decoder pre-roll packet, separating deferred web reads from ordinary I/O errors:
-/// deferred reads propagate `Err` to stop the request at once, while ordinary I/O errors return
-/// `Ok(None)` so the target packet can still be concealed without caching.
+/// Read a decoder pre-roll packet, or a chunk an open can do without, separating deferred web reads
+/// from ordinary I/O errors: deferred reads propagate `Err` to stop the request at once, while
+/// ordinary I/O errors return `Ok(None)` so the target packet can still be concealed without caching.
 pub(crate) fn read_preroll<T>(read: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
     let _restore = RestorePending(filmcraft_media::pending::take());
     let result = read();
