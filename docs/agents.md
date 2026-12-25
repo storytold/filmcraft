@@ -191,6 +191,28 @@ claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft
 Typical loop: `project_inspect` / `sequence_inspect` → get ids → `command_run` → `render_frame` or
 `ui_screenshot` → look at the result → `edit.undo` if it's wrong.
 
+To check many frames at once, run `file.exportContactSheet`: one PNG with the frames in a grid and
+the timecode under each.
+
+- `times` gives one cell per time, in the order given: ticks, or `{"seconds": n}`, `{"frame": n}`
+  or `{"timecode": "…"}`. `edits` gives the frames on both sides of every edit point from `start`
+  to `end` (default: the whole sequence), `framesPerSide` on each side (1 to 24), on the given
+  `tracks` or on all of them. `{"edits": {}}` checks every cut of the sequence.
+- Each cell holds the frame `file.exportFrame` writes for that time, over black and scaled to
+  `width` (64 to 1920, default 320). `target` is `program` unless you
+  ask for `source`; `item` and `sequence` choose what that monitor shows.
+- `frames` in the result says where each frame is: `{time, timecode, x, y}`, and with `edits` also
+  `edit` and `side` (`before` or `after`). There is no frame before the start of the sequence, so
+  an edit there has only the `after` side. Timecodes read as the monitor shows them; to ask for a
+  frame again pass its `time`, because a `timecode` in `times` counts from the start of the sequence.
+- With `path` the PNG is written there, without it the result holds it as `pngBase64`. Offline media
+  show the placeholder and are listed in `offlineMedia`.
+- A sheet has at most 200 frames and 32 columns. The project, playhead and selection stay as they are.
+- Every cell is rendered at full resolution first, like `file.exportFrame`, so many frames of 4K
+  footage take a while: ask for them in several sheets when driving the open app, which must answer
+  within 60 seconds. In the browser a sheet fails while a frame is still decoding; frames far apart
+  in one long movie are better exported one by one there.
+
 On a long sequence, read one stretch at a time: `command_run` `sequence.inspect` with `from` / `to`
 (ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
 and markers that touch that window; every track is still listed.
