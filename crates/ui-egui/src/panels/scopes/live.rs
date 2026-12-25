@@ -66,9 +66,11 @@ pub(super) fn textures(
         (view, size, Some(key), 0)
     } else {
         // Wait only for a plan that Program actually requested. Trim, slip and
-        // multicamera without preview can occupy its dock without requesting one.
+        // multicamera without preview can occupy its dock without requesting one. Until it
+        // arrives, keep the traces this slot last drew instead of emptying the plot.
         if !pq && app.program_plan_requested == Some(frame) && (!reference || app.ui.panels.reference.ganged) {
-            return None;
+            let names: Vec<&str> = shown.iter().map(|kind| kind.name()).collect();
+            return app.scope_last_textures(slot, &names);
         }
         // A separately parked Reference, hidden monitor or working-space PQ signal
         // needs its own input. Upload it once, then render every trace on the GPU.

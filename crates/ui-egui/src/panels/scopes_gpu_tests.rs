@@ -85,8 +85,16 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     app.playback.playing = false;
     app.program_plan_requested = Some(key.frame + 2);
     let (waiting, requests) = draw(app, key.frame + 2, false);
-    assert!(waiting.is_empty(), "a paused seek must not plot the previous frame");
+    assert_eq!(waiting, program, "a paused seek keeps the last traces while the monitor renders the new frame");
     assert_eq!(requests, 0, "the monitor already owns this frame request");
+    for kind in ScopeKind::ALL {
+        let expected = live::trace_key(key, ColorSpace::Rec709, kind, &st);
+        assert_eq!(
+            app.rendered_scope_key(&format!("program-{}", kind.name())),
+            Some((app.session.document_epoch, expected)),
+            "the kept traces are not re-rendered for the frame still pending"
+        );
+    }
     // A multicamera grid without the preview can occupy Program without
     // requesting a plan. The scopes then need their own input for GPU plotting.
     app.program_shown = None;

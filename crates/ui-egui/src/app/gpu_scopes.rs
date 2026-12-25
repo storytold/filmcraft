@@ -116,6 +116,25 @@ impl FilmcraftApp {
         Some((shown, gpu.presented_view.clone()?, gpu.size))
     }
 
+    /// The traces last drawn for `slot`, one per `{slot}-{name}`, while the picture they are
+    /// waiting for is still rendering. Only those of the current document count, and only when
+    /// every named trace has one; the cache keys still change when the exact picture arrives.
+    pub(crate) fn scope_last_textures(&self, slot: &str, names: &[&str]) -> Option<Vec<egui::TextureId>> {
+        if !self.supports_gpu_scopes() {
+            return None;
+        }
+        let gpu = self.gpu.as_ref()?;
+        names
+            .iter()
+            .map(|name| {
+                let image = gpu.scopes.images.get(&format!("{slot}-{name}"))?;
+                let (epoch, _, _) = image.rendered?;
+                (epoch == self.session.document_epoch).then_some(())?;
+                image.registered.as_ref().map(|r| r.0)
+            })
+            .collect()
+    }
+
     /// Share a single floating-point input across all the traces of a parked reference
     /// or a working-space HDR signal. Never read the monitor back to make this input.
     pub(crate) fn scope_signal_source(&mut self, slot: &str, key: u64, signal: &filmcraft_scopes::Signal) -> Option<(wgpu::TextureView, (u32, u32))> {

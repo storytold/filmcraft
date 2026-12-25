@@ -685,8 +685,9 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   `Dolby Vision: 8.4 (HLG base layer)`.
   On a GPU compositor, Video Scopes uses the Program picture selected in the same dock pass
   for all five traces. Floating scopes that run before Program in that pass use its last picture,
-  and the app repaints if Program then changes it. While waiting for a requested picture, the plot
-  can be empty. A separately parked Reference or a hidden monitor can need its own signal.
+  and the app repaints if Program then changes it. While waiting for a requested picture, the
+  traces last drawn for that panel stay (the plot is empty only when it has none yet, or after
+  a document change) and are replaced when the exact picture arrives. A separately parked Reference or a hidden monitor can need its own signal.
   Rec. 2100 scopes of an HDR sequence use a separate working-space render (PQ levels in cd/m² and a BT.2020 vectorscope),
   started at most every 100 ms during playback. These separate signals are uploaded once per
   panel and shared by its traces. The compositor never reads the Program texture back.
