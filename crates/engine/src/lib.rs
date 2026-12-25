@@ -549,6 +549,10 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// What the effects of the first video clip on the clipboard measure in, from when it was copied: its media can have
+    /// been replaced or removed since.
+    #[serde(skip)]
+    pub clipboard_picture: presets::Picture,
     /// Goes up with every copy or cut that replaces the clipboard, so a window can tell that one came while it was open.
     #[serde(skip)]
     pub clipboard_copies: u64,

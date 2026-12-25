@@ -4983,6 +4983,13 @@ fn copy_selection(s: &mut Session) {
     }
     set_clipboard(&mut s.state, (clip, markers));
     s.state.clipboard_transitions = transitions;
+    s.state.clipboard_picture = copied_picture(s);
+}
+
+/// The picture of the first video clip on the clipboard, whose attributes Paste Attributes takes.
+fn copied_picture(s: &Session) -> crate::presets::Picture {
+    let clip = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video);
+    clip.zip(s.active_sequence()).map(|(c, q)| crate::presets::Picture::of(&s.project, c.2.item, (q.settings.width, q.settings.height))).unwrap_or_default()
 }
 
 /// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
@@ -5003,6 +5010,7 @@ fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let Some(cut) = cut else { return 0 };
     let copied = cut.0.len();
     set_clipboard(&mut s.state, cut);
+    s.state.clipboard_picture = copied_picture(s);
     copied
 }
 

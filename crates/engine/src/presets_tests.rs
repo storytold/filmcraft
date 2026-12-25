@@ -334,12 +334,45 @@ fn mask_geometry_scales_to_the_target_frame_size() {
     let (s, clips) = demo();
     let it = item(&s, clips[0]);
     let p = crate::presets::builtin_presets().into_iter().find(|p| p.name == "Spotlight").unwrap();
-    let fx = crate::presets::instantiate(&p, &it, (960, 540));
+    let fx = crate::presets::instantiate(&p, &it, (960, 540), (1920, 1080));
     let m = &fx[0].masks[0];
     let path = m.path_at(it.source_in);
     let c = path.centroid();
     assert!((c.x - 480.0).abs() < 1e-6 && (c.y - 270.0).abs() < 1e-6, "{c:?}");
     assert_eq!(m.feather.value, ParamValue::Float(80.0));
+}
+
+/// Motion's Position is a place in the sequence. A preset puts a clip at the same place of the frame, whatever the size
+/// of the clip's picture and of the sequence.
+#[test]
+fn a_preset_places_a_clip_in_the_frame_of_the_sequence() {
+    let (mut s, clips) = demo();
+    s.execute("effects.setParam", json!({"clip": clips[0].0, "effect": "motion", "param": "position", "value": [480.0, 270.0]})).unwrap();
+    let motion = item(&s, clips[0]).effects.iter().position(|e| e.effect == "motion").unwrap();
+    s.execute("presets.save", json!({"clip": clips[0].0, "name": "Corner", "effects": [motion]})).unwrap();
+    let share = |s: &Session, c: ClipId| {
+        let p = item(s, c).effect("motion").unwrap().param("position").unwrap().value.as_vec2().unwrap();
+        let q = &s.active_sequence().unwrap().settings;
+        (p.x / f64::from(q.width), p.y / f64::from(q.height))
+    };
+    let presets = [("Corner", share(&s, clips[0])), ("PiP 35% Upper Right", (1530.0 / 1920.0, 270.0 / 1080.0))];
+    let made = [(1920, 1080), (3840, 2160)].map(|(w, h)| {
+        s.execute("file.newSequence", json!({"width": w, "height": h})).unwrap();
+        (s.state.active_sequence, s.execute("file.newBarsAndTone", json!({})).unwrap()["item"].as_u64().unwrap())
+    });
+    for (sequence, _) in made {
+        s.state.active_sequence = sequence;
+        for (_, picture) in made {
+            let end = s.active_sequence().unwrap().duration();
+            let placed = s.execute("timeline.place", json!({"item": picture, "track": "V1", "time": end.0})).unwrap();
+            let c = ClipId(placed["clips"][0].as_u64().unwrap());
+            for (name, place) in presets {
+                s.execute("presets.apply", json!({"preset": name, "clips": [c.0]})).unwrap();
+                let sizes = (s.project.source_size(item(&s, c).item).unwrap(), s.active_sequence().unwrap().settings.width);
+                assert_eq!(share(&s, c), place, "{name} on a picture of {:?} in a frame {} wide", sizes.0, sizes.1);
+            }
+        }
+    }
 }
 
 /// A host without a filesystem (the web): files exist only through `Services`.
@@ -583,6 +616,91 @@ fn import_collision_picks_suffixed_filename() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Store what the presets folder of `dir` gave as a version from before `frame_size` did.
+fn store_as_before_frame_size(dir: &std::path::Path) {
+    let edit = |name: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut stored = serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+        change(&mut stored);
+        std::fs::write(dir.join(name), stored.to_string()).unwrap();
+    };
+    edit("effect-presets.json", &|stored| assert!(stored["presets"][0].as_object_mut().unwrap().remove("frame_size").is_some()));
+    edit("effect-preset-library.json", &|stored| {
+        for f in stored["files"].as_object_mut().unwrap().values_mut() {
+            f["stamp"] = json!(f["stamp"].as_str().unwrap().rsplit_once('-').unwrap().0);
+        }
+    });
+}
+
+/// A preset of a file in the presets folder was stored as the file was read then. When files are read in another way since,
+/// an unchanged one is read once more.
+#[test]
+fn an_unchanged_preset_file_that_was_read_in_an_older_way_is_read_again() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-presets-reread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let load = || {
+        let mut library = crate::presets::PresetLibrary::default();
+        library.set_dir(&dir);
+        library
+    };
+    std::fs::write(load().library_dir().unwrap().join("Sample.prfpset"), SAMPLE_PRFPSET_XML).unwrap();
+    let presets = load().user;
+    assert_eq!(presets.len(), 1);
+    store_as_before_frame_size(&dir);
+    assert_eq!(load().user, presets);
+    assert_eq!(load().rescan().imported, 0, "once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Presets that a scan could not store are read from their file again, and are there once, whatever is stored after it.
+#[test]
+fn presets_that_could_not_be_stored_are_read_again() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-presets-unstored-{}", std::process::id()));
+    let load = || {
+        let mut library = crate::presets::PresetLibrary::default();
+        library.set_dir(&dir);
+        library
+    };
+    for (stored_before, then) in [false, true].into_iter().flat_map(|b| ["nothing", "scan", "save"].map(|then| (b, then))) {
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = load().library_dir().unwrap();
+        std::fs::write(folder.join("Sample.prfpset"), SAMPLE_PRFPSET_XML).unwrap();
+        let (stored, aside) = (dir.join("effect-presets.json"), dir.join("aside"));
+        let presets = load().user;
+        if stored_before {
+            store_as_before_frame_size(&dir);
+            std::fs::rename(&stored, &aside).unwrap();
+        } else {
+            std::fs::remove_file(&stored).unwrap();
+            std::fs::remove_file(dir.join("effect-preset-library.json")).unwrap();
+        }
+        // a folder is in the way of the file while the presets are read
+        std::fs::create_dir(&stored).unwrap();
+        let (mut s, clips) = demo();
+        s.presets.set_dir(&dir);
+        std::fs::remove_dir(&stored).unwrap();
+        if stored_before {
+            std::fs::rename(&aside, &stored).unwrap();
+        }
+        match then {
+            "scan" => {
+                std::fs::write(folder.join("Empty.json"), r#"{"format": "filmcraft.effect-presets", "version": 1, "presets": []}"#).unwrap();
+                s.presets.rescan();
+            }
+            "save" => {
+                s.state.selection = vec![clips[1]];
+                s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+                s.execute("presets.save", json!({"name": "Mine"})).unwrap();
+            }
+            _ => {}
+        }
+        let mut user = load().user;
+        user.retain(|p| p.name != "Mine");
+        assert_eq!(user, presets, "stored before: {stored_before}, then: {then}");
+        assert_eq!(load().rescan().imported, 0, "once");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A missing pin target of a layer the clip keeps must stay unused when a preset adds layers.
 #[test]
 fn applying_a_preset_does_not_reuse_a_missing_pin_target_of_an_untouched_layer() {
@@ -727,6 +845,7 @@ fn a_preset_without_a_point_places_it_like_a_new_effect() {
         keyframes: KeyframeMode::Scale,
         source_duration: secs(10.0),
         source_size: (1920, 1080),
+        frame_size: Some((1920, 1080)),
         effects: fresh,
         builtin: false,
     });

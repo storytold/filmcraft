@@ -215,6 +215,8 @@ covers every clip. The edit is the same either way. From Bin starts each clip at
 `keepSourceIn: true` each clip keeps its own source In instead. A subclip that restricts trims has
 no media outside its range, so there a kept In is moved to the subclip's first or last frame, and
 the result's `sourceInClamped: [ids]` (present with `keepSourceIn`) names the clips it was moved for.
+When the new media has another frame size, Motion's Anchor Point, effect points and masks keep their
+spot in the picture.
 
 **Colour** (`crates/engine/src/color.rs`): `sequence.colorSettings {workingSpace: rec709|rec2100-pq|
 rec2100-hlg, wideGamut, autoToneMap, hlgSdr?: ootf|bt2446}`, `clip.interpretFootage {items?, colorSpace?: auto|<id>, pixelAspect?: [num, den]|file}`,
