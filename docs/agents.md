@@ -402,6 +402,7 @@ filmcraft-cli --demo inspect sequence            # project / sequence as JSON
 filmcraft-cli --project p.fcproj --save exec timeline.razor seconds=3.5
 filmcraft-cli --project p.fcproj exec effects.apply '{"effect":"Gaussian Blur"}'
 filmcraft-cli --project p.fcproj exec markers.exportCsv path=review.csv
+filmcraft-cli --project p.fcproj exec markers.exportHtml path=review.html
 filmcraft-cli --project p.fcproj --save import a.mov b.wav
 filmcraft-cli --project p.fcproj export out.mp4  # format from the extension; waits for the job
 filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --start 0 --end 10
@@ -456,6 +457,20 @@ and uses the host's file service (atomic
 on desktop, a download on web). It exports sequence markers only, not clip/source markers;
 reports are limited to 100000 markers and a conservative 16 MiB output budget. Invalid timing or a
 failed write reports an error. The menu opens the normal save dialog; cancelling writes nothing.
+
+`markers.exportHtml {path, thumbnails?, thumbnailWidth?}` writes the same markers as a
+self-contained HTML page for reviewers, like the HTML option of Premiere Pro's Export Markers:
+Name, Start, End, Duration (frames), Kind, Color (with a swatch), Comment, Author and URL, in the
+same order and with the same timecodes as the CSV. Marker text is HTML-escaped (line breaks become
+`<br>`) and URLs are shown as text, not links. With `thumbnails` (on by default) each row starts
+with the program frame at the marker's start, `thumbnailWidth` pixels wide (default 160, 16 to
+320), embedded as a PNG `data:` URI and shown at the sequence's pixel aspect, as the Program
+monitor shows it; thumbnails stop after 200 markers or 32 MiB of page. In the web build a frame can
+still be decoding: the export then fails with "still loading" and keeps the thumbnails it made, so
+running it again goes on from there. The result is `{path, markers, thumbnails, bytes}`. Like the
+CSV it is not journaled and leaves the project, undo history and a dynamic trim in progress
+untouched, and text (the sequence name in the title and heading included) is bounded at 16 MiB
+after escaping.
 
 ## 3. Verifying UI work
 
