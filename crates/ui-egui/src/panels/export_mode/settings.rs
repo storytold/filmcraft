@@ -269,9 +269,11 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .show(ui);
                 if let Some(value) = result.edit.value().filter(|value| !value.trim().is_empty()) {
                     ex.location = value.clone();
+                    ex.location_uses_default = false;
                 }
                 if let Some(path) = result.picked {
                     ex.location = path;
+                    ex.location_uses_default = false;
                 }
             });
             Field::new(tl!("Preset")).show(ui, |ui, _| {
