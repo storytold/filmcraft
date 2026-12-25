@@ -2025,7 +2025,7 @@ fn import_paths(
         fresh_ids,
         replay_ids,
         fresh_paths,
-        mut pending_transcribe,
+        pending_transcribe,
         mut pending_ingest,
         invalidated_paths,
         any_deferred: deferred_import,

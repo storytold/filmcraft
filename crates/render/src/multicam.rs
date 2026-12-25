@@ -110,9 +110,10 @@ pub fn render_grid_page(
     let checked_cells: Vec<(Image, bool)> = angles
         .par_iter()
         .map(|&a| {
-            let _ = filmcraft_media::optional::take_deferred();
-            let cell = render_angle(project, seq, a, t, opts, sources);
-            (cell, filmcraft_media::optional::take_deferred())
+            filmcraft_media::optional::isolate_deferred(|| {
+                let cell = render_angle(project, seq, a, t, opts, sources);
+                (cell, filmcraft_media::optional::take_deferred())
+            })
         })
         .collect();
     if was_deferred || checked_cells.iter().any(|(_, deferred)| *deferred) {
