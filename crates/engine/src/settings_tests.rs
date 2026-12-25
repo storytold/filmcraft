@@ -1249,6 +1249,24 @@ fn a_label_preset_import_that_cannot_be_written_keeps_the_saved_preset() {
     assert!(again.len() == 1 && again[0].1.is_file() && again[0].0 != after[0].0, "an import over a file named but for case: {again:?}");
 }
 
+/// An import over a saved preset that is a link to a file outside the folder does not replace that file.
+#[cfg(unix)]
+#[test]
+fn a_label_preset_import_does_not_write_through_a_linked_preset() {
+    let dir = tmp_dir("label-preset-import-link");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let folder = dir.join("Label Presets");
+    std::fs::create_dir_all(&folder).unwrap();
+    let outside = dir.join("elsewhere.json");
+    std::fs::write(&outside, preset_json("Team", 16, "#102030")).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("Team.json")).unwrap();
+    let src = dir.join("from someone.json");
+    std::fs::write(&src, preset_json("Team", 16, "#405060")).unwrap();
+    let before = std::fs::read(&outside).unwrap();
+    assert!(s.import_label_preset(&src).is_err(), "the saved preset is a link");
+    assert_eq!(std::fs::read(&outside).unwrap(), before, "the file the link points to is unchanged");
+}
+
 /// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
 #[test]
 fn a_new_label_preset_refuses_taken_and_unsafe_names() {

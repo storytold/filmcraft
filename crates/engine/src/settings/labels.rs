@@ -341,6 +341,23 @@ pub fn label_preset_name_error<'a>(name: &str, taken: impl IntoIterator<Item = &
     }
 }
 
+/// Whether the paths `a` and `b` name the same file: the same directory entry where the platform tells
+/// (the file system may match names regardless of case or Unicode normalization), otherwise names equal
+/// but for case.
+fn same_preset_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    a.parent() == b.parent() && a.file_name().zip(b.file_name()).is_some_and(|(x, y)| x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase())
+}
+
 /// The file name (without `.json`) of a preset named `name` in the presets folder: letters, digits, spaces and
 /// `-_()`, every other character `_`, so a name never leaves the folder.
 fn preset_file_stem(name: &str) -> String {
@@ -389,12 +406,17 @@ impl Session {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let old: Vec<PathBuf> =
             self.label_presets().into_iter().filter(|(old, _)| old.name.eq_ignore_ascii_case(&p.name)).filter_map(|(_, file)| file).collect();
-        // The saved preset goes only once the new one is written, so a failed write keeps it. A saved file
-        // named like the new one but for case is the same file on a case-insensitive disk: write over it.
+        // The saved preset goes only once the new one is written, so a failed write keeps it. A saved file the
+        // new name also reaches (case or Unicode normalization on a disk that ignores them) is the same file:
+        // write over it, and never remove it afterwards under its other name.
         let new = dir.join(format!("{}.json", preset_file_stem(&p.name)));
-        let target = old.iter().find(|file| file.file_name().zip(new.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))).cloned().unwrap_or(new);
+        let target = old.iter().find(|file| same_preset_file(file, &new)).cloned().unwrap_or(new);
+        // Writing follows a link and would replace the file it points to, outside the presets folder.
+        if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{}: the saved preset is a link; it is not replaced through it", target.display()));
+        }
         p.write(&target)?;
-        for file in old.iter().filter(|file| **file != target) {
+        for file in old.iter().filter(|file| **file != target && !same_preset_file(file, &target)) {
             std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(p)
