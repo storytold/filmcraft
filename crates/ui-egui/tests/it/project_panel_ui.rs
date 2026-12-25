@@ -1803,6 +1803,149 @@ fn save_arrangement_refuses_an_unknown_bin() {
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
 }
 
+/// The automation ids of the root bin's items and bins drawn whole inside the Project panel,
+/// between the List view's column header and the footer (rows and cards are registered with their
+/// whole rect, also where one of those cuts them off).
+fn fully_shown(d: &mut Driver) -> Vec<String> {
+    let panel = d.rect("panel.Project");
+    let top = d.element(&header_key("Name")).map_or(panel[1], |header| header[1] + header[3]);
+    let bottom = d.rect("project.button.file.newBin")[1];
+    let v = d.ok("ui.elements", json!({"prefix": "project."}));
+    let rects: Vec<(String, [f32; 4])> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| {
+            let id = e["id"].as_str()?;
+            let n = id.strip_prefix("project.item.").or(id.strip_prefix("project.bin."))?;
+            n.parse::<u64>().ok()?;
+            let r: Vec<f32> = e["rect"].as_array()?.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect();
+            Some((id.to_string(), [r[0], r[1], r[2], r[3]]))
+        })
+        .collect();
+    let inside = |r: &[f32; 4]| {
+        r[2] > 0.0 && r[3] > 0.0 && r[0] >= panel[0] - 0.5 && r[0] + r[2] <= panel[0] + panel[2] + 0.5 && r[1] >= top - 0.5 && r[1] + r[3] <= bottom + 0.5
+    };
+    rects.into_iter().filter(|(_, r)| inside(r)).map(|(id, _)| id).collect()
+}
+
+/// #4397: dragging media onto a bin did nothing (no ghost, no drop) in a long project whose
+/// panel scrolls. In List view the dragged item is one the panel had to be scrolled to.
+fn drag_into_bin(view: &str, maximized: bool) {
+    let ctx = format!("{view} view, maximized {maximized}");
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.ok("ui.set", json!({"focused": "Project"}));
+    if maximized {
+        d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    }
+    d.frames(3);
+    d.exec("project.view.set", json!({"view": view}));
+    let mode = if view == "list" { ViewMode::List } else { ViewMode::Icon };
+    assert_eq!(d.app().session.prefs.project_panel.view.mode, mode, "{ctx}: the view switched");
+    let target = d.exec("file.newBin", json!({"name": "Target"}))["bin"].as_u64().unwrap();
+    let root = d.app().session.project.root.id;
+    // the fewest new items that push one below the panel's end
+    let (mut items, mut below) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        d.exec("file.newBlackVideo", json!({}));
+        d.frames(2);
+        let shown = fully_shown(&mut d);
+        let p = &d.app().session.project;
+        items = p.items.values().map(|i| i.id).filter(|i| p.root.parent_of(*i) == Some(root)).map(|i| format!("project.item.{}", i.0)).collect();
+        below = items.iter().filter(|i| !shown.contains(i)).cloned().collect();
+        if !below.is_empty() {
+            break;
+        }
+    }
+    assert!(!below.is_empty(), "{ctx}: the panel never scrolled");
+    d.exec("project.select", json!({"items": []}));
+    // Icon view puts the bins first and does not scroll during a drag, so only List view can
+    // show the bin beside an item that had to be scrolled to.
+    if view == "list" {
+        d.ok("ui.scroll", json!({"id": "panel.Project", "dy": -100_000}));
+        d.frames(10);
+        items = below;
+    }
+    let shown = fully_shown(&mut d);
+    let bin = format!("project.bin.{target}");
+    assert!(shown.contains(&bin), "{ctx}: the bin is in the panel's viewport: {shown:?}");
+    let item = items.iter().find(|i| shown.contains(i)).unwrap_or_else(|| panic!("{ctx}: an item in the viewport: {items:?} {shown:?}")).clone();
+    let id: u64 = item.trim_start_matches("project.item.").parse().unwrap();
+    let parent = |d: &mut Driver| d.app().session.project.root.parent_of(ItemId(id)).map(|b| b.0);
+    assert_ne!(parent(&mut d), Some(target), "{ctx}: starts outside the bin");
+    d.ok("ui.drag", json!({"from": {"id": item}, "to": {"id": bin}, "steps": 12}));
+    d.frames(3);
+    assert_eq!(parent(&mut d), Some(target), "{ctx}: the item moved into the bin");
+}
+
+/// #4462 review: a click or drag by the id of an Icon view card scrolled out of the panel is
+/// refused instead of landing on the panel's chrome or another panel. The grid drops such a card,
+/// except the last one clicked, which it keeps with its rect outside the panel.
+#[test]
+fn input_by_id_refuses_a_card_scrolled_out_of_view() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.ok("ui.set", json!({"focused": "Project"}));
+    d.exec("project.view.set", json!({"view": "icon"}));
+    for _ in 0..60 {
+        d.exec("file.newBlackVideo", json!({}));
+    }
+    d.exec("project.select", json!({"items": []}));
+    d.frames(3);
+    let panel = d.rect("panel.Project");
+    let out_of_view = |d: &mut Driver, id: &str| d.element(id).is_none_or(|r| r[1] >= panel[1] + panel[3] || r[1] + r[3] <= panel[1]);
+    let p = &d.app().session.project;
+    let root = p.root.id;
+    let cards: Vec<String> = p.items.values().map(|i| i.id).filter(|i| p.root.parent_of(*i) == Some(root)).map(|i| format!("project.item.{}", i.0)).collect();
+    let hidden = cards.iter().find(|id| out_of_view(&mut d, id)).cloned().expect("a card below the panel's end");
+    let before = d.app().session.state.project_selection.clone();
+    let click = d.call("ui.click", json!({"id": hidden}));
+    assert_eq!(click["ok"], json!(false), "click on {hidden}: {click}");
+    let drag = d.call("ui.drag", json!({"from": {"id": hidden}, "to": {"id": "panel.Timeline"}}));
+    assert_eq!(drag["ok"], json!(false), "drag from {hidden}: {drag}");
+    d.frames(3);
+    assert_eq!(d.app().session.state.project_selection, before, "nothing was clicked");
+
+    // the clicked card, scrolled away above the panel
+    let shown = fully_shown(&mut d);
+    let clicked = cards.iter().find(|id| shown.contains(id)).cloned().expect("a card in the panel");
+    d.click(&clicked);
+    let before = d.app().session.state.project_selection.clone();
+    assert_eq!(before.iter().map(|i| format!("project.item.{}", i.0)).collect::<Vec<_>>(), std::slice::from_ref(&clicked), "{clicked} is selected");
+    d.ok("ui.scroll", json!({"id": "panel.Project", "dy": -100_000}));
+    d.frames(10);
+    assert!(out_of_view(&mut d, &clicked), "{clicked} scrolled out of the panel");
+    let drag = d.call("ui.drag", json!({"from": {"id": clicked}, "to": {"id": "panel.Timeline"}}));
+    assert_eq!(drag["ok"], json!(false), "drag from {clicked}: {drag}");
+    for (method, params) in [("ui.click", json!({"id": clicked, "count": 2})), ("ui.move", json!({"id": clicked}))] {
+        let r = d.call(method, params);
+        assert_eq!(r["ok"], json!(false), "{method} at {clicked}: {r}");
+    }
+    d.frames(3);
+    assert_eq!(d.app().session.state.project_selection, before, "nothing else was clicked");
+}
+
+#[test]
+fn a_dragged_item_moves_into_a_bin_in_list_view() {
+    drag_into_bin("list", false);
+}
+
+#[test]
+fn a_dragged_item_moves_into_a_bin_in_icon_view() {
+    drag_into_bin("icon", false);
+}
+
+#[test]
+fn a_dragged_item_moves_into_a_bin_in_maximized_list_view() {
+    drag_into_bin("list", true);
+}
+
+#[test]
+fn a_dragged_item_moves_into_a_bin_in_maximized_icon_view() {
+    drag_into_bin("icon", true);
+}
+
 #[test]
 fn new_items_land_in_the_bin_the_panel_shows() {
     // #4093: New Item, File > New and the New Sequence and Color Matte dialogs make their item in

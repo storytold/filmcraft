@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft::automation::Reply;
 use craft::automation::screenshot::ScreenshotParams;
-use craft::automation::synthetic::{Click, Move, Release};
+use craft::automation::synthetic::{Click, ClickTarget, Move, Release};
 use craft::ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Map, Value, json};
@@ -116,14 +116,8 @@ fn modifier_fields(p: &Value) -> Map<String, Value> {
     ["modifiers", "shift", "alt", "command", "ctrl"].into_iter().filter_map(|k| p.get(k).map(|v| (k.to_owned(), v.clone()))).collect()
 }
 
-/// The screen rect of the one node the window's access tree (of the last presented frame) reports
-/// with automation key `key`.
-fn keyed_rect(ctx: &egui::Context, key: &str) -> Result<egui::Rect, String> {
-    let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
-    rect_in(&tree, key)
-}
-
-/// The rect of the one node of `tree` keyed `key`.
+/// The screen rect of the one node of `tree` (a window's access tree of its last presented frame)
+/// keyed `key`.
 fn rect_in(tree: &craft::ui::runtime::egui::access::AccessTree, key: &str) -> Result<egui::Rect, String> {
     match tree.find_key(key).as_slice() {
         [one] => tree
@@ -153,13 +147,47 @@ fn keyed_place(app: &FilmcraftApp, ctx: &egui::Context, key: &str) -> Result<(Vi
     Err(format!("no element `{key}` (see ui.elements)"))
 }
 
+/// The rect of the list, table, grid or tree whose row or card is keyed `key`: what that item shows
+/// under. The tree gives an item its whole rect, and a collection keeps the row it acts from (the
+/// lead one, one being renamed or dragged) after it scrolls away, so that rect may lie over another
+/// panel. `None` for an element that is no collection's item.
+fn item_view(tree: &craft::ui::runtime::egui::access::AccessTree, key: &str) -> Option<egui::Rect> {
+    use craft::ui::runtime::access::Role;
+    let nodes = tree.find_key(key);
+    let [item] = nodes.as_slice() else { return None };
+    let role = tree.role_of(*item)?;
+    if ![Role::LIST_ITEM, Role::LIST_BOX_OPTION, Role::TREE_ITEM, Role::ROW, Role::GRID_CELL].contains(&role) {
+        return None;
+    }
+    let view = tree.parent_of_key(*item)?;
+    let role = tree.role_of(view)?;
+    if ![Role::LIST, Role::LIST_BOX, Role::TABLE, Role::GRID, Role::TREE].contains(&role) {
+        return None;
+    }
+    tree.bounds_of(view).filter(|r| r.is_finite() && r.is_positive())
+}
+
+/// The refusal of pointer input at an element scrolled out of its view.
+fn out_of_view(key: &str) -> String {
+    format!("element `{key}` is outside its view (scroll it into view)")
+}
+
 /// Resolve a point from `{id, fx?, fy?}` (a fraction of the keyed element's rect, its centre by
-/// default) or `{x, y}`.
+/// default) or `{x, y}`. A row or card cut off by its list takes the fraction of its part in view
+/// when the point would miss it, and one scrolled out of view is refused, so input by id cannot
+/// land on whatever is there.
 fn point(ctx: &egui::Context, p: &Value) -> Result<egui::Pos2, String> {
     if let Some(id) = p.get("id").and_then(Value::as_str) {
-        let rect = keyed_rect(ctx, id)?;
+        let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+        let rect = rect_in(&tree, id)?;
         let fraction = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.5) as f32;
-        return Ok(egui::pos2(rect.min.x + rect.width() * fraction("fx"), rect.min.y + rect.height() * fraction("fy")));
+        let at = |rect: egui::Rect| egui::pos2(rect.min.x + rect.width() * fraction("fx"), rect.min.y + rect.height() * fraction("fy"));
+        return match item_view(&tree, id) {
+            // checked before the point: an item that only touches the edge of its view shows nothing
+            Some(view) if !rect.intersect(view).is_positive() => Err(out_of_view(id)),
+            Some(view) if !view.contains(at(rect)) => Ok(at(rect.intersect(view))),
+            _ => Ok(at(rect)),
+        };
     }
     let x = p.get("x").and_then(Value::as_f64).ok_or("need `id` or `x`,`y`")?;
     let y = p.get("y").and_then(Value::as_f64).ok_or("need `y`")?;
@@ -946,12 +974,33 @@ fn chord_request(p: &Value) -> Option<Value> {
     Some(Value::Object(fields))
 }
 
+/// The key of the row or card a request sends the pointer to while it is wholly scrolled out of its
+/// list. A plain `ui.click` by id runs the element's own action and needs no place on the screen.
+fn scrolled_away<'a>(host: &WindowHost, method: &str, p: &'a Value) -> Option<&'a str> {
+    let key = p.get("id").and_then(Value::as_str)?;
+    let by_pointer = match method {
+        "ui.move" | "ui.wheel" => true,
+        "ui.click" => Click::from_params(p).is_ok_and(|click| matches!(click.target, ClickTarget::At(_))),
+        _ => false,
+    };
+    if !by_pointer {
+        return None;
+    }
+    let tree = host.access_tree_view(ViewportId::ROOT)?;
+    let view = item_view(&tree, key)?;
+    let rect = rect_in(&tree, key).ok()?;
+    (!rect.intersect(view).is_positive()).then_some(key)
+}
+
 /// The framework's own methods: injected input, access-tree lookups, hosted dialogs and the
 /// window; `None` for a method none of them has.
 fn framework_method(ctx: &egui::Context, method: &str, p: &Value) -> Option<Reply> {
     let host = WindowHost::of(ctx);
     let chord = if method == "ui.key" { chord_request(p) } else { None };
     let p = chord.as_ref().unwrap_or(p);
+    if let Some(key) = scrolled_away(&host, method, p) {
+        return Some(err(out_of_view(key)));
+    }
     if let Some(queued) = craft::automation::synthetic::input_method(method, p, &host, ViewportId::ROOT, &no_document) {
         return Some(match queued {
             Ok(()) => Reply::AfterInput,
