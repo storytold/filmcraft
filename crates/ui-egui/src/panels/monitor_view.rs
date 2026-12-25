@@ -95,8 +95,14 @@ pub fn view_mut(app: &mut FilmcraftApp, w: Which) -> &mut MonitorView {
 
 /// Whether this view sends its picture to the GPU compositor, even if the plan later renders on the CPU.
 pub(crate) fn uses_gpu_compositor(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
+    app.gpu.is_some() && meant_for_gpu_compositor(app, which, view)
+}
+
+/// [`uses_gpu_compositor`], also while the compositor is still being built. The controls name the resolution by this,
+/// so they and the picture beside them keep their size when it takes over.
+pub(crate) fn meant_for_gpu_compositor(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
     which == Which::Program
-        && app.gpu.is_some()
+        && (app.gpu.is_some() || app.gpu_build.as_ref().is_some_and(|build| !build.failed()))
         && !view.display_mode().is_some_and(DisplayMode::is_channel)
         && !view.transparency_grid
         && !crate::panels::menu_commands::software_renderer(app)

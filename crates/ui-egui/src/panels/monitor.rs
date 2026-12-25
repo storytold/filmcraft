@@ -149,7 +149,11 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         match found {
             // a frame the GPU couldn't show (over its texture limit) is not on screen
             Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
-            None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
+            None => match app.gpu.as_ref() {
+                Some(g) if g.texture.is_some() => (g.texture, g.last_key),
+                // The compositor has just taken over and drew nothing yet: keep the CPU's picture.
+                _ => (app.texture_existing(&tex_name).map(|(id, _)| id), app.texture_key(&tex_name)),
+            },
         }
     } else if grid {
         let recent = playing_recent(app, key, dir);

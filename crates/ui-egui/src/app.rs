@@ -162,6 +162,7 @@ impl FilmcraftApp {
             media_search: Default::default(),
             transcript_cache: Default::default(),
             gpu: None,
+            gpu_build: None,
             watched_render: None,
             steady_texts: Default::default(),
             applied_prefs: None,
@@ -379,6 +380,7 @@ impl FilmcraftApp {
 
     /// Background queues and idempotent deadlines that are safe on every logic call.
     fn logic_background(&mut self, ctx: &egui::Context, now: f64) {
+        self.poll_gpu_build();
         self.frames.set_context(ctx);
         self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
         self.session.poll_persistence();

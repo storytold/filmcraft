@@ -726,7 +726,7 @@ fn app_creator(
         {
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             let resident_nv12 = filmcraft_platform::nvdec::vulkan::install(&rs.device, &rs.queue);
-            app.set_wgpu(rs);
+            app.set_wgpu(rs, &cc.egui_ctx);
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             if let Some(enabled) = resident_nv12 {
                 app.set_resident_nv12(enabled);

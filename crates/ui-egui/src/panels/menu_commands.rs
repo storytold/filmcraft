@@ -65,8 +65,7 @@ fn write_session_log(app: &FilmcraftApp) -> Result<PathBuf, String> {
 /// The engine's compatibility report, including the GPU adapter.
 pub fn system_report(app: &FilmcraftApp) -> Value {
     let mut r = filmcraft_engine::project_tools::system_report();
-    let gpu = app.gpu.as_ref().map(|g| {
-        let i = g.render_state.adapter.get_info();
+    let gpu = app.gpu_adapter().map(|i| {
         json!({"name": i.name, "backend": format!("{:?}", i.backend), "type": format!("{:?}", i.device_type), "driver": i.driver, "driverInfo": i.driver_info})
     });
     let ok = gpu.is_some();

@@ -250,7 +250,7 @@ impl Drop for Delivery {
 /// Collect an allowlisted snapshot on demand. Project data stays outside the copied report. The native part is read
 /// on a worker; with `collect_now` (a script or agent asked) it is also read here, and the whole report comes back.
 pub(crate) fn open_system_info(app: &mut FilmcraftApp, ctx: &egui::Context, collect_now: bool) -> Option<String> {
-    let adapter = app.gpu.as_ref().filter(|gpu| !gpu.broken.load(std::sync::atomic::Ordering::Relaxed)).map(|gpu| gpu.render_state.adapter.get_info());
+    let adapter = app.gpu_adapter();
     let platform = if cfg!(target_arch = "wasm32") { "Web" } else { std::env::consts::OS };
     let head = format!("FilmCraft {}", crate::os_window::display_version());
     let mut rest = format!("Build architecture: {}", std::env::consts::ARCH);
