@@ -232,7 +232,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     if let Some(id) = output.context_held
         && let Some(i) = ids.iter().position(|key| *key == id)
     {
-        keys::key_menu(app, ui, &output.response, &refs[i], param.keyframes[i].interp);
+        let key = &param.keyframes[i];
+        let spatial = matches!(key.value, filmcraft_project::ParamValue::Vec2(_)).then_some(key.spatial);
+        keys::key_menu(app, ui, &output.response, &refs[i], key.interp, spatial);
     }
 }
 

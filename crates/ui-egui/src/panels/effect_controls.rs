@@ -462,7 +462,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                     None => effect.params.get(&reference.param),
                 };
                 if let Some(key) = param.and_then(|p| p.keyframes.iter().find(|k| k.time == reference.time)) {
-                    keys::key_menu(app, ui, opener, reference, key.interp);
+                    let spatial = matches!(key.value, filmcraft_project::ParamValue::Vec2(_)).then_some(key.spatial);
+                    keys::key_menu(app, ui, opener, reference, key.interp, spatial);
                 }
             }
         });

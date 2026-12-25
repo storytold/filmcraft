@@ -4311,9 +4311,9 @@ fn build() -> Vec<CommandSpec> {
             "Edit Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"merge":bool?,"begin":bool?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"spatial":"linear"|"bezier"?,"spatialIn":[x,y]?,"spatialOut":[x,y]?,"resetSpatial":bool?,"merge":bool?,"begin":bool?}|{"keyframes":[...],"spatial":"linear"|"bezier"}"#,
             has_seq,
-            |s, p| keyframe_op(s, p, "set")
+            |s, p| if p.get("keyframes").is_some() { crate::keyframe_move::spatial_many(s, p) } else { keyframe_op(s, p, "set") }
         ),
         cmd!(
             "effects.setVolumes",
@@ -4772,15 +4772,78 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             }
             "set" => {
                 let at = mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?;
-                let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
-                if let Some(v) = p.get("value") {
-                    k.value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                let idx_k = prm.keyframes.iter().position(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
+                let new_value = match p.get("value") {
+                    Some(v) => Some(json_to_param(&prm.keyframes[idx_k].value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?),
+                    None => None,
+                };
+                let new_spatial = match str_p(p, "spatial") {
+                    Some("linear" | "Linear") => Some(filmcraft_project::SpatialInterpolation::Linear),
+                    Some("bezier" | "Bezier" | "Spatial Bezier") => Some(filmcraft_project::SpatialInterpolation::Bezier),
+                    Some(other) => return Err(bad("keyframe", format!("unknown spatial interpolation `{other}`"))),
+                    None => None,
+                };
+                let parse_vec2 = |key: &str| -> Result<Option<filmcraft_geom::Vec2>> {
+                    let Some(v) = p.get(key) else { return Ok(None) };
+                    let Some(arr) = v.as_array().filter(|a| a.len() == 2) else {
+                        return Err(bad("keyframe", format!("`{key}` must be [x, y]")));
+                    };
+                    let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) else {
+                        return Err(bad("keyframe", format!("`{key}` coordinates must be finite numbers")));
+                    };
+                    if !x.is_finite() || !y.is_finite() {
+                        return Err(bad("keyframe", format!("`{key}` coordinates must be finite")));
+                    }
+                    Ok(Some(filmcraft_geom::Vec2::new(x, y)))
+                };
+                let new_spatial_in = parse_vec2("spatialIn")?;
+                let new_spatial_out = parse_vec2("spatialOut")?;
+                let reset_spatial = bool_p(p, "resetSpatial").unwrap_or(false);
+
+                let finite = |v: filmcraft_geom::Vec2| v.x.is_finite() && v.y.is_finite();
+                let prev_pt = idx_k.checked_sub(1).and_then(|j| prm.keyframes.get(j)).and_then(|k| k.value.as_vec2()).filter(|v| finite(*v));
+                let next_pt = prm.keyframes.get(idx_k + 1).and_then(|k| k.value.as_vec2()).filter(|v| finite(*v));
+
+                let k = &mut prm.keyframes[idx_k];
+                if let Some(v) = new_value {
+                    k.value = v;
                 }
                 if let Some(x) = f64_p(p, "inInfluence") {
                     k.in_influence = x.clamp(0.01, 1.0);
                 }
                 if let Some(x) = f64_p(p, "outInfluence") {
                     k.out_influence = x.clamp(0.01, 1.0);
+                }
+                let cur_pt = k.value.as_vec2().filter(|v| finite(*v));
+                if let Some(mode) = new_spatial {
+                    k.spatial = mode;
+                    if mode == filmcraft_project::SpatialInterpolation::Bezier
+                        && (k.spatial_in.is_none() || k.spatial_out.is_none())
+                        && let Some(cur) = cur_pt
+                    {
+                        let (ti, to) = filmcraft_project::keyframe::default_spatial_tangents(prev_pt, cur, next_pt);
+                        k.spatial_in.get_or_insert(ti);
+                        k.spatial_out.get_or_insert(to);
+                    }
+                }
+                if reset_spatial {
+                    k.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+                    if let Some(cur) = cur_pt {
+                        let (ti, to) = filmcraft_project::keyframe::default_spatial_tangents(prev_pt, cur, next_pt);
+                        k.spatial_in = Some(ti);
+                        k.spatial_out = Some(to);
+                    } else {
+                        k.spatial_in = None;
+                        k.spatial_out = None;
+                    }
+                }
+                if let Some(ti) = new_spatial_in {
+                    k.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+                    k.spatial_in = Some(ti);
+                }
+                if let Some(to) = new_spatial_out {
+                    k.spatial = filmcraft_project::SpatialInterpolation::Bezier;
+                    k.spatial_out = Some(to);
                 }
             }
             _ => {

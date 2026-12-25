@@ -251,7 +251,14 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
 }
 
 /// Opens the interpolation and deletion menu for a lane key.
-pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Response, target: &KeyframeRef, current: Interpolation) {
+pub(crate) fn key_menu(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    opener: &egui::Response,
+    target: &KeyframeRef,
+    current: Interpolation,
+    spatial: Option<filmcraft_project::SpatialInterpolation>,
+) {
     let mut params = json!({"clip": target.clip, "effect": target.effect, "param": target.param, "mediaTime": target.time.0});
     if let Some(mask) = target.mask {
         params["mask"] = json!(mask);
@@ -283,6 +290,21 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
                 p["interpolation"] = json!(name);
                 if let Err(e) = app.session.execute("effects.setInterpolation", p) {
                     app.ui.status = e.to_string();
+                }
+            }
+        }
+        if let Some(cur_spatial) = spatial {
+            use filmcraft_project::SpatialInterpolation;
+            Divider::horizontal().show(ui);
+            for (label, key, mode) in
+                [(tl!("Spatial: Linear"), "linear", SpatialInterpolation::Linear), (tl!("Spatial: Bezier"), "bezier", SpatialInterpolation::Bezier)]
+            {
+                if MenuItem::new(label).automation_key(format!("effectControls.keyframeMenu.spatial.{key}")).check(cur_spatial == mode).show(ui).ran {
+                    let mut p = selected.clone();
+                    p["spatial"] = json!(key);
+                    if let Err(e) = app.session.execute("effects.setKeyframe", p) {
+                        app.ui.status = e.to_string();
+                    }
                 }
             }
         }
