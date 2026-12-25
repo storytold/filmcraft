@@ -1022,6 +1022,43 @@ fn h264_input_converted_ahead_encodes_to_the_same_packets() {
     assert!(plain == encode_all(true), "converting ahead changed the packets");
 }
 
+#[test]
+fn prores_encoded_ahead_produces_identical_packets() {
+    let (w, h) = (96u32, 64u32);
+    let frames: Vec<Vec<u8>> = (0..6u32)
+        .map(|t| {
+            (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    [(x * 3 + t * 7) as u8, (y * 5 + t) as u8, ((x + y) * 2 + t * 3) as u8, 200]
+                })
+                .collect()
+        })
+        .collect();
+    let s = ExportSettings { format: Format::ProRes, prores_profile: "4444".into(), alpha: true, ..Default::default() };
+    let frame = |i: usize| EncoderFrame { width: w, height: h, rgba: &frames[i], hdr: None, index: i as u64 };
+    let encode_all = |ahead: bool| -> Vec<Vec<u8>> {
+        let mut enc = crate::encoders::prores_factory(Format::ProRes, w, h, FrameRate::FPS_24, &s).unwrap().unwrap();
+        if ahead {
+            let prepare = enc.prepare_ahead().expect("the ProRes encoder encodes ahead");
+            for i in (0..frames.len()).rev().filter(|&i| i != 2) {
+                prepare(&frame(i));
+            }
+            prepare(&EncoderFrame { width: w / 2, height: h / 2, rgba: &frames[4][..(w * h) as usize], hdr: None, index: 4 });
+            prepare(&EncoderFrame { index: 99, ..frame(0) });
+        }
+        let mut out = Vec::new();
+        for i in 0..frames.len() {
+            out.extend(enc.encode(&frame(i)).unwrap().into_iter().map(|p| p.data));
+        }
+        out.extend(enc.flush().unwrap().into_iter().map(|p| p.data));
+        out
+    };
+    let plain = encode_all(false);
+    assert_eq!(plain.len(), frames.len());
+    assert!(plain == encode_all(true), "encoding ahead changed the ProRes packets");
+}
+
 /// The report names the video encoder that ran. An export that asked for hardware encoding and got
 /// the software encoder says so: a two-pass H.264 export with Hardware encoding Auto came out of the
 /// software encoder with nothing saying that NVENC had not run. No hardware encoder is registered
