@@ -358,7 +358,7 @@ impl Pipeline {
         // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
         // draw, any internal error) falls back to the CPU reference renderer below. A frame the
         // planner hands back as one CPU image anyway (an adjustment layer the GPU can't run, a
-        // complex transition, HDR) does not take a pooled renderer: it would render on the CPU
+        // complex transition) does not take a pooled renderer: it would render on the CPU
         // inside the pool, as many frames at a time as there are renderers instead of one per
         // export thread.
         self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps))

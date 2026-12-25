@@ -185,10 +185,14 @@ impl ExportRenderer {
     /// One frame as `render_sequence` would return it (premultiplied linear-light RGBA at the
     /// render size), or `None` when this frame must go to the CPU renderer.
     pub fn render(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<Image> {
+        // Captions burned into an SDR file of an HDR / wide-gamut sequence go over the converted
+        // picture, as `render_sequence` draws them; as layers they would be tone mapped with it.
+        let captions_last = opts.captions && needs_display_transform(project, seq, opts);
+        let opts = RenderOptions { captions: opts.captions && !captions_last, ..opts };
         let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
-        match &plan {
+        let mut img = match &plan {
             // Already the CPU image: return it unchanged instead of rendering it twice.
-            FramePlan::Image(img) => Some(img.clone()),
+            FramePlan::Image(img) => img.clone(),
             FramePlan::Layers { .. } | FramePlan::Composite { .. } => {
                 if device_failed() {
                     return None;
@@ -201,9 +205,23 @@ impl ExportRenderer {
                     return None;
                 }
                 timing::add_frame();
-                Some(Image { w: w as usize, h: h as usize, px })
+                let mut img = Image { w: w as usize, h: h as usize, px };
+                // The accumulator is the working space; an SDR file of an HDR / wide-gamut sequence
+                // takes its display transform, as `render_sequence` applies it.
+                if !opts.working_output
+                    && let Some(q) = project.sequence(seq)
+                {
+                    filmcraft_render::colorman::to_display(&mut img, &q.settings.color);
+                }
+                img
+            }
+        };
+        if captions_last && let Some(q) = project.sequence(seq) {
+            for o in filmcraft_render::caption_overlays(q, t, img.w, img.h) {
+                o.composite_onto(&mut img.px, img.w, img.h);
             }
         }
+        Some(img)
     }
 
     /// One frame as `render(..)` followed by `Image::over_black_rgba8` would make it (opaque
@@ -218,6 +236,11 @@ impl ExportRenderer {
         opts: RenderOptions,
         sources: &dyn SourceProvider,
     ) -> Option<(usize, usize, Vec<u8>)> {
+        // The 8-bit resolve encodes the accumulator as it is, which is the monitor's space only for a
+        // plain sequence: an HDR / wide-gamut one goes through its display transform in `render`.
+        if needs_display_transform(project, seq, opts) {
+            return self.render(project, seq, t, opts, sources).map(|img| (img.w, img.h, img.over_black_rgba8()));
+        }
         let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
         match &plan {
             // Already the CPU image: encode it here.
@@ -248,6 +271,10 @@ impl ExportRenderer {
         if !self.shared_with_encoder || device_failed() {
             return None;
         }
+        // no resident picture: see `render_rgba8`
+        if needs_display_transform(project, seq, opts) {
+            return self.render_rgba8(project, seq, t, opts, sources).map(|(w, h, px)| ExportPicture::Host(w, h, px));
+        }
         let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
         if let FramePlan::Image(img) = &plan {
             return Some(ExportPicture::Host(img.w, img.h, img.over_black_rgba8()));
@@ -265,6 +292,12 @@ impl ExportRenderer {
     pub fn read_rgba8_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Option<Vec<u8>> {
         crate::read_rgba8_texture(device, queue, texture).map(|(_, _, rgba)| rgba)
     }
+}
+
+/// Whether an export of `seq` with `opts` must run the sequence's display transform on the
+/// composited picture: a display-referred (SDR) file of an HDR / wide-gamut sequence.
+fn needs_display_transform(project: &Project, seq: ItemId, opts: RenderOptions) -> bool {
+    !opts.working_output && project.sequence(seq).is_some_and(|q| !filmcraft_render::colorman::display_is_identity(&q.settings.color))
 }
 
 #[cfg(test)]

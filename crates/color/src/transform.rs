@@ -255,8 +255,12 @@ impl SdrToneMap {
         match self {
             Self::Bt2390(t) => Some(GpuToneMap::Bt2390 { source_peak_nits: t.src_peak_nits as f32, target_peak_nits: t.dst_peak_nits as f32 }),
             Self::Bt2446A => Some(GpuToneMap::Bt2446A),
-            // OutputTransform is CPU-only, and an input transform never holds this variant.
-            Self::HlgDisplay => None,
+            // `hlg_display_to_sdr`: both OOTFs scale by a power of the same BT.2020 luminance, so
+            // their product is one power of it. An input transform never holds this variant.
+            Self::HlgDisplay => {
+                let (reference, sdr) = (f64::from(reference_display().exponent()) + 1.0, f64::from(Ootf::sdr().exponent()) + 1.0);
+                Some(GpuToneMap::HlgDisplay { scale: (REFERENCE_WHITE_NITS / HDR_PEAK_NITS) as f32, exponent: (sdr / reference - 1.0) as f32 })
+            }
         }
     }
 }
@@ -368,38 +372,49 @@ impl InputTransform {
         self.apply(rgb.map(|v| self.table.lookup(v)))
     }
 
-    /// The transform as plain numbers for a shader, which evaluates the curve and the tone
-    /// mapping directly instead of sampling the tables. `None` for what a shader does not do: log
-    /// curves and the camera-gamut compression.
+    /// The transform as plain numbers for a shader, which evaluates the curve, the HLG OOTF, the
+    /// gamut matrix, the tone mapping and the gamut compression stage by stage. The one curve it
+    /// does not evaluate is a log one: for that it samples the CPU's own decode table
+    /// ([`gpu_lut`](Self::gpu_lut)) through [`lut`](GpuInputParams::lut).
     pub fn gpu_params(&self) -> Option<GpuInputParams> {
         let curve = match self.source.curve() {
             Curve::Sdr | Curve::Srgb => GpuCurve::Sdr,
             Curve::Linear => GpuCurve::Linear,
             Curve::Pq => GpuCurve::Pq,
             Curve::Hlg => GpuCurve::Hlg,
-            Curve::Log(_) => return None,
+            Curve::Log(_) => GpuCurve::Lut,
         };
-        if self.compress {
-            return None;
-        }
+        let lut = (curve == GpuCurve::Lut).then_some((self.table.lo, self.table.hi, self.table.values.len() as u32));
         Some(GpuInputParams {
             curve,
             hlg: self.hlg.map(|(ootf, k)| (ootf.weights(), k, ootf.exponent())),
             matrix: (!self.identity_matrix).then_some(self.matrix),
             tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),
             desaturate: self.desaturate,
+            lut,
+            compress: self.compress,
         })
+    }
+
+    /// The per-channel decode table a shader samples for a log curve ([`GpuCurve::Lut`]): the same
+    /// numbers [`convert`](Self::convert) interpolates, so the two agree up to the shader's own
+    /// interpolation. None for a curve the shader evaluates itself.
+    pub fn gpu_lut(&self) -> Option<&[f32]> {
+        matches!(self.source.curve(), Curve::Log(_)).then_some(self.table.values.as_slice())
     }
 }
 
 /// How a shader decodes a channel ([`decode_channel`] without the table): SDR with the sRGB curve,
-/// linear, PQ in working units (cd/m² over [`REFERENCE_WHITE_NITS`]), HLG to scene light.
+/// linear, PQ in working units (cd/m² over [`REFERENCE_WHITE_NITS`]), HLG to scene light, or a log
+/// curve, which the CPU also decodes through a table: the shader samples the same table from a
+/// lookup texture ([`InputTransform::gpu_lut`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuCurve {
     Sdr,
     Linear,
     Pq,
     Hlg,
+    Lut,
 }
 
 /// Tone-mapping method and its stage in the colour-managed shader. Method A runs in
@@ -412,6 +427,12 @@ pub enum GpuToneMap {
     },
     /// Fixed 1000-nit HDR → 100-nit SDR, BT.2446-1 §4.1.
     Bt2446A,
+    /// HLG working light → SDR display light ([`OutputTransform`] only): the light times `scale`,
+    /// scaled by its BT.2020 luminance to the power `exponent`.
+    HlgDisplay {
+        scale: f32,
+        exponent: f32,
+    },
 }
 
 /// [`InputTransform`] for a shader ([`InputTransform::gpu_params`]), stage by stage as
@@ -427,6 +448,11 @@ pub struct GpuInputParams {
     pub tone: Option<GpuToneMap>,
     /// Luma weights to desaturate into the working gamut with ([`desaturate_into_gamut`]).
     pub desaturate: Option<[f32; 3]>,
+    /// A log curve: the decode table's domain and length (`lo`, `hi`, entries) for the lookup
+    /// texture [`InputTransform::gpu_lut`] hands over. None for a curve the shader evaluates itself.
+    pub lut: Option<(f32, f32, u32)>,
+    /// Camera-gamut compression ([`gamut_compress`]) after the matrix.
+    pub compress: bool,
 }
 
 /// Whether gamut `a` lies inside gamut `b` (so no compression is needed going a → b).
@@ -513,6 +539,37 @@ impl OutputTransform {
             curve => l.map(|v| encode_channel(v as f64, curve, Range::Full).clamp(0.0, 1.0) as f32),
         }
     }
+
+    /// The transform as plain numbers for a shader, which runs [`apply`](Self::apply)'s stages
+    /// (tone mapping, the working → target matrix, desaturation into the target gamut) and
+    /// encodes the target's SDR curve itself. `None` for a target the shader does not encode (an
+    /// HDR export target), which stays on the CPU.
+    pub fn gpu_params(&self) -> Option<GpuOutputParams> {
+        if self.target.curve() != Curve::Sdr {
+            return None;
+        }
+        Some(GpuOutputParams {
+            target: self.target,
+            matrix: (!self.identity_matrix).then_some(self.matrix),
+            tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),
+            compress: self.compress,
+        })
+    }
+}
+
+/// [`OutputTransform`] as plain numbers for a shader ([`OutputTransform::gpu_params`]): the stages
+/// after the compositor — tone mapping, working → target matrix, gamut desaturation, in the order
+/// [`OutputTransform::apply`] runs them — with the target's SDR curve left to the shader's resolve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuOutputParams {
+    /// The target colour space (SDR: the shader's resolve is the sRGB curve).
+    pub target: ColorSpace,
+    /// Working → target primaries (row-major), when they differ.
+    pub matrix: Option<[[f32; 3]; 3]>,
+    /// HDR working space → SDR, in BT.2020 before the matrix.
+    pub tone: Option<GpuToneMap>,
+    /// Target luma weights to desaturate into the target gamut with ([`desaturate_into_gamut`]).
+    pub compress: Option<[f32; 3]>,
 }
 
 /// Convenience: a log colour space → display Rec. 709 (tone mapped), used for the built-in
@@ -576,6 +633,20 @@ mod tests {
         assert!((e[0] - 0.75).abs() < 1e-3, "{e:?}");
         let o = OutputTransform::new(&hdr(WorkingSpace::Rec2100Pq), ColorSpace::Rec2100Pq);
         assert!((o.encode([1.0; 3])[1] as f64 - pq203).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hlg_display_gpu_params_fold_both_ootfs() {
+        // the shader gets one scale and one exponent for the inverse and the SDR OOTF
+        let t = OutputTransform::display(&hdr(WorkingSpace::Rec2100Hlg));
+        let Some(GpuToneMap::HlgDisplay { scale, exponent }) = t.gpu_params().unwrap().tone else { panic!("{t:?}") };
+        for c in [[0.0f32; 3], [1e-4; 3], [0.18; 3], [1.0; 3], [4.9; 3], [0.9, 0.3, 0.05], [0.02, 2.5, 0.4], [-0.1, 0.6, 0.2]] {
+            let l = c.map(|v| v * scale);
+            let y = 0.2627 * l[0] + 0.6780 * l[1] + 0.0593 * l[2];
+            let folded = if y > 0.0 { l.map(|v| v * y.powf(exponent)) } else { [0.0; 3] };
+            let cpu = hlg_display_to_sdr(c);
+            assert!(cpu.iter().zip(folded).all(|(a, b)| (a - b).abs() < 1e-5), "{c:?}: {cpu:?} vs {folded:?}");
+        }
     }
 
     #[test]
@@ -756,10 +827,10 @@ mod tests {
     }
 
     #[test]
-    fn gpu_params_cover_display_referred_media_only() {
-        // HLG / PQ / BT.2020 into Rec. 709: every stage the shader has (#965)
-        let p = |cs| InputTransform::new(cs, Range::Limited, &ColorPipeline::REC709, None).gpu_params();
-        let hlg = p(ColorSpace::Rec2100Hlg).unwrap();
+    fn gpu_params_cover_every_curve_and_stage() {
+        // HLG / PQ / BT.2020 into Rec. 709: every stage the shader evaluates itself (#965)
+        let p = |cs| InputTransform::new(cs, Range::Limited, &ColorPipeline::REC709, None);
+        let hlg = p(ColorSpace::Rec2100Hlg).gpu_params().unwrap();
         assert_eq!(hlg.curve, GpuCurve::Hlg);
         assert!(hlg.matrix.is_some() && hlg.desaturate.is_some());
         // `HlgSdr::Ootf` (default): the OOTF is the conversion — SDR scale, gamma ≈ 0.846,
@@ -769,6 +840,7 @@ mod tests {
         assert_eq!(scale, 1.0);
         assert!((e - (hlg_system_gamma(SDR_PEAK_NITS) as f32 - 1.0)).abs() < 1e-6);
         assert_eq!(hlg.tone, None);
+        assert!((hlg.lut, hlg.compress) == (None, false));
         let a = InputTransform::new(ColorSpace::Rec2100Hlg, Range::Limited, &sdr(crate::HlgSdr::Bt2446), None).gpu_params().unwrap();
         let (_, scale, e) = a.hlg.unwrap();
         assert_eq!((scale, e), ((HDR_PEAK_NITS / REFERENCE_WHITE_NITS) as f32, 0.2));
@@ -778,12 +850,53 @@ mod tests {
             (pq.curve, pq.hlg, pq.tone),
             (GpuCurve::Pq, None, Some(GpuToneMap::Bt2390 { source_peak_nits: 4000.0, target_peak_nits: REFERENCE_WHITE_NITS as f32 }))
         );
-        let sdr2020 = p(ColorSpace::Rec2020).unwrap();
+        let sdr2020 = p(ColorSpace::Rec2020).gpu_params().unwrap();
         assert_eq!((sdr2020.curve, sdr2020.tone), (GpuCurve::Sdr, None));
         assert!(sdr2020.matrix.is_some() && sdr2020.desaturate.is_some());
-        // log curves and camera-gamut compression stay on the CPU
+        // log curves: the shader samples the CPU's own table, and a camera gamut's compression
+        // runs there too (the stage at the end of `InputTransform::apply`)
         for cs in ColorSpace::ALL.into_iter().filter(|c| c.is_log()) {
-            assert_eq!(p(cs), None, "{cs:?}");
+            let t = p(cs);
+            let g = t.gpu_params().unwrap_or_else(|| panic!("{cs:?} has no shader form"));
+            assert_eq!(g.curve, GpuCurve::Lut, "{cs:?}");
+            let (lo, hi, n) = g.lut.expect("a log curve has a table");
+            let lut = t.gpu_lut().expect("a log curve has a table");
+            assert_eq!((lo, hi, n as usize), (-0.1, 1.1, lut.len()), "{cs:?}");
+            assert!(g.compress, "{cs:?}: a camera gamut wider than 709 gets compressed");
+            // the sampled table is the transform's own: the shader and `convert` agree
+            let signal = 0.5f32;
+            let i = ((signal - lo) / (hi - lo)).clamp(0.0, 1.0) * (lut.len() - 1) as f32;
+            let k = (i as usize).min(lut.len() - 2);
+            let f = i - k as f32;
+            let sampled = lut[k] + (lut[k + 1] - lut[k]) * f;
+            assert!((t.table.lookup(signal) - sampled).abs() < 1e-6, "{cs:?}");
+        }
+        // the shader form of a log source is what `gpu_input` needs to plan it on the GPU
+        assert!(p(ColorSpace::SLog3SGamut3Cine).gpu_lut().is_some());
+        assert!(p(ColorSpace::Rec709).gpu_lut().is_none());
+    }
+
+    /// The table the GPU samples against the curve itself, on a 4096-step signal ramp. The steep
+    /// end of a log curve is near black, so the error is measured in 10-bit sRGB display codes
+    /// (over reference white, in the same codes per stop).
+    #[test]
+    fn the_gpu_decode_table_follows_each_log_curve() {
+        let code = |v: f32| {
+            let v = v.max(0.0);
+            let s = if v <= 1.0 { crate::linear_to_srgb(v) } else { 1.0 + v.log2() };
+            s * 1023.0
+        };
+        for cs in ColorSpace::ALL.into_iter().filter(|c| c.is_log()) {
+            let t = InputTransform::new(cs, Range::Full, &ColorPipeline::REC709, None);
+            let lut = t.gpu_lut().expect("a log curve has a table");
+            assert_eq!(lut.len(), 8192, "{cs:?}");
+            let mut worst = 0.0f32;
+            for i in 0..4096 {
+                let v = i as f32 / 4095.0;
+                let exact = decode_channel(v as f64, cs.curve(), Range::Full) as f32;
+                worst = worst.max((code(t.table.lookup(v)) - code(exact)).abs());
+            }
+            assert!(worst < 0.01, "{cs:?}: {worst} 10-bit codes from the curve");
         }
     }
 
@@ -807,5 +920,28 @@ mod tests {
         assert!((hi[0] - 1.0).abs() < 0.01);
         // plain pipeline is an identity
         assert!(OutputTransform::display(&ColorPipeline::REC709).is_identity());
+    }
+
+    #[test]
+    fn output_gpu_params_cover_the_display_transform() {
+        // a plain pipeline: the shader's sRGB resolve is the whole transform
+        let plain = OutputTransform::display(&ColorPipeline::REC709).gpu_params().unwrap();
+        assert!(plain.matrix.is_none() && plain.tone.is_none() && plain.compress.is_none());
+        // an HDR working space on a SDR monitor: tone mapping, the working → 709 matrix and the
+        // gamut compression, the stages the resolve pass runs
+        let hdr = OutputTransform::display(&self::hdr(WorkingSpace::Rec2100Pq)).gpu_params().unwrap();
+        assert_eq!(hdr.target, ColorSpace::Rec709);
+        assert!(hdr.matrix.is_some() && hdr.compress.is_some());
+        assert_eq!(hdr.tone, Some(GpuToneMap::Bt2390 { source_peak_nits: HDR_PEAK_NITS as f32, target_peak_nits: REFERENCE_WHITE_NITS as f32 }));
+        // HLG converts by the pipeline's own method
+        let hlg = |h| {
+            let pipe = ColorPipeline { hlg_sdr: h, ..self::hdr(WorkingSpace::Rec2100Hlg) };
+            OutputTransform::display(&pipe).gpu_params().unwrap().tone
+        };
+        assert!(matches!(hlg(crate::HlgSdr::Ootf), Some(GpuToneMap::HlgDisplay { .. })));
+        assert_eq!(hlg(crate::HlgSdr::Bt2446), Some(GpuToneMap::Bt2446A));
+        // an HDR export target has no shader encode yet: it stays on the CPU
+        let export = OutputTransform::new(&self::hdr(WorkingSpace::Rec2100Hlg), ColorSpace::Rec2100Pq);
+        assert!(export.gpu_params().is_none());
     }
 }

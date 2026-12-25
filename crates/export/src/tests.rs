@@ -500,6 +500,29 @@ fn hdr_exports_signal_pq_and_hlg() {
     }
 }
 
+/// Renders the job's first frame as the CPU does, then declines, as a renderer whose device was
+/// lost. The flag is shared: the export's pool makes a renderer per thread, on one device.
+struct FailsAfterOneFrame;
+static FAILED_ONE_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl FrameRenderer for FailsAfterOneFrame {
+    fn render(
+        &mut self,
+        project: &Project,
+        seq: filmcraft_project::ItemId,
+        t: Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<filmcraft_render::Image> {
+        let failed = FAILED_ONE_FRAME.swap(true, std::sync::atomic::Ordering::SeqCst);
+        (!failed).then(|| filmcraft_render::render_sequence(project, seq, t, opts, sources))
+    }
+
+    fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+        filmcraft_render::plan::DeviceCaps::ALL
+    }
+}
+
 /// Scenario runner for the GPU hook: everything in one test because the renderer registry is
 /// process-global and parallel tests would see each other's factories.
 #[test]
@@ -547,6 +570,18 @@ fn gpu_hook_declining_and_producing() {
     mk(&tmp("fake-off.png"), Some(false));
     assert_eq!(gpu_render_stats().fallbacks, 0, "Off must not count as fallback");
     assert_ne!(std::fs::read(tmp("fake-gpu000.png")).unwrap(), std::fs::read(tmp("fake-off000.png")).unwrap(), "the fake GPU picture must reach the export");
+
+    // 2b. A renderer that fails partway (a lost GPU device): the rest of the job renders on the
+    // CPU, each fallback is counted, and the file is the one a CPU export writes, no frame blank.
+    crate::reset_frame_renderers_for_tests();
+    crate::register_frame_renderer(|| Some(Box::new(FailsAfterOneFrame) as Box<dyn FrameRenderer>));
+    mk(&tmp("lost.png"), Some(true));
+    assert_eq!(gpu_render_stats().frames, 1, "{:?}", gpu_render_stats());
+    assert_eq!(gpu_render_stats().fallbacks, 1, "{:?}", gpu_render_stats());
+    for name in ["000", "001"] {
+        let (off, lost) = (tmp(&format!("off{name}.png")), tmp(&format!("lost{name}.png")));
+        assert_eq!(std::fs::read(off).unwrap(), std::fs::read(lost).unwrap(), "frame {name} of the interrupted export");
+    }
 }
 
 fn gpu_hook_hostile_frame_sizes() {
@@ -795,7 +830,7 @@ fn gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks() {
 
     // 7e. HDR output (`hdr_out == true`) -> bypasses `render_rgba8`:
     //     - On a Rec.2100 PQ sequence, `export()` sets `hdr_out = true` (`rgba8_direct = false`)
-    //       and `is_cpu_frame` sends the wide-gamut frame to the CPU (`rgba8_calls == 0`).
+    //       and the frames take the renderer's float `render` path (`rgba8_calls == 0`).
     //     - On `Pipeline::new(..., hdr_out = true)`, `!hdr_out` directly disables `rgba8_direct`
     //       so `pipe.frame(...)` calls float `render` (`f32_calls == 1, rgba8_calls == 0`) and
     //       encodes HDR floats.
@@ -815,7 +850,7 @@ fn gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks() {
     let f32_calls = RENDER_F32_CALLS.load(std::sync::atomic::Ordering::SeqCst);
     let rgba8_calls = RENDER_RGBA8_CALLS.load(std::sync::atomic::Ordering::SeqCst);
     let stats = gpu_render_stats();
-    assert_eq!((f32_calls, rgba8_calls, stats.frames, stats.fallbacks), (0, 0, 0, 2), "Rec.2100 PQ export bypasses render_rgba8 and renders on CPU");
+    assert_eq!((f32_calls, rgba8_calls, stats.frames, stats.fallbacks), (2, 0, 2, 0), "a Rec.2100 PQ export bypasses render_rgba8 and uses the GPU float path");
 
     crate::reset_frame_renderers_for_tests();
     RENDER_F32_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
