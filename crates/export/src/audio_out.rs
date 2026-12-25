@@ -22,6 +22,7 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::mix_store::MixStore;
+use crate::run::Threads;
 use crate::{ExportError, ExportSettings, Result};
 
 /// What loudness normalization measured and did.
@@ -122,9 +123,17 @@ impl AudioOut {
         MixStore::create(self.out, self.channels, None)
     }
 
+    /// [`Self::measure_on`] on the calling thread.
+    #[cfg(test)]
+    pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+        self.measure_on(&Threads::Here, settings, sources, cancel)
+    }
+
     /// The loudness pass: measure the integrated loudness of the whole range and set the gain
     /// that brings it to the target. `cancel` is polled between chunks.
-    pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<()> {
+    /// Runs on `threads` a second of audio at a time: a pass takes as long as the range is long, too
+    /// long to be one piece of work.
+    pub fn measure_on(&mut self, threads: &Threads, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &(dyn Fn() -> bool + Sync)) -> Result<()> {
         let ln = &settings.effects.loudness;
         if !ln.enabled {
             return Ok(());
@@ -133,7 +142,10 @@ impl AudioOut {
         let mut pos = self.out;
         self.store = None;
         let mut store = if pos < self.end { self.new_store() } else { None };
-        while pos < self.end {
+        threads.run_while(|| {
+            if pos >= self.end {
+                return Ok(false);
+            }
             if cancel() {
                 return Err(ExportError::Cancelled);
             }
@@ -146,7 +158,8 @@ impl AudioOut {
             let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
             meter.process(&refs);
             pos += n as i64;
-        }
+            Ok(true)
+        })?;
         if store.as_mut().is_some_and(|s| s.finish().is_err()) {
             store = None;
         }
@@ -166,7 +179,10 @@ impl AudioOut {
             for _ in 0..4 {
                 self.rewind(start, trial_gain);
                 let mut limited = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
-                while self.out < self.end {
+                threads.run_while(|| {
+                    if self.out >= self.end {
+                        return Ok(false);
+                    }
                     if cancel() {
                         self.measuring = false;
                         self.store = None;
@@ -178,7 +194,8 @@ impl AudioOut {
                         let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
                         limited.process(&refs);
                     }
-                }
+                    Ok(true)
+                })?;
                 let achieved = limited.integrated();
                 if !achieved.is_finite() {
                     break;

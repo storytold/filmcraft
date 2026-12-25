@@ -12,10 +12,12 @@ use filmcraft_render::SourceProvider;
 use filmcraft_time::TimeRange;
 
 use crate::audio_out::AudioOut;
+use crate::run::Threads;
 use crate::{ExportError, ExportSettings, Out, Progress, Result};
 
 /// Encode the mix of `range` to `settings.path`; returns (bytes written, samples per channel).
 pub(crate) fn export(
+    threads: &Threads,
     project: &Arc<Project>,
     seq: ItemId,
     settings: &ExportSettings,
@@ -39,11 +41,12 @@ pub(crate) fn export(
         progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
         progress.set_status(format!("Exporting audio ({})", settings.format.label()));
     }
-    a.measure(&s, sources, &cancelled)?;
+    a.measure_on(threads, &s, sources, &cancelled)?;
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
     let mut out = Out::create(settings)?;
-    while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
+    let encode_next = || -> Result<bool> {
+        let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) else { return Ok(false) };
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
@@ -52,7 +55,9 @@ pub(crate) fn export(
         if !settings.part_of_batch {
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
-    }
+        Ok(true)
+    };
+    threads.run_while(encode_next)?;
     out.write_all(&enc.flush()).map_err(io)?;
     let n = out.finish(settings)?;
     if settings.part_of_batch {

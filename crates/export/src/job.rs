@@ -30,10 +30,11 @@
 //!   are encoded in order, and the audio / mux interleave still follows [`INTERLEAVE`] groups, so
 //!   the file is identical with or without overlap, on any core count and for any step size
 //!   (`determinism_tests`).
-//! * **The encode side stays on the thread that called [`Exporter::step`].** Encoders (hardware
-//!   ones in particular) may be tied to a thread, and the exporter need not be `Send`; only the
+//! * **The encode side of a step stays on one thread**, the one the step runs on; only the
 //!   render of the next batch moves to the pool. It needs no `&mut` access to the exporter: it
-//!   holds an `Arc<Pipeline>` and the source provider.
+//!   holds an `Arc<Pipeline>` and the source provider. The steps of a background job may run on
+//!   different threads of its pool ([`crate::export_in_background`]), so an encoder must work from
+//!   whatever thread calls it, one at a time (`VideoEncoder: Send`).
 //! * **Pending media.** [`filmcraft_media::pending`] is a thread-local flag, set by web readers
 //!   (whose export never overlaps: wasm has no threads, so [`Exporter::overlapping`] is false and
 //!   every step is the sequential render-then-encode of before). The render of a batch takes the
@@ -73,6 +74,7 @@ use crate::audio_out::AudioOut;
 use crate::mkv_out::{EncodedAudio, MkvMux};
 use crate::mxf_out::{MxfMux, MxfSetup};
 use crate::pipeline::{Frame, Pipeline};
+use crate::run::Threads;
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
 use crate::stats::note_hw_resident_frame;
 use crate::{
@@ -619,6 +621,12 @@ impl Exporter {
 
     /// Render, encode and mux the next batch (or finish the file).
     pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
+        self.step_on(&Threads::Here, sources, progress)
+    }
+
+    /// [`Self::step`] with its work done on `threads`. The parts that last as long as the export is
+    /// long (measuring loudness, closing the file) are cut up or stay on the calling thread.
+    pub(crate) fn step_on(&mut self, threads: &Threads, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         if progress.cancel.load(Ordering::Relaxed) {
             self.ahead = None;
             return Err(ExportError::Cancelled);
@@ -630,7 +638,7 @@ impl Exporter {
             }
             let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
             let settings = &self.settings;
-            timed(Stage::Loudness, || a.measure(settings, sources, &|| progress.cancel.load(Ordering::Relaxed)))?;
+            timed(Stage::Loudness, || a.measure_on(threads, settings, sources, &|| progress.cancel.load(Ordering::Relaxed)))?;
             if filmcraft_media::pending::take() {
                 return Ok(Step::Pending);
             }
@@ -642,25 +650,74 @@ impl Exporter {
             return Ok(Step::Progress);
         }
         if self.next < self.f1 {
-            return self.step_batch(sources, progress);
+            return threads.run(|| self.step_batch(sources, progress));
         }
         self.ahead = None;
         if self.first_pass {
-            // end of the analysis pass: encode for real with its statistics
-            let _ = self.venc.flush()?;
-            let stats = self.venc.pass_stats().ok_or_else(|| ExportError::Encode("two-pass statistics missing".into()))?;
-            self.settings.h264_pass = H264Pass::Second(stats);
-            // the same request as the analysis pass's: a hardware encoder declines it again, already reported
-            self.venc = make_venc(&self.settings, self.pipe.w, self.pipe.h, self.pipe.rate)?.0;
-
-            self.first_pass = false;
-            self.next = self.f0;
+            threads.run(|| self.start_second_pass())?;
             return Ok(Step::Progress);
         }
         let finishing = web_time::Instant::now();
+        if let Encoded::Pending = threads.run(|| self.write_tail(sources))? {
+            return Ok(Step::Pending);
+        }
+        let (bytes, extra_files) = match self.mkv.take() {
+            Some(m) => m.finish(&self.settings)?,
+            None => match self.mxf.take() {
+                Some(m) => m.finish(&self.settings)?,
+                None => {
+                    let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
+                    // Upload services and progressive players need the MP4 metadata before media.
+                    // The muxer relocates data in bounded chunks and adjusts every sample offset.
+                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    (w.finish(&self.settings)?, Vec::new())
+                }
+            },
+        };
+        note_stage(Stage::Finish, finishing.elapsed());
+        let secs = self.t0.elapsed().as_secs_f64();
+        let nframes = self.frames();
+        if !self.settings.part_of_batch {
+            progress.finished.store(true, Ordering::Relaxed);
+            // The status says which encoder wrote the file: a hardware encoder that declined leaves the
+            // software encoder to write it, and the reason belongs in the line the user reads.
+            let encoder = format!("{} {}", self.venc.hardware().unwrap_or("software"), self.settings.video_format().label());
+            progress.set_status(match self.warnings.first() {
+                Some(why) => format!("Done in {secs:.1}s ({encoder} - {why})"),
+                None => format!("Done in {secs:.1}s ({encoder})"),
+            });
+        }
+        Ok(Step::Done(Report {
+            path: self.settings.path.clone(),
+            frames: nframes,
+            seconds: secs,
+            bytes,
+            render_fps: nframes as f64 / secs.max(1e-6),
+            extra_files,
+            encoder: Some(self.venc.hardware().unwrap_or("software").to_string()),
+            encoder_id: self.venc.id().to_string(),
+            warnings: std::mem::take(&mut self.warnings),
+        }))
+    }
+
+    /// End of the analysis pass: encode for real with its statistics.
+    fn start_second_pass(&mut self) -> Result<()> {
+        let _ = self.venc.flush()?;
+        let stats = self.venc.pass_stats().ok_or_else(|| ExportError::Encode("two-pass statistics missing".into()))?;
+        self.settings.h264_pass = H264Pass::Second(stats);
+        // the same request as the analysis pass's: a hardware encoder declines it again, already reported
+        self.venc = make_venc(&self.settings, self.pipe.w, self.pipe.h, self.pipe.rate)?.0;
+
+        self.first_pass = false;
+        self.next = self.f0;
+        Ok(())
+    }
+
+    /// Write what is left after the last batch: the rest of the audio and what the encoders hold.
+    fn write_tail(&mut self, sources: &dyn SourceProvider) -> Result<Encoded> {
         let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
         if filmcraft_media::pending::take() {
-            return Ok(Step::Pending);
+            return Ok(Encoded::Pending);
         }
         let unopened = self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none();
         // An encoder that has no codec headers yet is flushed before the container is created: a
@@ -702,43 +759,7 @@ impl Exporter {
                 mux.set_sample_entry(at, entry).map_err(|e| ExportError::Io(e.to_string()))?;
             }
         }
-        let (bytes, extra_files) = match self.mkv.take() {
-            Some(m) => m.finish(&self.settings)?,
-            None => match self.mxf.take() {
-                Some(m) => m.finish(&self.settings)?,
-                None => {
-                    let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
-                    // Upload services and progressive players need the MP4 metadata before media.
-                    // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                    (w.finish(&self.settings)?, Vec::new())
-                }
-            },
-        };
-        note_stage(Stage::Finish, finishing.elapsed());
-        let secs = self.t0.elapsed().as_secs_f64();
-        let nframes = self.frames();
-        if !self.settings.part_of_batch {
-            progress.finished.store(true, Ordering::Relaxed);
-            // The status says which encoder wrote the file: a hardware encoder that declined leaves the
-            // software encoder to write it, and the reason belongs in the line the user reads.
-            let encoder = format!("{} {}", self.venc.hardware().unwrap_or("software"), self.settings.video_format().label());
-            progress.set_status(match self.warnings.first() {
-                Some(why) => format!("Done in {secs:.1}s ({encoder} - {why})"),
-                None => format!("Done in {secs:.1}s ({encoder})"),
-            });
-        }
-        Ok(Step::Done(Report {
-            path: self.settings.path.clone(),
-            frames: nframes,
-            seconds: secs,
-            bytes,
-            render_fps: nframes as f64 / secs.max(1e-6),
-            extra_files,
-            encoder: Some(self.venc.hardware().unwrap_or("software").to_string()),
-            encoder_id: self.venc.id().to_string(),
-            warnings: std::mem::take(&mut self.warnings),
-        }))
+        Ok(Encoded::Done)
     }
 
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
