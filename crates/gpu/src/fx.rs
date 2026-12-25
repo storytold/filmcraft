@@ -57,6 +57,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_LUMETRI_TONE: u32 = 37;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -282,9 +283,19 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             vround,
             vfeather,
             aspect,
+            tone,
             ..
         } => {
-            let ge = [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure];
+            // #6495: white balance and the reference-shaped tone stage first, as a pass of its own
+            // (its parameters don't fit beside the rest); the rest then starts from its result
+            let ge = if let Some(t) = tone {
+                let mut p = vec![gains[0], gains[1], gains[2]];
+                p.extend_from_slice(&t.params());
+                out.push(step(OP_LUMETRI_TONE, [0; 4], &p));
+                [1.0; 3]
+            } else {
+                [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure]
+            };
             let b0 = -bl * 0.15;
             let w0 = 1.0 - wh * 0.15;
             let sh_k = sh * 0.35;

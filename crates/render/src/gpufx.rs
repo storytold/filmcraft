@@ -218,6 +218,9 @@ pub enum FxOp {
         vfeather: f32,
         aspect: f32,
         gpu_capable: bool,
+        /// The reference-shaped tone stage of an instance with `REFERENCE_TONE` (#6495), right after
+        /// white balance; the older tone fields above are then neutral.
+        tone: Option<crate::lumetri_tone::Tone>,
     },
 }
 
@@ -618,15 +621,14 @@ impl FxOp {
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
                 let tint = bf("tint") / 100.0;
-                let exposure = 2f32.powf(bf("exposure"));
-                let contrast = bf("contrast") / 100.0;
-                let hl = bf("highlights") / 100.0;
-                let sh = bf("shadows") / 100.0;
-                let wh = bf("whites") / 100.0;
-                let bl = bf("blacks") / 100.0;
                 let sat = if basic_on { f(e, "saturation", cx) / 100.0 } else { 1.0 } * if creative_on { f(e, "creative_sat", cx) / 100.0 } else { 1.0 };
                 let vib = if creative_on { f(e, "vibrance", cx) / 100.0 } else { 0.0 };
                 let faded = if creative_on { f(e, "faded_film", cx) / 100.0 } else { 0.0 };
+                let (tone, [exposure, contrast, hl, sh, wh, bl, faded]) = crate::lumetri_tone::split(
+                    b(e, filmcraft_project::effect::REFERENCE_TONE) && !is_hdr,
+                    bf("exposure"),
+                    [bf("contrast") / 100.0, bf("highlights") / 100.0, bf("shadows") / 100.0, bf("whites") / 100.0, bf("blacks") / 100.0, faded],
+                );
                 let st = color(e, "shadow_tint", cx);
                 let ht = color(e, "highlight_tint", cx);
                 let va = if vignette_on { f(e, "vignette_amount", cx) } else { 0.0 };
@@ -657,6 +659,7 @@ impl FxOp {
                     vfeather,
                     aspect,
                     gpu_capable,
+                    tone,
                 }
             }
             _ => return None,
@@ -706,8 +709,11 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
-            FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
+            FxOp::Lumetri {
+                gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, tone, ..
+            } => {
                 *gpu_capable
+                    && tone.is_none_or(|t| fin(&t.params()))
                     && fin(gains)
                     && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
                     && fin(st)
@@ -1062,9 +1068,10 @@ impl FxOp {
                 vround,
                 vfeather,
                 aspect,
+                tone,
                 ..
             } => {
-                let gains = *gains;
+                let (gains, tone) = (*gains, *tone);
                 let (exposure, contrast, hl, sh, wh, bl, sat) = (*exposure, *contrast, *hl, *sh, *wh, *bl, *sat);
                 let (creative_on, faded, vib, st, ht) = (*creative_on, *faded, *vib, *st, *ht);
                 let (vignette_on, va, vmid, vround, vfeather, aspect) = (*vignette_on, *va, *vmid, *vround, *vfeather, *aspect);
@@ -1073,6 +1080,10 @@ impl FxOp {
                     // white balance + exposure in linear light
                     let lin = [c[0] * gains[0] * exposure, c[1] * gains[1] * exposure, c[2] * gains[2] * exposure];
                     let mut v = enc(lin);
+                    // #6495: the reference-shaped tone stage (the older one below is then neutral)
+                    if let Some(t) = &tone {
+                        v = t.apply(v);
+                    }
                     // whites / blacks: endpoints
                     let b0 = -bl * 0.15;
                     let w0 = 1.0 - wh * 0.15;
