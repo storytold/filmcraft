@@ -209,6 +209,66 @@ fn tabs_containing(layout: &Layout, panel: PanelKind) -> Vec<PanelKind> {
 }
 
 #[test]
+fn reopening_program_side_panels_keeps_the_monitor_in_its_own_group() {
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
+    app.ui.dock = dock::workspace("Editing");
+    let ctx = context();
+    for panel in [PanelKind::Properties, PanelKind::LumetriColor, PanelKind::EssentialGraphics, PanelKind::EssentialSound, PanelKind::TextToSpeech] {
+        if app.ui.dock.contains(&panel) {
+            menus::invoke(&mut app, &ctx, "window.closePanel", json!({"panel": panel.id()})).unwrap();
+        }
+    }
+    for panel in [PanelKind::Properties, PanelKind::LumetriColor, PanelKind::EssentialGraphics, PanelKind::EssentialSound, PanelKind::TextToSpeech] {
+        app.show_panel(panel);
+        assert!(!same_group(&app.ui.dock, panel, PanelKind::Program), "{panel:?} must not replace the visible Program monitor");
+        assert!(app.ui.dock.contains(&PanelKind::Program));
+    }
+}
+
+#[test]
+fn opening_a_panel_outside_the_maximized_group_restores_the_full_layout() {
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
+    app.ui.dock = root(split(false, SplitSize::Ratio(0.5), tabs(&[PanelKind::Program, PanelKind::Properties], 0), tabs(&[PanelKind::Project], 0)));
+    app.ui.keys.maximized = Some(PanelKind::Program);
+    app.show_panel(PanelKind::Properties);
+    assert_eq!(app.ui.keys.maximized, Some(PanelKind::Program), "an activation within the maximized frame keeps it maximized");
+
+    app.ui.dock = root(split(false, SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), tabs(&[PanelKind::Project], 0)));
+    app.ui.keys.maximized = Some(PanelKind::Program);
+    app.show_panel(PanelKind::EssentialSound);
+    assert_eq!(app.ui.keys.maximized, None, "a newly opened independent panel must not remain hidden by Program maximization");
+    assert!(!same_group(&app.ui.dock, PanelKind::EssentialSound, PanelKind::Program));
+
+    app.ui.dock = root(split(false, SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), tabs(&[PanelKind::Project], 0)));
+    app.ui.keys.maximized = Some(PanelKind::Program);
+    app.show_panel(PanelKind::Info);
+    assert_eq!(app.ui.keys.maximized, Some(PanelKind::Program), "unrelated panel openings keep their existing maximization behavior");
+}
+
+#[test]
+fn rejected_side_panel_reopen_keeps_its_floating_geometry_for_retry() {
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
+    let invalid_edge: Node<PanelKind> = serde_json::from_value(json!({
+        "Split": {
+            "axis": "X",
+            "size": {"Ratio": 0.5},
+            "first": {"Dock": {"side": "End", "columns": [{
+                "groups": [{"panels": ["Program"], "active": 0}],
+                "iconic": false
+            }]}},
+            "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+        }
+    }))
+    .unwrap();
+    app.ui.dock = root(invalid_edge);
+    let rect = [80.0, 90.0, 420.0, 320.0];
+    app.ui.closed_floating.push((PanelKind::Properties, rect));
+    app.show_panel(PanelKind::Properties);
+    assert!(!app.ui.dock.contains(&PanelKind::Properties), "the invalid placement must remain rejected");
+    assert_eq!(app.ui.closed_floating, vec![(PanelKind::Properties, rect)], "retry retains the remembered floating position");
+}
+
+#[test]
 fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
     let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();
