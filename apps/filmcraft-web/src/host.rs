@@ -30,12 +30,12 @@
 //! browser's download in host mode. `saveAs` says whether the file becomes the document's file
 //! — the project the next Save writes ([`is_save_as`], pure and unit-tested):
 //!
-//! - A write the session adopts as its project path (Save As; also the first Save of an
-//!   untitled project, which the UI runs as Save As under a picked name) that the host does
-//!   not already have as the document: `true`. From then on, Saves of that document carry its
-//!   name with `false`.
-//! - A Save of the document under its own name — including one the host opened, and a Save As
-//!   back to the file the host already has as the document: `false`.
+//! - Save As (also the first Save of an untitled project, which the UI runs as Save As):
+//!   `true`, under the name the host already has as the document too, since a browser asks for
+//!   no name and the host is the one that can store a new file. So is a Save of a project the
+//!   host does not have as the document. From then on, Saves of that document carry its name
+//!   with `false`.
+//! - A Save of the document under its own name, including one the host opened: `false`.
 //! - Everything else — Save a Copy, exports, captions, interchange, extracted audio, the
 //!   schema backup: `false`. They are copies; the document's file stays the same.
 //!
@@ -51,9 +51,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft::web_host::web::{FileData, Host, Message};
-use filmcraft_engine::Session;
+use filmcraft_engine::{SaveKind, Session};
 
 use crate::hostmode::is_save_as;
 
@@ -104,9 +105,9 @@ pub struct Bridge {
 /// Writes waiting for the file service and the document known to the hosting page.
 #[derive(Clone, Default)]
 pub struct Saves {
-    /// Files written since the last frame: their paths (the bytes stay in the file table,
-    /// [`crate::fs::mem_bytes`], so a large export is never copied a second time).
-    written: Rc<RefCell<Vec<String>>>,
+    /// Files written since the last frame: their paths, their bytes and how they were saved. The
+    /// bytes are shared with the file table, so a large export is never copied a second time.
+    written: Rc<RefCell<Vec<(String, Arc<[u8]>, SaveKind)>>>,
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
@@ -165,49 +166,50 @@ impl Saves {
     /// Queue writes for delivery after the session has finished its commands.
     pub fn install(&self) {
         let saves = self.clone();
-        crate::fs::set_on_write(move |path, _| saves.wrote(path));
+        crate::fs::set_on_write(move |path, bytes, kind| saves.wrote(path, bytes.clone(), kind));
     }
 
-    /// A file the app wrote (saved project, export, …): queued for [`Saves::flush`], and a
-    /// repaint in case the write happened outside a frame.
-    fn wrote(&self, path: &str) {
-        self.written.borrow_mut().push(path.to_string());
+    /// A file the app wrote (saved project, export, …): queued for [`Saves::flush`] with the bytes it
+    /// has now, since another write can follow at the same path before that, and a repaint in case
+    /// the write happened outside a frame.
+    fn wrote(&self, path: &str, bytes: Arc<[u8]>, kind: SaveKind) {
+        self.written.borrow_mut().push((path.to_string(), bytes, kind));
         crate::repaint();
     }
 
-    /// Hand this frame's written files to the file service. The `saveAs` decision needs the session's
-    /// state *after* the frame's commands (a Save As adopts its path only once the write has
-    /// happened), so it is made here, not in the write hook, one file at a time against the
-    /// host's document as the earlier hand-overs left it.
-    pub fn flush(&self, ctx: &egui::Context, session: &Session) {
+    /// Hand this frame's written files to the file service. The `saveAs` decision is made here, not
+    /// in the write hook, one file at a time against the host's document as the earlier hand-overs
+    /// left it. It goes by how each file was saved, not by the project the session has now: the
+    /// prompt on closing saves the project and closes it in one frame.
+    pub fn flush(&self, ctx: &egui::Context) {
         let Some(host) = craft::host::Host::try_of_ctx(ctx) else { return };
         let written = std::mem::take(&mut *self.written.borrow_mut());
         if written.is_empty() {
             return;
         }
-        let current = session.path.clone();
-        for path in written {
-            let Some(bytes) = crate::fs::mem_bytes(&path) else {
-                log::warn!("host save {path}: the written bytes are gone");
-                continue;
-            };
+        for (path, bytes, kind) in written {
             let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
             // Each save is classified against the host's document as it is now, after the
-            // previous hand-overs (a failed one changed nothing), and the borrow is dropped before
-            // sending: in page mode a host listener reacts to a save synchronously, and may open
-            // a file right back.
+            // previous hand-overs, and the borrow is dropped before sending: in page mode a host
+            // listener reacts to a save synchronously, and may open a file right back.
             let before = self.host_document.borrow().clone();
-            let save_as = is_save_as(&path, before.as_deref(), current.as_deref());
+            let save_as = is_save_as(&path, kind == SaveKind::SaveAs, kind != SaveKind::Copy, before.as_deref());
             let intent = if save_as { craft::host::WriteIntent::SaveAs } else { craft::host::WriteIntent::Save };
-            match host.files().write(std::path::Path::new(&path), &bytes, intent) {
+            let handed = host.files().write(std::path::Path::new(&path), &bytes, intent);
+            if save_as {
                 // The host has this file as the document now, unless it opened another one while
-                // handling the save; a failed hand-over changes nothing, so a retry is still a Save As.
-                Ok(true) if save_as => {
-                    let mut document = self.host_document.borrow_mut();
-                    if *document == before {
+                // handling the save. After a failed hand-over it does not, not even under a name
+                // it had before, so a retry is still a Save As.
+                let mut document = self.host_document.borrow_mut();
+                if *document == before {
+                    if matches!(handed, Ok(true)) {
                         *document = Some(path);
+                    } else if document.as_ref() == Some(&path) {
+                        *document = None;
                     }
                 }
+            }
+            match handed {
                 Ok(true) => {}
                 Ok(false) => log::error!("couldn't hand {name} to the host: write was declined"),
                 Err(e) => log::error!("couldn't hand {name} to the host: {e}"),

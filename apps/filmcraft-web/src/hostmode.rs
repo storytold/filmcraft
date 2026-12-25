@@ -2,9 +2,9 @@
 //! Which pages host the app is `craft-web-host`'s. Pure, so it is tested natively in
 //! `tests/it/hostmode.rs`.
 
-/// Whether a written file becomes the document's file (`filmcraft:save` with `saveAs: true`):
-/// a write the session adopted as its project path that the host did not already have as the
-/// document.
-pub fn is_save_as(write: &str, host_document: Option<&str>, project_path: Option<&str>) -> bool {
-    host_document != Some(write) && project_path == Some(write)
+/// Whether a written file is a new file the document moves to (`filmcraft:save` with
+/// `saveAs: true`): one that Save As wrote (`saved_as`), or the project's own file (`project_file`)
+/// when the host did not already have it as the document.
+pub fn is_save_as(write: &str, saved_as: bool, project_file: bool, host_document: Option<&str>) -> bool {
+    saved_as || (project_file && host_document != Some(write))
 }
