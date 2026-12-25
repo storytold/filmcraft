@@ -861,7 +861,7 @@ fn a_custom_range_ending_before_it_starts_cannot_be_exported() {
     let summary_at = d.expect_rect("export.summary");
     d.ok("ui.set", json!({"export": {"customEnd": 2.0}}));
     d.frames(3);
-    // the reason stands where the length did, and nothing below the row moves while End is typed
+    // at this window width the reason stands where the length did, and nothing below the row moves
     let reason_at = d.expect_rect("export.range.duration");
     assert!((reason_at[0] - length_at[0]).abs() < 1.0, "the reason starts where the length did: {reason_at:?}, {length_at:?}");
     let moved = d.expect_rect("export.summary");
@@ -875,6 +875,16 @@ fn a_custom_range_ending_before_it_starts_cannot_be_exported() {
     let reason = d.harness.get_by_label(&said).accesskit_node().live();
     assert_eq!(reason, egui::accesskit::Live::Polite, "the reason is announced");
     assert!(d.queue().is_empty(), "nothing is queued");
+    // an export already running (a Quick Export) can still be cancelled from this page
+    let job = filmcraft_engine::Job::new(903, "Export running.wav".into(), filmcraft_engine::JobKind::QuickExport);
+    let progress = std::sync::Arc::clone(&job.progress);
+    d.app().session.jobs.push(job);
+    d.frames(3);
+    assert!(!greyed(&mut d, "export.button"), "Cancel is usable with a backwards range");
+    d.click("export.button");
+    assert!(progress.cancel.load(std::sync::atomic::Ordering::Relaxed), "the running export is cancelled");
+    d.app().session.jobs.retain(|job| job.id != 903);
+    d.frames(3);
     // End after Start again: both buttons work and the length is back
     d.ok("ui.set", json!({"export": {"customEnd": 6.0}}));
     d.frames(3);
