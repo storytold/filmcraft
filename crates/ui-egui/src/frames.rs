@@ -46,6 +46,11 @@ pub enum Target {
 /// decoders are small and are not kept (`filmcraft_media::cancel::with_background`).
 pub const BACKGROUND_PRIO: u32 = 40;
 
+/// Priority of the sync-frame (keyframe) warm-up first pass: above resting thumbnails (50)
+/// and the full strip pass ([`WARM_PRIO`]), strictly below an active hover scrub
+/// ([`BACKGROUND_PRIO`]) so the cursor always wins.
+pub(crate) const SYNC_WARM_PRIO: u32 = 45;
+
 /// Priority of speculative thumbnail warm-up jobs: below resting thumbnails (50) and
 /// active hover scrubs ([`BACKGROUND_PRIO`]), still background work.
 const WARM_PRIO: u32 = 60;
@@ -1136,7 +1141,7 @@ impl FrameServer {
             priority: BACKGROUND_PRIO,
             prefetch: false,
             scrub: false,
-            catch_up: None,
+            catch_up: Some(Tick::ZERO),
             view,
             shown: false,
             scrub_thumb: true,
@@ -1698,7 +1703,7 @@ impl FrameServer {
         loop {
             let job = {
                 let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some(job) = take_ready_job(&mut q, None, &[], self.thumbnail_wait().is_some()) else { break };
+                let Some(job) = take_ready_job(&mut q, None, &[], false, self.thumbnail_wait().is_some()) else { break };
                 job
             };
             claim_job(&self.shared, &job);
@@ -1826,7 +1831,11 @@ fn thumbnail_wait(sh: &Shared) -> Option<Duration> {
 /// highest priority job so background work never hides playback: foreground jobs are
 /// always ready, background jobs only while fewer than the cap (`slots`) are running
 /// and none is already decoding the same target (one decoder per source at a time).
-fn take_ready_job(queue: &mut VecDeque<Job>, slots: Option<&(AtomicUsize, usize)>, running_bg: &[Target], defer: bool) -> Option<Job> {
+/// At most one speculative warm job runs at a time: `GopCache::release_background`
+/// keeps only the active background clip's decoder, so two concurrent warm strips
+/// would tear down each other's decoders on every sample, while keeping the second
+/// background lane free lets active hover scrubs and resting thumbnails run at once.
+fn take_ready_job(queue: &mut VecDeque<Job>, slots: Option<&(AtomicUsize, usize)>, running_bg: &[Target], running_warm: bool, defer: bool) -> Option<Job> {
     let (running, cap) = slots.map_or((0, usize::MAX), |(n, cap)| (n.load(Ordering::Acquire), *cap));
     // While a hover scrub waits, background lanes work on its clip only: warming other
     // clips first is exactly the lag the user feels at the cursor.
@@ -1834,6 +1843,9 @@ fn take_ready_job(queue: &mut VecDeque<Job>, slots: Option<&(AtomicUsize, usize)
     let ready = |job: &Job| {
         if !is_background(job) {
             return true;
+        }
+        if job.warm && running_warm {
+            return false;
         }
         let focused = scrub_target.is_none_or(|(t, s)| !job.warm || (job.key.target == t && job.key.size == s));
         focused && !defer && running < cap && !running_bg.contains(&job.key.target)
@@ -1858,9 +1870,13 @@ fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, pr
                     return;
                 }
                 let wait = if q.is_empty() { None } else { thumbnail_wait(&sh) };
-                let running_bg: Vec<Target> =
-                    sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, _, _, _, _, bg, _)| *bg).map(|(k, ..)| k.target).collect();
-                if let Some(job) = take_ready_job(&mut q, Some(&sh.background_slots), &running_bg, wait.is_some()) {
+                let (running_bg, running_warm) = {
+                    let in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+                    let bg: Vec<Target> = in_flight.iter().filter(|(_, _, _, _, _, bg, _)| *bg).map(|(k, ..)| k.target).collect();
+                    let warm = in_flight.iter().any(|(_, _, _, _, _, _, warm)| *warm);
+                    (bg, warm)
+                };
+                if let Some(job) = take_ready_job(&mut q, Some(&sh.background_slots), &running_bg, running_warm, wait.is_some()) {
                     claim_job(&sh, &job);
                     sh.taken.fetch_add(1, Ordering::AcqRel);
                     break job;
@@ -1969,12 +1985,15 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                                 end = job.strip_at + idx;
                                 break;
                             }
+                            if sh.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(key) {
+                                continue;
+                            }
                             let sub = Job {
                                 key: *key,
                                 queued: job.queued,
                                 cancel: job.cancel.clone(),
                                 prefetch: false,
-                                catch_up: Some(*time),
+                                catch_up: Some(Tick::ZERO),
                                 time: *time,
                                 scale: *scale,
                                 project: job.project.clone(),
@@ -1985,7 +2004,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                                 strip: None,
                                 strip_at: 0,
                             };
-                            let result = filmcraft_media::cancel::with_catch_up(Some(*time), || render_job(&sub, pool, services, previews));
+                            let result = filmcraft_media::cancel::with_catch_up(Some(Tick::ZERO), || render_job(&sub, pool, services, previews));
                             loading = filmcraft_media::pending::take();
                             let Some((img, pv)) = result else { continue };
                             pv_any |= pv;
@@ -1995,7 +2014,11 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         }
                         if !job.cancel.load(Ordering::Relaxed) && end < strip.samples.len() {
                             let (key, time, scale) = strip.samples[end];
-                            sh.queue.lock().unwrap_or_else(PoisonError::into_inner).push_back(Job {
+                            // Requeue at the front so this clip finishes on its already-open
+                            // decoder instead of round-robin thrashing across other clips at
+                            // the same priority; higher-priority work (monitors, scrubs,
+                            // sync-frame passes, resting posters) still runs ahead of it.
+                            sh.queue.lock().unwrap_or_else(PoisonError::into_inner).push_front(Job {
                                 key,
                                 queued: Instant::now(),
                                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2294,7 +2317,7 @@ mod tests {
         fs.request(key(1), Tick::ZERO, 1.0, &s.project, 50);
         fs.defer_thumbnails();
         assert!(fs.pump_delay().is_some());
-        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, &[], defer).map(|job| job.key);
+        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, &[], false, defer).map(|job| job.key);
         assert!(next(true).is_none());
         fs.request(key(2), Tick::ZERO, 1.0, &s.project, 0);
         assert_eq!(next(true), Some(key(2)));
@@ -2927,21 +2950,21 @@ mod tests {
         };
         let slots = (AtomicUsize::new(0), 1usize);
         let mut q = VecDeque::from([make(1, 50), make(2, 50)]);
-        assert!(take_ready_job(&mut q, Some(&slots), &[], true).is_none(), "deferral holds background work");
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false, true).is_none(), "deferral holds background work");
         q.push_back(make(4, 0));
         assert_eq!(
-            take_ready_job(&mut q, Some(&slots), &[], true).unwrap().key.target,
+            take_ready_job(&mut q, Some(&slots), &[], false, true).unwrap().key.target,
             Target::Item(ItemId(4)),
             "a monitor runs even while thumbnails are deferred"
         );
-        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false, false).unwrap().key.target, Target::Item(ItemId(1)));
         assert_eq!(slots.0.load(Ordering::Acquire), 1, "taking a background job fills the one slot");
-        assert!(take_ready_job(&mut q, Some(&slots), &[], false).is_none(), "the cap holds the second thumbnail back");
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false, false).is_none(), "the cap holds the second thumbnail back");
         q.push_back(make(3, 0));
-        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(3)), "a monitor runs even at the cap");
-        assert!(take_ready_job(&mut q, Some(&slots), &[], false).is_none());
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false, false).unwrap().key.target, Target::Item(ItemId(3)), "a monitor runs even at the cap");
+        assert!(take_ready_job(&mut q, Some(&slots), &[], false, false).is_none());
         slots.0.store(0, Ordering::Release);
-        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(2)));
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false, false).unwrap().key.target, Target::Item(ItemId(2)));
         assert!(q.is_empty());
         slots.0.store(0, Ordering::Release);
         // Per-target serialisation: a target already decoding in background is skipped,
@@ -2949,8 +2972,8 @@ mod tests {
         let slots = (AtomicUsize::new(0), 2usize);
         let mut q = VecDeque::from([make(2, 50), make(1, 50)]);
         let running = [Target::Item(ItemId(2))];
-        assert_eq!(take_ready_job(&mut q, Some(&slots), &running, false).unwrap().key.target, Target::Item(ItemId(1)));
-        assert!(take_ready_job(&mut q, Some(&slots), &running, false).is_none(), "the same target never decodes twice at once");
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &running, false, false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert!(take_ready_job(&mut q, Some(&slots), &running, false, false).is_none(), "the same target never decodes twice at once");
     }
 
     #[test]
@@ -3020,20 +3043,38 @@ mod tests {
         };
         let slots = (AtomicUsize::new(0), 2usize);
         let mut q = VecDeque::from([make(1, 60, false, true), make(2, 40, true, false)]);
-        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(2)), "the scrub itself goes first");
-        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target, Target::Item(ItemId(1)), "with no scrub queued, warm work resumes");
+        assert_eq!(take_ready_job(&mut q, Some(&slots), &[], false, false).unwrap().key.target, Target::Item(ItemId(2)), "the scrub itself goes first");
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &[], false, false).unwrap().key.target,
+            Target::Item(ItemId(1)),
+            "with no scrub queued, warm work resumes"
+        );
         // While a scrub waits behind a running background job for its own clip, warm
         // work for other clips is held back instead of taking the free lane.
         let slots = (AtomicUsize::new(0), 2usize);
         let mut q = VecDeque::from([make(2, 40, true, false), make(1, 60, false, true), make(2, 60, false, true)]);
         let running = [Target::Item(ItemId(2))];
-        assert!(take_ready_job(&mut q, Some(&slots), &running, false).is_none(), "the other clip's warm job is held while a scrub waits");
+        assert!(take_ready_job(&mut q, Some(&slots), &running, false, false).is_none(), "the other clip's warm job is held while a scrub waits");
         assert_eq!(
-            take_ready_job(&mut q, Some(&slots), &[], false).unwrap().key.target,
+            take_ready_job(&mut q, Some(&slots), &[], false, false).unwrap().key.target,
             Target::Item(ItemId(2)),
             "once its clip frees up, the scrub goes first"
         );
->>>>>>> bddcf384a (#5866: Frames: yield strip chunks to scrubs, focus lanes on the hovered clip)
+        // At most one warm job runs at a time, while an interactive scrub or resting
+        // thumbnail for another clip still takes the second background lane.
+        let slots = (AtomicUsize::new(1), 2usize);
+        let mut q = VecDeque::from([make(3, 45, false, true), make(4, 40, true, false)]);
+        let running = [Target::Item(ItemId(1))];
+        assert_eq!(
+            take_ready_job(&mut q, Some(&slots), &running, true, false).unwrap().key.target,
+            Target::Item(ItemId(4)),
+            "a hover scrub takes the second lane while another clip warms"
+        );
+        slots.0.store(1, std::sync::atomic::Ordering::Release);
+        assert!(
+            take_ready_job(&mut q, Some(&slots), &running, true, false).is_none(),
+            "a second warm job waits so two strips do not thrash each other's decoder"
+        );
     }
 
     #[test]
