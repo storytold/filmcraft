@@ -914,7 +914,7 @@ fn gpu_transition_of_blended_clips_matches_cpu_render() {
 /// Standard effect chains run on the GPU: every clip below plans as a GPU layer with its effects
 /// (no CPU-rendered image), including keyframed parameters, transformed clips, partial opacity
 /// and blend modes, and matches the CPU render with the GPU parity tolerance (p99 ≤ 6, mean < 1.5
-/// away from layer outlines) at three times. A clip with an effect the GPU stage lacks (Emboss)
+/// away from layer outlines) at three times. A clip with an effect the GPU stage lacks (Replicate)
 /// still falls back to a CPU layer image.
 #[test]
 fn gpu_effect_chains_match_cpu_render() {
@@ -951,7 +951,7 @@ fn gpu_effect_chains_match_cpu_render() {
     b.effect(v4, "black_white", &[]);
     let v5 = b.place(4, sunset, 0, 48);
     b.fixed(v5, "motion", &[("scale", fl(25.0)), ("position", pt(60.0, 140.0))]);
-    b.effect(v5, "emboss", &[]);
+    b.effect(v5, "replicate", &[]);
     let mut s = b.at(12);
     let plan = filmcraft_render::plan::plan_frame(
         &s.project,
@@ -967,7 +967,7 @@ fn gpu_effect_chains_match_cpu_render() {
         let fx = l.fx.as_ref().unwrap_or_else(|| panic!("V{}: not a GPU effect layer", i + 1));
         assert!(!fx.ops.is_empty());
     }
-    assert!(layers[4].fx.is_none(), "Emboss is rendered on the CPU");
+    assert!(layers[4].fx.is_none(), "Replicate is rendered on the CPU");
     let Some((dev, q)) = device("gpu effect parity", true) else {
         return;
     };

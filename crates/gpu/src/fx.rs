@@ -57,6 +57,9 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_FIND_EDGES: u32 = 42;
+const OP_EMBOSS: u32 = 43;
+const OP_COLOR_EMBOSS: u32 = 44;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -237,6 +240,9 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 None => out.push(step(OP_RESAMPLE, [0; 4], &[0.0; 8])),
             }
         }
+        FxOp::FindEdges { invert, blend } => out.push(step(OP_FIND_EDGES, [*invert as u32, 0, 0, 0], &[*blend])),
+        FxOp::Emboss { dx, dy, contrast, blend } => out.push(step(OP_EMBOSS, [0; 4], &[*dx, *dy, *contrast, *blend])),
+        FxOp::ColorEmboss { dx, dy, contrast, blend } => out.push(step(OP_COLOR_EMBOSS, [0; 4], &[*dx, *dy, *contrast, *blend])),
         FxOp::HFlip => out.push(step(OP_HFLIP, [0; 4], &[])),
         FxOp::VFlip => out.push(step(OP_VFLIP, [0; 4], &[])),
         FxOp::Mirror { cx, cy, nx, ny } => out.push(step(OP_MIRROR, [0; 4], &[*cx, *cy, *nx, *ny])),
