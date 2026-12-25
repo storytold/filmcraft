@@ -281,8 +281,8 @@ pub(crate) fn keep_idle_renderers(renderers: Vec<Box<dyn FrameRenderer>>) {
 }
 
 /// Free the renderers kept between exports (their GPU devices and memory). A standalone export
-/// does this when it ends, and so does a job of several parts (render previews, proxies)
-/// through the engine's job wrapper; registering a frame renderer factory does it too.
+/// that had renderers does this when it ends, and so does a job of several parts (render previews,
+/// proxies) through the engine's job wrapper; registering a frame renderer factory does it too.
 pub fn release_idle_renderers() {
     let idle = std::mem::take(&mut *idle_renderers().lock().unwrap_or_else(PoisonError::into_inner));
     drop(idle);
