@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use filmcraft_frame::VideoFrame;
+use filmcraft_frame::{PixelData, VideoFrame};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use image::ImageDecoder;
 use image::metadata::Orientation;
@@ -77,19 +77,87 @@ pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
     if pcraft::sniff(name, bytes) {
         return pcraft::decode(name, bytes);
     }
-    check_pixel_count(name, bytes)?;
-    let orientation = exif_orientation(bytes);
-    let mut img = image::load_from_memory(bytes).map_err(|e| MediaError::Decode(format!("{name}: {e}")))?;
+    let (img, orientation) = load_upright(name, bytes)?;
     let has_alpha = img.color().has_alpha();
-    img.apply_orientation(orientation);
     let rgba = img.into_rgba8();
     let (width, height) = rgba.dimensions();
     Ok(Raster { width, height, rgba: rgba.into_raw(), has_alpha, orientation })
 }
 
+/// A picture the image crate decodes (PNG, JPEG, WebP, TIFF, GIF, BMP), at the file's own depth and
+/// turned upright, with the orientation that did it.
+fn load_upright(name: &str, bytes: &[u8]) -> Result<(image::DynamicImage, Orientation)> {
+    check_pixel_count(name, bytes)?;
+    let orientation = exif_orientation(bytes);
+    let mut img = image::load_from_memory(bytes).map_err(|e| MediaError::Decode(format!("{name}: {e}")))?;
+    img.apply_orientation(orientation);
+    Ok((img, orientation))
+}
+
+/// A decoded still or image-sequence frame at the depth its file stores: 16 bits per channel when it
+/// holds more than 8, else 8.
+pub(crate) struct StillFrame {
+    pub frame: VideoFrame,
+    pub has_alpha: bool,
+    pub orientation: Orientation,
+}
+
+impl StillFrame {
+    /// For the media info, e.g. "RGBA 16-bit".
+    pub fn pixel_format(&self) -> String {
+        let bits = if matches!(self.frame.data, PixelData::Rgba16(_)) { 16 } else { 8 };
+        format!("{} {bits}-bit", if self.has_alpha { "RGBA" } else { "RGB" })
+    }
+
+    /// At 8 bits per channel; an 8-bit frame hands over its buffer.
+    pub fn into_raster(self) -> Raster {
+        let (width, height) = (self.frame.width, self.frame.height);
+        let rgba = match self.frame.data {
+            PixelData::Rgba8(px) => Arc::unwrap_or_clone(px),
+            _ => self.frame.to_rgba8(),
+        };
+        Raster { width, height, rgba, has_alpha: self.has_alpha, orientation: self.orientation }
+    }
+}
+
+impl From<Raster> for StillFrame {
+    fn from(r: Raster) -> Self {
+        Self { frame: VideoFrame::rgba8(r.width, r.height, r.rgba), has_alpha: r.has_alpha, orientation: r.orientation }
+    }
+}
+
+/// [`decode_raster`] without narrowing: PNG, TIFF, DPX and PSD pictures of more than 8 bits per
+/// channel keep them. One too large to hold at 16 bits in the memory [`MAX_PIXELS`] allows is
+/// decoded at 8.
+pub(crate) fn decode_frame(name: &str, bytes: &[u8]) -> Result<StillFrame> {
+    if crate::dpx::sniff(bytes) {
+        return crate::dpx::decode_frame(name, bytes, fits_16_bits);
+    }
+    if psd::sniff(bytes) {
+        return psd::decode_frame(name, bytes, fits_16_bits);
+    }
+    if avif::sniff(bytes) || crate::tga::sniff(name, bytes) || ycbcr_tiff::sniff(bytes) || pcraft::sniff(name, bytes) {
+        return Ok(decode_raster(name, bytes)?.into());
+    }
+    let (img, orientation) = load_upright(name, bytes)?;
+    let color = img.color();
+    let (width, height) = (img.width(), img.height());
+    let frame = if color.bytes_per_pixel() > color.channel_count() && fits_16_bits(width, height) {
+        VideoFrame::rgba16(width, height, img.into_rgba16().into_raw())
+    } else {
+        VideoFrame::rgba8(width, height, img.into_rgba8().into_raw())
+    };
+    Ok(StillFrame { frame, has_alpha: color.has_alpha(), orientation })
+}
+
 /// Most pixels a decoded still may have: 1 GiB of RGBA, as the other raster decoders allow. The
 /// image crate's own allocation limit covers the native decode only, not the RGBA copy made after it.
 const MAX_PIXELS: u64 = 1 << 28;
+
+/// Whether a `w`×`h` picture keeps 16 bits per channel: half of [`MAX_PIXELS`], the same memory.
+fn fits_16_bits(w: u32, h: u32) -> bool {
+    u64::from(w) * u64::from(h) <= MAX_PIXELS / 2
+}
 
 /// Refuse a picture whose header (read without decoding pixels) declares more than [`MAX_PIXELS`].
 fn check_pixel_count(name: &str, bytes: &[u8]) -> Result<()> {
@@ -282,8 +350,9 @@ impl StillSource {
         if hdr::sniff(bytes) {
             return hdr::still(name, bytes);
         }
-        let r = decode_raster(name, bytes)?;
-        Ok(Self::from_rgba(name, r.width, r.height, r.rgba, r.has_alpha, bytes.len() as u64).with_orientation(r.orientation))
+        let s = decode_frame(name, bytes)?;
+        let orientation = s.orientation;
+        Ok(Self::from_frame(name, s, bytes.len() as u64).with_orientation(orientation))
     }
 
     /// Record the orientation the decoder applied; `from_rgba` pictures are already
@@ -294,20 +363,25 @@ impl StillSource {
     }
 
     pub fn from_rgba(name: &str, w: u32, h: u32, rgba: Vec<u8>, has_alpha: bool, file_size: u64) -> Self {
+        let frame = VideoFrame::rgba8(w, h, rgba);
+        Self::from_frame(name, StillFrame { frame, has_alpha, orientation: Orientation::NoTransforms }, file_size)
+    }
+
+    fn from_frame(name: &str, still: StillFrame, file_size: u64) -> Self {
         let codec = name.rsplit('.').next().unwrap_or("image").to_ascii_uppercase();
         let info = MediaInfo {
             name: name.to_string(),
             kind: MediaKind::Still,
             duration: DEFAULT_STILL_DURATION,
             video: Some(VideoStreamInfo {
-                width: w,
-                height: h,
+                width: still.frame.width,
+                height: still.frame.height,
                 frame_rate: FrameRate::FPS_29_97,
                 par: (1, 1),
                 codec,
-                pixel_format: if has_alpha { "RGBA 8-bit".into() } else { "RGB 8-bit".into() },
+                pixel_format: still.pixel_format(),
                 color: filmcraft_color::ColorInfo::SRGB_FULL,
-                has_alpha,
+                has_alpha: still.has_alpha,
                 bitrate: None,
                 hdr: None,
                 color_assumed: None,
@@ -320,7 +394,7 @@ impl StillSource {
             drop_frame_timecode: false,
             file_size: Some(file_size),
         };
-        Self { info, frame: Arc::new(VideoFrame::rgba8(w, h, rgba)), orientation: Orientation::NoTransforms }
+        Self { info, frame: Arc::new(still.frame), orientation: Orientation::NoTransforms }
     }
 }
 
@@ -336,5 +410,17 @@ impl MediaSource for StillSource {
     }
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<filmcraft_frame::AudioBuffer> {
         Err(MediaError::NoStream("audio"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fits_16_bits;
+
+    #[test]
+    fn stills_keep_16_bits_up_to_134_megapixels() {
+        assert!(fits_16_bits(16_384, 8_192));
+        assert!(!fits_16_bits(16_384, 8_193));
+        assert!(!fits_16_bits(u32::MAX, u32::MAX));
     }
 }

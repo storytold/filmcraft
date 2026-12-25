@@ -359,6 +359,28 @@ fn prepared_upload_matches_inline_conversion() {
     }
 }
 
+/// A 16-bit still is drawn as the CPU draws it, converted beforehand or at upload.
+#[test]
+fn rgba16_layers_match_the_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (w, h) = (64u32, 36u32);
+    let px = (0..w * h).flat_map(|i| [(i * 28) as u16, (i * 91) as u16, (i * 7) as u16, if i % 5 == 0 { 30_000 } else { 65_535 }]).collect();
+    let frame = Arc::new(VideoFrame::rgba16(w, h, px));
+    let layers = vec![PlanLayer { frame, matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None }];
+    let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers };
+    let cpu = execute_cpu(&plan).over_black_rgba8();
+    for prep in [None, Some(prepare(&plan))] {
+        let mut c = GpuCompositor::new(&dev, &q);
+        c.composite_prepared(&plan, prep.as_ref());
+        let (_, _, gpu) = c.read_output().expect("readback");
+        // One byte level tolerates half-float resolve rounding.
+        assert!(gpu.iter().zip(&cpu).all(|(a, b)| a.abs_diff(*b) <= 1), "prepared: {}", prep.is_some());
+    }
+}
+
 /// The upload cache is keyed by pixel-buffer address, so it must keep the buffer alive: otherwise
 /// a new frame allocated at a freed frame's address is drawn with the stale texture (seen as
 /// whole frames from a previous composite in `crates/golden` GPU parity).
