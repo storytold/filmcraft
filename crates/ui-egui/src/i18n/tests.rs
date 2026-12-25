@@ -774,6 +774,8 @@ fn language_commands_switch_and_persist_without_a_document() {
     ] {
         switch_and_check(&mut app, &ctx, name, code, own, earlier);
     }
+    switch_and_check(&mut app, &ctx, "mongolian", "mn", "Монгол", Some(("app.language.bosnian", "Bosanski")));
+    assert_labels(&app, &[("file.open", "Төсөл нээх…")]);
     switch(&mut app, &ctx, "app.language.english");
     assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
 }
@@ -798,6 +800,7 @@ fn system_language_preference_uses_the_host_languages() {
         "pt-br" => "pt-BR",
         "sv" => "sv-FI",
         "tr" => "tr_TR.UTF-8",
+        "mn" => "mn-MN",
         "ru" => "ru-RU",
         "uk" => "uk-UA",
         "hi" => "hi_IN.UTF-8",
@@ -980,13 +983,14 @@ fn japanese_needs_an_installed_font() {
 /// Every letter of each Latin and Cyrillic language FilmCraft offers, with its quotation marks,
 /// even ones no catalog row uses yet. CJK languages need an installed face
 /// (`japanese_needs_an_installed_font`, `chinese_switches_and_persists_or_is_refused_without_a_font`).
-const ALPHABETS: [(&str, &str); 12] = [
+const ALPHABETS: [(&str, &str); 13] = [
     ("bs", "ČĆĐŠŽčćđšž„“”"),
     ("cs", "ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž„“‚‘’"),
     ("de", "ÄÖÜäöüß„“‚‘"),
     ("fr", "ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸàâæçéèêëîïôœùûüÿ«»’"),
     ("id", ""),
     ("it", "ÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú"),
+    ("mn", "АБВГДЕЁЖЗИЙКЛМНОӨПРСТУҮФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмноөпрстуүфхцчшщъыьэюя«»"),
     ("pl", "ĄĆĘŁŃÓŚŹŻąćęłńóśźż„”"),
     ("pt-br", "ÁÂÃÀÇÉÊÍÓÔÕÚÜáâãàçéêíóôõúü"),
     ("ru", "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя«»"),
@@ -1215,5 +1219,96 @@ fn display_guard_catches_retired_marks_without_banning_descriptive_terms() {
         "Volumetrijske zrake",
     ] {
         assert_eq!(retired_feature_label(label), None, "{label}");
+    }
+}
+
+#[test]
+fn mongolian_messages_preserve_names_and_translate_nested_errors() {
+    let _turn = English::hold();
+    set_lang(&egui::Context::default(), code_lang("mn").unwrap());
+    assert_eq!(message("Exported frame to Saved"), "Кадрыг Saved руу экспортоллоо.");
+    assert_eq!(message("Exported frame to /tmp/Өглөө 1.png"), "Кадрыг /tmp/Өглөө 1.png руу экспортоллоо.");
+    assert_eq!(
+        message("command `edit.undo` is not available right now: nothing to undo"),
+        "`edit.undo` командыг одоо ажиллуулах боломжгүй. Буцаах үйлдэл алга."
+    );
+    for (n, noun) in [(1, "file"), (12, "files")] {
+        assert_eq!(message(&format!("Deleted {n} render {noun}")), format!("Боловсруулсан {n} файлыг устгалаа."));
+    }
+    assert_eq!(message("Rendering segment 2 of 5"), "Нийт 5 хэсгээс 2 дахь хэсгийг боловсруулж байна");
+    assert_eq!(message("FFmpeg: E1234"), "FFmpeg: E1234");
+}
+
+#[test]
+fn mongolian_find_matches_display_and_original_values() {
+    use serde_json::json;
+    let _turn = English::hold();
+    let ctx = egui::Context::default();
+    let mut s = english_session();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let mut app = App::new(s, &ctx);
+    set_lang(&ctx, code_lang("mn").unwrap());
+    let s = &mut app.session;
+    for (column, original, shown) in
+        [("Frame Rate", "23.976 fps", "23.976 кадр/с"), ("Audio Info", "48000 Hz - 2 ch", "48000 Гц · 2 суваг"), ("Media Type", "Sequence", "Эвлүүлэг")]
+    {
+        let find = |text: &str| json!({"column":column,"text":text});
+        let en = s.execute("edit.find", find(original)).unwrap();
+        let mn = s.execute("edit.find", find(shown)).unwrap();
+        assert_eq!(mn["items"], en["items"]);
+        assert_eq!(s.execute("edit.findNext", json!({})).unwrap()["items"], en["items"]);
+        let exact = s.execute("edit.find", json!({"column":column,"operator":"matches","text":shown})).unwrap();
+        assert_eq!(exact["items"], en["items"]);
+        let exact_en = s.execute("edit.find", json!({"column":column,"operator":"matches","text":original})).unwrap();
+        assert_eq!(exact_en["items"], en["items"]);
+    }
+    let both = json!({"matchAll":true,"rows":[{"column":"All","text":"Гц · 2 суваг"},{"column":"Frame Rate","text":"fps"}]});
+    let found = s.execute("edit.find", both.clone()).unwrap();
+    let bin = s.execute("file.newSearchBin", both).unwrap();
+    assert_eq!(bin["items"], found["items"]);
+    let excluded = s.execute("edit.find", json!({"column":"All","operator":"doesNotContain","text":"Гц · 2 суваг"})).unwrap();
+    assert!(found["items"].as_array().unwrap().iter().all(|id| !excluded["items"].as_array().unwrap().contains(id)));
+    assert!(s.execute("edit.find", json!({"column":"Frame Rate","text":"КАДР/С","caseSensitive":true})).is_err());
+    assert!(s.execute("edit.find", json!({"column":"Name","text":"кадр/с"})).is_err());
+    for reader in ["en", "fr"] {
+        set_lang(&ctx, code_lang(reader).unwrap());
+        let reopened = s.execute("project.searchBinItems", json!({"bin":bin["bin"]})).unwrap();
+        assert_eq!(reopened["items"], found["items"]);
+    }
+}
+
+#[test]
+fn autosave_path_with_colons_is_preserved() {
+    let _turn = English::hold();
+    let path = "/tmp/edit: take: 2";
+    let error = "permission denied: read only";
+    let english = format!("auto-save to {path}: {error}");
+    let failure = filmcraft_engine::autosave::AutoSaveFailure { path: path.into(), error: error.into() };
+    assert_eq!(auto_save_error(&failure), english);
+    set_lang(&egui::Context::default(), code_lang("mn").unwrap());
+    let shown = auto_save_error(&failure);
+    assert!(shown.starts_with(path) && shown.ends_with(error), "{shown}");
+}
+
+#[test]
+fn saved_search_bin_survives_interface_language_changes() {
+    use serde_json::json;
+    let _turn = English::hold();
+    let ctx = egui::Context::default();
+    let mut s = english_session();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let mut app = App::new(s, &ctx);
+    let s = &mut app.session;
+    let expected = s.execute("edit.find", json!({"column":"Media Type","operator":"matches","text":"Sequence"})).unwrap();
+    for (source, text) in [("mn", "Эвлүүлэг"), ("fr", "Séquence")] {
+        set_lang(&ctx, code_lang(source).unwrap());
+        let bin = s.execute("file.newSearchBin", json!({"column":"Media Type","operator":"matches","text":text})).unwrap();
+        assert_eq!(bin["items"], expected["items"]);
+        for reader in ["en", "fr", "mn", "de"] {
+            set_lang(&ctx, code_lang(reader).unwrap());
+            let result = s.execute("project.searchBinItems", json!({"bin":bin["bin"]})).unwrap();
+            assert_eq!(result["items"], expected["items"], "{source} → {reader}");
+            assert_eq!(result["query"], bin["query"]);
+        }
     }
 }

@@ -825,9 +825,18 @@ enum Msg {
     /// Nothing unsaved (just saved / opened): drop the journal.
     Clean,
     Prefs(AutoSavePrefs),
-    AutoSaveNow(Sender<Result<PathBuf, String>>),
+    AutoSaveNow(Sender<Result<Option<PathBuf>, Arc<AutoSaveFailure>>>),
     Flush(Sender<Result<Option<u64>, String>>),
     Stop,
+}
+
+/// Preserve the destination separately from the OS diagnostic. Either may contain
+/// the separator used by the English command result.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("auto-save to {}: {error}", path.display())]
+pub struct AutoSaveFailure {
+    pub path: PathBuf,
+    pub error: String,
 }
 
 /// Worker → session notifications.
@@ -853,6 +862,7 @@ pub enum WorkerEvent {
         path: String,
         revision: u64,
     },
+    AutoSaveFailed(Arc<AutoSaveFailure>),
     Error(String),
 }
 
@@ -1010,14 +1020,17 @@ impl Persistence {
 
     /// Write an auto-save now (if there are unsaved changes) and wait for the result.
     pub fn auto_save_now(&self) -> Result<Option<PathBuf>, String> {
+        self.try_auto_save_now().map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn try_auto_save_now(&self) -> crate::Result<Option<PathBuf>> {
+        use crate::EngineError;
         let (tx, rx) = channel();
-        self.tx.send(Msg::AutoSaveNow(tx)).map_err(|_| self.stopped_error())?;
+        self.tx.send(Msg::AutoSaveNow(tx)).map_err(|_| EngineError::Other(self.stopped_error()))?;
         match rx.recv_timeout(Duration::from_secs(60)) {
-            Ok(Ok(p)) => Ok(Some(p)),
-            Ok(Err(e)) if e.is_empty() => Ok(None),
-            Ok(Err(e)) => Err(e),
-            Err(RecvTimeoutError::Timeout) => Err("auto-save timed out".into()),
-            Err(RecvTimeoutError::Disconnected) => Err(self.stopped_error()),
+            Ok(result) => result.map_err(EngineError::AutoSave),
+            Err(RecvTimeoutError::Timeout) => Err(EngineError::Other("auto-save timed out".into())),
+            Err(RecvTimeoutError::Disconnected) => Err(EngineError::Other(self.stopped_error())),
         }
     }
 
@@ -1038,6 +1051,7 @@ impl Persistence {
                     (self.status.last_serialize_ms, self.status.last_write_ms, self.status.last_bytes) = (*serialize_ms, *write_ms, *bytes);
                 }
                 WorkerEvent::SavedProject { .. } => {}
+                WorkerEvent::AutoSaveFailed(failure) => self.status.last_error = Some(failure.to_string()),
                 WorkerEvent::Error(m) => self.status.last_error = Some(m.clone()),
             }
         }
@@ -1217,8 +1231,7 @@ impl Worker {
                     }
                 }
                 Some(Msg::AutoSaveNow(reply)) => {
-                    let r = if self.latest.is_some() { self.auto_save() } else { Err(String::new()) };
-                    let _ = reply.send(r);
+                    let _ = reply.send(self.auto_save());
                 }
                 Some(Msg::Flush(ack)) => {
                     let result = match self.latest.as_ref() {
@@ -1327,8 +1340,8 @@ impl Worker {
         self.journaled = 0;
     }
 
-    fn auto_save(&mut self) -> Result<PathBuf, String> {
-        let Some(s) = &self.latest else { return Err("nothing to save".into()) };
+    fn auto_save(&mut self) -> Result<Option<PathBuf>, Arc<AutoSaveFailure>> {
+        let Some(s) = &self.latest else { return Ok(None) };
         let scratch = crate::project_tools::trusted_scratch(s.project.settings.scratch.auto_save.as_deref(), s.path.as_deref(), &self.prefs.scratch_folders);
         let (dir, name) = match (&s.path, scratch) {
             // Project Settings ▸ Scratch Disks ▸ Project Auto Save
@@ -1371,12 +1384,13 @@ impl Worker {
                         Err(e) => self.error(format!("saving {p}: {e}")),
                     }
                 }
-                Ok(path)
+                Ok(Some(path))
             }
             Err(e) => {
-                let m = format!("auto-save to {}: {e}", dir.display());
-                self.error(m.clone());
-                Err(m)
+                let failure = Arc::new(AutoSaveFailure { path: dir, error: e.to_string() });
+                log::warn!("auto-save: {failure}");
+                let _ = self.events.send(WorkerEvent::AutoSaveFailed(failure.clone()));
+                Err(failure)
             }
         }
     }
@@ -1544,11 +1558,20 @@ mod worker_failure_tests {
 
     #[test]
     fn worker_remains_available_after_an_ordinary_write_error() {
-        let (mut s, dir) = session("write-error", |_| 0);
+        let (mut s, dir) = session(if cfg!(unix) { "write-error: take" } else { "write-error" }, |_| 0);
         let blocked = dir.join(names::AUTO_SAVE_DIR);
         fs::write(&blocked, b"occupied directory path").unwrap();
-        assert!(s.execute("file.autoSaveNow", json!({})).is_err());
+        let error = s.execute("file.autoSaveNow", json!({})).unwrap_err().to_string();
         s.poll_persistence();
+        // The UI must never have to split the English diagnostic to recover the directory.
+        for source in ["file.autoSaveNow", "autosave"] {
+            let entry = s.log.entries.iter().find(|e| e.source == source).unwrap();
+            assert_eq!(entry.auto_save.as_ref().unwrap().path, blocked);
+            assert_eq!(entry.message, error);
+        }
+        assert!(s.events.iter().any(|event| matches!(event,
+            Event::Toast { message, error: true, auto_save: Some(failure) } if message == &error && failure.path == blocked
+        )));
         assert_eq!(s.execute("file.autoSaveStatus", json!({})).unwrap()["running"], true);
         assert!(s.persistence.as_ref().unwrap().status.last_error.as_deref().unwrap().contains("auto-save to"));
         assert_eq!(failure_toasts(&mut s), 1);

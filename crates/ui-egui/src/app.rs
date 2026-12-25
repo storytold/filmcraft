@@ -137,6 +137,7 @@ impl FilmcraftApp {
             test_now: None,
             loudness: None,
             status_seen: (String::new(), 0.0),
+            status_auto_save: None,
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
@@ -429,7 +430,10 @@ impl FilmcraftApp {
                     }
                 }
                 filmcraft_engine::Event::RevealInProject(item) => self.reveal_in_project(item),
-                filmcraft_engine::Event::Toast { message, .. } => self.status(message),
+                filmcraft_engine::Event::Toast { message, auto_save, .. } => {
+                    self.status(message);
+                    self.status_auto_save = auto_save;
+                }
                 filmcraft_engine::Event::ProjectChanged { .. } => {}
             }
         }

@@ -712,8 +712,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         crate::panels::graphics::select_tool(app, ctx, tool);
     }
     if let Some(w) = s("workspace") {
-        let name = crate::dock::find(&app.workspaces, w).ok_or_else(|| format!("unknown workspace `{w}`"))?;
-        app.set_workspace(&name);
+        let id = crate::dock::workspace_id(&app.workspaces, w).ok_or_else(|| format!("unknown workspace `{w}`"))?;
+        app.set_workspace_id(&id);
     }
     if let Some(m) = s("mode") {
         let mode = match m.to_ascii_lowercase().as_str() {

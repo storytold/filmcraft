@@ -65,7 +65,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         let title = match (panel, &self.timeline_title) {
             (PanelKind::Timeline, Some(title)) => title.clone(),
             (PanelKind::Bin(n), _) if let Some(title) = bin_title(*n) => title,
-            _ => crate::i18n::I18N.t(crate::i18n::lang(), panel.title()).to_string(),
+            _ => crate::i18n::I18N.tc(crate::i18n::lang(), "dock", panel.title()).to_string(),
         };
         // The video viewers float as document windows, say on a second display; the other panels
         // are tool windows.
@@ -389,6 +389,15 @@ impl FilmcraftApp {
         }
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;
+        if language == "mn" {
+            ctx.plugin_or_default::<crate::i18n::compact::CompactLabels>().lock().tabs(
+                output.sources.iter().filter_map(
+                    |source| {
+                        if let SourceKind::Tab(panel) = source.kind { Some((source.viewport, source.rect, panel)) } else { None }
+                    },
+                ),
+            );
+        }
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.
         self.run_forwarded_keys(&ctx, output.window_events);

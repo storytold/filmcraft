@@ -409,6 +409,8 @@ pub struct FilmcraftApp {
     pub(crate) loudness: Option<(filmcraft_audio_dsp::LoudnessMeter, i64)>,
     /// Status message last shown and when it first appeared (messages expire after a few seconds).
     status_seen: (String, f64),
+    /// Keep the original arguments while an auto-save toast is displayed.
+    status_auto_save: Option<std::sync::Arc<filmcraft_engine::autosave::AutoSaveFailure>>,
     /// A paused monitor drew a stand-in (nearest cached) picture last frame: its exact frame is
     /// still decoding.
     pub(crate) monitor_inexact: bool,

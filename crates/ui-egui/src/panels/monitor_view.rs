@@ -402,12 +402,13 @@ fn guide_entries(app: &FilmcraftApp) -> Vec<craft::ui::patterns::form_dialogs::L
 
 fn open_manage_guides(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which) {
     use craft::ui::patterns::form_dialogs::{HostedListManager, ListManagerAction, ListManagerLayout, ListManagerWords};
-    let words = ListManagerWords::default();
+    let words = crate::i18n::dialog_words::<ListManagerWords>();
     let mut apply = ListManagerAction::run(&words).keeps_open();
     apply.id = "apply".into();
     apply.label = tl!("Apply").into();
     // Production's: the templates' list, Apply, Delete and Close in one row under it.
-    let dialog = HostedListManager::new("guides.manage", tl!("Manage Guides"), tl!("Name"), vec![apply, ListManagerAction::delete(&words)])
+    let delete = ListManagerAction::delete(&words);
+    let dialog = HostedListManager::new("guides.manage", tl!("Manage Guides"), tl!("Name"), vec![apply, delete])
         .automation_key("guides.manage")
         .layout(ListManagerLayout::Stacked)
         .empty(tl!("No saved guide templates."))

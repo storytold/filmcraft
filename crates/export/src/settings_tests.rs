@@ -720,6 +720,22 @@ fn write_and_check_adts_aac(p: &Arc<Project>, seq: ItemId, sources: &SourceMap, 
 }
 
 #[test]
+fn translated_summary_keeps_the_resolved_keyframe_interval_and_size() {
+    let settings = ExportSettings { format: Format::H264, keyframe_distance: Some(37), ..Default::default() };
+    let duration = Tick(10 * TICKS_PER_SECOND);
+    let english = settings.summary(1920, 1080, FrameRate::FPS_24, 48_000, duration);
+    let localized = settings.summary_with_labels(1920, 1080, FrameRate::FPS_24, 48_000, duration, |label| match label {
+        "keyframe every {n} frames" => "{n} frames per keyframe",
+        "Stereo" => "two channels",
+        other => other,
+    });
+    assert!(english.video.contains("keyframe every 37 frames"));
+    assert!(localized.video.contains("37 frames per keyframe"));
+    assert!(localized.audio.contains("two channels"));
+    assert_eq!(localized.estimated_bytes, english.estimated_bytes);
+}
+
+#[test]
 fn aac_audio_settings_and_names() {
     assert_eq!(Format::from_name("m4a"), Some(Format::Aac));
     assert_eq!(Format::from_name("AAC Audio"), Some(Format::Aac));

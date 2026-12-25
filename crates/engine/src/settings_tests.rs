@@ -882,7 +882,7 @@ fn auto_transcribe_sequence_clips_failures_warn_and_keep_the_placement() {
             _ => "not available in this build",
         };
         assert!(s.log.entries.iter().any(|e| e.level == crate::panels::Level::Warning && e.source == "source.insert" && e.message.contains(reason)));
-        assert!(s.events.iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains(reason))));
+        assert!(s.events.iter().any(|e| matches!(e, crate::Event::Toast { message, error: true, .. } if message.contains(reason))));
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(s.project.to_json(), before);
         s.execute("edit.redo", json!({})).unwrap();

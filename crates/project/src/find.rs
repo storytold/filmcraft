@@ -53,13 +53,13 @@ impl FindOp {
         let k = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
         FindOp::ALL.into_iter().find(|o| o.name().to_ascii_lowercase() == k || o.label().to_ascii_lowercase().replace(' ', "") == k)
     }
-    fn test(self, hay: &str, needle: &str) -> bool {
+    // Negate DoesNotContain once, after checking all columns and spellings.
+    fn positive_match(self, hay: &str, needle: &str) -> bool {
         match self {
-            FindOp::Contains => hay.contains(needle),
+            FindOp::Contains | FindOp::DoesNotContain => hay.contains(needle),
             FindOp::Matches => hay == needle,
             FindOp::BeginsWith => hay.starts_with(needle),
             FindOp::EndsWith => hay.ends_with(needle),
-            FindOp::DoesNotContain => !hay.contains(needle),
         }
     }
 }
@@ -126,6 +126,14 @@ pub fn metadata_id(key: &str) -> String {
     format!("metadata:{key}")
 }
 
+// Only generated values have aliases. Never translate names, paths or user metadata.
+include!(concat!(env!("OUT_DIR"), "/find_aliases.rs"));
+
+/// The Metadata panel shows the codec on a separate row.
+pub fn audio_info(a: &filmcraft_media::AudioStreamInfo) -> String {
+    format!("{} Hz - {} ch", a.sample_rate, a.channels)
+}
+
 /// The text of one column of an item (empty when the item has no such value).
 pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
     if let Some(key) = metadata_key(column) {
@@ -154,7 +162,7 @@ pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
             .and_then(|m| m.info.video.as_ref())
             .map(|v| format!("{} x {} ({:.4}) {}", v.width, v.height, v.par.0 as f64 / v.par.1.max(1) as f64, v.codec))
             .unwrap_or_default(),
-        "audio info" => media.and_then(|m| m.info.audio()).map(|a| format!("{} Hz - {} ch {}", a.sample_rate, a.channels, a.codec)).unwrap_or_default(),
+        "audio info" => media.and_then(|m| m.info.audio()).map(|a| format!("{} {}", audio_info(a), a.codec)).unwrap_or_default(),
         "file path" | "path" => match media.map(|m| &m.media) {
             Some(MediaRef::File { path }) => path.clone(),
             _ => String::new(),
@@ -177,23 +185,39 @@ impl FindQuery {
         self.active_rows().next().is_none()
     }
 
-    /// Does `s` satisfy the row's operator?
-    fn row_matches_text(&self, r: &FindRow, s: &str) -> bool {
-        if self.case_sensitive { r.op.test(s, &r.text) } else { r.op.test(&s.to_lowercase(), &r.text.to_lowercase()) }
-    }
-
     fn row_matches(&self, p: &Project, it: &ProjectItem, r: &FindRow) -> bool {
-        if r.column.is_empty() || r.column.eq_ignore_ascii_case("all") {
-            let mut texts: Vec<String> = COLUMNS[1..].iter().map(|c| column_text(p, it, c)).collect();
-            texts.extend(it.metadata.values().cloned());
-            // "does not contain": no column contains the text; otherwise one column is enough
-            return if r.op == FindOp::DoesNotContain {
-                texts.iter().all(|t| self.row_matches_text(r, t))
-            } else {
-                texts.iter().any(|t| self.row_matches_text(r, t))
-            };
-        }
-        self.row_matches_text(r, &column_text(p, it, &r.column))
+        let hits = |text: &str| {
+            if self.case_sensitive { r.op.positive_match(text, &r.text) } else { r.op.positive_match(&text.to_lowercase(), &r.text.to_lowercase()) }
+        };
+        let column_hits = |column: &str| {
+            let original = column_text(p, it, column);
+            if hits(&original) {
+                return true;
+            }
+            if column.eq_ignore_ascii_case("Media Type") || column.eq_ignore_ascii_case("type") {
+                return aliases(&original).iter().any(|label| hits(label));
+            }
+            if column.eq_ignore_ascii_case("Frame Rate")
+                && let Some(rate) = original.strip_suffix(" fps")
+            {
+                return aliases("{rate} fps").iter().any(|template| hits(&template.replace("{rate}", rate)));
+            }
+            if column.eq_ignore_ascii_case("Audio Info") {
+                // The panel displays the codec separately. Also match its short summary.
+                let Some(audio) = p.resolve_media(it.id).and_then(|(_, m, _)| m.info.audio()) else { return false };
+                return hits(&audio_info(audio))
+                    || aliases("{rate} Hz - {channels} ch")
+                        .iter()
+                        .any(|template| hits(&template.replace("{rate}", &audio.sample_rate.to_string()).replace("{channels}", &audio.channels.to_string())));
+            }
+            false
+        };
+        let found = if r.column.is_empty() || r.column.eq_ignore_ascii_case("all") {
+            COLUMNS[1..].iter().any(|c| column_hits(c)) || it.metadata.values().any(|t| hits(t))
+        } else {
+            column_hits(&r.column)
+        };
+        if r.op == FindOp::DoesNotContain { !found } else { found }
     }
 
     /// Does the item match? Graphic sources (not shown in the Project panel) never match.
@@ -227,6 +251,19 @@ mod tests {
     use crate::tests::add_generator_clip;
     use crate::{FrameRate, Generator, Label, Project, Tick, TimeRange};
     use filmcraft_media::generators::GeneratorSource;
+
+    #[test]
+    fn saved_predicate_is_live_without_a_language_provider() {
+        let mut p = Project::new("Sequence search");
+        let saved = r#"{"rows":[{"column":"Media Type","op":"matches","text":"Эвлүүлэг"}]}"#;
+        let query: FindQuery = serde_json::from_str(saved).unwrap();
+        assert!(query.find(&p).is_empty());
+        let id = p.new_sequence("New", Default::default(), 1, 1, None);
+        assert_eq!(query.find(&p), vec![id]);
+        assert_eq!(FindQuery::simple("Media Type", FindOp::Matches, "Séquence").find(&p), vec![id]);
+        assert!(FindQuery::simple("Media Type", FindOp::DoesNotContain, "Эвлүүлэг").find(&p).is_empty());
+        assert!(FindQuery::simple("Name", FindOp::Matches, "Эвлүүлэг").find(&p).is_empty());
+    }
 
     /// A subclip of a subclip shows its media's values in the columns: the streams from the media,
     /// frame rate and duration at the media's rate, as every panel reads them.

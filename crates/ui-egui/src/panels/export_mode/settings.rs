@@ -77,7 +77,7 @@ fn select_listing(
         .iter()
         .enumerate()
         .map(|(index, (choice, reason))| {
-            let mut entry = Entry::new(index, crate::i18n::t(choice).to_string()).key(format!("option.{index}"));
+            let mut entry = Entry::new(index, crate::i18n::tr_ctx("export", choice).to_string()).key(format!("option.{index}"));
             if let Some(reason) = reason {
                 entry = entry.disabled_reason(reason.to_string());
             }
@@ -92,7 +92,7 @@ fn select_listing(
     let listed = choices.iter().position(|(choice, _)| choice == selected);
     let mut select = Select::new(label.to_owned(), Bind::given(listed.unwrap_or(choices.len())), &entries).automation_key(key.to_owned());
     if listed.is_none() {
-        select = select.placeholder(crate::i18n::t(selected).to_string());
+        select = select.placeholder(crate::i18n::tr_ctx("export", selected).to_string());
     }
     if listing == Listing::Whole {
         select = select.lists_every_option();
@@ -615,11 +615,11 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
             } else if let Some(bpp) = s.adaptive_bitrate {
-                // the adaptive rate and its Set button share the row, as production's
+                // Keep the manual control readable if the translated rate fills the row.
                 Field::new(tl!("Target Bitrate")).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         Text::new(tlf!("Adaptive ({bpp} bits per pixel)", bpp)).show(ui);
-                        if clicked(&Button::new(tl!("Set")).automation_key("export.video.fixedBitrate").show(ui)) {
+                        if clicked(&Button::new(crate::i18n::tr_ctx("export", "Set")).automation_key("export.video.fixedBitrate").show(ui)) {
                             s.adaptive_bitrate = None;
                         }
                     });
@@ -629,7 +629,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     let field = NumberField::new(tl!("Target"), Bind::given(Some(s.bitrate_kbps as f64 / 1000.0)))
                         .range(0.1..=800.0)
                         .scrub_step(0.1)
-                        .unit("Mbps")
+                        .unit(tl!("Mbps"))
                         .fixed_decimals(1)
                         .automation_key("export.video.target");
                     if let Some(mbps) = edited(ui, field) {
@@ -642,7 +642,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                         let field = NumberField::new(tl!("Max"), Bind::given(Some(mbps)))
                             .range(0.1..=1000.0)
                             .scrub_step(0.1)
-                            .unit("Mbps")
+                            .unit(tl!("Mbps"))
                             .fixed_decimals(1)
                             .automation_key("export.video.max");
                         if let Some(mbps) = edited(ui, field) {
@@ -663,7 +663,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                         let field = NumberField::new(tl!("Key Frame Distance"), Bind::given(Some(f64::from(*k))))
                             .range(1.0..=600.0)
                             .scrub_step(1.0)
-                            .unit("frames")
+                            .unit(tl!("frames"))
                             .fixed_decimals(0)
                             .automation_key("export.video.keyframe");
                         if let Some(frames) = edited(ui, field) {
@@ -708,7 +708,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                             let field = NumberField::new(tl!("Lookahead"), Bind::given(Some(f64::from((*la).min(max_la)))))
                                 .range(1.0..=f64::from(max_la))
                                 .scrub_step(1.0)
-                                .unit("frames")
+                                .unit(tl!("frames"))
                                 .fixed_decimals(0)
                                 .automation_key("export.video.lookaheadFrames");
                             if let Some(frames) = edited(ui, field) {
@@ -723,10 +723,10 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             // every machine without one keeps the built-in encoder.
             // H.265 and AV1 have only hardware encoders: choosing the format is the opt-in.
             if !hevc {
-                Field::new("Hardware Encoding").show(ui, |ui, _| {
+                Field::new(tl!("Hardware Encoding")).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         if let Some(on) = Checkbox::new(Bind::given(s.hardware_encoding == HardwareEncoding::Auto))
-                            .label("Use the hardware encoder when available")
+                            .label(tl!("Use the hardware encoder when available"))
                             .automation_key("export.video.hardwareEncoding")
                             .show(ui)
                             .value()
@@ -876,7 +876,7 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
     });
     Field::new(tl!("Sample Rate")).show(ui, |ui, _| {
         let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
-        let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
+        let lab = |r: &Option<u32>| r.map(|r| tlf!("{r} Hz", r)).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
         let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
         if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
             s.audio.sample_rate = rates[i];
@@ -897,8 +897,8 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         Field::new(tl!("Audio Bitrate")).show(ui, |ui, _| {
             // MP3 bit rates are Layer III's (16-24 kHz streams stop at 160 kbps)
             let rates: &[u32] = if s.audio_codec() == AudioCodec::Mp3 { &[64, 96, 128, 160, 192, 256, 320] } else { &[128, 160, 192, 256, 320] };
-            let labels: Vec<(String, bool)> = rates.iter().map(|r| (format!("{r} kbps"), true)).collect();
-            if let Some(&r) = select_enabled(ui, tl!("Audio Bitrate"), "export.audio.bitrate", &format!("{} kbps", s.audio.bitrate_kbps), &labels, |_| None)
+            let labels: Vec<(String, bool)> = rates.iter().map(|r| (tlf!("{r} kbps", r), true)).collect();
+            if let Some(&r) = select_enabled(ui, tl!("Audio Bitrate"), "export.audio.bitrate", &tlf!("{r} kbps", r = s.audio.bitrate_kbps), &labels, |_| None)
                 .and_then(|i| rates.get(i))
             {
                 s.audio.bitrate_kbps = r;

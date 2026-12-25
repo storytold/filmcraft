@@ -66,9 +66,12 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     });
     let mut form = HostedParamDialog::new(ctx, "exportFrame", DialogFields::new(), move |fields| {
         let format = StillFormat::ALL.into_iter().find(|f| Some(f.extension()) == fields.text("format")).unwrap_or(StillFormat::Png);
-        let mut depth =
-            Param::new("depth", tl!("Depth"), ParamKind::choice(vec![("8".into(), "8 Bit".into()), ("16".into(), "16 Bit".into())], Some("8".into())))
-                .not_remembered();
+        let mut depth = Param::new(
+            "depth",
+            tl!("Depth"),
+            ParamKind::choice(vec![("8".into(), tl!("8 Bit").into()), ("16".into(), tl!("16 Bit").into())], Some("8".into())),
+        )
+        .not_remembered();
         if !format.supports_16() {
             depth = depth.disabled_option("16", tl!("This format does not support 16 bit"));
         }
@@ -101,9 +104,9 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .values(Bind::bound(fields))
     });
     form.set_notes(vec![
-        format!("{} — {} × {}", if target.source { "Source" } else { "Program" }, target.width, target.height).into(),
+        format!("{} — {} × {}", if target.source { tl!("Source") } else { tl!("Program") }, target.width, target.height).into(),
         target.name.clone().into(),
-        format!("Frame time: {frame_time}").into(),
+        tlf!("Frame time: {frame_time}", frame_time).into(),
     ]);
     form.set_note_key(2, "exportFrame.timecode");
     command_forms::open(app, ctx, form, Box::new(Owner { target, default_folder }))

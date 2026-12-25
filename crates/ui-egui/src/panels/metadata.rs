@@ -21,6 +21,7 @@ use serde_json::json;
 use super::{labels, panel_state::InspectorSource};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
+use crate::i18n::{I18N, lang};
 
 /// Remember the selection source even when both item inspectors are hidden.
 pub(crate) fn follow_selection(app: &mut FilmcraftApp, _ctx: &egui::Context) {
@@ -48,6 +49,15 @@ pub fn target(app: &FilmcraftApp) -> Option<ItemId> {
 
 pub fn field_id(name: &str) -> String {
     if filmcraft_project::find::metadata_key(name).is_some() { format!("metadata.field.{name}") } else { format!("metadata.field.{}", name.replace(' ', "")) }
+}
+
+/// The panel and Find share the displayed spelling of generated fields.
+fn display_value(language: craft::i18n::Lang, column: &str, original: &str) -> Option<String> {
+    match column {
+        "Media Type" => Some(I18N.t(language, original).to_owned()),
+        "Frame Rate" | "Audio Info" => Some(I18N.message(language, original)),
+        _ => None,
+    }
 }
 
 /// Shows the selected item's metadata and commits edits as commands.
@@ -81,9 +91,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         // A field is known by its id (#2535): a custom metadata field keeps the exact name it
                         // was given, untranslated, and its edits and automation key follow the id.
                         let label = if filmcraft_project::find::metadata_key(&f.id).is_some() { f.name.clone() } else { crate::i18n::t(&f.name).to_owned() };
+                        // Only generated, read-only fields have localized values. Preserve user metadata verbatim.
+                        let shown = display_value(lang(), &f.id, &f.value).unwrap_or_else(|| f.value.clone());
                         let mut row = Field::new(label.clone());
                         if !f.editable || f.id == "Label" {
-                            row = row.automation_key(field_id(&f.id)).value(f.value.clone());
+                            row = row.automation_key(field_id(&f.id)).value(shown.clone());
                         }
                         row.show(ui, |ui, _| {
                             if f.id == "Label" {
@@ -110,7 +122,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                                     }
                                 }
                             } else {
-                                SelectableText::new(label.clone(), &f.value).elide(Elide::End).field_inset().show(ui);
+                                SelectableText::new(label.clone(), &shown).elide(Elide::End).field_inset().show(ui);
                             }
                         });
                     }

@@ -89,8 +89,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     step = if back { -1 } else { i64::from(forward) };
                     // production's bar buttons are flat until hovered; Gang shows on in the pressed fill, as
                     // production's bar painted its on button (`t.pressed`), not the labelled toggles' accent tile
-                    matched = Button::new(tl!("Match Playhead")).variant(Variant::GHOST).automation_key("reference.matchPlayhead").show(ui).clicked();
+                    matched = Button::new(tl!("Match Playhead"))
+                        .tooltip(tl!("Move to the current playhead position"))
+                        .variant(Variant::GHOST)
+                        .automation_key("reference.matchPlayhead")
+                        .show(ui)
+                        .clicked();
                     ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged))
+                        .tooltip(tl!("Follow the Program Monitor playhead"))
                         .variant(Variant::GHOST)
                         .active_look(ActiveLook::Pressed)
                         .automation_key("reference.gang")

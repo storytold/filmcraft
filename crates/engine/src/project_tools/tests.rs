@@ -405,10 +405,12 @@ fn edit_original_update_metadata_and_clip_items() {
     s.execute("project.select", json!({"items": [items[0].0]})).unwrap();
     let r = s.execute("edit.editOriginal", json!({})).unwrap();
     assert_eq!(r["paths"], json!([path.to_string_lossy()]));
+    assert_eq!(crate::project_tools::metadata_target_count(&s), 1);
     // generator media has no original file
     let mut d = demo();
     let ocean = item_named(&d, "Ocean_Sunset.mp4");
     d.execute("project.select", json!({"items": [ocean.0]})).unwrap();
+    assert_eq!(crate::project_tools::metadata_target_count(&d), 0);
     assert!(!d.is_enabled("edit.editOriginal"));
     assert!(d.is_enabled("clip.sourceSettings"));
     let ss = d.execute("clip.sourceSettings", json!({})).unwrap();
@@ -825,4 +827,37 @@ fn project_subset_drops_source_graphics_of_items_left_behind() {
     let sub = crate::project_tools::project_subset(&p, &[kept].into_iter().collect());
     assert!(sub.source_graphics.contains_key(&kept));
     assert!(!sub.source_graphics.contains_key(&dropped));
+}
+
+#[test]
+fn metadata_count_matches_linked_timeline_targets_and_project_precedence() {
+    let dir = tmp_dir("metadata-selection");
+    let a = dir.join("timeline.mp4");
+    let b = dir.join("project.mp4");
+    make_movie(&a, DemoScene::Aurora, 64, 36, 8);
+    std::fs::copy(&a, &b).unwrap();
+    let (mut s, items, seq) = session_with(&[&a, &b]);
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    let link = p.alloc_id();
+    let q = p.sequence_mut(seq).unwrap();
+    let video = &mut q.video_tracks[0].items[0];
+    let audio = &mut q.audio_tracks[0].items[0];
+    video.link = Some(link);
+    audio.link = Some(link);
+    s.state.selection = vec![video.id, audio.id];
+    s.state.project_selection.clear();
+
+    let check = |s: &mut Session, expected: ItemId| {
+        let count = crate::project_tools::metadata_target_count(s);
+        let result = s.execute("clip.updateMetadata", json!({})).unwrap();
+        let written = result["written"].as_array().unwrap();
+        assert_eq!(count, written.len() + result["skipped"].as_array().unwrap().len());
+        assert_eq!(count, 1);
+        assert_eq!(written[0]["item"], expected.0);
+    };
+    check(&mut s, items[0]);
+    s.state.project_selection = vec![items[1]];
+    check(&mut s, items[1]);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
 }

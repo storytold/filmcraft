@@ -105,8 +105,8 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
                     .unit(UnitKind::Decibels)
                     // Production's gain fields wrote their tenth ("0.0 dB") where its other form numbers trimmed (q837).
                     .keep_decimals()
+                    // A separate line keeps each radio label visible when the labels have different widths.
                     .under_option(id)
-                    .beside_previous()
                     .enabled_when("mode", id),
             );
         }

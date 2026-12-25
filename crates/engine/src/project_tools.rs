@@ -388,12 +388,18 @@ fn file_path(m: &filmcraft_project::MediaClip) -> Option<&str> {
 fn has_media_selection(s: &Session) -> std::result::Result<(), String> {
     if targets(s, &Value::Null).iter().any(|i| media_of(&s.project, *i).is_some()) { Ok(()) } else { Err("select a clip".into()) }
 }
+fn selected_file_items(s: &Session) -> impl Iterator<Item = ItemId> + '_ {
+    targets(s, &Value::Null).into_iter().filter(|i| media_of(&s.project, *i).is_some_and(|(_, m)| file_path(m).is_some()))
+}
+
+/// Clips eligible for the Update Metadata confirmation. A project selection takes precedence
+/// over the timeline, where linked video and audio can refer to the same item.
+pub fn metadata_target_count(s: &Session) -> usize {
+    selected_file_items(s).count()
+}
+
 fn has_file_selection(s: &Session) -> std::result::Result<(), String> {
-    if targets(s, &Value::Null).iter().any(|i| media_of(&s.project, *i).is_some_and(|(_, m)| file_path(m).is_some())) {
-        Ok(())
-    } else {
-        Err("select a clip with a media file".into())
-    }
+    if selected_file_items(s).next().is_some() { Ok(()) } else { Err("select a clip with a media file".into()) }
 }
 fn has_original(s: &Session) -> std::result::Result<(), String> {
     has_file_selection(s)
@@ -444,8 +450,8 @@ pub fn query_p(p: &Value, cmd: &str) -> Result<FindQuery> {
     Ok(FindQuery { rows, match_all: bool_p(p, "matchAll").unwrap_or(true), case_sensitive: bool_p(p, "caseSensitive").unwrap_or(false) })
 }
 
-fn search_bin_json(p: &Project, b: &SearchBin) -> Value {
-    json!({"bin": b.id.0, "name": b.name, "query": b.query, "items": b.query.find(p).iter().map(|i| i.0).collect::<Vec<_>>()})
+fn search_bin_json(s: &Session, b: &SearchBin) -> Value {
+    json!({"bin": b.id.0, "name": b.name, "query": b.query, "items": b.query.find(&s.project).iter().map(|i| i.0).collect::<Vec<_>>()})
 }
 
 fn new_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
@@ -460,7 +466,7 @@ fn new_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
         pr.search_bins.push(b.clone());
         Ok(b)
     })?;
-    Ok(search_bin_json(&s.project, &b))
+    Ok(search_bin_json(s, &b))
 }
 
 fn bin_p(s: &Session, p: &Value, cmd: &str) -> Result<SearchBin> {
@@ -470,7 +476,7 @@ fn bin_p(s: &Session, p: &Value, cmd: &str) -> Result<SearchBin> {
 
 fn search_bin_items(s: &mut Session, p: &Value) -> Result<Value> {
     let b = bin_p(s, p, "project.searchBinItems")?;
-    Ok(search_bin_json(&s.project, &b))
+    Ok(search_bin_json(s, &b))
 }
 
 fn edit_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
@@ -487,7 +493,7 @@ fn edit_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(x.clone())
     })?;
-    Ok(search_bin_json(&s.project, &out))
+    Ok(search_bin_json(s, &out))
 }
 
 fn delete_search_bin(s: &mut Session, p: &Value) -> Result<Value> {

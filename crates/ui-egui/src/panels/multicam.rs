@@ -120,21 +120,17 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
     // Production's framed group: the title in the frame, the options at its edge, the offset inside it.
     rows.push(Param::framed(tl!("Synchronize Point")));
     rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))).stacked_options());
-    // Production's Ignore Hours and marker field stand right after their options' labels.
+    // Keep both option labels visible when the localized text has different widths.
+    rows.push(Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode"));
+    rows.push(Param::new("marker", tl!("Clip Marker"), ParamKind::text("")).enabled_when("method", "marker").hint(tl!("first marker")).under_option("marker"));
     rows.push(
-        Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode").beside_previous(),
-    );
-    rows.push(
-        Param::new("marker", tl!("Clip Marker"), ParamKind::text(""))
-            .enabled_when("method", "marker")
-            .hint(tl!("first marker"))
-            .under_option("marker")
-            .beside_previous(),
-    );
-    rows.push(
-        Param::new("offset", if kind == "merge" { tl!("Offset Audio by") } else { tl!("Offset") }, ParamKind::int(Some(-100_000), Some(100_000), 0))
-            .unit(UnitKind::Frames)
-            .unit_label(tl!("frames")),
+        Param::new(
+            "offset",
+            if kind == "merge" { tl!("Offset Audio by") } else { crate::i18n::tr_ctx("sync", "Offset") },
+            ParamKind::int(Some(-100_000), Some(100_000), 0),
+        )
+        .unit(UnitKind::Frames)
+        .unit_label(tl!("frames")),
     );
     match kind {
         "synchronize" => {

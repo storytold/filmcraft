@@ -38,6 +38,24 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Search Bin compatibility
+
+A Search Bin saves its query in `project.search_bins`. FilmCraft runs the query again
+when you open the bin. In the same build, changing the interface language leaves
+the results unchanged. Find and Search Bins recognize English and the translations
+included in that build for **Media Type**, **Frame Rate** and **Audio Info**.
+
+Two builds that read the same project format can return different results. For
+example, **Media Type ▸ Matches ▸ Эвлүүлэг** finds sequences in builds that include
+the Mongolian label. An older English-only matcher misses them. **Does Not Contain**
+reverses that result. This can also affect queries that search **All** columns.
+The saved query and media remain intact.
+
+Use the same FilmCraft build when collaborators need identical results. If you
+share the example above with an older build, use **Media Type ▸ Matches ▸ Sequence**.
+Check exclusions after an upgrade, since a newly recognized translation may
+exclude more items.
+
 ### Light Leaks in older projects
 
 New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.

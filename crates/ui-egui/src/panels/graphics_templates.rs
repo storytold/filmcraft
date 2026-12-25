@@ -505,6 +505,7 @@ fn frame_field(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, merge: &
             .sizing(craft::ui::contract::Sizing::Content)
             .fit(craft::ui::text::NumberFit::Value)
             .unit_kind(UnitKind::Frames)
+            .unit(tl!("fr"))
             .range(0.0..=100_000.0)
             .automation_key(format!("graphics.{group}.{name}"))
             .show(ui)

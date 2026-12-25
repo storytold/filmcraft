@@ -398,14 +398,14 @@ fn typed_body(
         let was_open = open;
         let enabled = sec.key().and_then(|key| st.get(key)).and_then(|v| v.as_bool());
         // Production's sound sections are panel sections under a rule, taller than its section buttons.
-        let mut section = UiSection::new(crate::i18n::t(sec.label()).to_string())
+        let mut section = UiSection::new(crate::i18n::tr_ctx("audio", sec.label()).to_string())
             .strength(craft::ui::sections::HeaderStrength::Strong)
             .open(Bind::bound(&mut open))
             .automation_key(format!("essentialSound.section.{}", sec.label()));
         if let (Some(on), Some(key)) = (enabled, sec.key()) {
             section = section.controls(move |ui, _| {
                 // The section's heading is the switch's visible label: the switch names itself without showing it again.
-                let shown = Field::new(crate::i18n::t(sec.label()).to_string())
+                let shown = Field::new(crate::i18n::tr_ctx("audio", sec.label()).to_string())
                     .side(SideLabel::new().kind(LabelKind::Hidden))
                     .sizing(Sizing::Content)
                     .show(ui, |ui, _| Switch::new(Bind::given(on)).automation_key(format!("essentialSound.section.{}.toggle", sec.label())).show(ui).events);

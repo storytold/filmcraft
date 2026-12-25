@@ -184,6 +184,8 @@ pub enum EngineError {
     /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
     #[error("{0}")]
     UnsavedChanges(String),
+    #[error(transparent)]
+    AutoSave(Arc<autosave::AutoSaveFailure>),
     #[error("{0}")]
     Other(String),
 }
@@ -648,6 +650,9 @@ pub enum Event {
     },
     Toast {
         message: String,
+        /// Display arguments only. The wire format keeps the original English message.
+        #[serde(skip)]
+        auto_save: Option<Arc<autosave::AutoSaveFailure>>,
         error: bool,
     },
     OpenSequence(ItemId),
@@ -1034,9 +1039,13 @@ impl Session {
                 {
                     self.saved_revision = revision;
                 }
+                autosave::WorkerEvent::AutoSaveFailed(failure) => {
+                    self.log.auto_save_error("autosave", failure.clone());
+                    self.events.push(Event::Toast { message: failure.to_string(), error: true, auto_save: Some(failure) });
+                }
                 autosave::WorkerEvent::Error(m) => {
                     self.log.push(panels::Level::Error, "autosave", m.clone());
-                    self.events.push(Event::Toast { message: m, error: true });
+                    self.events.push(Event::Toast { auto_save: None, message: m, error: true });
                 }
                 _ => {}
             }
@@ -1212,12 +1221,15 @@ impl Session {
         {
             let message = format!("Automatic transcription: {e}");
             self.log.push(panels::Level::Warning, id, message.clone());
-            self.events.push(Event::Toast { message, error: true });
+            self.events.push(Event::Toast { auto_save: None, message, error: true });
         }
         if self.exec_depth == 0
             && let Err(e) = &r
         {
-            self.log.push(panels::Level::Error, id, e.to_string());
+            match e {
+                EngineError::AutoSave(failure) => self.log.auto_save_error(id, failure.clone()),
+                _ => self.log.push(panels::Level::Error, id, e.to_string()),
+            }
         }
         self.sync_persistence();
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
@@ -1717,14 +1729,14 @@ impl Session {
     pub fn toast(&mut self, msg: impl Into<String>) {
         let message = msg.into();
         self.log.push(panels::Level::Info, "app", message.clone());
-        self.events.push(Event::Toast { message, error: false });
+        self.events.push(Event::Toast { auto_save: None, message, error: false });
     }
 
     /// An error message for the user (a toast, and an Events panel entry from `source`).
     pub fn error_toast(&mut self, source: &str, msg: impl Into<String>) {
         let message = msg.into();
         self.log.push(panels::Level::Error, source, message.clone());
-        self.events.push(Event::Toast { message, error: true });
+        self.events.push(Event::Toast { auto_save: None, message, error: true });
     }
 
     pub fn drain_events(&mut self) -> Vec<Event> {

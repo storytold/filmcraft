@@ -141,6 +141,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
                 .companions([field]),
             );
             let path = scratch[disk]["path"].as_str().unwrap_or_default();
+            let path = if path == "(data directory until the project is saved)" { crate::i18n::t(path) } else { path };
             scratch_rows.push(Param::read_only_text(format!("scratch.{disk}.path"), "", tlf!("Path: {path}", path)).full_width());
         }
         let ingest_rows = vec![

@@ -72,7 +72,7 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
         // Production framed each group's rows in a box with its title.
         params.push(Param::framed(title));
         let amount = if kind == "submix" { 0 } else { 1 };
-        params.push(Param::new(format!("{kind}.amount"), tl!("Amount"), ParamKind::int(Some(0), Some(99), amount)));
+        params.push(Param::new(format!("{kind}.amount"), crate::i18n::tr_ctx("tracks", "Amount"), ParamKind::int(Some(0), Some(99), amount)));
         // Placement n means n existing tracks precede the new tracks: 0 is before the first,
         // and 1 is after the first.
         let mut options = vec![("0".to_string(), tl!("Before First Track").into())];

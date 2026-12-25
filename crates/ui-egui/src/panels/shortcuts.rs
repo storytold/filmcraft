@@ -42,6 +42,10 @@ fn options() -> Options {
 /// Opens the dialog (Edit ▸ Keyboard Shortcuts…) over copies of the session's keymap and sets.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let (keymap, profiles, builtins) = app.session.shortcuts.editing_copy();
+    if crate::i18n::code(lang()) == "mn" {
+        craft::ui::runtime::windows::WindowHost::of(ctx).keep_access_trees();
+        ctx.plugin_or_default::<crate::i18n::compact::CompactLabels>().lock().shortcuts(&keymap);
+    }
     let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options()).automation_key("shortcuts");
     super::dialogs::host(ctx).with(|host| {
         host.open(dialog);
@@ -53,7 +57,13 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     tell_dropped(app, ctx);
     let host = super::dialogs::host(ctx);
-    match host.with(|host| host.take::<HostedShortcuts>()) {
+    let result = host.with(|host| host.take::<HostedShortcuts>());
+    if result.is_some()
+        && let Some(plugin) = ctx.plugin_opt::<crate::i18n::compact::CompactLabels>()
+    {
+        plugin.lock().close_shortcuts();
+    }
+    match result {
         Some(DialogResult::Ok(answer)) => return app.session.shortcuts.accept(answer.keymap, answer.profiles),
         Some(_) => return app.session.shortcuts.end_preview(),
         None => {}
