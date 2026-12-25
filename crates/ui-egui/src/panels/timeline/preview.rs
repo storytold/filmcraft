@@ -7,7 +7,7 @@ use craft::behavior::EditEvent;
 use craft::timeline::ui::{LineOwner, TimelineEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, ClipId as FwClip, TrimKind};
 use filmcraft_project::mixer::{FADER_MIN_DB, LANE_VOLUME};
-use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
+use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::Value;
 
@@ -34,6 +34,8 @@ struct ClipGesture {
     transitions: HashMap<TransitionId, (Tick, Tick, TrackId)>,
     /// The transitions the edit removes: the Timeline hides them while it runs.
     removed: HashSet<TransitionId>,
+    /// The sequence a dynamic ripple leaves: the rippled transitions are drawn from it.
+    after: Option<Arc<Sequence>>,
     /// The move copies: the carried transitions stay at home and their copies show as ghosts where they land.
     copy: bool,
     deltas: Vec<(ClipId, Tick)>,
@@ -150,6 +152,12 @@ impl Preview {
     /// Whether the running edit removes the transition `id`.
     pub(crate) fn removes(&self, id: TransitionId) -> bool {
         self.clip.removed.contains(&id)
+    }
+
+    /// The track `track` and its transition `id` as the running dynamic ripple leaves them.
+    pub(crate) fn rippled(&self, track: TrackId, id: TransitionId) -> Option<(&Track, &Transition)> {
+        let tr = self.clip.after.as_deref()?.all_tracks().find(|t| t.id == track)?;
+        Some((tr, tr.transitions.iter().find(|t| t.id == id)?))
     }
 
     /// Whether the running move copies, so a carried transition stays at home and its copy lands where
@@ -277,6 +285,7 @@ impl ClipGesture {
                     .flatten();
                 if let Some(after) = rippled {
                     g.rippled(seq, &after);
+                    g.after = Some(Arc::new(after));
                 } else {
                     for c in Self::partners(app, *clip, *linked) {
                         if let Some((_, it)) = seq.find_item(c) {
@@ -490,10 +499,18 @@ mod tests {
             let shown = on.span(it.id).map(|(start, duration, _)| (start, duration)).or(before);
             assert_eq!(shown, Some((it.start, it.duration)), "{}: the drag shows where the release puts it", it.name);
         }
-        for trn in seq.all_tracks().flat_map(|t| &t.transitions) {
-            let kept = done.all_tracks().flat_map(|t| &t.transitions).any(|t| t.id == trn.id);
-            assert_eq!(on.removes(trn.id), !kept, "a transition the release removes is hidden during the drag, and only that");
+        for (home, trn) in seq.all_tracks().flat_map(|t| t.transitions.iter().map(move |trn| (t, trn))) {
+            let kept = done.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == trn.id).map(|x| (t, x)));
+            assert_eq!(on.removes(trn.id), kept.is_none(), "a transition the release removes is hidden during the drag, and only that");
+            // a kept one is drawn from the track as the release leaves it: its clips, so its cut and reach
+            if let Some((track, after)) = kept {
+                let (shown_track, shown) = on.rippled(home.id, trn.id).expect("the drag knows where a kept transition lands");
+                assert_eq!((shown.start, shown.duration), (after.start, after.duration));
+                let ends = |t: &Track, x: &Transition| filmcraft_edit::transitions::bounds(t, x);
+                assert_eq!(ends(shown_track, shown), ends(track, after), "the reach the release leaves");
+            }
         }
+        assert!(off.clip.after.is_none(), "off, transitions keep their place until the release");
     }
 
     /// A ripple that removes a transition hides it while the drag runs.

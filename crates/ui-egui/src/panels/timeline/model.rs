@@ -301,18 +301,15 @@ impl<'a> SequenceModel<'a> {
     }
 
     fn transition_info(&self, tr: &Track, trn: &Transition, span: TimeRange) -> TransitionInfo {
-        let cut_of = |from: Option<&TrackItem>, to: Option<&TrackItem>| from.map(|c| c.end()).or_else(|| to.map(|c| c.start)).unwrap_or(span.start);
-        // A running ripple moves the cut with the clips it moves; the reach and roll, read from the sequence as it
-        // stands, move with it.
-        let home = cut_of(trn.from.and_then(|c| tr.item(c)), trn.to.and_then(|c| tr.item(c)));
-        let preview = &self.app.tl.preview;
-        let shown = |id: Option<ClipId>| id.and_then(|c| preview.item(c).or_else(|| tr.item(c)));
-        let cut = if preview.copying() { home } else { cut_of(shown(trn.from), shown(trn.to)) };
-        let moved = |r: TimeRange| TimeRange::from_bounds(r.start + (cut - home), r.end() + (cut - home));
+        // A running dynamic ripple draws the transition as the release leaves it: its cut and reach come from the
+        // rippled track.
+        let (tr, trn) = self.app.tl.preview.rippled(tr.id, trn.id).unwrap_or((tr, trn));
+        let end_of = |id: Option<ClipId>| id.and_then(|c| tr.item(c));
+        let cut = end_of(trn.from).map(|c| c.end()).or_else(|| end_of(trn.to).map(|c| c.start)).unwrap_or(span.start);
         let frame = self.seq.settings.frame_rate.frame_duration();
         let drag = |edge| filmcraft_edit::transitions::drag_span(tr, trn, Some(edge), if matches!(edge, filmcraft_edit::Edge::In) { -FAR } else { FAR }, frame);
         let reach = match (drag(filmcraft_edit::Edge::In), drag(filmcraft_edit::Edge::Out)) {
-            (Some((lo, _)), Some((hi, d))) => moved(TimeRange::from_bounds(lo, hi + d)),
+            (Some((lo, _)), Some((hi, d))) => TimeRange::from_bounds(lo, hi + d),
             _ => span,
         };
         let roll = match (trn.from, trn.to) {
