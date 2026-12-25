@@ -16,3 +16,6 @@ filmcraft-project = { workspace = true }
 filmcraft-text = { workspace = true }
 craft-captions = { workspace = true }
 
+
+[features]
+wingman = ["filmcraft-project/wingman"]

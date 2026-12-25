@@ -10,18 +10,23 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-fcproj-format = { workspace = true }
 filmcraft-project = { workspace = true }
 filmcraft-media = { workspace = true }
 log = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tempfile = "3.27"
 craft-docpath = { workspace = true }
-serde = { workspace = true }
 sha2 = "0.10"
+
+[features]
+default = []
+wingman = ["filmcraft-project/wingman"]
 
 [dev-dependencies]
 filmcraft-time = { workspace = true }
