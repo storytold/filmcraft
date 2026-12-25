@@ -28,10 +28,13 @@ fn work_image(w: usize, h: usize) -> Image {
 pub(super) fn sum_blurred(src: &Image, glows: impl IntoIterator<Item = (f32, f32)>) -> Image {
     let mut acc = work_image(src.w, src.h);
     let mut layer = work_image(src.w, src.h);
-    let mut turned = work_image(src.h, src.w);
+    let mut turned = Image::new(0, 0);
     for (sigma, weight) in glows {
         layer.px.par_chunks_mut(1 << 16).zip(src.px.par_chunks(1 << 16)).for_each(|(l, s)| l.copy_from_slice(s));
         let (rx, ry) = gaussian_boxes(src.w, src.h, sigma, sigma);
+        if !ry.is_empty() && turned.w == 0 {
+            turned = work_image(src.h, src.w);
+        }
         box_blur_with(&mut layer, &rx, &ry, false, &mut turned);
         add_weighted(&mut acc, &layer, weight);
     }
