@@ -743,7 +743,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
                         break;
                     };
                     let region: Vec<Vec2> = path.flatten(0.5).into_iter().map(|q| q * k_prev).collect();
-                    let Some(st) = filmcraft_render::track::track_step(&prev, &next, &region, method) else {
+                    let Some(st) = filmcraft_render::track::track_mask_step(&prev, &next, &region, method) else {
                         err = Some(format!("lost track after {} frame(s): not enough detail inside the mask", step - 1));
                         break;
                     };
