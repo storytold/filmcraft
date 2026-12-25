@@ -25,6 +25,7 @@ use egui::{Rect, Sense};
 use serde_json::{Value, json};
 
 use crate::dock::{self, LayoutExt as _, PanelKind};
+use crate::state::Mode;
 use crate::{FilmcraftApp, panels};
 
 /// The label of the main window's dock area.
@@ -241,6 +242,19 @@ impl FilmcraftApp {
 
     pub fn apply_dock(&mut self, action: Action<PanelKind>) -> Result<(), String> {
         self.apply_dock_all(vec![action])
+    }
+
+    /// Whether `panel` is on screen: the shown tab of its frame, and not behind a maximized frame, the full-screen
+    /// Program monitor or another mode.
+    pub(crate) fn shows_panel(&self, panel: PanelKind) -> bool {
+        let dock = &self.ui.dock;
+        let covered = self
+            .ui
+            .keys
+            .maximized
+            .filter(|kept| dock.is_docked(*kept))
+            .is_some_and(|kept| kept != panel && tab_group(dock, kept).is_none_or(|group| !group.contains(&panel)));
+        self.ui.mode == Mode::Edit && !self.ui.fullscreen_program && !covered && dock.is_visible(panel)
     }
 
     /// Clicking the Timeline brings the Program monitor to the front of its tab group, as in

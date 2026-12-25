@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use filmcraft_project::{ClipId, marked_end};
 
 use crate::FilmcraftApp;
-use crate::dock::{LayoutExt as _, PanelKind};
+use crate::dock::PanelKind;
 use crate::state::{Mode, Tool};
 
 pub struct UiCommand {
@@ -1153,8 +1153,8 @@ fn route_command(
             app.playback.looping = !app.playback.looping;
             return Ok(json!({"loop": app.playback.looping}));
         }
-        // The Timeline's when it shows: a `TimeCommand` goes to a monitor's time bar when that was the last one used.
-        "view.zoomToSequence" if app.session.active_sequence().is_some() && app.ui.dock.is_visible(PanelKind::Timeline) => {
+        // The Timeline's when it is on screen: a `TimeCommand` goes to a monitor's time bar when that was the last one used.
+        "view.zoomToSequence" if app.session.active_sequence().is_some() && app.shows_panel(PanelKind::Timeline) => {
             app.ui.timeline.fit_requested = true;
             return Ok(Value::Null);
         }

@@ -188,6 +188,33 @@ fn zoom_to_sequence_fits_the_timeline_after_a_monitor_bar_was_used() {
     }
 }
 
+/// With the Timeline out of sight, Zoom to Sequence still fits the bar of the maximized monitor, and the Timeline
+/// comes back as it was.
+#[test]
+fn zoom_to_sequence_fits_the_monitor_bar_while_the_timeline_is_out_of_sight() {
+    for (method, params) in [("ui.menu.invoke", json!({"id": "view.zoomToSequence"})), ("ui.key", json!({"key": "Backslash"}))] {
+        let mut d = Driver::demo();
+        d.ok("ui.set", json!({"timeline": {"pps": 400.0}}));
+        d.click("panel.menu.Program");
+        d.click("panel.menu.Program.maximize");
+        d.frames(60);
+        assert!(d.try_rect("panel.Timeline").is_none(), "only the Program monitor shows");
+        let bar = d.rect("program.zoomBar");
+        let (end, y) = (bar[0] + bar[2] - 2.0, bar[1] + bar[3] / 2.0);
+        d.ok("ui.drag", json!({"from": {"x": end, "y": y}, "to": {"x": end - bar[2] / 2.0, "y": y}, "steps": 8}));
+        d.frames(60);
+        assert!(!d.program()["time_zoom"].is_null(), "the monitor's bar is zoomed in");
+        d.ok(method, params);
+        d.frames(60);
+        assert!(d.program()["time_zoom"].is_null(), "{method}: the monitor's bar shows the whole sequence");
+        d.click("panel.menu.Program");
+        d.click("panel.menu.Program.maximize");
+        d.frames(60);
+        assert!(d.try_rect("panel.Timeline").is_some(), "the Timeline is back");
+        assert!(d.app().ui.timeline.time.points_per_second > 200.0, "{method}: the Timeline kept its zoom");
+    }
+}
+
 #[test]
 fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let mut d = Driver::demo();
