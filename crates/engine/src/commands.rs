@@ -345,6 +345,13 @@ fn fps_p(p: &Value, cmd: &str) -> Result<Option<FrameRate>> {
 pub(crate) fn bool_p(p: &Value, k: &str) -> Option<bool> {
     p.get(k).and_then(Value::as_bool)
 }
+/// Drop-frame timecode exists only for the NTSC rates: asking for it at another rate is an error.
+fn check_drop_frame(cmd: &str, drop_frame: Option<bool>, rate: FrameRate) -> Result<()> {
+    if drop_frame == Some(true) && !rate.supports_drop_frame() {
+        return Err(bad(cmd, format!("drop-frame timecode needs a 29.97, 59.94 or 119.88 fps timebase, not {rate}")));
+    }
+    Ok(())
+}
 /// The undo merge key of a command's edits: `derived` (what the command edits) when `merge` is
 /// `true`, and `derived` with the gesture's own key when `merge` is a non-empty key, so the updates
 /// of one gesture share an undo step and the next gesture starts its own; `None` without `merge`.
@@ -1872,7 +1879,7 @@ fn build() -> Vec<CommandSpec> {
             "Sequence…",
             ["File", "New"],
             Some("Cmd+N"),
-            r#"{"name":str,"width":u32=1920,"height":u32=1080,"fps":f64=23.976,"sampleRate":u32=48000,"video":n=3,"audio":n=3,"mix":"Stereo|Mono|5.1|Adaptive"?,"trackType":"Standard|Mono|5.1|Adaptive"?,"fromItem":itemId?,"fromItems":[itemId]?,"bin":binId?}"#,
+            r#"{"name":str,"width":u32=1920,"height":u32=1080,"fps":f64=23.976,"dropFrame":bool=false,"sampleRate":u32=48000,"video":n=3,"audio":n=3,"mix":"Stereo|Mono|5.1|Adaptive"?,"trackType":"Standard|Mono|5.1|Adaptive"?,"fromItem":itemId?,"fromItems":[itemId]?,"bin":binId?}"#,
             always,
             |s, p| s.edit_group("New Sequence", |s| {
                 let bin = bin_p(s, p, "file.newSequence")?;
@@ -1903,6 +1910,10 @@ fn build() -> Vec<CommandSpec> {
                 }
                 if let Some(sr) = checked_u32_p(p, "sampleRate", "file.newSequence")? {
                     st.sample_rate = sr;
+                }
+                if let Some(df) = bool_p(p, "dropFrame") {
+                    check_drop_frame("file.newSequence", Some(df), st.frame_rate)?;
+                    st.drop_frame = df;
                 }
                 if let Some(m) = str_p(p, "mix") {
                     st.audio_master =
@@ -3040,9 +3051,7 @@ fn build() -> Vec<CommandSpec> {
                     None => None,
                 };
                 let rate = fps.or_else(|| s.active_sequence().map(|q| q.settings.frame_rate)).unwrap_or(FrameRate::FPS_23_976);
-                if drop_frame == Some(true) && !rate.supports_drop_frame() {
-                    return Err(bad(CMD, format!("drop-frame timecode needs a 29.97, 59.94 or 119.88 fps timebase, not {rate}")));
-                }
+                check_drop_frame(CMD, drop_frame, rate)?;
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
                 let p = p.clone();
                 let scaled = s.edit_with_display_flag("Sequence Settings", |pr, _| {
