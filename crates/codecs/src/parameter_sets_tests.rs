@@ -256,6 +256,71 @@ fn an_interrupted_search_goes_on_where_it_stopped() {
     assert_eq!(start(None, None), (true, vec![]));
 }
 
+/// The first picture can't be read: a start that has an SPS and a PPS from a later one goes on
+/// without it, one that has none fails, and a cancelled one stays cancelled.
+#[test]
+fn an_unreadable_first_picture_fails_only_the_starts_that_need_it() {
+    let sps: &[u8] = &[0x67, 77, 0, 30, 0x80, 1];
+    let pps: &[u8] = &[0x68, 0x80, 1];
+    let idr: &[u8] = &[0x65, 0x88, 0x80];
+    let units = [unit(&[sps, pps, idr]), unit(&[idr]), unit(&[sps, pps, idr]), unit(&[idr])];
+    let start = |key: usize, error: fn() -> crate::CodecError| {
+        let read = |k: usize, _: usize| if k == 0 { Err(error()) } else { Ok(units[k].clone()) };
+        crate::parameter_sets::ParameterSets::new(false).start(key, units[key].clone(), |i| i.checked_sub(1), read)
+    };
+    let damaged = || crate::CodecError::Container("damaged".into());
+    assert_eq!(start(3, damaged).unwrap(), unit(&[sps, pps, idr]));
+    assert!(matches!(start(1, damaged), Err(crate::CodecError::Container(_))));
+    assert!(matches!(start(3, || crate::CodecError::Cancelled), Err(crate::CodecError::Cancelled)));
+}
+
+/// The sets of a second HEVC layer (stereo, scalable) don't replace the base layer's of the same id.
+#[test]
+fn the_sets_of_another_hevc_layer_are_left_out() {
+    let base = hevc(false);
+    let other: Vec<Vec<u8>> = self::hevc(true)
+        .sets
+        .into_iter()
+        .map(|mut n| {
+            n[1] |= 1 << 3; // nuh_layer_id 1
+            n
+        })
+        .collect();
+    let slice: &[u8] = &[19 << 1, 1, 0x80, 0x80];
+    let nals = |sets: &[Vec<u8>]| unit(&sets.iter().map(Vec::as_slice).chain([slice]).collect::<Vec<_>>());
+    let head = nals(&[base.sets.clone(), other].concat());
+    let sets = crate::parameter_sets::ParameterSets::new(true);
+    let out = sets.start(1, unit(&[slice]), |i| i.checked_sub(1), |_, _| Ok(head.clone())).unwrap();
+    assert_eq!(out, nals(&base.sets));
+}
+
+/// Past its limit a search reads no more pictures but the first; what it read before still counts.
+#[test]
+fn a_search_past_its_limit_uses_what_it_has_read() {
+    let sps = |v: u8| [0x67, 77, 0, 30, 0x80, v];
+    let pps = |v: u8| [0x68, 0x80, v];
+    let idr: &[u8] = &[0x65, 0x88, 0x80];
+    let mut units = vec![unit(&[idr]); 8];
+    units[0] = unit(&[&sps(1), &pps(1), idr]);
+    units[2] = unit(&[&sps(2), &pps(2), idr]);
+    // room for the first search, and no more
+    let sets = crate::parameter_sets::ParameterSets::with_limit(false, 1);
+    let reads = std::cell::RefCell::new(Vec::new());
+    let start = |key: usize| {
+        let read = |k: usize, _: usize| {
+            reads.borrow_mut().push(k);
+            Ok(units[k].clone())
+        };
+        sets.start(key, units[key].clone(), |i| i.checked_sub(1), read).unwrap()
+    };
+    assert_eq!(start(3), unit(&[&sps(2), &pps(2), idr]));
+    assert_eq!(*reads.borrow(), [2, 0]);
+    // pictures 6 to 3 are not read, picture 2 is known
+    assert_eq!(start(7), unit(&[&sps(2), &pps(2), idr]));
+    assert_eq!(start(1), unit(&[&sps(1), &pps(1), idr]));
+    assert_eq!(*reads.borrow(), [2, 0]);
+}
+
 /// A search reads each earlier key picture once, whichever way the requests jump.
 #[test]
 fn earlier_key_pictures_are_read_once() {

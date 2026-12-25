@@ -17,7 +17,9 @@ use crate::{CodecError, Result};
 /// Bytes read at the start of an earlier key picture: its parameter sets come before its slices.
 pub(crate) const HEAD_BYTES: usize = 16 << 10;
 /// Most bytes the searches of one stream may read and keep. At 16 KiB a key picture that is over
-/// 9 hours of 2-second GOPs. Past it, the search goes to the first picture at once.
+/// 9 hours of 2-second GOPs, but about 9 minutes of all-intra video at 30 fps. Past it only the
+/// pictures read so far and the first one count: in a file joined from several streams a decoder
+/// started there can get the sets of another part, and give a wrong picture without an error.
 const MAX_SEARCH_BYTES: usize = 256 << 20;
 
 /// Which parameter set a NAL unit is: its type (VPS, SPS and PPS in the order a decoder needs
@@ -34,17 +36,25 @@ struct Searched {
     own: BTreeMap<usize, Arc<Sets>>,
     /// Bytes read and kept.
     bytes: usize,
+    /// Whether the log says that the limit was reached.
+    warned: bool,
 }
 
 /// The parameter sets of one Annex B stream, looked up as decoders start.
 pub(crate) struct ParameterSets {
     hevc: bool,
+    /// [`MAX_SEARCH_BYTES`].
+    max_bytes: usize,
     searched: Mutex<Searched>,
 }
 
 impl ParameterSets {
     pub(crate) fn new(hevc: bool) -> Self {
-        Self { hevc, searched: Mutex::default() }
+        Self::with_limit(hevc, MAX_SEARCH_BYTES)
+    }
+
+    pub(crate) fn with_limit(hevc: bool, max_bytes: usize) -> Self {
+        Self { hevc, max_bytes, searched: Mutex::default() }
     }
 
     fn nal_type(&self, nal: &[u8]) -> Option<u8> {
@@ -55,9 +65,15 @@ impl ParameterSets {
         self.nal_type(nal).is_some_and(|t| if self.hevc { t < 32 } else { (1..=5).contains(&t) })
     }
 
-    /// The parameter set `nal` is; `None` for another NAL unit or an unreadable or impossible id.
+    /// The parameter set `nal` is; `None` for another NAL unit, an unreadable or impossible id, or
+    /// a set of another HEVC layer than the base one (the decoder skips those, and an id of theirs
+    /// may be one of the base layer's too).
     fn id_of(&self, nal: &[u8]) -> Option<Id> {
         let kind = self.nal_type(nal)?;
+        // nuh_layer_id: the last bit of the first byte and the first five of the second
+        if self.hevc && nal.first()? & 1 | nal.get(1)? >> 3 != 0 {
+            return None;
+        }
         // the id is near the start: past the profile, tier and level in an HEVC SPS
         let rbsp = unescape_rbsp(nal.get(if self.hevc { 2 } else { 1 }..nal.len().min(256))?);
         let mut r = BitReader::new(&rbsp);
@@ -136,15 +152,19 @@ impl ParameterSets {
         };
         let mut at = key;
         while let Some(k) = key_before(at).filter(|&k| 0 < k && k < at) {
-            let Some(own) = self.own_sets(k, &read)? else { break };
+            at = k;
+            let Some(own) = self.own_sets(k, &read)? else { continue };
             take(&own);
             if self.complete(&own) {
                 break;
             }
-            at = k;
         }
-        if let Some(own) = self.own_sets(0, &read)? {
-            take(&own);
+        match self.own_sets(0, &read) {
+            Ok(own) => own.iter().for_each(|own| take(own)),
+            Err(CodecError::Cancelled) => return Err(CodecError::Cancelled),
+            // a damaged first picture must not cost the pictures that can do without it
+            Err(e) if self.complete(&sets) => log::debug!("parameter sets: the first picture can't be read: {e}"),
+            Err(e) => return Err(e),
         }
         Ok(sets)
     }
@@ -156,11 +176,15 @@ impl ParameterSets {
             return Err(CodecError::Cancelled);
         }
         {
-            let searched = self.searched.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut searched = self.searched.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(own) = searched.own.get(&k) {
                 return Ok(Some(own.clone()));
             }
-            if k > 0 && searched.bytes >= MAX_SEARCH_BYTES {
+            if k > 0 && searched.bytes >= self.max_bytes {
+                if !searched.warned {
+                    searched.warned = true;
+                    log::warn!("parameter sets: no more key pictures are searched after {}, a joined stream may decode wrongly past them", searched.own.len());
+                }
                 return Ok(None);
             }
         }
@@ -175,7 +199,7 @@ impl ParameterSets {
                 self.sets_in(&whole, false).unwrap_or_default()
             }
         };
-        let kept: usize = own.values().map(|n| n.len() + 64).sum();
+        let kept: usize = 128 + own.values().map(|n| n.len() + 64).sum::<usize>();
         let own = Arc::new(own);
         let mut searched = self.searched.lock().unwrap_or_else(PoisonError::into_inner);
         searched.bytes = searched.bytes.saturating_add(bytes).saturating_add(kept);
