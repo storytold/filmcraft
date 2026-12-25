@@ -24,6 +24,9 @@ const EMITTED_MAX: usize = 4096;
 /// Pictures held while software replays a hardware run.  The replay log is bounded by bytes and
 /// samples, but an invalid stream can still make one sample produce many decoded pictures.
 const REPLAY_OUTPUT_MAX: usize = 4096;
+/// Bytes of decoded pictures held for the same replay (counting only pictures not returned yet, a bounded few
+/// after a reorder); a picture that large is far above any real stream's reorder depth.
+const REPLAY_OUTPUT_MAX_BYTES: usize = 2 << 30;
 
 /// A hardware decoder with a transparent software fallback.
 pub struct HybridDecoder {
@@ -129,8 +132,14 @@ impl HybridDecoder {
 
     /// Retain software replay output without letting a corrupt access unit turn the bounded
     /// sample replay into an unbounded frame queue.
-    fn retain_replay(frames: &mut Vec<DecodedFrame>, mut out: Vec<DecodedFrame>) -> Result<()> {
-        if frames.len().saturating_add(out.len()) > REPLAY_OUTPUT_MAX {
+    ///
+    /// A picture already returned to the caller is dropped here, as it comes out of the software decoder,
+    /// rather than held until the replay ends: a replay is up to a whole restart run of pictures, most of them
+    /// already shown.
+    fn retain_replay(frames: &mut Vec<DecodedFrame>, mut out: Vec<DecodedFrame>, emitted: &BTreeSet<i64>) -> Result<()> {
+        out.retain(|f| !emitted.contains(&f.pts));
+        let bytes = frames.iter().chain(out.iter()).fold(0usize, |n, f| n.saturating_add(f.frame.byte_size()));
+        if frames.len().saturating_add(out.len()) > REPLAY_OUTPUT_MAX || bytes > REPLAY_OUTPUT_MAX_BYTES {
             return Err(CodecError::Decode("software fallback replay produced too many frames".into()));
         }
         frames.append(&mut out);
@@ -210,7 +219,7 @@ impl HybridDecoder {
         for (i, (s, p)) in log.iter().enumerate() {
             let Some(sw) = self.sw.as_mut() else { break };
             match sw.decode(s, *p) {
-                Ok(out) => Self::retain_replay(&mut frames, out)?,
+                Ok(out) => Self::retain_replay(&mut frames, out, &self.emitted)?,
                 Err(e) if i == last => rejected = Some(e),
                 Err(e) => log::warn!("software replay after the hardware decoder failed: {e}"),
             }
@@ -340,12 +349,22 @@ mod tests {
 
     #[test]
     fn replay_output_has_a_hard_limit() {
-        let mut retained = Vec::new();
-        HybridDecoder::retain_replay(&mut retained, (0..REPLAY_OUTPUT_MAX as i64).map(frame).collect()).unwrap();
+        let (mut retained, shown) = (Vec::new(), BTreeSet::new());
+        HybridDecoder::retain_replay(&mut retained, (0..REPLAY_OUTPUT_MAX as i64).map(frame).collect(), &shown).unwrap();
 
-        let err = HybridDecoder::retain_replay(&mut retained, vec![frame(REPLAY_OUTPUT_MAX as i64)]).unwrap_err();
+        let err = HybridDecoder::retain_replay(&mut retained, vec![frame(REPLAY_OUTPUT_MAX as i64)], &shown).unwrap_err();
         assert!(err.to_string().contains("too many frames"));
         assert_eq!(retained.len(), REPLAY_OUTPUT_MAX);
+    }
+
+    #[test]
+    fn replay_pictures_already_returned_are_not_held() {
+        let (mut retained, shown) = (Vec::new(), (0..10).collect::<BTreeSet<i64>>());
+        // far more than the limit, but all returned before: nothing is kept and nothing is refused
+        HybridDecoder::retain_replay(&mut retained, (0..10).map(frame).collect(), &shown).unwrap();
+        assert!(retained.is_empty());
+        HybridDecoder::retain_replay(&mut retained, vec![frame(10)], &shown).unwrap();
+        assert_eq!(retained.len(), 1);
     }
 
     struct StubHwDecoder;

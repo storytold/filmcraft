@@ -37,8 +37,23 @@ fn guard_audio<T>(operation: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| audio_panic(operation))?
 }
 
+/// Largest ALAC `frame_length` taken: 16x the 4096 every encoder writes. Symphonia allocates its buffers from the
+/// declared value, so one the configuration states is checked before the decoder is made.
+const MAX_ALAC_FRAME_LENGTH: u32 = 1 << 16;
+
+/// The `frame_length` of an ALAC magic cookie (24 or 48 bytes; the first four bytes, big-endian).
+fn alac_frame_length(extra: &[u8]) -> Option<u32> {
+    matches!(extra.len(), 24 | 48).then(|| u32::from_be_bytes([extra[0], extra[1], extra[2], extra[3]]))
+}
+
 impl SymphoniaDecoder {
     fn new(params: &CodecParameters) -> Result<Self> {
+        if params.codec == CODEC_TYPE_ALAC
+            && let Some(frame_length) = params.extra_data.as_deref().and_then(alac_frame_length)
+            && frame_length > MAX_ALAC_FRAME_LENGTH
+        {
+            return Err(CodecError::Unsupported(format!("ALAC frame length {frame_length} is over the {MAX_ALAC_FRAME_LENGTH} limit")));
+        }
         guard_audio("initializing Symphonia", || {
             let decoder = symphonia::default::get_codecs().make(params, &DecoderOptions::default()).map_err(|e| CodecError::Unsupported(e.to_string()))?;
             Ok(Self { decoder, failed: false })
@@ -923,6 +938,30 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<std::result::Result<Shared
         return None;
     }
     Some(AudioFileSource::decode(name, bytes).map(|s| Arc::new(s) as SharedSource).map_err(Into::into))
+}
+
+#[cfg(test)]
+mod alac_limit_tests {
+    use super::*;
+
+    fn alac(frame_length: u32, extra_len: usize) -> CodecParameters {
+        let mut extra = vec![0u8; extra_len];
+        extra[..4].copy_from_slice(&frame_length.to_be_bytes());
+        extra[9] = 2; // channels
+        let mut params = CodecParameters::new();
+        params.for_codec(CODEC_TYPE_ALAC).with_extra_data(extra.into_boxed_slice());
+        params
+    }
+
+    #[test]
+    fn an_alac_frame_length_past_the_limit_is_refused_before_the_decoder_allocates() {
+        for extra_len in [24, 48] {
+            let err = SymphoniaDecoder::new(&alac(u32::MAX, extra_len)).err().expect("refused");
+            assert!(matches!(err, CodecError::Unsupported(m) if m.contains("frame length")));
+        }
+        // the usual value reaches the decoder (which may still refuse this stub for its other fields)
+        assert!(!matches!(SymphoniaDecoder::new(&alac(4096, 24)).err(), Some(CodecError::Unsupported(m)) if m.contains("frame length")));
+    }
 }
 
 #[cfg(test)]
