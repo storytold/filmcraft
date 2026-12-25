@@ -1106,7 +1106,9 @@ fn route_command(
                 let frame = view.rate.frame_at(app.session.state.source_playhead).saturating_add(count.saturating_mul(direction));
                 view.rate.tick_of(frame)
             };
-            return app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string());
+            let moved = app.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string())?;
+            app.note_step(crate::panels::monitor::Which::Source);
+            return Ok(moved);
         }
         "playback.forward" => {
             let s = if app.playback.playing && app.playback.speed > 0.0 { (app.playback.speed * 2.0).min(8.0) } else { 1.0 };
@@ -1425,8 +1427,8 @@ fn route_command(
         // request can run on a hidden logic tick, where egui's input time is stale.
         app.reanchor_playback(app.now());
     }
-    if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
-        reveal_playhead(app, ctx);
+    if r.is_ok() {
+        after_playhead_move(app, ctx, id);
     }
     let filled_clipboard = match id {
         "edit.copy" | "edit.cut" => r.is_ok(),
@@ -1458,6 +1460,17 @@ fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Val
         }
     }
     executed
+}
+
+/// Shows the playhead where `id` sent it, and the sound of the frame it stepped to.
+fn after_playhead_move(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) {
+    if matches!(id, "playhead.start" | "playhead.end") {
+        reveal_playhead(app, ctx);
+    }
+    if id.starts_with("playhead.step") {
+        app.note_step(crate::panels::monitor::Which::Program);
+        app.meter_step();
+    }
 }
 
 /// Commands that move the playhead a frame or to an edit point: playback stops where they land,
