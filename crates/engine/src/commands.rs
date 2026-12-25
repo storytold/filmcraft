@@ -1026,6 +1026,24 @@ fn with_links_p(s: &Session, p: &Value, clip: ClipId) -> Vec<ClipId> {
     if bool_p(p, "linked").unwrap_or(true) { with_links(s, &[clip]) } else { vec![clip] }
 }
 
+/// The sequence as `timeline.rateStretch` with `clips` leaves it, without editing anything: the Timeline's Shift drag of
+/// the Rate Stretch tool shows every selected clip where the release puts it.
+pub fn rate_stretch_group_preview(s: &Session, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, linked: bool) -> Result<filmcraft_project::Sequence> {
+    let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut next = s.project.next_id;
+    let min_duration = q.settings.frame_rate.frame_duration();
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
+    let clips = if linked { with_links(s, clips) } else { clips.to_vec() };
+    edit::rate_stretch_group(&mut q, &clips, lead, edge, delta, &mut ctx)?;
+    // as `Session::edit` does on the release: a transition whose two clips no longer meet goes
+    for t in q.all_tracks_mut() {
+        edit::remove_orphan_transitions(t);
+    }
+    Ok(q)
+}
+
 /// The delta `timeline.roll` would apply for `delta`, without editing anything: the Timeline's
 /// Rolling Edit drag shows this, so the cut stops where the roll on release stops instead of
 /// following the pointer past the media.
@@ -3771,7 +3789,7 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("timeline.rateStretch", "Rate Stretch", [], None, r#"{"clip":id,"edge":"in|out","delta":ticks,"linked":bool?}"#, has_seq, |s, p| {
+        cmd!("timeline.rateStretch", "Rate Stretch", [], None, r#"{"clip":id,"edge":"in|out","delta":ticks,"linked":bool?,"clips":[id]?}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.rateStretch", "need `clip`"))?;
             let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
             let d = p
@@ -3780,6 +3798,18 @@ fn build() -> Vec<CommandSpec> {
                 .map(Tick)
                 .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
                 .unwrap_or_default();
+            // `clips`: the selection a Shift drag stretches as a block, each clip by the dragged clip's factor
+            let group: Vec<ClipId> =
+                p.get("clips").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_u64).map(ClipId).collect()).unwrap_or_default();
+            if group.iter().any(|g| *g != c) {
+                let mut named = group;
+                if !named.contains(&c) {
+                    named.push(c);
+                }
+                let clips = if bool_p(p, "linked").unwrap_or(true) { with_links(s, &named) } else { named };
+                let sp = s.edit_sequence("Rate Stretch", |q, ctx, _| Ok(edit::rate_stretch_group(q, &clips, c, edge, d, ctx)?))?;
+                return Ok(json!({"speed": sp}));
+            }
             let clips = with_links_p(s, p, c);
             let sp = s.edit_sequence("Rate Stretch", |q, ctx, _| Ok(edit::rate_stretch_items(q, &clips, edge, d, ctx)?))?;
             Ok(json!({"speed": sp}))

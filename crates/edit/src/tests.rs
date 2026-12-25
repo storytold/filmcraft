@@ -1802,3 +1802,132 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
 }
+
+/// Rate Stretch with Shift on a selection: the edge the user drags lands where the pointer put it, `delta` from where it
+/// was, wherever the dragged clip sits in the block. The factor every clip takes is the new distance from the block's
+/// fixed end to that edge over the old one.
+#[test]
+fn a_group_rate_stretch_moves_the_dragged_edge_by_the_delta() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 0, 48, 0);
+    let b = fx.put(v1, 48, 48, 0);
+    let mut n = fx.next;
+    rate_stretch_group(&mut fx.seq, &[a, b], b, Edge::Out, f(24), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 60), (60, 60)], "the second clip's Out edge goes from 96 to 120, both by 120/96");
+    fx.seq.check().unwrap();
+
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 48, 48, 0);
+    let b = fx.put(v1, 96, 48, 0);
+    let mut n = fx.next;
+    rate_stretch_group(&mut fx.seq, &[a, b], a, Edge::In, f(-24), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(24, 60), (84, 60)], "the first clip's In edge goes from 48 to 24, the block keeps its end");
+    fx.seq.check().unwrap();
+}
+
+/// A selected clip stays on its own side of a clip the selection does not hold: the block stops before it instead of
+/// carrying the selected clip past it.
+#[test]
+fn a_group_rate_stretch_does_not_carry_a_clip_past_one_it_does_not_hold() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 0, 10, 0);
+    let b = fx.put(v1, 20, 10, 0);
+    fx.put(v1, 35, 5, 0);
+    let mut n = fx.next;
+    rate_stretch_group(&mut fx.seq, &[a, b], a, Edge::Out, f(20), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 11), (22, 11), (35, 5)], "B ends at 33, before the unselected clip at 35");
+    fx.seq.check().unwrap();
+}
+
+/// Edges round to frames, so a longer stretch can fit where a shorter one does not: a one-frame clip of the block
+/// rounds to no frame at one length of the block and to one frame at the next. The stretch is the longest that fits,
+/// not the one a halving search lands on.
+#[test]
+fn a_group_rate_stretch_takes_the_longest_stretch_that_fits() {
+    let mut fx = Fx::new();
+    let (v1, v2) = (fx.v(0), fx.v(1));
+    let lead = fx.put(v1, 0, 10, 0);
+    let short = fx.put(v2, 2, 1, 0);
+    let mut n = fx.next;
+    rate_stretch_group(&mut fx.seq, &[lead, short], lead, Edge::Out, f(-9), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!((fx.spans(v1), fx.spans(v2)), (vec![(0, 2)], vec![(0, 1)]), "eight frames shorter: nine would leave the short clip no frame");
+}
+
+/// A sound that starts between two frames before the pictures of the block: the pictures still start and end on frames,
+/// the sound keeps its start, and a stretch of no whole frame changes nothing.
+#[test]
+fn a_group_rate_stretch_keeps_pictures_on_frames_and_a_zero_stretch_changes_nothing() {
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    let snd = fx.put(a1, 2, 28, 0);
+    let pic = fx.put(v1, 4, 20, 0);
+    let between = f(2) + Tick(f(1).0 / 3);
+    {
+        let (_, it) = fx.seq.find_item_mut(snd).unwrap();
+        it.duration = it.end() - between;
+        it.start = between;
+    }
+    let before = fx.seq.clone();
+    let mut n = fx.next;
+    for delta in [Tick::ZERO, Tick(f(1).0 / 2)] {
+        rate_stretch_group(&mut fx.seq, &[snd, pic], pic, Edge::Out, delta, &mut Fx::ctx(&mut n)).unwrap();
+        assert_eq!(fx.seq, before, "a stretch of {delta:?} is no whole frame: nothing moves");
+    }
+    rate_stretch_group(&mut fx.seq, &[snd, pic], pic, Edge::Out, f(10), &mut Fx::ctx(&mut n)).unwrap();
+    let p = fx.seq.find_item(pic).unwrap().1.clone();
+    assert_eq!((p.start.0 % f(1).0, p.end().0 % f(1).0), (0, 0), "the picture starts and ends on frames: {:?} to {:?}", p.start, p.end());
+    assert_eq!(p.end(), f(34), "the dragged edge moves by the delta");
+    assert_eq!(fx.seq.find_item(snd).unwrap().1.start, between, "the sound keeps its start, the block's fixed end");
+}
+
+/// A block that touches a clip it does not hold cannot grow: a request eight times as far costs about as many tries as a
+/// short one, so the caller's delta does not decide how long the edit keeps the session busy.
+#[test]
+fn a_blocked_group_rate_stretch_does_not_try_every_frame_of_the_request() {
+    let tries = |frames: i64| {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 48, 0);
+        let b = fx.put(v1, 48, 48, 0);
+        fx.put(v1, 96, 48, 0);
+        let before = fx.seq.clone();
+        let mut n = fx.next;
+        GROUP_STRETCH_TRIES.with(|t| t.set(0));
+        rate_stretch_group(&mut fx.seq, &[a, b], b, Edge::Out, f(frames), &mut Fx::ctx(&mut n)).unwrap();
+        assert_eq!(fx.seq, before, "the block touches the clip after it: nothing moves");
+        GROUP_STRETCH_TRIES.with(std::cell::Cell::get)
+    };
+    let (short, long) = (tries(100), tries(800));
+    assert!(long < 2 * short, "8x the request: {short} tries, then {long}");
+}
+
+/// The furthest `delta` a script can send, either way: a block of sounds stops at its limits (one frame, the start of the
+/// sequence, the clip after it) instead of overflowing, as does a clip stretched alone.
+#[test]
+fn a_rate_stretch_takes_the_largest_delta_there_is() {
+    for (edge, delta) in [(Edge::Out, i64::MIN), (Edge::Out, i64::MAX), (Edge::In, i64::MIN), (Edge::In, i64::MAX)] {
+        for block in [true, false] {
+            let mut fx = Fx::new();
+            let a1 = fx.a(0);
+            let first = fx.put(a1, 10, 24, 0);
+            let second = fx.put(a1, 34, 24, 0);
+            fx.put(a1, 80, 24, 0);
+            let lead = if edge == Edge::Out { second } else { first };
+            let mut n = fx.next;
+            let ctx = &mut Fx::ctx(&mut n);
+            if block {
+                rate_stretch_group(&mut fx.seq, &[first, second], lead, edge, Tick(delta), ctx).unwrap();
+            } else {
+                rate_stretch_items(&mut fx.seq, &[lead], edge, Tick(delta), ctx).unwrap();
+            }
+            fx.seq.check().unwrap();
+            let grows = (edge == Edge::Out) == (delta > 0);
+            let (_, it) = fx.seq.find_item(lead).unwrap();
+            assert_eq!(it.duration > f(24), grows, "{edge:?} by {delta}, block {block}: {:?}", it.duration);
+            assert!(it.start >= Tick::ZERO && it.end() <= f(80), "{edge:?} by {delta}, block {block}: {:?} to {:?}", it.start, it.end());
+        }
+    }
+}

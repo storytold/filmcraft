@@ -21,11 +21,18 @@ use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
+    // a Rate Stretch drag with Shift stretches the selection: read from the pass's input, which the runtime has already
+    // cleared of the window system's events when only control input counts
+    app.shift_held = ctx.input(|i| i.modifiers.shift);
+    let block = app.tl.preview.stretch_block();
     app.tl.preview = app.tl.preview.next(app, &edits);
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
     // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.
     if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
         ctx.request_discard("the timeline preview follows the gesture");
+    } else if app.tl.preview.stretch_block() != block {
+        // Shift changed a running Rate Stretch between the block and the clip alone: drawn again as it now stands
+        ctx.request_discard("the rate stretch preview follows Shift");
     }
     for edit in &edits {
         apply_one(app, ctx, edit);
@@ -227,7 +234,15 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             match kind {
                 TrimKind::Trim => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked})),
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
-                TrimKind::Stretch => exec(app, "timeline.rateStretch", json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked})),
+                TrimKind::Stretch => {
+                    // Shift on a selection: every selected clip by the dragged clip's factor, as a block
+                    let group = app.tl.preview.stretch_release(app, ClipId(clip.0));
+                    let mut params = json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked});
+                    if let Some(group) = group {
+                        params["clips"] = json!(group.iter().map(|c| c.0).collect::<Vec<_>>());
+                    }
+                    exec(app, "timeline.rateStretch", params);
+                }
                 TrimKind::Remix => {
                     let duration = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))).map(|(_, it)| it.duration + *delta);
                     if let Some(duration) = duration {
