@@ -644,20 +644,36 @@ pub fn spawn_export(
     }
     let sidecar = write_sidecar(s, &project, seq, &settings)?;
     let exclusive = settings.exclusive_output;
+    let path = sidecar.as_ref().and_then(|v| v["path"].as_str()).filter(|_| exclusive);
+    let stamp = path.and_then(|path| s.services.file_stamp(path).ok().flatten());
     let started = start_export(s, project, seq, settings, label, kind, wait);
-    if started.is_err() {
+    match started {
         // The job never ran: the exclusive sidecar written above would stay behind, and a retry
         // writes another one under a new name. A failed `write_sidecar` returned before this point.
-        discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
+        Err(_) => discard_sidecar(s, exclusive, path, stamp),
+        Ok(id) => {
+            if let Some(stamp) = stamp {
+                s.staged_sidecars.insert(id, stamp);
+            }
+        }
     }
     started.map(|id| (id, sidecar))
 }
 
 /// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
-/// Only a path this job created exclusively reaches here, never a file that was already there.
-pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str>) {
+/// Only a path this job created exclusively reaches here, never a file that was already there. It is
+/// removed only when it still has its `staged` stamp (None: the host keeps none): one changed or
+/// replaced since is somebody's work, and one that can't be looked at may be.
+pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str>, staged: Option<filmcraft_project::FileStamp>) {
     if let Some(path) = sidecar.filter(|_| exclusive) {
-        let _ = s.services.remove_file(path);
+        match s.services.file_stamp(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(now) if now == staged => {
+                let _ = s.services.remove_file(path);
+            }
+            Ok(_) => log::warn!("{path} was changed while the export ran: kept"),
+            Err(e) => log::warn!("{path} is kept, it can't be told whether it was changed: {e}"),
+        }
     }
 }
 
@@ -955,6 +971,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 continue;
             };
             let reached = f64::from(j.progress.fraction());
+            let staged = s.staged_sidecars.remove(&j.id);
             let it = &mut s.export_queue.items[i];
             match r {
                 Ok(_) => it.status = QueueStatus::Done,
@@ -976,7 +993,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 if it.status == QueueStatus::Done {
                     s.services.publish_export_sidecar(&sidecar);
                 } else {
-                    discard_sidecar(s, true, Some(&sidecar));
+                    discard_sidecar(s, true, Some(&sidecar), staged);
                 }
             }
             finished_any = true;

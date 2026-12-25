@@ -1089,7 +1089,7 @@ fn a_job_that_does_not_start_discards_only_the_exclusive_caption_sidecar_it_wrot
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
     #[derive(Default)]
-    struct Files(Mutex<BTreeSet<String>>);
+    struct Files(Mutex<BTreeSet<String>>, Mutex<Option<std::io::ErrorKind>>);
     impl crate::Services for Files {
         fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
             Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
@@ -1101,16 +1101,31 @@ fn a_job_that_does_not_start_discards_only_the_exclusive_caption_sidecar_it_wrot
         fn remove_file(&self, path: &str) -> std::io::Result<()> {
             self.0.lock().unwrap().remove(path).then_some(()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
         }
+        fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+            let there = self.0.lock().unwrap().contains(path);
+            match *self.1.lock().unwrap() {
+                Some(kind) => Err(kind.into()),
+                None => there.then_some(None).ok_or_else(|| std::io::ErrorKind::NotFound.into()),
+            }
+        }
     }
     let files = Arc::new(Files::default());
     let s = Session::new(files.clone());
     for path in ["bin.srt", "single.srt"] {
         crate::Services::write_file(&*files, path, b"caption").unwrap();
     }
-    crate::export_tools::discard_sidecar(&s, false, Some("single.srt"));
-    crate::export_tools::discard_sidecar(&s, true, None);
+    crate::export_tools::discard_sidecar(&s, false, Some("single.srt"), None);
+    crate::export_tools::discard_sidecar(&s, true, None, None);
     assert_eq!(files.0.lock().unwrap().len(), 2, "an ordinary export's sidecar is not this job's to remove");
-    crate::export_tools::discard_sidecar(&s, true, Some("bin.srt"));
+    // one the host can't look at now may be somebody else's
+    let ours = filmcraft_project::FileStamp { size: 7, modified: 0 };
+    *files.1.lock().unwrap() = Some(std::io::ErrorKind::PermissionDenied);
+    for staged in [None, Some(ours)] {
+        crate::export_tools::discard_sidecar(&s, true, Some("bin.srt"), staged);
+        assert_eq!(files.0.lock().unwrap().len(), 2, "removed without a look at it");
+    }
+    *files.1.lock().unwrap() = None;
+    crate::export_tools::discard_sidecar(&s, true, Some("bin.srt"), None);
     assert_eq!(files.0.lock().unwrap().iter().collect::<Vec<_>>(), ["single.srt"]);
 }
 
@@ -1202,7 +1217,25 @@ fn a_bin_job_keeps_a_foreign_caption_sidecar_and_removes_its_own_when_it_fails()
     std::fs::write(media, b"another writer").unwrap();
     let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
     assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
-    assert!(!Path::new(media).with_extension("srt").exists());
+    let sidecar = Path::new(media).with_extension("srt");
+    assert!(!sidecar.exists());
+
+    // the same, but somebody replaces the sidecar before the queue takes note of the failure
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    std::fs::remove_file(media).unwrap();
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+    assert_eq!(added["items"][0]["path"], media);
+    std::fs::write(media, b"another writer").unwrap();
+    s.execute("export.queue.start", json!({})).unwrap();
+    let result = s.jobs.last().unwrap().result.clone();
+    while result.lock().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(sidecar.exists(), "the job staged it");
+    std::fs::write(&sidecar, b"corrected by hand").unwrap();
+    let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), b"corrected by hand");
 }
 
 #[test]
