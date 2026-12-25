@@ -13,6 +13,7 @@ mod keys;
 mod playback;
 mod prefs;
 mod textures;
+pub(crate) mod thumb_warm;
 mod window;
 
 impl FilmcraftApp {
@@ -95,6 +96,7 @@ impl FilmcraftApp {
             hooks: HostHooks::default(),
             auto: Default::default(),
             frames,
+            thumb_warm: Default::default(),
             scope_worker: scope_worker::ScopeWorker::new(),
             playback: Playback { speed: 1.0, ..Default::default() },
             source_playback: Default::default(),
@@ -394,6 +396,7 @@ impl FilmcraftApp {
         // a frame server rebuilt by sync_pool (another project opened) gets its wake-up now: no
         // poll asks for the next frame, so its finished frames would wait for the mouse (#2438 review)
         self.frames.set_context(ctx);
+        self.warm_thumbnails();
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_media_refresh(ctx, now);
