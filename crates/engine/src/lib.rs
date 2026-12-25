@@ -27,6 +27,7 @@ mod folder_edit;
 mod folder_recovery;
 pub mod graphic_templates;
 pub mod graphics;
+mod history_details;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
@@ -1921,6 +1922,8 @@ mod export_tests;
 mod file_tests;
 #[cfg(test)]
 mod gap_selection_tests;
+#[cfg(test)]
+mod history_details_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
