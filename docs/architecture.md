@@ -805,9 +805,10 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
   or nonempty sequence in a Project bin, each under its own name in the output folder; these
   items create their files exclusively and keep other queue exports off their names. A media
   clip or subclip is wrapped in a source-matched sequence that exists only in the item's snapshot
-  of the project; a sequence queues as itself. A bin item that fails or is cancelled removes the
-  caption sidecar it wrote, and its retry picks another name when the old one is now occupied.
-  `export.queue.start` encodes ready items one after another as
+  of the project; a sequence queues as itself. A bin item writes its caption sidecar only once its
+  media is done, so one that fails or is cancelled leaves none; a sidecar whose name was taken
+  meanwhile is not written, and the item's `warnings` say so. Its retry picks another name when the
+  old one is now occupied. `export.queue.start` encodes ready items one after another as
   ordinary jobs, advanced by `Session::poll_persistence` / `pump_jobs` (or synchronously with
   `wait`). Cancel, retry, reorder, remove and clear work per item. The queue is session state, not
   part of the project file.

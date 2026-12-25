@@ -5,6 +5,7 @@ use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, 
 use super::{
     Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
     default_export_dir, enqueue, expand_home, file_name, file_safe, json, queue_list_json, range_param, sequence_files, settings_from_params, sidecar_path,
+    writes_sidecar,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -253,10 +254,10 @@ impl OutputFiles {
 }
 
 /// The caption sidecar an export of `sequence` writes beside its output, if any.
-pub(super) fn caption_sidecar(project: &Project, sequence: ItemId, settings: &ExportSettings) -> Option<String> {
+fn caption_sidecar(project: &Project, sequence: ItemId, settings: &ExportSettings) -> Option<String> {
     let kind = settings.caption_sidecar.as_deref()?;
     let format = filmcraft_captions::Format::from_name(kind)?;
-    project.sequence(sequence).is_some_and(|sequence| !sequence.caption_tracks.is_empty()).then(|| sidecar_path(&settings.path, kind, format))
+    project.sequence(sequence).is_some_and(|sequence| writes_sidecar(sequence, settings)).then(|| sidecar_path(&settings.path, kind, format))
 }
 
 /// Numbered stills form a contiguous range with a fixed-width number inside each filename.

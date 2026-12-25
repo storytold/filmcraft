@@ -284,8 +284,9 @@ sub-bins gets its own output name. FilmCraft uses the item's range and adds a su
 name is already in use. Video formats require picture and audio-only formats require sound.
 Open **Export** and choose **Start Queue** to render the jobs. If a file appears at a queued
 destination before FilmCraft writes it, the job reports a conflict. **Retry** picks another
-name when the old destination is occupied. A job that fails or is cancelled removes the caption
-sidecar it wrote (in the browser, a sidecar already offered as a download cannot be recalled).
+name when the old destination is occupied. A job writes its caption sidecar after its media, so
+one that fails or is cancelled leaves none. If a file took the sidecar's name in the meantime, it
+stays, and the Events log and the job's `warnings` say that the captions were not written.
 Choose another destination for any individual queue export whose output would overlap a queued
 bin export. The status bar names each skipped item and the reason.
 

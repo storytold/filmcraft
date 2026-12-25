@@ -384,34 +384,21 @@ impl Services for WebServices {
     }
 
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.stage_export_sidecar(path, data)?;
-        self.publish_export_sidecar(path);
-        Ok(())
-    }
-
-    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> io::Result<()> {
         if path.starts_with("/opfs/") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
         }
-        FS.with(|fs| {
+        let hook = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
             if fs.entries.contains_key(path) {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
             fs.entries.insert(path.to_owned(), Entry::Mem(Arc::from(data)));
-            Ok(())
-        })
-    }
-
-    fn publish_export_sidecar(&self, path: &str) {
-        let written = FS.with(|fs| {
-            let fs = fs.borrow();
-            let Entry::Mem(bytes) = fs.entries.get(path)? else { return None };
-            Some((fs.on_write.clone()?, bytes.clone()))
-        });
-        if let Some((hook, bytes)) = written {
-            hook(path, &bytes);
+            Ok(fs.on_write.clone())
+        })?;
+        if let Some(hook) = hook {
+            hook(path, data);
         }
+        Ok(())
     }
 
     /// Drop a file the app wrote into the virtual table, so a retry can take its name again. A file
@@ -517,24 +504,33 @@ mod exclusive_write_tests {
     }
 
     #[test]
-    fn an_exclusive_caption_sidecar_is_offered_only_when_published() {
-        let host = WebServices;
-        let path = "/exports/staged-caption-test.srt";
+    fn a_bin_export_offers_its_captions_after_its_movie() {
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::new(Arc::new(WebServices));
         let downloads = Rc::new(RefCell::new(Vec::new()));
         let received = downloads.clone();
-        set_on_write(move |path, bytes| received.borrow_mut().push((path.to_owned(), bytes.to_vec())));
-        host.stage_export_sidecar(path, b"caption").unwrap();
-        assert_eq!(host.write_file_new(path, b"collision").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        assert!(downloads.borrow().is_empty());
-        host.remove_file(path).unwrap();
-        host.publish_export_sidecar(path);
-        assert!(downloads.borrow().is_empty());
-
-        host.stage_export_sidecar(path, b"retry").unwrap();
-        host.publish_export_sidecar(path);
-        assert_eq!(*downloads.borrow(), [(path.to_owned(), b"retry".to_vec())]);
-        host.remove_file(path).unwrap();
-        FS.with(|fs| fs.borrow_mut().on_write = None);
+        set_on_write(move |path, bytes| received.borrow_mut().push((path.to_owned(), bytes.len())));
+        let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+        s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36, "seconds": 0.1})).unwrap();
+        let settings = json!({"bin": bin, "path": "/exports", "format": "prores", "fps": 29.97, "captionSidecar": "mcc", "captionSidecarEveryFrame": true});
+        let added = s.execute("export.queue.addBin", settings).unwrap();
+        let movie = added["items"][0]["path"].as_str().unwrap().to_owned();
+        let captions = std::path::Path::new(&movie).with_extension("mcc").to_string_lossy().into_owned();
+        s.execute("export.queue.start", json!({})).unwrap();
+        assert!(downloads.borrow().is_empty() && !s.stepped.is_empty(), "the movie is made between frames");
+        for _ in 0..1000 {
+            if !s.pump_jobs(std::time::Duration::from_millis(5)) {
+                break;
+            }
+        }
+        assert_eq!(downloads.borrow().iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [movie.clone(), captions.clone()]);
+        assert!(downloads.borrow().iter().all(|(_, len)| *len > 0));
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.on_write = None;
+            fs.entries.remove(&movie);
+            fs.entries.remove(&captions);
+        });
     }
 
     #[test]
