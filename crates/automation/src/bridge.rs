@@ -1,6 +1,7 @@
 //! Client for the desktop app's JSON-lines control protocol. A connection per request in flight,
 //! reused once its reply is in. A dead idle connection is dropped for a fresh one before use, and a
 //! request that was never written is resent once; any later failure is returned, not retried.
+//! An export keeps the connection it started on until it ends.
 //!
 //! Two ways in: `filmcraft --control` takes the token in an `auth` request once per connection
 //! (`FILMCRAFT_CONTROL_TOKEN`, [`BridgeClient::new`]); the server the app runs for agents (the ArtCraft Launcher's switch,
@@ -17,6 +18,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
 use crate::AutomationError;
+use crate::long_job::Polls;
 
 /// How often a blocking export's app job is polled.
 const JOB_POLL: Duration = Duration::from_millis(250);
@@ -24,6 +26,16 @@ const JOB_POLL: Duration = Duration::from_millis(250);
 const MAX_IDLE: usize = 4;
 
 type Conn = (BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tcp::OwnedWriteHalf);
+
+/// The connection a job was started on. Its polls use no other: a new connection could reach
+/// another app, which numbers its jobs from the start again.
+pub(crate) struct Held(Conn);
+
+/// Why a request got no reply, and whether the app may have read it.
+struct Failed {
+    error: AutomationError,
+    sent: bool,
+}
 
 /// How a connection proves it may drive the app.
 enum Auth {
@@ -79,15 +91,13 @@ impl BridgeClient {
         if let Some(p) = params.as_object_mut() {
             p.insert("wait".into(), json!(false));
         }
-        let mut start = self.call("engine.execute", json!({"command": id, "params": params})).await?;
+        let (mut start, mut held) = self.execute_holding(id, params).await?;
         let Some(job) = start.get("job").and_then(Value::as_u64) else { return Ok(start) };
+        let mut polls = Polls::new(job, &start);
         let (result, offline) = loop {
             tokio::time::sleep(JOB_POLL).await;
-            let jobs = self.call("engine.execute", json!({"command": "jobs.list", "params": {}})).await?;
-            let Some(j) = jobs.as_array().and_then(|a| a.iter().find(|j| j["id"].as_u64() == Some(job))).cloned() else {
-                break (Value::Null, None);
-            };
-            if j["finished"].as_bool() == Some(true) {
+            let jobs = self.execute_on(&mut held, "jobs.list", json!({})).await;
+            if let Some(j) = polls.read(jobs)?.filter(|j| j["finished"].as_bool() == Some(true)) {
                 break (j["result"].clone(), j.get("offlineMedia").cloned());
             }
         };
@@ -103,14 +113,31 @@ impl BridgeClient {
         Ok(start)
     }
 
+    /// Run engine command `id` and keep the connection it ran on, for [`Self::execute_on`].
+    pub(crate) async fn execute_holding(&self, id: &str, params: Value) -> Result<(Value, Held), AutomationError> {
+        let (reply, conn) = self.round_trip("engine.execute", json!({"command": id, "params": params})).await?;
+        Ok((reply_result(&reply)?, Held(conn)))
+    }
+
+    /// Run engine command `id` on a held connection, never on another one.
+    pub(crate) async fn execute_on(&self, held: &mut Held, id: &str, params: Value) -> Result<Value, AutomationError> {
+        let reply = self.exchange(&mut held.0, "engine.execute", &json!({"command": id, "params": params})).await.map_err(|f| f.error)?;
+        reply_result(&reply)
+    }
+
     /// Call a control method; returns `result` or the app's error.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, AutomationError> {
+        let (reply, conn) = self.round_trip(method, params).await?;
+        self.keep_idle(conn).await;
+        reply_result(&reply)
+    }
+
+    /// Send a request on an idle or new connection and return its reply with that connection.
     ///
     /// Only a request that was never written is resent. Once the app may have read it, the command
     /// may have run, and the app keeps no request ids to drop a repeat, so a later failure (no
     /// reply, timeout, a reply it would not send) is reported instead of run twice.
-    pub async fn call(&self, method: &str, params: Value) -> Result<Value, AutomationError> {
-        let gone =
-            |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected);
+    async fn round_trip(&self, method: &str, params: Value) -> Result<(Value, Conn), AutomationError> {
         for attempt in 0..2 {
             // A retry gets a fresh connection: the failed one may have been closed by an app restart.
             let idle = if attempt == 0 { self.take_idle().await } else { None };
@@ -127,29 +154,40 @@ impl BridgeClient {
                     }
                 }
             };
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let line = format!("{}\n", json!({"id": id, "method": method, "params": params}));
-            if let Err((e, sent)) = write_request(&mut conn.1, line.as_bytes()).await {
-                // Bytes that reached the socket may reach the app, which runs a request left
-                // without its newline when the connection closes, so only an unsent one is resent.
-                if attempt == 0 && !sent {
-                    continue;
-                }
-                return Err(if gone(&e) {
-                    AutomationError::Bridge(format!("{} closed the connection without a reply", self.addr))
-                } else {
-                    AutomationError::Bridge(e.to_string())
-                });
+            match self.exchange(&mut conn, method, &params).await {
+                Ok(reply) => return Ok((reply, conn)),
+                Err(f) if attempt == 0 && !f.sent => continue,
+                Err(f) => return Err(f.error),
             }
-            let v = read_reply(&mut conn, id, &self.addr).await?;
-            let mut idle = self.idle.lock().await;
-            if idle.len() < MAX_IDLE {
-                idle.push(conn);
-            }
-            drop(idle);
-            return reply_result(&v);
         }
         Err(AutomationError::Bridge("unreachable".into()))
+    }
+
+    /// Write one request on `conn` and read its reply.
+    async fn exchange(&self, conn: &mut Conn, method: &str, params: &Value) -> Result<Value, Failed> {
+        let gone =
+            |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let line = format!("{}\n", json!({"id": id, "method": method, "params": params}));
+        if let Err((e, sent)) = write_request(&mut conn.1, line.as_bytes()).await {
+            // Bytes that reached the socket may reach the app, which runs a request left
+            // without its newline when the connection closes, so only an unsent one is resent.
+            let error = if gone(&e) {
+                AutomationError::Bridge(format!("{} closed the connection without a reply", self.addr))
+            } else {
+                AutomationError::Bridge(e.to_string())
+            };
+            return Err(Failed { error, sent });
+        }
+        read_reply(conn, id, &self.addr).await.map_err(|error| Failed { error, sent: true })
+    }
+
+    /// Put a connection with no request in flight back for the next one.
+    async fn keep_idle(&self, conn: Conn) {
+        let mut idle = self.idle.lock().await;
+        if idle.len() < MAX_IDLE {
+            idle.push(conn);
+        }
     }
 
     /// An idle connection that is still open. Nothing is owed on one, so a connection that reads

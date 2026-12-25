@@ -6,6 +6,7 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use rmcp::RoleServer;
@@ -13,7 +14,9 @@ use rmcp::model::{CallToolResult, ContentBlock as Content, ProgressNotificationP
 use rmcp::service::{Peer, RequestContext};
 use serde_json::{Value, json};
 
-use crate::server::FilmcraftMcp;
+use crate::AutomationError;
+use crate::bridge::{BridgeClient, Held};
+use crate::server::{FilmcraftMcp, On};
 
 /// Engine commands that block until a render is written when called with `wait: true`.
 pub const LONG_COMMANDS: &[&str] = &["file.exportMedia"];
@@ -24,6 +27,13 @@ const POLL: Duration = Duration::from_millis(100);
 /// Whether `command_run {id, params}` is a long call this module runs.
 pub fn is_long(id: &str, params: &Value) -> bool {
     LONG_COMMANDS.contains(&id) && params.get("wait").and_then(Value::as_bool) == Some(true)
+}
+
+/// Where a started export is polled and cancelled: the headless session, or only the app
+/// connection that started it.
+enum Host {
+    Session(On),
+    App(Arc<BridgeClient>, Held),
 }
 
 /// Sends `notifications/progress` for one request; progress only ever increases.
@@ -57,11 +67,7 @@ impl FilmcraftMcp {
             p.insert("wait".into(), json!(false));
         }
         // The job lives in one session: every poll and the cancel go where it started.
-        let on = match self.on().await {
-            Ok(on) => on,
-            Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
-        };
-        let start = match self.run_on(&on, id, params).await {
+        let (start, mut host) = match self.start_export(id, params).await {
             Ok(v) => v,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
         };
@@ -70,16 +76,19 @@ impl FilmcraftMcp {
         };
         let out = partial_output(&start);
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
+        let mut polls = Polls::new(job, &start);
         loop {
-            let state = self.job_state(&on, job).await;
-            let finished = state.as_ref().is_none_or(|j| j["finished"].as_bool() == Some(true));
-            if let Some(j) = &state {
+            let j = match polls.read(self.run_at(&mut host, "jobs.list", json!({})).await) {
+                Ok(j) => j,
+                Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
+            };
+            if let Some(j) = &j {
                 let (done, total) = (j["done"].as_f64().unwrap_or(0.0), j["total"].as_f64().unwrap_or(0.0));
                 rep.report(done, total, j["status"].as_str().unwrap_or_default()).await;
             }
-            if finished {
-                let offline = state.as_ref().and_then(|j| j.get("offlineMedia").cloned());
-                let result = state.map(|j| j["result"].clone()).unwrap_or(Value::Null);
+            if let Some(j) = j.filter(|j| j["finished"].as_bool() == Some(true)) {
+                let offline = j.get("offlineMedia").cloned();
+                let result = j["result"].clone();
                 if let Some(e) = result.get("error").and_then(Value::as_str) {
                     return CallToolResult::error(vec![Content::text(format!("export failed: {e}"))]);
                 }
@@ -97,22 +106,91 @@ impl FilmcraftMcp {
                 _ = tokio::time::sleep(POLL) => {}
             }
         }
-        // Cancelled: stop the encode at the next batch, wait for the worker, delete the partial file.
-        let _ = self.run_on(&on, "jobs.cancel", json!({"job": job})).await;
-        for _ in 0..600 {
-            if self.job_state(&on, job).await.is_none_or(|j| j["finished"].as_bool() == Some(true)) {
-                break;
-            }
-            tokio::time::sleep(POLL).await;
+        // Cancelled: delete what was written only if the export is seen to have stopped short.
+        if self.stop_job(&mut host, job).await {
+            remove_partial(&out, started);
         }
-        remove_partial(&out, started);
         CallToolResult::error(vec![Content::text("cancelled")])
     }
 
+    /// Start the export and say where it runs.
+    async fn start_export(&self, id: &str, params: Value) -> Result<(Value, Host), AutomationError> {
+        match self.on().await? {
+            On::App(app) => {
+                let (start, held) = app.execute_holding(id, params).await?;
+                Ok((start, Host::App(app, held)))
+            }
+            on => Ok((self.run_on(&on, id, params).await?, Host::Session(on))),
+        }
+    }
+
+    /// Run an engine command where the export runs.
+    async fn run_at(&self, host: &mut Host, id: &str, params: Value) -> Result<Value, AutomationError> {
+        match host {
+            Host::Session(on) => self.run_on(on, id, params).await,
+            Host::App(app, held) => app.execute_on(held, id, params).await,
+        }
+    }
+
+    /// Stop the encode at the next batch and wait for the worker; true only if the job is seen to
+    /// end without finishing the export.
+    async fn stop_job(&self, host: &mut Host, job: u64) -> bool {
+        let _ = self.run_at(host, "jobs.cancel", json!({"job": job})).await;
+        for _ in 0..600 {
+            let Some(j) = self.job_state(host, job).await else { return false };
+            if j["finished"].as_bool() == Some(true) {
+                return j["result"].get("error").is_some();
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        false
+    }
+
     /// The job's `jobs.list` entry.
-    async fn job_state(&self, on: &crate::server::On, job: u64) -> Option<Value> {
-        let jobs = self.run_on(on, "jobs.list", json!({})).await.ok()?;
-        jobs.as_array()?.iter().find(|j| j["id"].as_u64() == Some(job)).cloned()
+    async fn job_state(&self, host: &mut Host, job: u64) -> Option<Value> {
+        find_job(&self.run_at(host, "jobs.list", json!({})).await.ok()?, job)
+    }
+}
+
+/// The entry of `job` in a `jobs.list` reply.
+fn find_job(jobs: &Value, job: u64) -> Option<Value> {
+    jobs.as_array()?.iter().find(|j| j["id"].as_u64() == Some(job)).cloned()
+}
+
+/// Polls in a row the app may answer with an error, as a busy one does, before an export is given up.
+const MAX_BUSY_POLLS: u32 = 5;
+
+/// The polls of one export job.
+pub(crate) struct Polls {
+    job: u64,
+    path: String,
+    busy: u32,
+}
+
+impl Polls {
+    pub(crate) fn new(job: u64, start: &Value) -> Self {
+        Self { job, path: start["path"].as_str().unwrap_or("no path").to_owned(), busy: 0 }
+    }
+
+    /// The job's entry in a `jobs.list` reply, `None` to poll again, or why the export's end is unknown.
+    pub(crate) fn read(&mut self, poll: Result<Value, AutomationError>) -> Result<Option<Value>, AutomationError> {
+        match poll {
+            Ok(jobs) => {
+                self.busy = 0;
+                find_job(&jobs, self.job).map(Some).ok_or_else(|| self.lost("the app no longer lists the job"))
+            }
+            // The app answered on the export's own connection, so it still runs the export.
+            Err(AutomationError::App(_)) if self.busy + 1 < MAX_BUSY_POLLS => {
+                self.busy += 1;
+                Ok(None)
+            }
+            // Without that connection there is no telling which app would answer.
+            Err(why) => Err(self.lost(&why.to_string())),
+        }
+    }
+
+    fn lost(&self, why: &str) -> AutomationError {
+        AutomationError::App(format!("lost track of the export (job {}, {}): {why}. The file may be unfinished", self.job, self.path))
     }
 }
 

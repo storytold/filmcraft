@@ -234,12 +234,17 @@ progress and stop it:
   finishes and counting down in between, `null` until a second of progress has been measured (a
   loudness pass, a seek) and once it is done. The app shows it as `37% · 2:05 left` in the status
   bar, the Export queue and the Progress panel, each refreshed once a second.
+- A bridged server follows an export on the connection that started it. If that connection closes,
+  or the app no longer lists the job, the call returns an error: the file may be unfinished. An app
+  too busy to list its jobs is asked again, and the call fails after five such answers in a row.
 - With `"_meta": {"progressToken": T}` on the `tools/call`, the server sends
   `notifications/progress` `{progressToken: T, progress: <frames done>, total: <frames>, message:
   <job status>}` at most every 100 ms while frames advance. Without a token it sends none.
 - `notifications/cancelled` for the request stops the encode at the next batch (`jobs.cancel`),
   deletes the partial output (the movie, or the frames and caption sidecar written so far, and no
   other export's files beside them) and sends no response, as the MCP cancellation utility asks.
+  The files are left if the export had already finished, or if a bridged app does not confirm that
+  it stopped.
 - Without `wait` the command returns `{job, path, poll: "jobs.list", cancel: "jobs.cancel"}` at
   once: poll `jobs.list` for the job's `kind`, `progress`, `etaSeconds`, `finished` and `result`, and stop it
   with `jobs.cancel` (`export.queue.list` lists the Export Queue only, not direct exports, #1544). Other exports (`file.exportFrame`, interchange formats, …) finish quickly and
