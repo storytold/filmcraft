@@ -51,6 +51,7 @@ fn a_track_header_menu_adds_and_deletes_tracks() {
     let a2 = d.harness.state().session.active_sequence().unwrap().audio_tracks[1].id;
     let (x, y) = header_point(&mut d, "A2");
     d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
+    assert!(!d.has("timeline.track.A2.menu.moveUp"));
     d.ok("ui.click", json!({"id": "timeline.track.A2.menu.deleteTrack"}));
     d.frames(2);
     assert_eq!(counts(&d), (v0 + 1, a0 - 1));
@@ -68,6 +69,40 @@ fn a_track_header_menu_adds_and_deletes_tracks() {
     d.ok("ui.click", json!({"id": "timeline.track.V1.menu.addTracks"}));
     d.frames(3);
     assert!(dialog_open(&mut d, "addTracks"), "Add Tracks… opens its dialog");
+}
+
+#[test]
+fn the_top_video_header_moves_its_track_to_the_bottom_in_one_step() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0}}));
+    d.frames(4);
+    let order = |d: &Driver| d.harness.state().session.active_sequence().unwrap().video_tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+    let before = order(&d);
+    let (x, y) = header_point(&mut d, "V3");
+    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
+    assert_eq!(d.find_element("timeline.track.V3.menu.moveUp").unwrap()["enabled"], false);
+    d.ok("ui.click", json!({"id": "timeline.track.V3.menu.moveToBottom"}));
+    assert_eq!(order(&d), [before[2], before[0], before[1]]);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(order(&d), before);
+}
+
+#[test]
+fn the_header_disables_only_moves_that_would_shift_a_nested_camera_angle() {
+    let mut d = Driver::demo();
+    let source = d.harness.state().session.state.active_sequence.unwrap();
+    d.exec("file.newSequence", json!({"name": "Parent"}));
+    let placed = d.exec("timeline.place", json!({"item": source.0, "track": "V1", "audio": false}));
+    d.exec("timeline.select", json!({"clips": placed["clips"]}));
+    d.exec("clip.multicamEnable", json!({"enabled": true}));
+    d.exec("sequence.open", json!({"item": source.0}));
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0}}));
+    d.frames(4);
+    let (x, y) = header_point(&mut d, "V3");
+    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
+    // The parent uses angle zero (V1). V3 can move down to V2 but cannot pass V1.
+    assert_eq!(d.find_element("timeline.track.V3.menu.moveToBottom").unwrap()["enabled"], false);
+    assert_eq!(d.find_element("timeline.track.V3.menu.moveDown").unwrap()["enabled"], true);
 }
 
 #[test]

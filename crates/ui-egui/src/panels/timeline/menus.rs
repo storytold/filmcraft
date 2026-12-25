@@ -480,8 +480,8 @@ fn marker_nodes(app: &FilmcraftApp, marker: MarkerId) -> Vec<Node> {
     if owned.is_empty() { clear } else { separated(vec![owned, clear]) }
 }
 
-/// The menu of a right-clicked track header: add or delete tracks here, or through the dialogs of
-/// Sequence ▸ Add Tracks… / Delete Tracks… (#1117). With no track (the header column's room) only the dialogs.
+/// A track header's context menu adds and deletes tracks (#1117) and moves video tracks (#6844).
+/// With no track (the header column's room) it offers only the dialogs.
 /// Automation ids `timeline.track.<V1|A1…>.menu.<item>`, or `timeline.tracks.menu.<item>` with no track.
 fn track_menu(app: &FilmcraftApp, track: Option<TrackId>) -> Vec<Node> {
     if let Some(nodes) = track.and_then(|id| caption_track_menu(app, id)) {
@@ -515,7 +515,25 @@ fn track_menu(app: &FilmcraftApp, track: Option<TrackId>) -> Vec<Node> {
         item("deleteTrack", "Delete Track", "sequence.deleteTrack", json!({"track": id.0})),
         item("deleteTracks", "Delete Tracks…", "sequence.deleteTracks", json!({})),
     ];
-    separated(vec![add, delete])
+    let mut groups = vec![add];
+    if *video
+        && let Some(source) = app.session.state.active_sequence
+        && let Some(seq) = app.session.active_sequence()
+    {
+        let angles = filmcraft_engine::sequence_tools::positional_camera_angles(&app.session.project, source);
+        let move_to = |key: &str, text: &str, direction: &str| {
+            let enabled = filmcraft_engine::sequence_tools::video_track_move(seq, *id, direction, &angles).is_ok();
+            item(key, text, "sequence.moveVideoTrack", json!({"track": id.0, "direction": direction})).enabled(enabled)
+        };
+        groups.push(vec![
+            move_to("moveUp", "Move Track Up", "up"),
+            move_to("moveDown", "Move Track Down", "down"),
+            move_to("moveToTop", "Move Track to Top", "top"),
+            move_to("moveToBottom", "Move Track to Bottom", "bottom"),
+        ]);
+    }
+    groups.push(delete);
+    separated(groups)
 }
 
 /// The menu of a caption track's header: delete this track, or every empty caption track (greyed out while none is

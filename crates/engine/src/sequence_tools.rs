@@ -14,6 +14,7 @@
 //! | `sequence.duplicateFrames` | query: the duplicate frame markers of the active sequence | |
 //! | `sequence.makeSubsequence` | Sequence ▸ Make Subsequence | Shift+U |
 //! | `sequence.deleteTracks` | Sequence ▸ Delete Tracks… | |
+//! | `sequence.moveVideoTrack` | Timeline ▸ video track header context menu | |
 //! | `markers.markSplitVideoIn` … `markers.markSplitAudioOut` | Markers ▸ Mark Split ▸ Video In … Audio Out | |
 //! | `markers.goToSplitVideoIn` … `markers.goToSplitAudioOut` | Markers ▸ Go to Split ▸ Video In … Audio Out | |
 //! | `markers.addRange` | Markers ▸ Add Range Marker | Ctrl+Shift+M |
@@ -164,6 +165,18 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                 r#"{"video":"empty"|"V2"|id?,"audio":"empty"|"A2"|id?,"captions":"empty"|"C2"|id?}"#,
                 has_seq,
                 delete_tracks,
+            )],
+        ),
+        (
+            "sequence.deleteTrack",
+            vec![spec(
+                "sequence.moveVideoTrack",
+                "Move Video Track",
+                &[],
+                None,
+                r#"{"track":"V1"|id,"direction":"up|down|top|bottom"}"#,
+                has_seq,
+                move_video_track,
             )],
         ),
         (
@@ -808,13 +821,81 @@ fn placement(p: &Value, key: &str, letter: char, len: usize) -> Result<usize> {
 
 /// Give the tracks that still carry a default name (`<prefix> <number>`) the number of their
 /// place, as Premiere numbers its tracks; a track the user named keeps its name.
-fn renumber(tracks: &mut [filmcraft_project::Track], prefix: &str) {
+fn renumber(tracks: &mut [filmcraft_project::Track], prefix: &str, offset: usize) {
     for (i, t) in tracks.iter_mut().enumerate() {
         let default = t.name.strip_prefix(prefix).and_then(|r| r.strip_prefix(' ')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         if default {
-            t.name = format!("{prefix} {}", i + 1);
+            t.name = format!("{prefix} {}", offset + i + 1);
         }
     }
+}
+
+/// Plain nests use video positions as camera angles. Keep even a disabled cut's saved
+/// selection stable when re-enabled. Explicit cameras already bind tracks by id.
+/// Collect once for all four directions while building the header menu.
+pub fn positional_camera_angles(project: &Project, source: ItemId) -> HashSet<usize> {
+    if project.sequence(source).is_none_or(|q| q.multicam.is_some()) {
+        return HashSet::new();
+    }
+    project
+        .sequences()
+        .filter(|item| item.id != source)
+        .filter_map(|item| item.as_sequence())
+        .flat_map(Sequence::all_tracks)
+        .flat_map(|t| &t.items)
+        .filter(|clip| clip.item == source)
+        .filter_map(|clip| clip.multicam.map(|m| m.angle as usize))
+        .collect()
+}
+
+/// The source and destination indices for the header menu and command. V1 is at the bottom.
+/// Every track between them changes position too, so a move cannot cross a locked track.
+pub fn video_track_move(seq: &Sequence, track: TrackId, direction: &str, angles: &HashSet<usize>) -> Result<(usize, usize)> {
+    let cmd = "sequence.moveVideoTrack";
+    let tracks = &seq.video_tracks;
+    let from = tracks.iter().position(|t| t.id == track).ok_or_else(|| bad(cmd, "need a video track"))?;
+    let last = tracks.len() - 1;
+    let to = match direction {
+        "up" => (from + 1).min(last),
+        "down" => from.saturating_sub(1),
+        "top" => last,
+        "bottom" => 0,
+        _ => return Err(bad(cmd, "expected `direction` to be up, down, top or bottom")),
+    };
+    if from == to {
+        return Err(bad(cmd, "track is already at that end"));
+    }
+    let shifted = from.min(to)..=from.max(to);
+    if angles.iter().any(|angle| shifted.contains(angle)) {
+        return Err(bad(cmd, "this move would change a camera angle used in another sequence"));
+    }
+    if tracks[shifted].iter().any(|t| t.locked) {
+        return Err(bad(cmd, "cannot move a locked track or move past one"));
+    }
+    Ok((from, to))
+}
+
+fn move_video_track(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "sequence.moveVideoTrack";
+    let track = track_p(s, p, "track", cmd)?.ok_or_else(|| bad(cmd, "need `track`"))?;
+    let direction = str_p(p, "direction").ok_or_else(|| bad(cmd, "need `direction`"))?;
+    let source = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let angles = positional_camera_angles(&s.project, source);
+    let (from, to) = video_track_move(s.active_sequence().ok_or(EngineError::NoSequence)?, track, direction, &angles)?;
+    // The implicit source patch resolves to the first track. Bind it by id before V1
+    // changes so the patch follows the same track through the move, undo and redo.
+    let default_patch = (from.min(to) == 0 && !s.state.targeting.contains_key(&source)).then(|| s.targeting());
+    s.edit_sequence("Move Video Track", |q, _, state| {
+        if let Some(patch) = default_patch {
+            state.targeting.insert(source, patch);
+        }
+        let tracks = &mut q.video_tracks;
+        let moved = tracks.remove(from);
+        tracks.insert(to, moved);
+        renumber(&mut tracks[from.min(to)..=from.max(to)], "Video", from.min(to));
+        Ok(())
+    })?;
+    Ok(json!({"track": track.0, "position": format!("V{}", to + 1)}))
 }
 
 /// Sequence ▸ Add Tracks…: `video` / `audio` / `submix` tracks, each kind at its own place
@@ -878,7 +959,7 @@ pub(crate) fn add_tracks(s: &mut Session, p: &Value) -> Result<Value> {
                 tracks.insert(at + i, t);
             }
             if n > 0 {
-                renumber(tracks, prefix);
+                renumber(tracks, prefix, 0);
             }
         }
         Ok(ids)
