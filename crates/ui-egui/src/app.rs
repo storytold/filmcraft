@@ -79,6 +79,8 @@ impl FilmcraftApp {
             hosted_color_panel: Default::default(),
             save_prompt: None,
             history_prompt: None,
+            take_prompt: None,
+            take_given_up: None,
             forms: Default::default(),
             mask_pen: None,
             eyedropper: Default::default(),
@@ -571,6 +573,9 @@ impl eframe::App for FilmcraftApp {
     /// update that waits for the exit.
     fn on_exit(&mut self) {
         self.cancel_control();
+        if let Err(e) = panels::voiceover::end_take(self) {
+            log::error!("{e}");
+        }
         self.remember_layout();
         self.keep_timeline_setup(false, true);
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
