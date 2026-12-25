@@ -646,6 +646,100 @@ fn media_cache_cleaning_keeps_the_files_of_the_chosen_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The cache folder can hold files that are not FilmCraft's: a project saved in the unsaved project's preview folder, or
+/// anything put there. "Delete…" and the policies delete, and count, only what FilmCraft writes there.
+#[test]
+fn media_cache_cleaning_keeps_files_that_are_not_the_caches() {
+    let dir = tmp_dir("prefs-cache-foreign");
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(dir.join("data"))).unwrap();
+    let cache = s.media_cache_dir().unwrap();
+    let unsaved = s.previews.dir().unwrap();
+    std::fs::create_dir_all(&unsaved).unwrap();
+    let film = unsaved.join("Film.fcproj");
+    // a project can be saved under any name, a cache file's included
+    let transcripts = crate::transcript_cache::dir(&cache);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    let named_as_ours = [unsaved.join(format!("{}.mov", "0c".repeat(16))), transcripts.join(format!("{0}-{0}.json", "0c".repeat(8)))];
+    for p in &named_as_ours {
+        s.execute("file.saveCopy", json!({"path": p.to_string_lossy()})).unwrap();
+    }
+    s.execute("file.saveAs", json!({"path": film.to_string_lossy()})).unwrap();
+    // so could those of every earlier version
+    let mut foreign = vec![film];
+    for (i, project) in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../format/tests/fixtures")).unwrap().enumerate() {
+        let project = project.unwrap().path();
+        for p in [unsaved.join(format!("{i:032x}.mov")), transcripts.join(format!("{i:016x}-{i:016x}.json"))] {
+            std::fs::copy(&project, &p).unwrap();
+            foreign.push(p);
+        }
+    }
+
+    let (hash, key) = ("0a".repeat(16), "0123456789abcdef-0123456789abcdef");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 86_400);
+    let write = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, [0u8; 10]).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        path
+    };
+    foreign.extend(named_as_ours);
+    for p in &foreign {
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+    }
+    foreign.extend(
+        [
+            cache.join("notes.txt"),
+            cache.join("Footage").join(format!("{hash}.mov")),
+            unsaved.join(format!("{hash}.fcproj")),
+            unsaved.join(format!("{hash}-cut.mov")),
+            unsaved.join(format!("{hash}-+3-5.mov")),
+            unsaved.join(format!("{hash}.wav.+12-0.part")),
+            transcripts.join(format!(".{key}.json.12-+0.tmp")),
+            unsaved.join("exports").join(format!("{hash}.mov")),
+            // a saved project whose Scratch Disks are in the cache
+            cache.join("Previews").join("Film").join(format!("{hash}.mov")),
+            transcripts.join("interview.json"),
+        ]
+        .map(write),
+    );
+    let ours = || {
+        [
+            unsaved.join(format!("{hash}.mov")),
+            unsaved.join(format!("{hash}-3-5.mov")),
+            unsaved.join(format!("{hash}-3-5.mov.part")),
+            unsaved.join(format!("{hash}.wav")),
+            unsaved.join(format!("{hash}.wav.12-0.part")),
+            transcripts.join(format!("{key}.json")),
+            transcripts.join(format!(".{key}.json.12-0.tmp")),
+        ]
+        .map(write)
+    };
+    let days = settings::MediaCachePrefs { management: "olderThan".into(), older_than_days: 5, ..Default::default() };
+    let size = settings::MediaCachePrefs { management: "exceedsSize".into(), max_size_gb: 0, ..Default::default() };
+    for how in ["olderThan", "exceedsSize", "Delete…", "all"] {
+        let files = ours();
+        let info = s.execute("mediaCache.info", json!({})).unwrap();
+        let now = std::time::SystemTime::now();
+        let deleted = match how {
+            "olderThan" => settings::enforce_policy(&cache, &days, None, now),
+            "exceedsSize" => settings::enforce_policy(&cache, &size, None, now),
+            _ => {
+                let r = s.execute("mediaCache.clean", json!({"all": how == "all"})).unwrap();
+                (r["files"].as_u64().unwrap() as usize, r["bytes"].as_u64().unwrap())
+            }
+        };
+        for f in &foreign {
+            assert!(f.is_file(), "{how} deleted {}", f.display());
+        }
+        assert!(files.iter().all(|f| !f.exists()), "{how} left cache files");
+        assert_eq!((info["files"].as_u64(), info["bytes"].as_u64()), (Some(7), Some(70)), "the size shown before {how}");
+        assert_eq!(deleted, (7, 70), "{how}");
+    }
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn output_mapping_and_smart_quotes() {
     let (l, r) = ([0.5f32, 0.25], [-0.5f32, 1.5]);

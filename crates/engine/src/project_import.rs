@@ -10,6 +10,17 @@ pub(crate) fn is_project_file(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj"))
 }
 
+/// Whether the file at `path` may be a project whatever its name: it starts as JSON does, which every
+/// version is saved as and no movie or WAV file. Only that is looked at, not which version it could be
+/// or whether it opens: this decides what is never deleted.
+pub(crate) fn may_hold_project(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)?.take(64).read_to_end(&mut head)?;
+    // a start of nothing but spaces does not tell
+    Ok(head.trim_ascii_start().first().map_or(!head.is_empty(), |b| *b == b'{'))
+}
+
 pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_format::Loaded> {
     let bytes = services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))

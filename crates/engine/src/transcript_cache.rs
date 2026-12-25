@@ -91,6 +91,28 @@ fn file_name(key: &Key) -> Option<String> {
     Some(format!("{:016x}-{hash:016x}.json", key.identity.fingerprint))
 }
 
+/// Whether [`store`] makes files of this name: an entry, or the temporary file it is written to
+/// (`.<entry>.<process>-<count>.tmp`).
+pub(crate) fn is_entry_name(name: &str) -> bool {
+    use crate::previews::number;
+    let is_hash = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_job = |s: &str| s.split_once('-').is_some_and(|(process, count)| number::<u32>(process).is_some() && number::<u64>(count).is_some());
+    let is_entry = |s: &str| s.strip_suffix(".json").and_then(|s| s.split_once('-')).is_some_and(|(file, key)| is_hash(file) && is_hash(key));
+    match name.strip_prefix('.').and_then(|s| s.strip_suffix(".tmp")) {
+        Some(tmp) => tmp.rsplit_once('.').is_some_and(|(entry, job)| is_entry(entry) && is_job(job)),
+        None => is_entry(name),
+    }
+}
+
+/// Whether the file at `path` starts as [`store`] writes an entry of any version, which no project does.
+pub(crate) fn holds_entry(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(32).read_to_end(&mut head));
+    let version = head.strip_prefix(b"{\"version\":").unwrap_or_default();
+    let digits = version.iter().take_while(|b| b.is_ascii_digit()).count();
+    read.is_ok() && digits > 0 && version[digits..].starts_with(b",\"key\":")
+}
+
 /// `dir` exists and is a real folder, not a link to one somewhere else.
 fn real_dir(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir())
