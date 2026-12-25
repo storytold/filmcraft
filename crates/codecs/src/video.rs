@@ -45,6 +45,12 @@ pub trait VideoDecoder: Send {
     /// shortcuts that only change pictures nothing references, which come out flagged
     /// [`DecodedFrame::draft`]. Decoders without such a mode ignore it.
     fn set_draft(&mut self, _on: bool) {}
+    /// The decoder has not made its session yet and takes its parameters from the first key
+    /// frame (a lazily set-up hardware VP9 decoder). False once it is running, and for decoders
+    /// set up from the sample entry up front.
+    fn awaits_keyframe(&self) -> bool {
+        false
+    }
     /// Made with fewer worker threads than a decoder for playback gets, because it was made for
     /// background work ([`filmcraft_media::cancel::with_background`]). A request for a monitor
     /// replaces such a decoder.
@@ -1019,8 +1025,10 @@ impl Mpeg2Decoder {
         d
     }
     fn prime(&mut self) {
-        if !self.header.is_empty() {
-            let _ = self.dec.decode(&self.header, 0);
+        if !self.header.is_empty()
+            && let Err(e) = self.dec.decode(&self.header, 0)
+        {
+            log::debug!("MPEG-2 sequence header priming failed: {e:?}");
         }
     }
 }
@@ -1119,11 +1127,15 @@ fn is_mpeg2_entry(fourcc: &[u8; 4], raw: &[u8]) -> bool {
     }
 }
 
-/// Uncompressed QuickTime / MP4 video (`raw ` 24-bit RGB, `2vuy`, `v210`, #2340).
+pub(crate) fn raw_mov_layout(e: &SampleEntry) -> Option<RawLayout> {
+    RawLayout::from_mov(e.format.0, e.video.as_ref()?.depth)
+}
+
+/// Uncompressed QuickTime / MP4 video (`raw ` RGB24 or ARGB32, `2vuy`, `v210`, #2340).
 pub fn raw_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
     let v = e.video.as_ref()?;
-    let format = RawFormat::from_mov(e.format.0, v.depth)?;
-    Some(RawVideoDecoder::new(format, u32::from(v.width), u32::from(v.height), false).map(|d| Box::new(d) as Box<dyn VideoDecoder>))
+    let layout = raw_mov_layout(e)?;
+    Some(RawVideoDecoder::with_layout(layout, u32::from(v.width), u32::from(v.height), false).map(|d| Box::new(d) as Box<dyn VideoDecoder>))
 }
 
 pub fn mpeg2_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
@@ -1232,28 +1244,33 @@ mod hevc_convert_tests {
     }
 }
 
+use craft_video::raw_video::RawLayout;
+
 /// Uncompressed AVI and QuickTime pixel layouts from the shared video library.
 pub use craft_video::raw_video::RawFormat;
 
 /// Uncompressed frame decoder retaining FilmCraft timing and color presentation.
 pub struct RawVideoDecoder {
-    format: RawFormat,
+    layout: RawLayout,
     width: u32,
     height: u32,
     bottom_up: bool,
 }
 impl RawVideoDecoder {
     pub fn new(format: RawFormat, width: u32, height: u32, bottom_up: bool) -> Result<Self> {
+        Self::with_layout(RawLayout::Opaque(format), width, height, bottom_up)
+    }
+    fn with_layout(layout: RawLayout, width: u32, height: u32, bottom_up: bool) -> Result<Self> {
         if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
             return Err(CodecError::Unsupported(format!("{width}x{height} uncompressed video")));
         }
-        Ok(Self { format, width, height, bottom_up })
+        Ok(Self { layout, width, height, bottom_up })
     }
     fn picture(&self, sample: &[u8]) -> Result<VideoFrame> {
-        let pixels = craft_video::raw_video::decode(self.format, self.width, self.height, self.bottom_up, sample).map_err(|e| match e {
+        let pixels = self.layout.decode(self.width, self.height, self.bottom_up, sample).map_err(|e| match e {
             craft_video::raw_video::Error::UnsupportedDimensions => CodecError::Unsupported(format!("{}x{} uncompressed video", self.width, self.height)),
             craft_video::raw_video::Error::Truncated => {
-                CodecError::Decode(format!("{} frame of {} bytes is too short for {}x{}", self.format.label(), sample.len(), self.width, self.height))
+                CodecError::Decode(format!("{} frame of {} bytes is too short for {}x{}", self.layout.label(), sample.len(), self.width, self.height))
             }
         })?;
         match pixels {
@@ -1285,7 +1302,7 @@ impl VideoDecoder for RawVideoDecoder {
     }
     fn reset(&mut self) {}
     fn name(&self) -> &str {
-        self.format.label()
+        self.layout.label()
     }
     fn intra_only(&self) -> bool {
         true
@@ -1319,7 +1336,7 @@ mod raw_video_tests {
         assert!(RawVideoDecoder::new(RawFormat::Gray8, 0, 1, false).is_err());
         let mut short = RawVideoDecoder::new(RawFormat::I420, 2, 2, false).unwrap();
         assert!(matches!(short.decode(&[1, 2], 0), Err(CodecError::Decode(m)) if m.contains("2 bytes is too short for 2x2")));
-        let huge = RawVideoDecoder { format: RawFormat::Gray8, width: u32::MAX, height: 1, bottom_up: false };
+        let huge = RawVideoDecoder { layout: RawLayout::Opaque(RawFormat::Gray8), width: u32::MAX, height: 1, bottom_up: false };
         assert!(matches!(huge.picture(&[]), Err(CodecError::Unsupported(m)) if m.contains("uncompressed video")));
     }
 }
