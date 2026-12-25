@@ -327,7 +327,7 @@ struct AudioSource {
 
 /// Puts back a deferral flagged before this read: it is not this read's, and whoever set it still
 /// has to retry.
-struct KeepEarlierDeferral(bool);
+pub(crate) struct KeepEarlierDeferral(pub(crate) bool);
 
 impl Drop for KeepEarlierDeferral {
     fn drop(&mut self) {

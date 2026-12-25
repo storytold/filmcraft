@@ -30,6 +30,7 @@ pub(crate) mod info_dialogs;
 pub mod interchange_export;
 pub mod keyboard;
 pub(crate) mod labels;
+pub(crate) mod level_speech;
 pub mod lumetri;
 pub mod masks;
 pub mod media_browser;

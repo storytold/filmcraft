@@ -192,6 +192,7 @@ pub struct Preferences {
     pub timeline: settings::TimelinePrefs,
     pub trim: TrimPrefs,
     pub essential_sound: EssentialSoundPrefs,
+    pub level_speech: LevelSpeechPrefs,
     pub guides: GuidePrefs,
     /// Voice-Over Record Settings (timeline track header ▸ right-click the microphone).
     pub voice_over: crate::voiceover::VoiceOverPrefs,
@@ -229,6 +230,7 @@ impl Default for Preferences {
             timeline: Default::default(),
             trim: Default::default(),
             essential_sound: Default::default(),
+            level_speech: Default::default(),
             guides: Default::default(),
             voice_over: Default::default(),
             project_panel: Default::default(),
@@ -365,6 +367,32 @@ pub struct UserSoundPreset {
     pub settings: filmcraft_project::EssentialSound,
 }
 
+/// Level Speech: the presets the user saved in its dialog (the built-in ones live in
+/// `crate::level_speech`). They are settings of the app: a project never holds them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LevelSpeechPrefs {
+    pub user_presets: Vec<LevelSpeechPreset>,
+}
+
+/// One saved Level Speech preset: the three values of its dialog under a name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LevelSpeechPreset {
+    pub name: String,
+    /// Target loudness, LUFS.
+    pub target: f64,
+    /// Even out inside each clip, 0 to 100.
+    pub strength: f64,
+    pub replace_keyframes: bool,
+}
+
+impl Default for LevelSpeechPreset {
+    fn default() -> Self {
+        Self { name: String::new(), target: -23.0, strength: 0.0, replace_keyframes: false }
+    }
+}
+
 /// Preferences ▸ Audio (the mixer-automation part) and the Track Mixer panel-menu toggle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -464,6 +492,7 @@ impl Preferences {
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
         self.labels.sanitize_labels();
+        self.level_speech.user_presets = crate::level_speech::usable_presets(&self.level_speech.user_presets);
         self.appearance.sync_color_theme();
         self.version = settings::PREFS_VERSION;
     }
@@ -472,6 +501,17 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
+        // a Level Speech section or preset of a hand-edited file that is not one is dropped, not the whole file
+        if let Some(map) = v.as_object_mut()
+            && map.get("levelSpeech").is_some_and(|section| !section.is_object())
+        {
+            map.remove("levelSpeech");
+        }
+        if let Some(list) = v.pointer_mut("/levelSpeech/userPresets") {
+            let kept: Vec<Value> =
+                list.as_array().into_iter().flatten().filter(|x| serde_json::from_value::<LevelSpeechPreset>((*x).clone()).is_ok()).cloned().collect();
+            *list = Value::Array(kept);
+        }
         let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
             log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
             Preferences::default()

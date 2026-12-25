@@ -156,7 +156,14 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let (r0, r1) = (lo.max(q_in), hi.min(q_out));
     let rlen = usize::try_from(r1.checked_sub(r0)?).ok().filter(|l| *l > 0)?;
     let skip = usize::try_from(r0.checked_sub(lo)?).ok()?;
-    let raw = if dir > 0 { src(r0, rlen)? } else { src(1 - r1, rlen)? }.channels;
+    let Some(raw) = (if dir > 0 { src(r0, rlen) } else { src(1 - r1, rlen) }) else {
+        // nothing was read (the data can still be loading): the chain stays where it was, for the retry
+        if let Some(chain) = taken {
+            cache().lock().unwrap_or_else(|e| e.into_inner()).put(key, chain);
+        }
+        return None;
+    };
+    let raw = raw.channels;
     if raw.is_empty() {
         return None;
     }

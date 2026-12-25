@@ -41,8 +41,10 @@ pub fn envelope_db(channels: &[&[f32]], sample_rate: f32, hop_s: f32, window_s: 
 /// `bridge_s` are merged first, then regions shorter than `min_on_s` are dropped. A frame `k`
 /// covers `[k·hop, (k+1)·hop)`.
 pub fn activity(env_db: &[f32], hop_s: f32, threshold_db: f32, min_on_s: f32, bridge_s: f32) -> Vec<(f64, f64)> {
-    // the f32 hop rounded to whole microseconds, so 0.01 means exactly 0.01 s
-    let hop = (hop_s as f64 * 1e6).round() / 1e6;
+    // the f32 times rounded to whole microseconds, so 0.01 means exactly 0.01 s and a region of
+    // exactly `min_on_s` is compared on the same grid as the hops that make it
+    let micros = |v: f32| (v as f64 * 1e6).round() / 1e6;
+    let (hop, min_on, bridge) = (micros(hop_s), micros(min_on_s), micros(bridge_s));
     let mut raw: Vec<(f64, f64)> = Vec::new();
     let mut start: Option<usize> = None;
     for (k, &v) in env_db.iter().enumerate() {
@@ -61,11 +63,11 @@ pub fn activity(env_db: &[f32], hop_s: f32, threshold_db: f32, min_on_s: f32, br
     let mut merged: Vec<(f64, f64)> = Vec::new();
     for r in raw {
         match merged.last_mut() {
-            Some(last) if r.0 - last.1 < bridge_s as f64 - 1e-9 => last.1 = r.1,
+            Some(last) if r.0 - last.1 < bridge - 1e-9 => last.1 = r.1,
             _ => merged.push(r),
         }
     }
-    merged.retain(|(a, b)| b - a >= min_on_s as f64 - 1e-9);
+    merged.retain(|(a, b)| b - a >= min_on - 1e-9);
     merged
 }
 

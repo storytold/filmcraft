@@ -295,9 +295,15 @@ fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
     Ok(())
 }
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
-/// with nothing to change (`null` or `{}`) answers the settings, as `sequence.inspect` does (#1540).
+/// with nothing to change (`null` or `{}`) answers the settings, as `sequence.inspect` does (#1540),
+/// and the dry run of Level Speech lists what it would do (its dialog asks for one at every change
+/// of a field).
 pub(crate) fn reports_only(id: &str, p: &Value) -> bool {
-    id == "sequence.settings" && (p.is_null() || p.as_object().is_some_and(|m| m.is_empty()))
+    match id {
+        "sequence.settings" => p.is_null() || p.as_object().is_some_and(|m| m.is_empty()),
+        "clip.levelSpeech" => bool_p(p, "dryRun") == Some(true),
+        _ => false,
+    }
 }
 /// A marker accepts either an unchanged preset label or an exact six-digit sRGB hex color.
 pub(crate) fn marker_color_p(p: &Value, cmd: &str) -> Result<Option<(Label, Option<filmcraft_project::HexColor>)>> {
@@ -4539,6 +4545,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::mixer::commands());
     v.extend(crate::multicam::commands());
     v.extend(crate::essential_sound::commands());
+    v.extend(crate::level_speech::commands());
     v.extend(crate::color::commands());
     v.extend(crate::raw_settings::commands());
     v.extend(crate::graphics::commands());
