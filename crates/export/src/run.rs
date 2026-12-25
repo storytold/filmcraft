@@ -119,7 +119,142 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
 
 /// Run an export (blocking; call from a worker thread). With `settings.max_threads` set it runs on
 /// a pool of that many threads, so its rendering and software encoding use at most that many cores.
+///
+/// A single file on disk is rendered next to its destination and takes the destination's name only
+/// once it is complete (a file with more than one name is overwritten in place instead), so a failed
+/// or cancelled export leaves any earlier file at that path as it was (#2793).
 pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
+    let Some((staged, file, destination)) = reserve_staging(settings)? else { return export_pooled(project, seq, settings, sources, progress) };
+    // declared before `staging`, so the reserved file is closed before the guard removes it
+    let mut guard = StagingGuard { path: staged.clone(), progress, armed: true };
+    let mut staging = settings.clone();
+    staging.path = staged.clone();
+    staging.output_file = Some(Arc::new(file));
+    progress.staged.store(true, Ordering::Relaxed);
+    let result = export_pooled(project, seq, &staging, sources, progress);
+    progress.staged.store(false, Ordering::Relaxed);
+    // the reserved file is closed before it is renamed or removed (Windows can't rename it open)
+    drop(staging);
+    let mut report = result?;
+    let published = publish(&staged, &destination);
+    // a failed rename or copy keeps the finished file the error points to
+    guard.armed = false;
+    if let Err(e) = published {
+        return Err(ExportError::Io(format!("{}: {e} (the finished export is in {staged})", settings.path)));
+    }
+    report.path = settings.path.clone();
+    if !settings.part_of_batch {
+        progress.finish_staged(report.seconds);
+    }
+    Ok(report)
+}
+
+/// Gives the finished export at `staged` the destination's place. A destination with more than one
+/// name (hard links) is overwritten in place, so every name sees the new export: a rename would give
+/// it to this name alone and leave the others on the earlier file. Only a finished render gets here,
+/// so a cancel or a failure leaves the earlier export under every name. Any other destination is
+/// renamed over, so no name ever leads to half an export.
+fn publish(staged: &str, destination: &std::path::Path) -> std::io::Result<()> {
+    if !has_other_names(destination) {
+        return std::fs::rename(staged, destination);
+    }
+    let mut from = std::fs::File::open(staged)?;
+    // not truncated first: the earlier export stays whole until the copy over it starts
+    let mut to = std::fs::OpenOptions::new().write(true).open(destination)?;
+    let len = std::io::copy(&mut from, &mut to)?;
+    to.set_len(len)?;
+    to.sync_all()?;
+    drop(from);
+    // the export is in place; a staging file that can't be removed is only left over
+    let _ = std::fs::remove_file(staged);
+    Ok(())
+}
+
+/// Whether the file at `path` has another name too. Windows has no stable way to tell in `std`, so
+/// there a destination is always renamed over.
+#[cfg(unix)]
+fn has_other_names(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|m| m.nlink() > 1)
+}
+
+#[cfg(not(unix))]
+fn has_other_names(_: &std::path::Path) -> bool {
+    false
+}
+
+/// Cleans up a staged export that didn't reach its rename, on an error or a panic alike: the
+/// staging file is removed and `finished` is no longer held back.
+struct StagingGuard<'a> {
+    path: String,
+    progress: &'a Progress,
+    armed: bool,
+}
+
+impl Drop for StagingGuard<'_> {
+    fn drop(&mut self) {
+        self.progress.staged.store(false, Ordering::Relaxed);
+        self.progress.staged_status.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Reserve the file an export to one file on disk is rendered to before it takes the destination's
+/// name: a new hidden file next to it, with the same extension (the AAC writer chooses ADTS by it),
+/// created exclusively so two exports to one destination never share it and no other file is
+/// truncated. Returns it with the path it is renamed to. None when the output goes to a sink or an
+/// already reserved file, must not replace one, or is several files (image sequences, MXF OP-Atom).
+///
+/// A rename needs only the folder's permission, so an existing destination is first opened for
+/// writing, without truncating it: a read-only or locked file refuses the export before anything is
+/// rendered, as opening it in place did. A destination that is a link is replaced where it leads,
+/// as writing through the link did, so the link stays a link; a link that leads nowhere yet is
+/// written through in place. A destination with more than one name is overwritten in place once
+/// the render is finished ([`publish`]).
+fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs::File, std::path::PathBuf)>> {
+    if cfg!(target_arch = "wasm32")
+        || settings.sink.is_some()
+        || settings.output_file.is_some()
+        // creates its file only where none is: a rename would replace one made in the meantime
+        || settings.exclusive_output
+        || settings.format.is_image_sequence()
+        || settings.format == Format::MxfOpAtom
+    {
+        return Ok(None);
+    }
+    let destination = match std::fs::symlink_metadata(&settings.path) {
+        Ok(meta) if meta.file_type().is_symlink() => match std::fs::canonicalize(&settings.path) {
+            Ok(target) => target,
+            Err(_) => return Ok(None),
+        },
+        _ => std::path::PathBuf::from(&settings.path),
+    };
+    match std::fs::OpenOptions::new().write(true).open(&destination) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ExportError::Io(format!("{}: {e}", settings.path))),
+    }
+    let path = destination.as_path();
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    for n in 0..64u32 {
+        let tag = if n == 0 { String::new() } else { n.to_string() };
+        let staged = path.with_file_name(format!(".{stem}.part{tag}{ext}")).to_string_lossy().into_owned();
+        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&staged) {
+            Ok(file) => return Ok(Some((staged, file, path.to_path_buf()))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(ExportError::Io(format!("{staged}: {e}"))),
+        }
+    }
+    Err(ExportError::Io(format!("{}: too many unfinished exports beside it (.{stem}.part*{ext})", settings.path)))
+}
+
+fn export_pooled(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     match capped_pool(settings.max_threads) {
         Some(pool) => pool.install(|| export_here(project, seq, settings, sources, progress)),
         None => export_here(project, seq, settings, sources, progress),
@@ -293,8 +428,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     };
     let secs = t0.elapsed().as_secs_f64();
     if !settings.part_of_batch {
-        progress.finished.store(true, Ordering::Relaxed);
-        progress.set_status(format!("Done in {secs:.1}s"));
+        progress.set_done(format!("Done in {secs:.1}s"));
     }
     // an image sequence writes numbered stills, never `settings.path` itself: report its first
     // still, the name `file.import` and `probe --image-sequence` take for the sequence (#4009)

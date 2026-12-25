@@ -77,6 +77,178 @@ fn mjpeg_mov_roundtrip() {
     }
 }
 
+/// An export is rendered beside its destination and replaces it only once complete (#2793): a
+/// cancelled export leaves the earlier file at that path as it was, a finished one replaces it, and
+/// neither leaves the staging file behind.
+#[test]
+fn an_export_replaces_its_destination_only_once_complete() {
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("staged-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.mov").to_string_lossy().to_string();
+    std::fs::write(&path, b"earlier export").unwrap();
+    let mut s = ExportSettings { format: Format::Mjpeg, path: path.clone(), scale: 0.25, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(48)));
+    let files = || std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect::<Vec<_>>();
+
+    // cancelled while rendering, as soon as the export has opened its output
+    let cancelled = Progress::default();
+    let cancel_once_writing = |item| {
+        if files() != ["out.mov"] || std::fs::metadata(&path).map_or(true, |f| f.len() != 14) {
+            cancelled.cancel.store(true, Ordering::Relaxed);
+        }
+        m.source(item)
+    };
+    assert!(matches!(export(&p, seq, &s, &cancel_once_writing, &cancelled), Err(ExportError::Cancelled)));
+    assert!(std::fs::read(&path).unwrap() == b"earlier export", "the cancelled export changed the earlier file");
+    assert_eq!(files(), ["out.mov"]);
+
+    // a panic while writing (a worker's, which rayon passes on) cleans up the same way
+    let panicked = Progress::default();
+    let panic_once_writing = |item| {
+        if files() != ["out.mov"] {
+            panic!("a source failed while the export was writing");
+        }
+        m.source(item)
+    };
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export(&p, seq, &s, &panic_once_writing, &panicked)));
+    assert!(caught.is_err());
+    assert!(std::fs::read(&path).unwrap() == b"earlier export", "the panicked export changed the earlier file");
+    assert_eq!(files(), ["out.mov"], "the panicked export left its staging file");
+    assert!(!panicked.staged.load(Ordering::Relaxed), "finished is still held back");
+
+    // finished only once the destination is the new file (the UI and Quick Export read it so)
+    let done = Progress::default();
+    let r = std::thread::scope(|t| {
+        let job = t.spawn(|| export(&p, seq, &s, &m, &done));
+        while !done.finished.load(Ordering::Relaxed) && !job.is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(std::fs::read(&path).unwrap() != b"earlier export", "finished before the export took the destination's name");
+        job.join().unwrap().unwrap()
+    });
+    assert!(done.finished.load(Ordering::Relaxed));
+    assert_eq!(r.path, path);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len() as u64, r.bytes);
+    assert!(bytes != b"earlier export", "the finished export did not replace the earlier file");
+    assert_eq!(files(), ["out.mov"]);
+
+    // a staging file another export holds is left alone: this one reserves the next name
+    std::fs::write(dir.join(".out.part.mov"), b"another export").unwrap();
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    assert!(std::fs::read(dir.join(".out.part.mov")).unwrap() == b"another export", "the other staging file was truncated");
+    let mut left = files();
+    left.sort();
+    assert_eq!(left, [".out.part.mov", "out.mov"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A destination the export may not write refuses it before anything is rendered, as opening it in
+/// place did (#2793): a rename needs only the folder's permission, so without the check a staged
+/// export replaced a read-only file, and a locked one failed only after the whole render.
+#[cfg(unix)]
+#[test]
+fn a_read_only_destination_refuses_the_export_before_rendering() {
+    use std::os::unix::fs::PermissionsExt;
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("read-only-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.mov").to_string_lossy().to_string();
+    std::fs::write(&path, b"earlier export").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        // running as root: file permissions don't hold, so there is nothing to refuse
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let mut s = ExportSettings { format: Format::Mjpeg, path: path.clone(), scale: 0.25, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(24)));
+    let rendered = std::sync::atomic::AtomicBool::new(false);
+    let watched = |item| {
+        rendered.store(true, Ordering::Relaxed);
+        m.source(item)
+    };
+    let r = export(&p, seq, &s, &watched, &Progress::default());
+    assert!(matches!(&r, Err(ExportError::Io(e)) if e.contains(&path)), "the export was not refused: {r:?}");
+    assert!(!rendered.load(Ordering::Relaxed), "the export rendered before it was refused");
+    assert!(std::fs::read(&path).unwrap() == b"earlier export", "the read-only file was replaced");
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(files, ["out.mov"], "the refused export left a staging file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export to a link replaces the file the link leads to and keeps the link, as writing through
+/// it did before exports were staged (#2793).
+#[cfg(unix)]
+#[test]
+fn an_export_to_a_link_replaces_the_file_it_leads_to() {
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("link-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("renders")).unwrap();
+    let target = dir.join("renders").join("final.wav");
+    std::fs::write(&target, b"earlier export").unwrap();
+    let link = dir.join("out.wav");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mut s = ExportSettings { format: Format::Wav, path: link.to_string_lossy().to_string(), ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(24)));
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link became a regular file");
+    assert!(std::fs::read(&target).unwrap() != b"earlier export", "the file the link leads to was not replaced");
+    let names = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&dir.join("renders")), ["final.wav"], "a staging file was left beside the target");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A destination with two names (hard links) keeps the earlier export under both when the export
+/// is cancelled while rendering, and shows the new one under both once it is finished: renaming
+/// over one name would leave the other on the earlier file (#2793).
+#[cfg(unix)]
+#[test]
+fn an_export_to_a_file_with_two_names_updates_both_or_neither() {
+    use std::os::unix::fs::MetadataExt;
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("hard-link-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.mov");
+    let other = dir.join("also.mov");
+    std::fs::write(&path, b"earlier export").unwrap();
+    std::fs::hard_link(&path, &other).unwrap();
+    let mut s = ExportSettings { format: Format::Mjpeg, path: path.to_string_lossy().to_string(), scale: 0.25, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(48)));
+    let files = || {
+        let mut names = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+
+    // cancelled while rendering, as soon as the export has opened its staging file
+    let cancelled = Progress::default();
+    let cancel_once_writing = |item| {
+        if files() != ["also.mov", "out.mov"] {
+            cancelled.cancel.store(true, Ordering::Relaxed);
+        }
+        m.source(item)
+    };
+    assert!(matches!(export(&p, seq, &s, &cancel_once_writing, &cancelled), Err(ExportError::Cancelled)));
+    assert!(std::fs::read(&path).unwrap() == b"earlier export", "the cancelled export changed the earlier file");
+    assert!(std::fs::read(&other).unwrap() == b"earlier export", "the cancelled export changed the other name");
+    assert_eq!(files(), ["also.mov", "out.mov"]);
+
+    let r = export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len() as u64, r.bytes);
+    assert!(bytes != b"earlier export", "the finished export did not replace the earlier file");
+    assert!(std::fs::read(&other).unwrap() == bytes, "the other name still leads to the earlier export");
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), std::fs::metadata(&other).unwrap().ino(), "the names lead to different files");
+    assert_eq!(files(), ["also.mov", "out.mov"], "the export left its staging file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A red picture and a -6 dB tone that both start at 0.5 s on the timeline (black and silence
 /// before), for checking where an export puts the picture relative to the sound.
 fn project_starting_at_half_a_second() -> (Arc<Project>, ItemId, SourceMap) {
