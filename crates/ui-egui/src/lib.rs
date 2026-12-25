@@ -59,6 +59,7 @@ pub mod exit_hook;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
 
+pub mod frame_timing;
 pub mod frames;
 pub mod framework;
 pub mod graphics_notice;
@@ -454,6 +455,8 @@ pub struct FilmcraftApp {
     /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
     timeline_setup_unsaved: bool,
     pub fps: f32,
+    /// The opt-in per-frame timing log's state for the current UI pass ([`frame_timing`]).
+    pub timing: frame_timing::PassTimer,
     last_time: f64,
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.

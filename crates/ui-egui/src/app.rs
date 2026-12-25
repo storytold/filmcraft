@@ -156,6 +156,7 @@ impl FilmcraftApp {
             timeline_setup: None,
             timeline_setup_unsaved: false,
             fps: 60.0,
+            timing: crate::frame_timing::PassTimer::default(),
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
@@ -439,6 +440,9 @@ impl FilmcraftApp {
     /// logic subsystems (meters and voice-over, the control channel, the commands the framework
     /// fired), advance playback and poll jobs. Safe on hidden logic-only callbacks.
     pub fn logic_inner(&mut self, ctx: &egui::Context) {
+        use crate::frame_timing::{Stage, start};
+        self.timing.begin_logic();
+        let logic_t0 = start();
         // Remember the pass's clock before anything reads `now()`. A hidden logic-only tick keeps
         // the last UI time (which is stale there), so `now()` never runs behind the host clock.
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
@@ -462,17 +466,21 @@ impl FilmcraftApp {
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_os_requests(ctx);
+        let t = start();
         self.advance_playback(ctx);
+        self.timing.stop(Stage::AudioClock, t);
         // Help's example plays in its private monitor while that shows in Source.
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
             self.advance_source_playback(ctx);
         }
         self.poll_jobs(ctx);
+        self.timing.stop(Stage::Logic, logic_t0);
     }
 
     /// Draw one real UI pass. Establish the UI clock offset once, run first-pass input handling
     /// and draw panels under a panic guard.
     fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ui_t0 = crate::frame_timing::start();
         if self.ui_clock_offset.is_none() {
             let egui_time = ui.ctx().input(|input| input.time);
             if egui_time.is_finite() {
@@ -504,7 +512,9 @@ impl FilmcraftApp {
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);
+            let t = crate::frame_timing::start();
             self.scrub_audio(&ctx);
+            self.timing.stop(crate::frame_timing::Stage::ScrubAudio, t);
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
@@ -544,6 +554,12 @@ impl FilmcraftApp {
         }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);
+        self.timing.stop(crate::frame_timing::Stage::Ui, ui_t0);
+        if ui_t0.is_some() && !ctx.will_discard() {
+            self.timing.note_causes(&ctx.repaint_causes());
+            let (playing, playhead, meter) = (self.playback.playing, self.session.playhead().0, self.playback.meter.counts());
+            self.timing.end_pass(playing, playhead, meter);
+        }
     }
 }
 

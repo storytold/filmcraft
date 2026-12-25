@@ -97,16 +97,26 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   NVENC declines (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, other colour
   signals, odd or zero sizes), and leaves H.264 and H.265 to NVENC where an NVIDIA GPU has it. The bindings are private (`amf::ffi`,
   `amf::session`); see the AMF addendum of [ADR 0001](../../docs/adr/0001-platform-ffi.md).
-- **Linux: NVDEC, H.264 (`avcC`), HEVC (`hvcC`) and VP8 (`vp08`)** on NVIDIA's proprietary driver
-  (`nvdec/`): H.264 8-bit, HEVC 8- / 10-bit and VP8 8-bit, 4:2:0 progressive. `libnvcuvid.so.1` and
-  `libcuda.so.1` are loaded at run time; without them (or without a device) nothing is registered.
+- **Linux and 64-bit Windows: NVDEC, H.264 (`avcC`), HEVC (`hvcC`) and VP8 (`vp08`)** on NVIDIA's
+  driver (`nvdec/`): H.264 8-bit, HEVC 8- / 10-bit and VP8 8-bit, 4:2:0 progressive.
+  `libnvcuvid.so.1` and `libcuda.so.1` (Linux) or `nvcuvid.dll` and `nvcuda.dll` (Windows, part of the
+  display driver, loaded from System32 only) are loaded at run time; without them (or without a
+  device) nothing is registered. On Windows the factory goes in front of Media Foundation's: Media
+  Foundation's HEVC decoder exists only with the Microsoft Store's HEVC Video Extensions, and
+  without them HEVC was decoded in software (4K 59.94 fps DJI footage: about 25 ms a picture,
+  nearly every frame dropped). Windows has no `driver_order` (no VA-API driver to race: the CUDA
+  device runs `cuInit` itself) and no Vulkan hand-off (every picture is read back). Two NVDEC
+  structures hold C `unsigned long` fields, 64-bit on Linux and 32-bit on Windows: `ffi` declares
+  them as `c_ulong` and `abi_tests` checks both layouts.
   NVIDIA's own parser takes H.264 / HEVC as Annex B access units and VP8 as raw frames, so there is
   no host-side DPB: `cuvid::Session` creates the decoder
   in the parser's sequence callback, decodes in its picture callback, and reads each displayed
   picture back (NV12 / P016) through the CUDA driver into the same planes as the other backends.
-  The factory goes in front of VA-API's: what NVDEC declines still reaches VA-API (another GPU),
-  then the software decoders. With both registered, `perf.stats` names NVDEC as the hardware
-  backend, also for the streams VA-API decodes. The callback state is a `Box::into_raw` allocation
+  The factory goes in front of VA-API's (Linux) or Media Foundation's (Windows): what NVDEC
+  declines still reaches that backend (another GPU), then the software decoders. With both
+  registered, `perf.stats` names NVDEC as the hardware backend, also for the streams the other one
+  decodes. `FILMCRAFT_NVDEC_CLIPS=<paths>` runs the bit-exactness test of `tests/nvdec.rs` on real
+  camera files (first two GOPs and a reseek; skipped when unset). The callback state is a `Box::into_raw` allocation
   the parser and `Session` reach through the same pointer, freed in `Drop`. After a start at a CRA picture its RASL pictures are not fed (no
   decoder outputs them, and the parser would otherwise show the CRA picture with the last one's
   timestamp). A seek recreates the parser and keeps the decoder.

@@ -44,13 +44,19 @@ pub(crate) fn step(app: &mut FilmcraftApp, ctx: &egui::Context, dt: f32) {
             app.meters.insert(*strip, channels.iter().map(|l| ChannelLevel { level: l[0], peak: l[1] }).collect());
         }
     }
-    // repaint while the meters still move: live, or a strip the hold does not pin is above the floor (#1062)
+    // repaint while the meters still move: live, or a strip the hold does not pin is above the floor
+    // (#1062); at METER_REFRESH, not at every pass
     let moving = |m: &ChannelLevel| (m.level.is_finite() && m.level > -90.0) || (m.peak.is_finite() && m.peak > -90.0);
     let held = app.holds.meters.as_ref();
     if live || app.meters.iter().any(|(strip, channels)| !held.is_some_and(|h| h.levels.contains_key(strip)) && channels.iter().any(moving)) {
-        ctx.request_repaint();
+        ctx.request_repaint_after(METER_REFRESH);
     }
 }
+
+/// How often moving meters ask for a refresh. Their ballistics are in dB per second (`step`), so
+/// the rate changes only smoothness; asking at every pass redrew the whole window at the display's
+/// rate (240 times a second on a 240 Hz panel) for as long as audio played.
+pub(crate) const METER_REFRESH: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 /// Levels of a strip, including the voice-over input at [`INPUT_METER`].
 pub(crate) fn levels(app: &FilmcraftApp, strip: u64) -> &[ChannelLevel] {

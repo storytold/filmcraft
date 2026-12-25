@@ -1,18 +1,45 @@
-//! Hardware decoding through NVDEC (Linux, NVIDIA's proprietary driver).
+//! Hardware decoding through NVDEC (NVIDIA's driver on Linux and 64-bit Windows).
 //!
 //! Unlike VA-API, NVDEC brings its own stream parser (`libnvcuvid`): [`cuvid::Session`] is fed
 //! H.264 / HEVC Annex B access units or raw VP8 frames and returns pictures in presentation order,
 //! read back from the GPU through the CUDA driver. Both libraries are loaded at run time; without
 //! them there is no NVDEC decoder, never a failure to start. H.264 8-bit, HEVC 8- / 10-bit and VP8
-//! 8-bit, 4:2:0 progressive; everything else stays with VA-API or in software.
+//! 8-bit, 4:2:0 progressive; everything else stays with VA-API (Linux), Media Foundation (Windows) or in software.
+//!
+//! The libraries: `libnvcuvid.so.1` and `libcuda.so.1` on Linux, `nvcuvid.dll` and `nvcuda.dll` on
+//! Windows (from System32 only). On Windows NVDEC needs no Store codec (Media Foundation's HEVC
+//! decoder comes with the HEVC Video Extensions; without them HEVC was decoded in software). Two
+//! NVDEC structures hold C `unsigned long` fields, 64-bit on Linux and 32-bit on Windows: `ffi`
+//! declares them as `c_ulong`, and `abi_tests` checks both layouts. The Vulkan hand-off of decoded
+//! pictures ([`vulkan`]) is Linux's; on Windows every picture is read back.
 //!
 //! The FFI is in [`ffi`] (declarations) and [`cuvid`] (calls); the rest of this module is safe code.
 
 #[allow(unsafe_code)]
 pub mod cuvid;
 pub mod ffi;
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub mod vulkan;
+
+/// Windows: decoded pictures are not handed to the renderer's device (the Linux path shares them
+/// with Vulkan through file descriptors); every picture is read back to system memory.
+#[cfg(target_os = "windows")]
+mod vulkan {
+    use filmcraft_frame::VideoFrame;
+
+    use crate::biplanar::Geometry;
+
+    /// No hand-off state on Windows (a private field, so callers build it with `default()` as on
+    /// Linux).
+    #[derive(Default)]
+    pub(super) struct Transfer(());
+
+    /// Never a resident picture on Windows: the caller reads the picture back.
+    pub(super) fn receive(_: &mut Transfer, _: u64, _: u32, _: (u32, u32), _: Geometry) -> Option<VideoFrame> {
+        None
+    }
+}
 
 #[cfg(test)]
 mod abi_tests;

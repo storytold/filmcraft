@@ -488,6 +488,9 @@ pub struct MonitorRuntime {
     /// The marker whose menu is open on the ruler, and where the menu hangs: the strip reports the request in one
     /// pass only, and the menu shows each pass until it closes.
     pub marker_menu: Option<(u64, craft::ui::contract::overlay::Anchor)>,
+    /// The view the fitted time ruler made last pass, for the span it fitted (start, end): handed back to it while it
+    /// stays fitted (`monitor_time::strip`).
+    pub(crate) fitted_ruler: Option<(filmcraft_time::Tick, filmcraft_time::Tick, craft::timeline::TimeView)>,
 }
 
 /// One connected display offered by Full Screen on Monitor.

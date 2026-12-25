@@ -29,6 +29,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.dockAction", "Docking Action", [], None),
     uic!("window.dockPanel", "Dock Panel", [], None),
     uic!("window.floatPanel", "Undock Panel", [], None),
+    uic!("perf.frameTiming", "Frame Timing Log", [], None),
     uic!("window.closePanel", "Close Panel", [], None),
     uic!("graphics.createNew", "Create New Graphic", [], None),
     uic!("file.removeRecent", "Remove from Recent Files", [], None),
@@ -953,6 +954,16 @@ fn route_command(
     if id == "perf.stats" {
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
+    }
+    if id == "perf.frameTiming" {
+        // {"on": bool} turns the per-frame timing log on or off; without it, toggles
+        let on = match params.get("on") {
+            None | Some(Value::Null) => !crate::frame_timing::enabled(),
+            Some(Value::Bool(b)) => *b,
+            Some(other) => return Err(format!("`on` must be true or false, not {other}")),
+        };
+        crate::frame_timing::set_enabled(on);
+        return Ok(json!({"on": on, "logTarget": crate::frame_timing::TARGET}));
     }
     // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them. Demo
     // Project's is only for the interface.

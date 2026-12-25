@@ -115,6 +115,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
     // while playing, which way: frames on the other side of the playhead are not due yet
     let dir = playing.then(|| play_direction(speed));
+    let program = which == Which::Program;
+    let sched_t0 = crate::frame_timing::start().filter(|_| program);
     if playing {
         let preroll = which == Which::Program && app.playback.preroll.is_some();
         app.frames.schedule_playback(key, rate, scale, &project, speed, preroll);
@@ -127,6 +129,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     }
+    app.timing.stop(crate::frame_timing::Stage::Schedule, sched_t0);
     let asked = asked_before(app, prefix, key, playing);
     let tex_name = if channel {
         format!("monitor-{prefix}-{display:?}")
@@ -151,16 +154,17 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
         }
-    } else if grid {
-        let recent = playing_recent(app, key, dir);
-        cpu_texture_as(app, ctx, &tex_name, key, &asked, recent, display, true, back)
     } else {
+        let t = crate::frame_timing::start().filter(|_| program);
         let recent = playing_recent(app, key, dir);
-        cpu_texture_as(app, ctx, &tex_name, key, &asked, recent, display, false, back)
+        let r = cpu_texture_as(app, ctx, &tex_name, key, &asked, recent, display, grid, back);
+        app.timing.stop(crate::frame_timing::Stage::CpuTexture, t);
+        r
     };
     let exact = on_screen == Some(key);
     if which == Which::Program {
         app.program_shown = on_screen;
+        app.timing.note_shown(crate::frame_timing::Shown { frame, on_screen: on_screen.map(|k| k.frame), exact });
     }
     if !playing && !exact {
         app.monitor_inexact = true;
