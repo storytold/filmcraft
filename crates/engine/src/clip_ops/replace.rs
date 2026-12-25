@@ -47,10 +47,12 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
     };
     let src_ph = s.state.source_playhead;
     let ph = s.playhead();
+    let project = s.project.clone();
     let targets = with_links(s, &crate::commands::target_clips_p(s, p, cmd)?.unwrap_or_else(|| s.state.selection.clone()));
     let src_channels = pi.as_media().and_then(|m| m.interpret.audio_channels.as_ref()).and_then(|a| a.clips.first().cloned()).unwrap_or_default();
     let (replaced, clamped) = s.edit_sequence("Replace With Clip", |q, _, _| {
         let (mut out, mut clamped) = (Vec::new(), Vec::new());
+        let frame = (q.settings.width, q.settings.height);
         for c in &targets {
             let Some((tid, _)) = q.find_item(*c) else { continue };
             let kind = q.track(tid).map(|t| t.kind).unwrap_or_default();
@@ -73,6 +75,9 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             if src_in < Tick::ZERO {
                 return Err(EngineError::Other("not enough media before the Source monitor playhead to match the frame".into()));
             }
+            // points and masks are in the pixels of the clip's picture, which may have another size now
+            let [old, new] = [it.item, new_item].map(|i| crate::presets::Picture::of(&project, i, frame));
+            it.effects.iter_mut().for_each(|e| crate::presets::fit_to_picture(e, old, new));
             it.item = new_item;
             it.name = pi.name.clone();
             it.label = pi.label;
