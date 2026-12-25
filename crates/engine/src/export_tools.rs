@@ -1013,6 +1013,8 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Failed;
                 x.error = Some(e.to_string());
+                // no job runs that would bring the next pass, so the next item starts in this one
+                continue;
             }
         }
         if !wait {
