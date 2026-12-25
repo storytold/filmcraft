@@ -2,7 +2,7 @@
 //! Properties, and the Media Browser and Program panel gestures. Each test also makes the same drag
 //! without Escape, so it shows the drag would otherwise have done something.
 
-use crate::support::{Drive, Launch, driver, f32x4};
+use crate::support::{Drive, Launch, driver, f32x4, rect_of, reveal_in_graphics_panel};
 use serde_json::json;
 
 driver! {
@@ -22,12 +22,17 @@ impl Driver {
     }
     /// A left-button drag in 12 steps, with Escape pressed half way (and released a step later) when `escape`.
     fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, escape: bool) {
+        self.drag_with_cancel_check(from, to, escape, |_| {});
+    }
+
+    fn drag_with_cancel_check(&mut self, from: egui::Pos2, to: egui::Pos2, escape: bool, before_escape: impl Fn(&Self)) {
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.send(egui::Event::PointerMoved(from));
         self.send(button(from, true));
         for k in 1..=12 {
             self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
             if escape && k == 6 {
+                before_escape(self);
                 self.send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
             }
             // A user releases Escape before pressing it again: without the release, the next drag's
@@ -72,21 +77,53 @@ fn escape_puts_a_moved_timeline_clip_back() {
 /// path (`value_edit::run`).
 #[test]
 fn escape_takes_back_a_value_drag_in_properties() {
+    use craft::ui::runtime::pointer::press_winner_at;
+    use filmcraft_project::graphic_design::RollMode;
+
     let mut d = Driver::demo();
     let clip = d.ok("engine.execute", json!({"command": "graphics.newText", "params": {"text": "Hi"}}))["clip"].as_u64().expect("graphic clip");
     d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip]}}));
     d.ok("ui.panel.show", json!({"panel": "Properties"}));
     d.frames(4);
-    let from = centre(d.rect("graphics.prop.scale"));
-    let to = from + egui::vec2(40.0, 0.0);
-    let (before, undo) = (d.project(), d.undo_len());
-    d.drag(from, to, true);
-    assert_eq!(d.project(), before, "the scale is back to what it was");
-    assert_eq!(d.undo_len(), undo, "nothing to undo");
-    assert!(d.harness.state().session.history.redo.is_empty(), "nothing to redo");
-    d.drag(from, to, false);
-    assert_ne!(d.project(), before, "without Escape the same drag changes the scale");
-    assert_eq!(d.undo_len(), undo + 1, "as one undo step");
+    let scale = |d: &Driver| {
+        let session = &d.harness.state().session;
+        let (_, item) = session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+        item.effect("graphic_text").unwrap().param("scale").unwrap().value_at(filmcraft_time::Tick::ZERO).as_f64().unwrap()
+    };
+    for mode in [RollMode::Off, RollMode::Roll] {
+        if mode == RollMode::Roll {
+            d.ok("engine.execute", json!({"command": "graphics.setRoll", "params": {"clip": clip, "mode": "roll"}}));
+        }
+        let item = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1;
+        assert_eq!(item.graphic.as_deref().map_or(RollMode::Off, |meta| meta.roll.mode), mode);
+
+        let (before, scale_before, undo) = (d.project(), scale(&d), d.undo_len());
+        let drag_scale = |d: &mut Driver, escape| {
+            const FIELD: &str = "graphics.prop.scale";
+            let before_reveal = d.project();
+            reveal_in_graphics_panel(d, "panel.Properties", FIELD);
+            let field = d.find_element(FIELD).expect("the Scale field");
+            let widget_id = field["widgetId"].as_str().unwrap().parse::<u64>().unwrap();
+            let from = centre(f32x4(rect_of(&field)));
+            assert_eq!(d.project(), before_reveal, "scrolling Properties did not edit a numeric field");
+            d.send(egui::Event::PointerMoved(from));
+            let winner = press_winner_at(&d.harness.ctx, from);
+            assert_eq!(winner.map(|(owner, _)| owner.value()), Some(widget_id), "{mode:?}: the physical press reaches Scale at {from:?}: {winner:?}");
+            d.drag_with_cancel_check(from, from + egui::vec2(40.0, 0.0), escape, |d| {
+                assert!(scale(d) > scale_before, "{mode:?}: the rightward drag changes Scale before Escape");
+            });
+        };
+        drag_scale(&mut d, true);
+        assert_eq!(scale(&d), scale_before, "the scale is back to what it was");
+        assert_eq!(d.project(), before, "Escape leaves the project unchanged");
+        assert_eq!(d.undo_len(), undo, "nothing to undo");
+        assert!(d.harness.state().session.history.redo.is_empty(), "nothing to redo");
+        drag_scale(&mut d, false);
+        assert!(scale(&d) > scale_before, "{mode:?}: without Escape the same rightward drag increases Scale");
+        assert_eq!(d.undo_len(), undo + 1, "as one undo step");
+        d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+        assert_eq!(d.project(), before, "one undo restores the project");
+    }
 }
 
 /// A first drag of Crop ▸ Left on a clip without Crop applies the effect with the value: Escape takes both back,
