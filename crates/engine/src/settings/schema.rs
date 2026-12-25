@@ -210,6 +210,8 @@ const AUTO_SCROLL: &[(&str, &str)] = &[("noScroll", "No Scroll"), ("pageScroll",
 
 const MOUSE_SCROLL: &[(&str, &str)] = &[("vertical", "Vertical"), ("horizontal", "Horizontal")];
 
+const HIDE_KEYFRAMES: &[(&str, &str)] = &[("never", "Never"), ("late", "Late"), ("normal", "Normal"), ("early", "Early")];
+
 const HW_DECODE: &[(&str, &str)] = &[("auto", "Auto"), ("off", "Off")];
 
 const TRACKS: &[(&str, &str)] = &[("useFile", "Use File"), ("mono", "Mono"), ("stereo", "Stereo"), ("5.1", "5.1"), ("adaptive", "Adaptive")];
@@ -595,6 +597,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("timeline.stillImageDuration", "Still Image Default Duration", Kind::Duration { unit_key: "timeline.stillImageUnit" }, true),
             f("timeline.autoScroll", "Timeline Playback Auto-Scrolling", Kind::Choice(AUTO_SCROLL), true),
             f("timeline.mouseScrolling", "Timeline Mouse Scrolling", Kind::Choice(MOUSE_SCROLL), true),
+            f("timeline.hideKeyframes", "Hide Keyframes When Zoomed Out", Kind::Choice(HIDE_KEYFRAMES), true),
             Row::Group(
                 "Default Audio Tracks",
                 &[

@@ -21,18 +21,15 @@ pub fn owned_nodes(app: &FilmcraftApp, marker: &filmcraft_project::Marker, owner
         p["color"] = json!(color);
         p
     };
-    let prefs = &app.session.prefs.labels;
-    let mut children: Vec<Node> = Label::ALL
+    let light = labels::light_marks(app);
+    let mut children: Vec<Node> = Label::MARKERS
         .into_iter()
         .map(|color| {
             Node::from(
-                Item::new(
-                    CommandRef::with_params("markers.edit", color_params(color.name())),
-                    crate::i18n::I18N.t(crate::i18n::lang(), color.name()).to_string(),
-                )
-                .radio(marker.custom_color.is_none() && color == marker.color)
-                .swatch(labels::rgba(prefs, color, None))
-                .key(format!("{prefix}.color.{}", color.name())),
+                Item::new(CommandRef::with_params("markers.edit", color_params(color.name())), labels::marker_name(color))
+                    .radio(marker.custom_color.is_none() && color == marker.color.as_marker())
+                    .swatch(labels::marker_rgba(color, None, light))
+                    .key(format!("{prefix}.color.{}", color.name())),
             )
         })
         .collect();
@@ -42,7 +39,7 @@ pub fn owned_nodes(app: &FilmcraftApp, marker: &filmcraft_project::Marker, owner
         children.push(Node::from(
             Item::new(CommandRef::with_params("markers.edit", color_params(&hex)), custom_colors::name(app, color))
                 .radio(marker.custom_color == Some(color))
-                .swatch(labels::rgba(prefs, marker.color, Some(color)))
+                .swatch(labels::marker_rgba(marker.color, Some(color), light))
                 .key(format!("{prefix}.custom.{hex}")),
         ));
     }

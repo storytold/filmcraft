@@ -546,7 +546,8 @@ ROADMAP.md and [target-app-parity.md](target-app-parity.md) keep two numbers: **
 ### Add Colored Marker commands
 
 Markers ▸ Add Colored Marker has one command per marker color, `markers.add.<color>`
-(`markers.add.violet` … `markers.add.yellow`, the 16 label colors), so each color can have
+(`markers.add.rose` … `markers.add.magenta`, the eight marker colors Red, Orange, Yellow,
+Green, Cyan, Blue, Purple and Pink, apart from the clip labels), so each color can have
 its own key in Edit ▸ Keyboard Shortcuts. They ship unbound. Each runs `markers.add` with
 its color: it adds at the playhead of the active sequence, or to the Source clip with
 `target:"source"` (a bound key does this when the Source monitor has focus), takes the same
