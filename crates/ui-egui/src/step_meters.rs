@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use filmcraft_project::ItemId;
-use filmcraft_render::mixer::mix_graph;
+use filmcraft_render::mixer::{MeasuredSources, mix_graph};
 use filmcraft_time::Tick;
 
 use crate::FilmcraftApp;
@@ -154,7 +154,7 @@ impl FilmcraftApp {
         let meters = self.session.previews.live.with_own_meters();
         Some(Box::new(move || {
             if let Some(sequence) = project.sequence(id) {
-                mix_graph(&project, sequence, start, frames, &sources, Some(&meters));
+                mix_graph(&project, sequence, start, frames, &MeasuredSources(&sources), Some(&meters));
             }
             meters.take_meters().into_iter().map(|(strip, peaks)| (strip.0, peaks)).collect()
         }))

@@ -48,7 +48,7 @@ use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown, Pan51};
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::mixer::{LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, fx_lane, send_lane};
-use filmcraft_project::{AudioChannels, EffectInstance, InputMap, Param, ParamValue, Project, Sequence, Track, TrackId};
+use filmcraft_project::{AudioChannels, EffectInstance, InputMap, ItemId, Param, ParamValue, Project, Sequence, Track, TrackId};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
@@ -624,6 +624,27 @@ fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
     C.get_or_init(Default::default)
 }
 
+/// The kept state of graph `key` whose next output sample is `start`.
+fn take_state(key: u64, start: i64) -> Option<GraphState> {
+    let mut c = lock(cache());
+    let states = c.get_mut(&key)?;
+    let at = states.iter().position(|g| g.next_out == start)?;
+    Some(states.swap_remove(at))
+}
+
+/// Keeps `state` of graph `key` for the block after it.
+fn keep_state(key: u64, state: GraphState) {
+    let mut c = lock(cache());
+    let v = c.entry(key).or_default();
+    v.push(state);
+    if v.len() > 4 {
+        v.remove(0);
+    }
+    if c.len() > 64 {
+        c.clear();
+    }
+}
+
 /// Keys of graphs [`build_state`] refused (same key and sample rate: same refusal).
 fn refused_graphs() -> &'static Mutex<std::collections::HashSet<u64>> {
     static R: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
@@ -896,6 +917,18 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     StripOut { routes: outs, meter, out: None }
 }
 
+/// The sources of a mix nobody hears, such as one for the meters: its effect tails stay out of playback and exports.
+pub struct MeasuredSources<'a>(pub &'a dyn SourceProvider);
+
+impl SourceProvider for MeasuredSources<'_> {
+    fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        self.0.source(item)
+    }
+    fn continues_effects(&self) -> bool {
+        false
+    }
+}
+
 /// Mix `frames` samples of the sequence starting at sample `start` through the mixer graph, at the
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
@@ -939,10 +972,7 @@ pub(crate) fn mix_graph_at(
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
     let key = plan.structure_hash(sr);
-    let taken = {
-        let mut c = lock(cache());
-        c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
-    };
+    let taken = if sources.continues_effects() { take_state(key, start) } else { None };
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
         None => {
@@ -1031,16 +1061,8 @@ pub(crate) fn mix_graph_at(
         }
     }
     st.next_out = start + frames as i64;
-    {
-        let mut c = lock(cache());
-        let v = c.entry(key).or_default();
-        v.push(st);
-        if v.len() > 4 {
-            v.remove(0);
-        }
-        if c.len() > 64 {
-            c.clear();
-        }
+    if sources.continues_effects() {
+        keep_state(key, st);
     }
     if let Some(l) = live {
         l.post_meters(&meters);
