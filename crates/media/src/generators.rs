@@ -111,8 +111,13 @@ impl GeneratorSource {
             dolby_vision: None,
             dolby_vision_switches: false,
         });
-        let audio =
-            generator.has_audio().then(|| AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "PCM (synthetic)".into(), bits_per_sample: Some(32) });
+        let audio = generator.has_audio().then(|| AudioStreamInfo {
+            sample_rate: 48_000,
+            channels: 2,
+            codec: "PCM (synthetic)".into(),
+            bits_per_sample: Some(32),
+            decodable: true,
+        });
         let info = MediaInfo {
             name: generator.label(),
             kind: if matches!(generator, Generator::Demo(_)) { MediaKind::Movie } else { MediaKind::Synthetic },
