@@ -14,7 +14,9 @@
 //! round-trips, so a project and the media beside it survive moving to another folder, drive,
 //! share or machine (#3067). The file also keeps the absolute path of each file it stores
 //! relative ([`Project::saved_media_paths`]), and opening falls back to it (`absolutize`), so a
-//! project file copied away from its media still finds it (#5568).
+//! project file copied away from its media still finds it (#5568). While neither path names a
+//! file, the absolute one is kept with the loaded project ([`Project::missing_media`]) and written
+//! back, so saving a project whose media is away doesn't lose where the media was.
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -128,7 +130,8 @@ fn foreign_root(path: &Path) -> bool {
 /// `p` with every media and proxy `File` path in its stored form for a document written to
 /// `document` (see `store_with_absolute`): paths beside the document are stored relative to its folder, so a
 /// project and its media move together between drives, shares and machines. `document` = None (a
-/// document without a file) keeps the paths as they are.
+/// document without a file: the recovery journal of an unsaved project) keeps the paths as they
+/// are, with the last known places of missing files beside them.
 pub(crate) fn project_for_document<'p>(
     p: &'p Project,
     document: Option<&str>,
@@ -139,20 +142,28 @@ pub(crate) fn project_for_document<'p>(
     if cfg!(target_arch = "wasm32") {
         return std::borrow::Cow::Borrowed(p);
     }
-    let Some(document) = document.filter(|d| !d.is_empty()).map(PathBuf::from) else {
+    let document = document.filter(|d| !d.is_empty()).map(|d| std::path::absolute(d).unwrap_or_else(|_| PathBuf::from(d)));
+    if document.is_none() && p.missing_media.is_empty() {
         return std::borrow::Cow::Borrowed(p);
+    }
+    let store = |path: &mut String| match &document {
+        Some(document) => {
+            let absolute;
+            (*path, absolute) = store_media_path(p, path, document, &follow);
+            absolute
+        }
+        None => last_known_place(p, path, &follow),
     };
-    let document = std::path::absolute(&document).unwrap_or(document);
     let mut out = p.clone();
     let mut saved = BTreeMap::new();
     for (id, it) in &mut out.items {
         let Some(m) = it.as_media_mut() else { continue };
         let mut entry = SavedMediaPaths::default();
         if let MediaRef::File { path } = &mut m.media {
-            (*path, entry.media) = store_with_absolute(path, &document, &follow);
+            entry.media = store(path);
         }
         if let Some(MediaRef::File { path }) = &mut m.proxy {
-            (*path, entry.proxy) = store_with_absolute(path, &document, &follow);
+            entry.proxy = store(path);
         }
         if entry != SavedMediaPaths::default() {
             saved.insert(*id, entry);
@@ -166,9 +177,18 @@ pub(crate) fn project_for_document<'p>(
 /// loaded project holds openable paths, the stored form is only what a document writes. Where the
 /// document also saved an absolute path ([`Project::saved_media_paths`]), the two are tried in the
 /// `find` order and the first that names an existing file wins; with neither there, the relative
-/// one is kept. A path that cannot be followed stays as stored — the media pool records it with
-/// the document and refuses it, so the item reads as missing rather than opening something else.
+/// one is kept, and the absolute one is remembered for the next save ([`Project::missing_media`]).
+/// A path that cannot be followed stays as stored — the media pool records it with the document
+/// and refuses it, so the item reads as missing rather than opening something else.
 pub(crate) fn absolutize(p: &mut Project, document: Option<&str>, find: FindMedia) {
+    // Only a regular file counts, as in the missing-media check (`Services::file_size`): a folder
+    // at one path must not stop the other from being tried.
+    absolutize_with(p, document, find, |file| Path::new(file).is_file());
+}
+
+/// [`absolutize`], asking `exists` whether a path names a file. It is asked only for paths
+/// [`resolve`] allows: looking at a refused one could already contact another computer.
+pub(crate) fn absolutize_with(p: &mut Project, document: Option<&str>, find: FindMedia, exists: impl Fn(&str) -> bool) {
     // The saved paths are used up here on every host: a project that kept them in memory would
     // write them back beside paths relinked since, and a later open could pick the old file.
     let saved = std::mem::take(&mut p.saved_media_paths);
@@ -177,22 +197,38 @@ pub(crate) fn absolutize(p: &mut Project, document: Option<&str>, find: FindMedi
         return;
     }
     let document = document.filter(|d| !d.is_empty()).map(PathBuf::from);
-    // Only a regular file counts, as in the missing-media check (`Services::file_size`): a folder
-    // at one path must not stop the other from being tried.
-    let exists = |file: &str| Path::new(file).is_file();
+    let mut missing = Vec::new();
     for (id, it) in &mut p.items {
         let Some(m) = it.as_media_mut() else { continue };
         let entry = saved.get(id);
-        if let MediaRef::File { path } = &mut m.media
-            && let Some(file) = open_path(path, entry.and_then(|e| e.media.as_deref()), document.as_deref(), find, exists)
-        {
-            *path = file;
+        let mut open = |path: &mut String, saved: Option<&str>| {
+            // Kept as the document has it: a path of another system may read as a file here. An
+            // older document has only the one path, which such a reading would replace.
+            let last_known = saved.map(str::to_string).or_else(|| path.starts_with('/').then(|| path.clone()));
+            // the last answer: `open_path` stops at the first file there is
+            let found = std::cell::Cell::new(None);
+            let opened = open_path(path, saved, document.as_deref(), find, |file| {
+                let there = exists(file);
+                found.set(Some(there));
+                there
+            });
+            let followed = opened.is_some();
+            if let Some(file) = opened {
+                *path = file;
+            }
+            if !found.get().unwrap_or_else(|| followed && exists(path)) {
+                missing.push((path.clone(), last_known.filter(|l| l != path)));
+            }
+        };
+        if let MediaRef::File { path } = &mut m.media {
+            open(path, entry.and_then(|e| e.media.as_deref()));
         }
-        if let Some(MediaRef::File { path }) = &mut m.proxy
-            && let Some(file) = open_path(path, entry.and_then(|e| e.proxy.as_deref()), document.as_deref(), find, exists)
-        {
-            *path = file;
+        if let Some(MediaRef::File { path }) = &mut m.proxy {
+            open(path, entry.and_then(|e| e.proxy.as_deref()));
         }
+    }
+    for (path, last_known) in missing {
+        p.note_missing_media(path, last_known);
     }
 }
 
@@ -238,6 +274,21 @@ fn rewrite_paths(p: &Project, f: impl Fn(&str) -> String) -> Project {
 #[cfg(test)]
 fn store(path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> String {
     store_with_absolute(path, document, follow).0
+}
+
+/// [`store_with_absolute`] for a media or proxy `path` of `p`. A file that was missing when `p` was
+/// loaded, and still is, keeps the place it was last known at ([`Project::missing_media`]) as its
+/// absolute path: `path` is only where the document looked for it.
+pub(crate) fn store_media_path(p: &Project, path: &str, document: &Path, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> (String, Option<String>) {
+    let (stored, absolute) = store_with_absolute(path, document, &follow);
+    (stored, last_known_place(p, path, follow).or(absolute))
+}
+
+/// Where the file at `path` of `p` was last known to be ([`Project::missing_media`]), while it is
+/// still missing. A path `follow` refuses is not looked at.
+fn last_known_place(p: &Project, path: &str, follow: impl Fn(&str) -> Result<String, NotFollowed>) -> Option<String> {
+    let last_known = p.missing_media.get(path)?.as_ref()?;
+    (!follow(path).is_ok_and(|file| Path::new(&file).is_file())).then(|| last_known.clone())
 }
 
 /// The string to store for `path` in a document at `document` (made absolute by the caller):

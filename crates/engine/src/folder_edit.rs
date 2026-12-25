@@ -26,7 +26,7 @@ impl OpenFolder {
             let old = self.project.item(*id).and_then(|i| i.as_media());
             let mut store = |file: &MediaRef, proxy: bool| {
                 let MediaRef::File { path } = file else { return };
-                let (stored, absolute) = crate::doc_path::store_with_absolute(path, manifest, |p| pool.follow(p));
+                let (stored, absolute) = crate::doc_path::store_media_path(current, path, manifest, |p| pool.follow(p));
                 if stored == *path && absolute.is_none() {
                     return;
                 }

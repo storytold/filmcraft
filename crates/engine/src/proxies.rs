@@ -810,6 +810,7 @@ fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)
         for ((i, p, _), origin) in proxies.iter().zip(origins) {
             if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
                 m.attach_proxy(MediaRef::File { path: p.to_string() }, origin);
+                proj.missing_media.remove(*p);
             }
         }
         Ok(())
