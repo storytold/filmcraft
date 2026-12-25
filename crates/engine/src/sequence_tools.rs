@@ -330,7 +330,15 @@ pub fn timeline_time_of(it: &TrackItem, src: Tick) -> Option<Tick> {
     if rel_src < Tick::ZERO || rel_src >= total {
         return None;
     }
-    let t = it.start + Tick((rel_src.0 as f64 / speed).floor() as i64);
+    let t = if it.is_remapped() {
+        // Match Frame rounded the frame's media time to `src`, so along the curve the frame starts
+        // up to half of `src` away from it: count from the middle of `src`, or rounding down would
+        // land on the frame before
+        let from = if it.reverse { it.timeline_span(src + Tick(1), it.source_out()) } else { it.timeline_span(it.source_in, src) };
+        it.start + Tick((from + it.timeline_span(src, src + Tick(1)) / 2.0).floor() as i64)
+    } else {
+        it.start + Tick((rel_src.0 as f64 / speed).floor() as i64)
+    };
     (t < it.end()).then_some(t)
 }
 
@@ -531,7 +539,7 @@ fn comparable_master(project: &Project, it: &TrackItem) -> Option<(ItemId, Frame
     if it.frame_hold.is_some() || !(it.speed.is_finite() && it.speed.abs() > 0.0) || it.duration <= Tick::ZERO {
         return None;
     }
-    if it.effect("time_remap").and_then(|e| e.param("speed")).is_some_and(|p| p.is_animated()) {
+    if it.is_remapped() {
         return None;
     }
     let (master, media, _) = project.resolve_media(it.item)?;

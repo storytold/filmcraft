@@ -15,7 +15,7 @@ use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::{effect_time_now, selected_clips, timeline_time_of};
+use super::{effect_time_now, go_to_key, key_or_now, selected_clips};
 use crate::FilmcraftApp;
 
 fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> bool {
@@ -31,6 +31,7 @@ fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> boo
 fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>) {
     let Prop { effect, param, label, .. } = prop;
     let p = it.effect(effect).and_then(|e| e.param(param));
+    let mt = p.map_or(mt, |p| key_or_now(app, it, p, mt));
     let previous = p.and_then(|p| p.prev_keyframe(mt));
     let next = p.and_then(|p| p.next_keyframe(mt));
     let at_key = p.is_some_and(|p| p.keyframes.iter().any(|k| k.time == mt));
@@ -41,12 +42,14 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     if out.previous
         && let Some(key) = previous
     {
-        command(app, "playhead.set", json!({"time": timeline_time_of(it, key).0}));
+        let to = go_to_key(app, it, key);
+        command(app, "playhead.set", to);
     }
     if out.next
         && let Some(key) = next
     {
-        command(app, "playhead.set", json!({"time": timeline_time_of(it, key).0}));
+        let to = go_to_key(app, it, key);
+        command(app, "playhead.set", to);
     }
     if out.toggle {
         if it.effect(effect).is_none() && !command(app, "effects.apply", json!({"clips": [clip.0], "effect": effect})) {
@@ -54,6 +57,11 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
         }
         command(app, "effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param}));
     }
+}
+
+/// What the Speed/Duration button says: the clip's speed, unless keyframes change it along the clip.
+fn speed_text(it: &TrackItem) -> String {
+    if it.is_remapped() { tl!("Time Remapping").to_owned() } else { tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0)) }
 }
 
 /// One number of the inspector: parameter `param` of effect `effect`, shown as `label` with its field's range, scrub
@@ -146,7 +154,7 @@ fn apply_with(app: &mut FilmcraftApp, event: &EditEvent<Option<f64>>, clip: Clip
 /// The labelled row of `prop` at media time `mt`, with its keyframe navigator when `nav`.
 fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>, nav: bool) {
     let Prop { effect, param, label, .. } = prop;
-    let value = it.effect(effect).and_then(|e| e.param(param)).map(|p| p.value_at(mt)).unwrap_or(ParamValue::Float(0.0));
+    let value = it.effect(effect).and_then(|e| e.param(param)).map(|p| p.value_at(key_or_now(app, it, p, mt))).unwrap_or(ParamValue::Float(0.0));
     // The body and the trailing navigator run one after the other, each borrowing the app in turn.
     let app = std::cell::RefCell::new(app);
     let mut field = Field::new(label.to_string());
@@ -299,7 +307,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                     row(app, ui, *ac, audio, amt, pan, false);
                                 });
                             }
-                            if clicked(&Button::new(tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0))).automation_key("properties.speed").show(ui))
+                            if clicked(&Button::new(speed_text(&it)).automation_key("properties.speed").show(ui))
                                 && let Err(error) = crate::menus::invoke(app, ui.ctx(), "clip.speedDuration", json!({}))
                             {
                                 app.ui.status = error;
