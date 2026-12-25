@@ -948,6 +948,24 @@ fn the_credential_store_is_opened_only_for_youtube_and_its_failure_is_shown() {
     assert!(d.has("export.youtube.client"), "no client yet");
 }
 
+/// The page says that an earlier build's file is still there, and the account can still be used.
+#[test]
+fn an_old_credential_file_that_stays_is_shown() {
+    let mut d = Driver::new("youtube-old-file");
+    // a folder of that name can't be removed as a file
+    let old = d.dir.join("data").join("publish").join("youtube-account.json");
+    std::fs::create_dir_all(&old).unwrap();
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    d.click("export.destination.youtube");
+    assert!(d.has("export.youtube.oldFiles"));
+    assert!(d.has("export.youtube.client"));
+
+    std::fs::remove_dir(&old).unwrap();
+    d.click("export.youtube.askAgain");
+    assert!(!d.has("export.youtube.oldFiles") && !d.has("export.youtube.askAgain"));
+}
+
 /// Export with YouTube ticked starts the upload as a job that waits for the file; the status bar
 /// shows the export meanwhile, and a cancelled export uploads nothing (no network in this test).
 #[test]

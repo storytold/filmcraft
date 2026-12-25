@@ -225,7 +225,9 @@ private unless asked otherwise, and `"privacy": "public"` is refused without `"c
 Ask the user before uploading, and again before making a video public. FilmCraft doesn't hold
 agents to folders yet (see above), so an upload can name any file the user can read.
 The client and the account are kept in the operating system's credential store. Without one, or while
-it is locked, the commands fail and `publish.youtube.status` says why in `error`.
+it is locked, the commands fail and `publish.youtube.status` says why in `error`. Files in which an
+earlier build kept them are removed at start-up; if one can't be, `oldFiles` names it, and choosing a
+client or signing in is refused until it is gone.
 
 ### Long exports: progress and cancellation
 

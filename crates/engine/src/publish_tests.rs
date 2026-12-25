@@ -429,6 +429,35 @@ fn a_sign_out_the_store_refuses_is_reported() {
     assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["signedIn"], true);
 }
 
+#[test]
+fn signing_out_without_the_store_still_drops_the_access_token() {
+    let fake = Fake::start();
+    let (mut s, _) = session("sign-out-no-store");
+    s.publish.client = Some(fake.client());
+    sign_in_while(&mut s, &fake, |_| ());
+    assert!(s.publish.access.lock().unwrap().is_some());
+    s.publish.secrets = None;
+    s.execute("publish.youtube.signOut", json!({})).unwrap();
+    assert!(s.publish.access.lock().unwrap().is_none());
+}
+
+/// The old account can't be forgotten, so the client it belongs to stays too.
+#[test]
+fn a_client_change_the_store_refuses_changes_nothing() {
+    let (mut s, dir) = session("client-refused");
+    let store = Arc::new(Faulty::default());
+    s.publish.set_secrets(store.clone());
+    let (first, second) = (dir.join("first.json"), dir.join("second.json"));
+    std::fs::write(&first, desktop_client_file()).unwrap();
+    std::fs::write(&second, desktop_client_file().replace(CLIENT_ID, "456-other.apps.googleusercontent.com")).unwrap();
+    s.execute("publish.youtube.setClient", json!({"path": first})).unwrap();
+    store_account(&s, "1//stored");
+    store.no_remove.store(true, Ordering::Relaxed);
+    assert!(s.execute("publish.youtube.setClient", json!({"path": second})).is_err());
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert_eq!((&st["client"]["clientId"], &st["signedIn"]), (&json!(CLIENT_ID), &json!(true)));
+}
+
 /// Earlier builds of this feature kept both in plain text.
 #[test]
 fn credential_files_of_earlier_builds_are_removed() {
@@ -444,7 +473,47 @@ fn credential_files_of_earlier_builds_are_removed() {
     assert_eq!(file_contents(&publish), "mine");
 }
 
-/// A store that answers `put` only when told to.
+/// They go when the app opens its data directory: YouTube need not be used, nor a store be there.
+#[test]
+fn old_credential_files_go_without_using_youtube() {
+    let dir = tmp("old-files-unused");
+    let publish = dir.join("publish");
+    std::fs::create_dir_all(&publish).unwrap();
+    for name in OLD_FILES {
+        std::fs::write(publish.join(name), "1//old").unwrap();
+    }
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    assert_eq!(file_contents(&publish), "");
+    s.shutdown();
+}
+
+#[test]
+fn an_old_credential_file_that_stays_is_reported() {
+    let fake = Fake::start();
+    let (mut s, dir) = signed_in("old-file-stays", &fake);
+    let client = dir.join("client_secret.json");
+    std::fs::write(&client, desktop_client_file()).unwrap();
+    // A folder of that name can't be removed as a file, on any system.
+    let old = dir.join("publish").join(OLD_FILES[2]);
+    std::fs::create_dir_all(&old).unwrap();
+    let st = s.execute("publish.youtube.status", json!({})).unwrap();
+    assert!(st["oldFiles"].as_str().is_some_and(|e| e.contains(OLD_FILES[2])), "{st}");
+    assert_eq!((&st["signedIn"], &st["error"]), (&json!(true), &Value::Null), "the account itself is fine");
+    for (cmd, p) in [("publish.youtube.setClient", json!({"path": client})), ("publish.youtube.signIn", json!({}))] {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains(OLD_FILES[2]), "{cmd}: {e}");
+    }
+    let e = s.execute("publish.youtube.signOut", json!({})).unwrap_err().to_string();
+    assert!(e.contains(OLD_FILES[2]) && !e.contains("still signed in"), "{e}");
+    assert!(stored_account(&s).is_none(), "signed out all the same");
+
+    std::fs::remove_dir(&old).unwrap();
+    assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["oldFiles"], Value::Null);
+    s.execute("publish.youtube.signOut", json!({})).unwrap();
+}
+
+/// A store that answers `put` only when told to, or once nobody is left to tell it.
 struct Slow {
     entries: secrets::MemoryStore,
     go: Mutex<std::sync::mpsc::Receiver<()>>,
@@ -465,24 +534,31 @@ impl SecretStore for Slow {
     }
 }
 
-/// A keyring unlocked long after the sign-in gave up on it must not sign the account in then.
+/// A keyring unlocked long after the sign-in gave up on it must not sign the account in then, nor
+/// lose the account that was there before.
 #[test]
 fn a_write_that_was_given_up_on_does_not_stay() {
-    let (go, wait) = std::sync::mpsc::channel();
-    let slow = Arc::new(Slow { entries: secrets::MemoryStore::default(), go: Mutex::new(wait) });
-    let impatient = secrets::queued::Queued::new(slow.clone(), Duration::from_millis(50));
-    assert!(impatient.put("account", "1//late").is_err());
-    assert!(impatient.get("account").is_err(), "still busy with the write");
-    go.send(()).unwrap();
-    // Asked after the write and its removal, so an answer means both are done.
-    let patient = std::time::Instant::now();
-    let found = loop {
-        match impatient.get("account") {
-            Ok(found) => break found,
-            Err(e) => assert!(patient.elapsed() < Duration::from_secs(30), "{e}"),
+    for before in [None, Some("1//before")] {
+        let (go, wait) = std::sync::mpsc::channel();
+        let slow = Arc::new(Slow { entries: secrets::MemoryStore::default(), go: Mutex::new(wait) });
+        if let Some(before) = before {
+            slow.entries.put("account", before).unwrap();
         }
-    };
-    assert_eq!(found, None);
+        let impatient = secrets::queued::Queued::new(slow.clone(), Duration::from_millis(50));
+        assert!(impatient.put("account", "1//late").is_err());
+        assert!(impatient.get("account").is_err(), "still busy with the write");
+        // From here on every write goes through.
+        drop(go);
+        // Asked after the write was undone, so an answer means that is over.
+        let patient = std::time::Instant::now();
+        let found = loop {
+            match impatient.get("account") {
+                Ok(found) => break found,
+                Err(e) => assert!(patient.elapsed() < Duration::from_secs(30), "{e}"),
+            }
+        };
+        assert_eq!(found.as_deref(), before);
+    }
 }
 
 #[test]

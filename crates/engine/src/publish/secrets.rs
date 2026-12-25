@@ -92,7 +92,7 @@ pub(crate) fn system() -> Option<std::sync::Arc<dyn SecretStore>> {
 #[cfg(any(test, all(feature = "publish", not(target_arch = "wasm32"))))]
 pub(crate) mod queued {
     use std::sync::mpsc::{Sender, channel};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
     use super::SecretStore;
@@ -145,30 +145,57 @@ pub(crate) mod queued {
         }
     }
 
+    fn lock(given_up: &Mutex<bool>) -> MutexGuard<'_, bool> {
+        given_up.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put `before` back under `key`. If the store won't take it, the entry goes: no account is
+    /// better than one the user was told isn't signed in.
+    fn undo(store: &dyn SecretStore, key: &str, before: Option<String>) {
+        let restored = match before {
+            Some(before) => store.put(key, &before).or_else(|_| store.remove(key)),
+            None => store.remove(key),
+        };
+        if let Err(e) = restored {
+            log::warn!("a credential that was written too late is still stored: {e}");
+        }
+    }
+
     impl SecretStore for Queued {
         fn get(&self, key: &str) -> Result<Option<String>, String> {
             let key = key.to_string();
             self.ask(move |store| store.get(&key))
         }
 
-        /// A write that is given up on may still land later, after the caller said it failed. The
-        /// removal queued behind it takes it out again.
+        /// A write that is given up on may still land later, after the caller said it failed. It is
+        /// then undone: the entry goes back to what it was.
         fn put(&self, key: &str, value: &str) -> Result<(), String> {
+            let given_up = Arc::new(Mutex::new(false));
             let (reply, answer) = channel();
-            let (k, v) = (key.to_string(), value.to_string());
+            let (k, v, dropped) = (key.to_string(), value.to_string(), given_up.clone());
             self.send(Box::new(move |store| {
-                let _ = reply.send(store.put(&k, &v));
-            }))?;
-            match answer.recv_timeout(self.patience) {
-                Ok(done) => done,
-                Err(_) => {
-                    let key = key.to_string();
-                    self.send(Box::new(move |store| {
-                        let _ = store.remove(&key);
-                    }))?;
-                    Err("it did not answer; unlock it and try again".into())
+                if *lock(&dropped) {
+                    return;
                 }
+                let done = store.get(&k).and_then(|before| store.put(&k, &v).map(|()| before));
+                // Held while answering, so the caller has either given up by now or takes the answer.
+                let dropped = lock(&dropped);
+                match done {
+                    Ok(before) if *dropped => undo(store, &k, before),
+                    done => {
+                        let _ = reply.send(done.map(drop));
+                    }
+                }
+            }))?;
+            if let Ok(done) = answer.recv_timeout(self.patience) {
+                return done;
             }
+            let mut given_up = lock(&given_up);
+            if let Ok(done) = answer.try_recv() {
+                return done;
+            }
+            *given_up = true;
+            Err("it did not answer; unlock it and try again".into())
         }
 
         fn remove(&self, key: &str) -> Result<(), String> {

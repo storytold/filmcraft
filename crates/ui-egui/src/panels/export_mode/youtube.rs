@@ -224,9 +224,19 @@ fn account(ui: &mut egui::Ui, st: &Value, signing_in: bool, uploading: bool, act
             *action = Some(then);
         }
     };
-    if let Some(why) = st["error"].as_str() {
-        Text::new(why.to_owned()).role(TypeRole::Caption).tone(Tone::Bad).automation_key("export.youtube.accountError").show(ui);
+    let problems = [("oldFiles", "export.youtube.oldFiles"), ("error", "export.youtube.accountError")];
+    let mut ask_again = false;
+    for (field, key) in problems {
+        if let Some(why) = st[field].as_str() {
+            Text::new(why.to_owned()).role(TypeRole::Caption).tone(Tone::Bad).automation_key(key).show(ui);
+            ask_again = true;
+        }
+    }
+    if ask_again {
         button(ui, "export.youtube.askAgain", tl!("Try Again"), true, Action::AskAgain);
+    }
+    if st["error"].is_string() {
+        // who is signed in isn't known
     } else if st["client"].is_null() {
         Text::new(tl!("Choose the OAuth client file (a Desktop app client) you downloaded from Google Cloud.")).role(TypeRole::Caption).show(ui);
         button(ui, "export.youtube.client", tl!("Choose Client File…"), true, Action::ChooseClient);

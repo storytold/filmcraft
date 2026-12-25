@@ -40,7 +40,8 @@ use crate::{EngineError, Result, Session};
 pub mod secrets;
 use secrets::SecretStore;
 
-/// Files of earlier builds of this feature, which held the credentials in plain text: removed.
+/// Files of earlier builds of this feature, which held the credentials in plain text: removed when
+/// the app opens its data directory ([`State::set_dir`]), whether or not YouTube is used.
 const OLD_FILES: [&str; 4] = ["youtube-client.json", "youtube-client.json.part", "youtube-account.json", "youtube-account.json.part"];
 /// Names the app to Google.
 const USER_AGENT: &str = concat!("FilmCraft/", env!("CARGO_PKG_VERSION"));
@@ -78,7 +79,11 @@ pub struct State {
 impl State {
     /// The session's publishing directory instead of `<data dir>/publish`: names its credentials.
     pub fn set_dir(&mut self, dir: impl Into<PathBuf>) {
-        self.dir = Some(dir.into());
+        let dir = dir.into();
+        if let Err(e) = remove_old_files(&dir) {
+            log::warn!("{e}");
+        }
+        self.dir = Some(dir);
     }
 
     /// Keep this session's credentials in `store`.
@@ -114,17 +119,33 @@ struct Vault {
     scope: String,
 }
 
-/// The credential store, once no plain-text file of an earlier build is left beside it.
+/// Remove the plain-text credentials of earlier builds. `Err` says which are still there.
+fn remove_old_files(dir: &Path) -> std::result::Result<(), String> {
+    use std::io::ErrorKind;
+    let mut left = Vec::new();
+    for name in OLD_FILES {
+        let path = dir.join(name);
+        // `Unsupported`: the web, which never had them.
+        if let Err(e) = std::fs::remove_file(&path)
+            && !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::Unsupported)
+        {
+            left.push(format!("{} ({e})", path.display()));
+        }
+    }
+    if left.is_empty() {
+        return Ok(());
+    }
+    Err(format!("YouTube credentials of an earlier build are still on disk and can't be removed; delete them yourself: {}", left.join(", ")))
+}
+
+fn old_files_gone(s: &Session) -> std::result::Result<(), String> {
+    dir(s).map_or(Ok(()), |dir| remove_old_files(&dir))
+}
+
+/// This session's place in the credential store.
 fn vault(s: &Session) -> std::result::Result<Vault, String> {
     let store = s.publish.secrets.clone().or_else(secrets::system).ok_or("this system has no credential store to keep a YouTube account in")?;
     let dir = dir(s).ok_or("no data directory")?;
-    for name in OLD_FILES {
-        if let Err(e) = std::fs::remove_file(dir.join(name))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("can't remove the old publishing file {name}: {e}");
-        }
-    }
     let dir = std::path::absolute(&dir).unwrap_or(dir);
     let digest = <sha2::Sha256 as sha2::Digest>::digest(dir.as_os_str().as_encoded_bytes());
     let scope = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
@@ -273,6 +294,7 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
         "client": client.map(|c| json!({"clientId": c.client_id})),
         "signedIn": signed_in,
         "error": error,
+        "oldFiles": old_files_gone(s).err(),
     }))
 }
 
@@ -284,29 +306,42 @@ fn set_client(s: &mut Session, p: &Value) -> Result<Value> {
         _ => bad(cmd, format!("can't read {path}: {e}")),
     })?;
     let client = ClientConfig::from_google_json(&bytes).map_err(|e| bad(cmd, e.to_string()))?;
+    old_files_gone(s).map_err(|e| bad(cmd, e))?;
     let vault = vault(s).map_err(|e| bad(cmd, e))?;
     let same_client = load_client(s).is_ok_and(|old| old.client_id == client.client_id);
     let mut access = lock(&s.publish.access);
     let keeps_account = vault.account(&client).map_err(|e| bad(cmd, e))?.is_some();
+    let before = vault.client().ok().flatten();
     vault.save_client(&client).map_err(|e| bad(cmd, e))?;
-    // An account signed in through another client can't refresh through this one.
+    // An account signed in through another client can't refresh through this one. If it can't be
+    // forgotten, its own client comes back: a change that fails changes nothing.
+    if !keeps_account && let Err(e) = vault.forget_account(&mut access) {
+        let undone = match &before {
+            Some(before) => vault.save_client(before),
+            None => vault.store.remove(&vault.client_key()),
+        };
+        if let Err(e) = undone {
+            log::warn!("the YouTube client was changed, but its old account is still stored: {e}");
+        }
+        return Err(bad(cmd, e));
+    }
     if !same_client {
         stop_sign_in(&mut s.publish.sign_in);
-    }
-    if !keeps_account {
-        vault.forget_account(&mut access).map_err(|e| bad(cmd, e))?;
     }
     Ok(json!({"clientId": client.client_id}))
 }
 
 fn sign_out(s: &mut Session, _: &Value) -> Result<Value> {
-    let vault = vault(s);
+    let cmd = "publish.youtube.signOut";
+    let (vault, old_files) = (vault(s), old_files_gone(s));
     let mut access = lock(&s.publish.access);
     stop_sign_in(&mut s.publish.sign_in);
-    // Without a store there is no account to forget.
+    *access = None;
+    // Without a store there is no stored account to forget.
     if let Ok(vault) = vault {
-        vault.forget_account(&mut access).map_err(|e| bad("publish.youtube.signOut", format!("still signed in: {e}")))?;
+        vault.forget_account(&mut access).map_err(|e| bad(cmd, format!("still signed in: {e}")))?;
     }
+    old_files.map_err(|e| bad(cmd, e))?;
     Ok(json!({"signedIn": false}))
 }
 
@@ -315,6 +350,7 @@ fn sign_in(s: &mut Session, p: &Value) -> Result<Value> {
     if !AVAILABLE {
         return Err(unavailable(cmd));
     }
+    old_files_gone(s).map_err(|e| bad(cmd, e))?;
     let client = load_client(s).map_err(|e| bad(cmd, e))?;
     let vault = vault(s).map_err(|e| bad(cmd, e))?;
     let timeout = p
