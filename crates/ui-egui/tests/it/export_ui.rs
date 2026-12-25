@@ -842,7 +842,11 @@ fn the_export_range_follows_the_sequence_marks() {
 fn type_into(d: &mut Driver, id: &str, text: &str) {
     d.click(id);
     d.ok("ui.key", json!({"key": "Cmd+A"}));
-    d.ok("ui.type", json!({"text": text}));
+    // one digit at a time, as a hand types: a first part such as "135" is a size H.264 cannot store
+    for digit in text.chars() {
+        d.ok("ui.type", json!({"text": digit.to_string()}));
+        d.frames(2);
+    }
     d.ok("ui.key", json!({"key": "Enter"}));
     d.frames(3);
 }
@@ -867,8 +871,9 @@ fn an_odd_frame_size_shows_the_size_the_file_gets() {
     };
     let (w, h) = d.app().ui.export.settings.frame_size.expect("a frame size of its own");
     assert_eq!((w % 2, h % 2), (0, 0), "premise: the size starts even");
-    // one more than the size gives the old size back for H.264, so three more shows that typing changes it
-    for (format, more) in [(Format::H264, 1), (Format::H264, 3), (Format::Gif, 1)] {
+    // one more than the size gives the old size back for H.264, so three more shows that typing changes it; 71 more
+    // than 1280×720 has odd first digits (135, 79)
+    for (format, more) in [(Format::H264, 1), (Format::H264, 3), (Format::H264, 71), (Format::Gif, 1)] {
         d.app().ui.export.settings.format = format;
         d.frames(3);
         let typed = (w + more, h + more);
@@ -907,6 +912,31 @@ fn an_odd_frame_size_shows_the_size_the_file_gets() {
             d.ok("ui.key", json!({"key": "Enter"}));
             d.frames(3);
         }
+    }
+}
+
+/// Dragging Width runs to the end of the drag for a format that stores even sizes only, and as far as for GIF, which
+/// stores every size: also in half points and with Alt, where the pointer passes over odd sizes.
+#[test]
+fn dragging_a_frame_size_keeps_going_over_odd_sizes() {
+    use filmcraft_engine::export::Format;
+    let mut d = Driver::new("drag-size");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    for (travel, steps, alt) in [(60.0, 120, false), (-60.0, 120, false), (60.0, 60, false), (-60.0, 60, true), (60.0, 60, true)] {
+        let [gif, h264] = [Format::Gif, Format::H264].map(|format| {
+            d.app().ui.export.settings.format = format;
+            d.app().ui.export.settings.frame_size = Some((1920, 1080));
+            d.frames(3);
+            let [x, y, w, h] = d.element("export.video.width").expect("the Width field");
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + travel, "y": y}, "steps": steps, "modifiers": {"alt": alt}}));
+            d.frames(3);
+            d.app().ui.export.settings.frame_size.expect("a frame size").0
+        });
+        assert_ne!(gif, 1920, "premise: the drag changes the size ({travel} pt, {steps} steps, Alt {alt})");
+        assert_eq!(h264 % 2, 0, "H.264 stores even sizes");
+        assert!(gif.abs_diff(h264) < 2, "H.264 ends at {h264}, GIF at {gif} ({travel} pt, {steps} steps, Alt {alt})");
     }
 }
 
