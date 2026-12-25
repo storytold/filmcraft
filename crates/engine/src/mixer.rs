@@ -347,6 +347,9 @@ fn reads_automation(s: &Session, strip: TrackId, lane: &str, t: Tick, clip: Opti
             .unwrap_or(false);
         return animated && clip_mode(s, strip).reads();
     }
+    if !lane_animatable(s, strip, lane) {
+        return false;
+    }
     seq.strip(strip).is_some_and(|tr| tr.lane(lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads())
 }
 
