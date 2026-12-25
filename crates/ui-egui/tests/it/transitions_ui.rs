@@ -450,6 +450,38 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
 }
 
 #[test]
+fn pull_motion_can_opt_a_saved_slide_into_zoom_and_undo_it() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("pull_motion", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| matches!(k.as_str(), "direction" | "motion_blur"));
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let direction = "effectControls.transition.param.direction";
+    let scale = "effectControls.transition.param.start_scale";
+    let blur = "effectControls.transition.param.motion_blur";
+    assert!(d.find(direction).is_some() && d.find(scale).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(direction).is_none() && d.find(scale).is_some() && d.find(blur).is_some());
+    let settings = json!({"start_scale":175,"bounce":43,"easing":"Linear","motion_blur":20});
+    d.exec("sequence.setTransition", json!({"transition":id,"params":settings}));
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["start_scale"], json!({"Float":175.0}));
+    assert_eq!(params["bounce"], json!({"Float":43.0}));
+    assert_eq!(params["easing"], json!({"Choice":0}));
+    assert_eq!(params["motion_blur"], json!({"Float":20.0}));
+    d.exec("edit.undo", json!({}));
+    assert!(d.transition(id).unwrap()["params"]["start_scale"].is_null());
+    assert!(d.find(scale).is_some());
+    d.exec("edit.undo", json!({}));
+    assert!(d.find(direction).is_some() && d.find(scale).is_none() && d.find(blur).is_some());
+}
+
+#[test]
 fn roll_style_keeps_cube_edits_and_whole_passes() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();

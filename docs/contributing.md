@@ -226,6 +226,15 @@ stream is cut into blocks (there are tests for this).
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
    "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
 
+**Pull Motion** uses **Slide** by default, including on saved transitions without a style.
+In Effect Controls or the transition popup, choose **Zoom** to reveal the incoming picture
+enlarged and let it settle at full size. **Start Scale** sets the initial size (100–400%).
+**Easing** shapes the pull and **Bounce** controls a brief second enlargement. Set Bounce to
+zero for a single move. Both styles use **Motion Blur** and retain their settings when switched.
+For example, pass `{"style":"Zoom","start_scale":300,"bounce":25,"easing":"Ease Out","motion_blur":50}`
+in `params`. To zoom the composite below an adjustment layer, apply the transition at its
+incoming edge. For the opposite move, apply it at the outgoing edge and turn on **Reverse**.
+
 For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
 `dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**
 to set 1–100 tiles across the frame. For example, pass
