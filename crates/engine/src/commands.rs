@@ -2870,9 +2870,28 @@ fn build() -> Vec<CommandSpec> {
                 snapshot = progress.snapshot.clone();
             }
             if bool_p(p, "replace").unwrap_or(false) && !resumes {
+                // An id that already replaced the project and whose progress has retired is an expired
+                // continuation: replacing again would discard the edits made to the project now open.
+                let import_id = p.get("importId").and_then(Value::as_str);
+                if let Some(id) = import_id
+                    && s.replaced_by_import.contains(id)
+                {
+                    return Err(bad(
+                        "file.import",
+                        format!(
+                            "import `{id}` already replaced the project once; it won't replace the project now open again: retry without `replace` to add the files to this project, or start a new import with a new importId"
+                        ),
+                    ));
+                }
                 let name = s.project.name.clone();
                 let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
                 snapshot = replaced["snapshot"].as_str().map(str::to_owned);
+                if let Some(id) = import_id {
+                    if s.replaced_by_import.len() >= 256 {
+                        s.replaced_by_import.clear();
+                    }
+                    s.replaced_by_import.insert(id.to_owned());
+                }
             }
             let label = import_label(&paths);
             let result = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, snapshot.as_deref()));
@@ -7145,6 +7164,28 @@ mod import_resume_tests {
     use crate::Session;
     use filmcraft_project::{IngestAction, IngestSettings, ItemId};
     use std::sync::Arc;
+
+    #[test]
+    fn an_expired_replace_import_does_not_replace_the_edited_project_again() {
+        use serde_json::json;
+
+        let root = tempfile::tempdir().unwrap();
+        let wav = root.path().join("voice.wav");
+        std::fs::write(&wav, filmcraft_media::wav::write_wav16(&[0.1; 4800], 1, 48_000)).unwrap();
+        let path = wav.to_string_lossy().into_owned();
+        let args = |id: &str| json!({"paths": [path.clone()], "replace": true, "force": true, "importId": id});
+        let mut s = Session::default();
+        s.execute("file.import", args("x")).unwrap();
+        s.import_progress.remove("x");
+        Arc::make_mut(&mut s.project).name = "Edited".into();
+        let epoch = s.document_epoch;
+        let err = s.execute("file.import", args("x")).unwrap_err();
+        assert!(err.to_string().contains("already replaced"), "{err}");
+        assert_eq!(s.document_epoch, epoch, "the open project was replaced again");
+        assert_eq!(s.project.name, "Edited");
+        s.execute("file.import", args("y")).unwrap();
+        assert_ne!(s.document_epoch, epoch, "a fresh importId must still replace");
+    }
 
     #[test]
     fn resumed_import_keeps_original_ingest_settings() {

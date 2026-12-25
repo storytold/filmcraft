@@ -705,6 +705,10 @@ pub struct Session {
     pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
     /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
     pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
+    /// `importId`s whose request already replaced the project. A later call with the same id and
+    /// `replace` is an expired continuation, not a fresh replacement. `begin_document` keeps it, since the
+    /// replacement itself begins a document; it holds at most 256 ids and is cleared when full.
+    pub(crate) replaced_by_import: std::collections::HashSet<String>,
     /// Candidate checks already completed for a relink retried while media bytes load.
     pub(crate) relink_checks: std::sync::Mutex<relink::RelinkChecks>,
     pub saved_revision: u64,
@@ -915,6 +919,7 @@ impl Session {
             demo_epoch: None,
             interchange_preflight: None,
             import_progress: std::collections::HashMap::new(),
+            replaced_by_import: std::collections::HashSet::new(),
             relink_checks: Default::default(),
             saved_revision: 1,
             path: None,
