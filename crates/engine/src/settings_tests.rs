@@ -1212,6 +1212,43 @@ fn label_presets_import_export_and_delete() {
     assert!(s.execute("labels.deletePreset", json!({"name": "Team"})).is_err());
 }
 
+/// An import over a saved preset of the same name keeps the saved one until the new file is written (#6662),
+/// and a successful import leaves one preset of that name, in a file that is there.
+#[test]
+fn a_label_preset_import_that_cannot_be_written_keeps_the_saved_preset() {
+    let dir = tmp_dir("label-preset-import-over");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let folder = dir.join("Label Presets");
+    std::fs::create_dir_all(&folder).unwrap();
+    let kept = folder.join("kept.json");
+    std::fs::write(&kept, preset_json("Team", 16, "#102030")).unwrap();
+    let src = dir.join("from someone.json");
+    std::fs::write(&src, preset_json("team", 16, "#405060")).unwrap();
+    let teams = |s: &Session| -> Vec<(String, std::path::PathBuf)> {
+        s.label_presets()
+            .into_iter()
+            .filter(|(p, _)| p.name.eq_ignore_ascii_case("team"))
+            .filter_map(|(p, file)| Some((p.labels[0].color.clone(), file?)))
+            .collect()
+    };
+
+    std::fs::create_dir(folder.join("team.json")).unwrap();
+    assert!(s.import_label_preset(&src).is_err(), "something is in the way of the new file");
+    assert_eq!(teams(&s), [("#102030".to_string(), kept.clone())], "the saved preset is still listed, from its own file");
+
+    std::fs::remove_dir(folder.join("team.json")).unwrap();
+    s.import_label_preset(&src).unwrap();
+    let after = teams(&s);
+    assert_eq!(after.len(), 1);
+    assert_ne!(after[0].0, "#102030", "the imported colours replace the saved ones");
+    assert!(after[0].1.is_file() && !kept.exists());
+
+    std::fs::write(&src, preset_json("TEAM", 16, "#708090")).unwrap();
+    s.import_label_preset(&src).unwrap();
+    let again = teams(&s);
+    assert!(again.len() == 1 && again[0].1.is_file() && again[0].0 != after[0].0, "an import over a file named but for case: {again:?}");
+}
+
 /// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
 #[test]
 fn a_new_label_preset_refuses_taken_and_unsafe_names() {

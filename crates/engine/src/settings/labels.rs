@@ -387,12 +387,16 @@ impl Session {
         }
         let dir = self.label_presets_dir().ok_or("there is no presets folder in this session")?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for (old, file) in self.label_presets() {
-            if let Some(file) = file.filter(|_| old.name.eq_ignore_ascii_case(&p.name)) {
-                std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            }
+        let old: Vec<PathBuf> =
+            self.label_presets().into_iter().filter(|(old, _)| old.name.eq_ignore_ascii_case(&p.name)).filter_map(|(_, file)| file).collect();
+        // The saved preset goes only once the new one is written, so a failed write keeps it. A saved file
+        // named like the new one but for case is the same file on a case-insensitive disk: write over it.
+        let new = dir.join(format!("{}.json", preset_file_stem(&p.name)));
+        let target = old.iter().find(|file| file.file_name().zip(new.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))).cloned().unwrap_or(new);
+        p.write(&target)?;
+        for file in old.iter().filter(|file| **file != target) {
+            std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
-        p.write(&dir.join(format!("{}.json", preset_file_stem(&p.name))))?;
         Ok(p)
     }
 
