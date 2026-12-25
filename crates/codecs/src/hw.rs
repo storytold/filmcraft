@@ -494,10 +494,19 @@ impl NalStreamInfo {
         })
     }
 
-    /// As the software decoder's [`crate::VideoDecoder::is_random_access`] for this stream
-    /// (length-prefixed samples: unknown, the container's sync flags are trusted).
-    pub fn is_random_access(&self, _sample: &[u8]) -> Option<bool> {
-        None
+    /// As the software decoder's [`crate::VideoDecoder::is_random_access`] for this stream:
+    /// the NAL units are walked (IDR / recovery-point SEI for H.264, IRAP for HEVC), so a
+    /// length-prefixed sample is answered from the bitstream instead of the container's sync
+    /// flags (`None`: the sample is truncated and cannot be told).
+    pub fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
+        let walk = |nals: &mut dyn Iterator<Item = &[u8]>| match self.codec {
+            NalCodec::H264 => crate::video::h264_random_access(nals),
+            NalCodec::Hevc => crate::video::hevc_random_access(nals),
+        };
+        if self.length_size == 0 {
+            return Some(walk(&mut filmcraft_bitstream::annexb_nals(sample).into_iter()));
+        }
+        Some(walk(&mut crate::video::length_prefixed_units(sample, self.length_size)?))
     }
 
     /// As the software decoder's [`crate::VideoDecoder::is_disposable`] for this stream.
