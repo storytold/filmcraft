@@ -709,8 +709,17 @@ impl Exporter {
                 None => {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
-                    // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    // The muxer relocates data in bounded chunks and adjusts every sample offset. That
+                    // rewrites the whole file, minutes for a big one on a slow drive: the status says
+                    // how far it is, and a cancel ends it between chunks (not in the browser: the
+                    // interface runs on this thread and waits for the step).
+                    let w = if self.brand == Brand::Mp4 {
+                        mux.finish_faststart_with_progress(finish_progress(progress, self.settings.part_of_batch))
+                            .map_err(|e| ExportError::Io(e.to_string()))?
+                            .ok_or(ExportError::Cancelled)?
+                    } else {
+                        mux.finish().map_err(|e| ExportError::Io(e.to_string()))?
+                    };
                     (w.finish(&self.settings)?, Vec::new())
                 }
             },
@@ -880,6 +889,20 @@ impl Exporter {
             }
         };
         self.venc.encode(&EncoderFrame { width: self.pipe.w, height: self.pipe.h, rgba: &rgba, hdr: self.pipe.float_frames.then_some(hdr.as_slice()), index })
+    }
+}
+
+/// What the muxer calls while it moves an MP4's media behind the index, with the bytes moved so far
+/// and all of them: the status shows the percentage (not for a file of a batch, whose status names
+/// the batch), and `false` once the job is cancelled stops it.
+fn finish_progress(progress: &Progress, quiet: bool) -> impl FnMut(u64, u64) -> bool {
+    let mut shown = None;
+    move |moved, total| {
+        let percent = moved.saturating_mul(100) / total.max(1);
+        if !quiet && shown.replace(percent) != Some(percent) {
+            progress.set_status(format!("Finishing the file ({percent} %)"));
+        }
+        !progress.cancel.load(Ordering::Relaxed)
     }
 }
 
@@ -1126,6 +1149,83 @@ mod tests {
         fn hardware(&self) -> Option<&'static str> {
             self.0
         }
+    }
+
+    /// Moving the MP4 index in front of the media rewrites the whole file, which takes minutes for
+    /// a big one on a slow drive: the job says so meanwhile, and a cancel then still ends it.
+    #[test]
+    fn a_cancel_while_the_file_is_being_finished_ends_the_export() {
+        /// Raises the job's cancel flag once the last frame is in.
+        struct CancelledAtTheEnd(Arc<Progress>);
+
+        impl VideoEncoder for CancelledAtTheEnd {
+            fn sample_entry(&self) -> SampleEntry {
+                Dummy(None).sample_entry()
+            }
+            fn timescale(&self) -> u32 {
+                24
+            }
+            fn encode(&mut self, _frame: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+                Ok(vec![EncodedPacket { data: vec![0; 64], duration: 1, composition_offset: 0, key: true }])
+            }
+            fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+                self.0.cancel.store(true, Ordering::Relaxed);
+                Ok(Vec::new())
+            }
+        }
+
+        let (project, seq, sources) = crate::tests::project();
+        let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = delivered.clone();
+        let sink = crate::OutputSink(Arc::new(move |_, _| {
+            seen.store(true, Ordering::Relaxed);
+            Ok(())
+        }));
+        let settings =
+            ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Off, sink: Some(sink), ..Default::default() };
+        let progress = Arc::new(Progress::default());
+        let mut job = Exporter::new(project, seq, &settings, &progress).unwrap();
+        job.venc = Box::new(CancelledAtTheEnd(progress.clone()));
+        let end = loop {
+            match job.step(&sources, &progress) {
+                Ok(Step::Done(_)) => break Ok(()),
+                Ok(_) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        assert_eq!(progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed), "every frame was in");
+        assert!(matches!(end, Err(ExportError::Cancelled)), "{end:?}");
+        assert!(!progress.finished.load(Ordering::Relaxed) && !delivered.load(Ordering::Relaxed));
+        let status = progress.status.lock().unwrap().clone();
+        assert!(status.starts_with("Finishing the file"), "{status}");
+    }
+
+    /// The same with a cancel that comes in the middle: the first chunks move, the percentage goes
+    /// up with them, and the next chunk is the last.
+    #[test]
+    fn a_cancel_between_two_chunks_of_the_finishing_stops_there() {
+        let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let track = mux.add_track(TrackConfig::new(Dummy(None).sample_entry(), 24)).unwrap();
+        // the muxer moves 1 MiB at a time
+        mux.write_sample(track, WriteSample { data: &vec![0; 8 << 20], duration: 1, composition_offset: 0, is_sync: true }).unwrap();
+        let progress = Progress::default();
+        let mut finishing = finish_progress(&progress, false);
+        let mut calls = Vec::new();
+        let end = mux
+            .finish_faststart_with_progress(|moved, total| {
+                if calls.len() == 3 {
+                    progress.cancel.store(true, Ordering::Relaxed);
+                }
+                let go_on = finishing(moved, total);
+                let status = progress.status.lock().unwrap().clone();
+                let percent: u32 = status.strip_prefix("Finishing the file (").and_then(|s| s.strip_suffix(" %)")).unwrap().parse().unwrap();
+                calls.push((go_on, percent));
+                go_on
+            })
+            .unwrap();
+        assert!(end.is_none(), "the file is incomplete");
+        assert_eq!(calls.iter().map(|c| c.0).collect::<Vec<_>>(), [true, true, true, false], "{calls:?}");
+        assert!(calls[0].1 == 0 && calls.is_sorted_by(|a, b| a.1 < b.1), "{calls:?}");
     }
 
     /// The encoder a walk took, and the decline it reported.

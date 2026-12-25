@@ -690,6 +690,9 @@ pub struct Session {
     /// Export job → the offline items it drew the slate for, filled when the export finishes
     /// (#1054; `offlineMedia` in `file.exportMedia` and queue results).
     pub export_offline: std::collections::HashMap<u64, Arc<std::sync::Mutex<Vec<media_pool::OfflineMedia>>>>,
+    /// Export job → what the caption sidecar it staged looked like then, so the queue removes only
+    /// that file when the job fails or is cancelled.
+    pub(crate) staged_sidecars: std::collections::HashMap<u64, filmcraft_project::FileStamp>,
     /// User preferences (`prefs.*` commands) and where they persist (None = not persisted).
     pub prefs: autosave::Preferences,
     pub prefs_path: Option<std::path::PathBuf>,
@@ -895,6 +898,7 @@ impl Session {
             journal: Vec::new(),
             jobs: Vec::new(),
             export_offline: Default::default(),
+            staged_sidecars: Default::default(),
             prefs: Default::default(),
             prefs_path: None,
             persistence: None,
