@@ -155,6 +155,7 @@ The release packages ship `filmcraft-cli` alongside the desktop app, so no build
 |---|---|
 | Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\filmcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
+| Linux (AppImage) | inside the image: run the AppImage with `--cli` first, or through a symbolic link named `filmcraft-cli`. Without FUSE, put `--appimage-extract-and-run` before `--cli` |
 | macOS | `/Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli` (inside the app, wherever you put it), or the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset for use without the app |
 
 ```sh
@@ -162,6 +163,8 @@ The release packages ship `filmcraft-cli` alongside the desktop app, so no build
 claude mcp add filmcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe" mcp
 # Linux, or macOS with the CLI unzipped onto PATH
 claude mcp add filmcraft -- filmcraft-cli mcp
+# Linux AppImage
+claude mcp add filmcraft -- /abs/path/to/filmcraft-<version>-linux-x86_64.AppImage --cli mcp
 # macOS, the CLI inside the app
 claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli mcp
 ```
