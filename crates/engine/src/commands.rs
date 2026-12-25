@@ -5884,8 +5884,8 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     let written = (|| -> Result<()> {
-        if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
-            let b = schema_backup_path(path, s.loaded_schema);
+        if adopt && s.path.as_deref() == Some(path) && (s.loaded_schema < filmcraft_format::SCHEMA_VERSION || s.lead_in_backup) {
+            let b = if s.loaded_schema < filmcraft_format::SCHEMA_VERSION { schema_backup_path(path, s.loaded_schema) } else { lead_in_backup_path(path) };
             if s.services.read_file(&b).is_err()
                 && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
             {
@@ -5914,6 +5914,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.note_recent_project();
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
+        s.lead_in_backup = false;
     }
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
@@ -5961,7 +5962,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     crate::masks::discard_jobs(s);
     if path.is_some() {
         // as opening the file does
-        install_project(s, project, path.clone(), true);
+        install_project(s, project, path.clone(), true)?;
         s.note_recent_project();
     } else {
         s.project = std::sync::Arc::new(project);
@@ -5985,26 +5986,60 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
     format!("{stem} (schema v{schema} backup).fcproj")
 }
 
-/// Make `proj` the session's project (fresh history, media pool and editor state).
-pub(crate) fn install_project(s: &mut Session, proj: Project, path: Option<String>, clean: bool) {
-    install_with_migration(s, proj, path, clean, |_| {});
+/// The copy of a project kept before its MXF edits moved past a dropped lead-in
+/// ([`crate::lead_in_migration`]).
+fn lead_in_backup_path(path: &str) -> String {
+    let stem = path.strip_suffix(".fcproj").unwrap_or(path);
+    format!("{stem} (before MXF lead-in backup).fcproj")
 }
 
-fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<String>, clean: bool, before_change: impl FnOnce(&Project)) {
-    // analyses of the project that was open must not outlive it
-    filmcraft_render::vfx::clear_stabilizer_cache();
+/// Make `proj` the session's project (fresh history, media pool and editor state). Fails, with
+/// the session as it was, only when a load-time migration has to wait for media bytes still on
+/// their way ([`crate::lead_in_migration::LeadInPending`]).
+pub(crate) fn install_project(s: &mut Session, proj: Project, path: Option<String>, clean: bool) -> Result<()> {
+    let prepared = prepare_install(s, proj, path.as_deref(), |_| {})?;
+    commit_install(s, prepared, path, clean);
+    Ok(())
+}
+
+/// A project read for installing, with the media pool it opens its files through, migrated.
+struct Prepared {
+    project: Project,
+    media: std::sync::Arc<crate::MediaPool>,
+    /// MXF items whose edits the lead-in migration moved.
+    lead_in_moved: usize,
+}
+
+/// Everything installing `proj` does before the session changes: paths followed, a new pool, the
+/// load-time migrations. An error leaves the session as it was.
+fn prepare_install(s: &Session, mut proj: Project, path: Option<&str>, before_change: impl FnOnce(&Project)) -> Result<Prepared> {
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
-    crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
-    let proxies = s.media.use_proxies();
-    s.media = std::sync::Arc::new(crate::MediaPool::default());
-    s.media.set_use_proxies(proxies);
-    s.offline = Default::default();
-    let first = proj.sequences().next().map(|i| i.id);
-    s.media.add_stored(&proj, path.as_deref());
+    crate::doc_path::absolutize(&mut proj, path, crate::doc_path::FindMedia::of(s));
+    let media = std::sync::Arc::new(crate::MediaPool::default());
+    media.set_use_proxies(s.media.use_proxies());
+    media.add_stored(&proj, path);
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
-    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
+    // `before_change` sees the project as loaded, before either migration changes it.
+    let mut before_change = Some(before_change);
+    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &media, &*s.services, |p| before_change.take().into_iter().for_each(|f| f(p)));
+    // Projects saved before MXF sources dropped an undecodable lead-in count their media times
+    // from the first stored picture (#5004, #5730). A file still loading fails the install
+    // here, before the session changes.
+    let lead_in_moved =
+        crate::lead_in_migration::migrate_dropped_lead_ins(&mut proj, &media, &*s.services, |p| before_change.take().into_iter().for_each(|f| f(p)))?;
+    Ok(Prepared { project: proj, media, lead_in_moved })
+}
+
+/// Install what [`prepare_install`] read.
+fn commit_install(s: &mut Session, prepared: Prepared, path: Option<String>, clean: bool) {
+    let Prepared { project: proj, media, lead_in_moved } = prepared;
+    // analyses of the project that was open must not outlive it
+    filmcraft_render::vfx::clear_stabilizer_cache();
+    s.media = media;
+    s.offline = Default::default();
+    let first = proj.sequences().next().map(|i| i.id);
     s.project = std::sync::Arc::new(proj);
     s.begin_document();
     s.history = Default::default();
@@ -6031,7 +6066,13 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // A recovered project is unsaved: its saved revision is one that never existed.
     s.saved_revision = if clean { s.revision } else { 0 };
     s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
+    // the first save over the file keeps it as it was: a build from before reads its times
+    // against the old start
+    s.lead_in_backup = lead_in_moved > 0;
     s.events.push(crate::Event::ProjectChanged { revision: s.revision });
+    if lead_in_moved > 0 {
+        s.toast(format!("Moved the edits on {lead_in_moved} MXF file(s) to where their pictures start now; the original is kept as a backup when you save"));
+    }
     crate::project_tools::warn_untrusted_scratch(s);
 }
 
@@ -6057,13 +6098,15 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
 
 fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_format::Loaded, before_change: impl FnOnce(&Project)) -> Result<Value> {
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
+    // before anything of the open project changes: a migration still waiting for media fails here
+    let prepared = prepare_install(s, loaded.project, Some(path), before_change)?;
     // after the target is read, so rotating the versions cannot remove what is being opened (#3621)
     let snapshot = snapshot_if_dirty(s, discard)?;
     // the snapshot's rotation may have removed the very version being opened: then nothing backs it
     // and it stays unsaved
     let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
     crate::masks::discard_jobs(s);
-    install_with_migration(s, loaded.project, Some(path.to_string()), backed, before_change);
+    commit_install(s, prepared, Some(path.to_string()), backed);
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
@@ -6090,7 +6133,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
-    install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    install_project(s, loaded.project, c.meta.project_path.clone(), false)?;
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {

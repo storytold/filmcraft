@@ -228,6 +228,12 @@ pub struct Candidate {
     pub record: Option<FileRecord>,
     #[serde(skip)]
     pub source: Option<filmcraft_media::SharedSource>,
+    /// The lead-in [`Self::source`] drops at its front that the item's stored info still counts
+    /// (a project saved before MXF sources dropped it, whose file was missing when it opened):
+    /// linking moves the item's edits past it as opening the project does
+    /// ([`crate::lead_in_migration`]).
+    #[serde(skip)]
+    pub lead_in: Option<Tick>,
 }
 
 impl Candidate {
@@ -286,7 +292,10 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
-                if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
+                // a stored duration that counts the lead-in the file now drops is that file's
+                c.lead_in = crate::lead_in_migration::counted_lead_in(&s.project, item, &*src);
+                let stored = m.info.duration - c.lead_in.unwrap_or(Tick::ZERO);
+                if o.duration && m.info.duration > Tick::ZERO && (info.duration - stored).0.abs() > fd.0 {
                     c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
                 }
                 if o.media_start && info.start_timecode != m.info.start_timecode {
@@ -477,6 +486,12 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 m.last_read = Some(record.clone());
             }
             let mut shift = Tick::ZERO;
+            // the stored timecode of an item whose info counts the lead-in names the first stored
+            // picture; the file's names the first presented one
+            let old_tc = match p.cand.lead_in {
+                Some(lead_in) => old_tc.map(|tc| tc.saturating_add(rate.frame_at(lead_in))),
+                None => old_tc,
+            };
             if let Some(info) = &p.cand.info {
                 let new_tc = info.start_timecode;
                 if align_timecode && let (Some(a), Some(b)) = (old_tc, new_tc) {
@@ -485,6 +500,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                     shift = info.frame_rate().tick_of(b) - rate.tick_of(a);
                 }
                 m.info = info.clone();
+            }
+            if let (Some(lead_in), Some(src)) = (p.cand.lead_in, &p.cand.source) {
+                crate::lead_in_migration::move_edits_past_lead_in(proj, p.item, lead_in, &**src);
             }
             proj.shift_media_time(p.item, shift);
             for item in proj.items.values_mut() {
