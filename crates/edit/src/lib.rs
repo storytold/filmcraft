@@ -200,11 +200,20 @@ pub fn remove_orphan_transitions(track: &mut Track) {
     });
 }
 
+/// The clips of a track by id, for edits that look up the clips of every transition.
+fn clips_by_id(track: &Track) -> HashMap<ClipId, &TrackItem> {
+    let mut clips = HashMap::with_capacity(track.items.len());
+    for i in &track.items {
+        clips.entry(i.id).or_insert(i);
+    }
+    clips
+}
+
 /// Where a transition sits: the incoming clip's start, or the outgoing clip's end for a fade to nothing.
-fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
+fn transition_anchor(clips: &HashMap<ClipId, &TrackItem>, tr: &Transition) -> Option<Tick> {
     match (tr.from, tr.to) {
-        (_, Some(to)) => track.item(to).map(|i| i.start),
-        (Some(from), None) => track.item(from).map(|i| i.end()),
+        (_, Some(to)) => clips.get(&to).map(|i| i.start),
+        (Some(from), None) => clips.get(&from).map(|i| i.end()),
         (None, None) => None,
     }
 }
@@ -214,23 +223,24 @@ fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
 /// with their anchor, and a transition between two clips also stays within them ([`keep_within_clips`]).
 fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     let frame = after.settings.frame_rate.frame_duration();
-    for track in after.all_tracks_mut() {
+    for track in after.all_tracks_mut().filter(|t| !t.transitions.is_empty()) {
         let Some(old) = before.track(track.id) else { continue };
+        let (old, now) = (clips_by_id(old), clips_by_id(track));
         let shifts: Vec<_> = track
             .transitions
             .iter()
             .map(|tr| {
                 if let Some(clip) = fade_clip(tr)
-                    && let (Some(prior), Some(edge)) = (old.item(clip), fade_edge(track, clip))
+                    && let (Some(prior), Some(edge)) = (old.get(&clip), now.get(&clip).map(|i| fade_edge(track.kind, i)))
                     && prior.duration != edge.range.duration
                 {
                     return (Tick::ZERO, None, Some(edge));
                 }
-                let d = match (transition_anchor(old, tr), transition_anchor(track, tr)) {
+                let d = match (transition_anchor(&old, tr), transition_anchor(&now, tr)) {
                     (Some(a), Some(b)) => b - a,
                     _ => Tick::ZERO,
                 };
-                (d, clips_span(track, tr), None)
+                (d, clips_span(|c| now.get(&c).copied(), tr), None)
             })
             .collect();
         for (tr, (d, within, fade_edge)) in track.transitions.iter_mut().zip(shifts) {
@@ -249,8 +259,8 @@ fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
 
 /// The two clips of a transition between clips as (first clip's start, cut, second clip's end),
 /// while they still overlap the cut's span.
-fn clips_span(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
-    match (tr.from.and_then(|c| track.item(c)), tr.to.and_then(|c| track.item(c))) {
+fn clips_span<'a>(clip: impl Fn(ClipId) -> Option<&'a TrackItem>, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
+    match (tr.from.and_then(&clip), tr.to.and_then(&clip)) {
         (Some(f), Some(t)) if f.start < t.end() => Some((f.start, t.start, t.end())),
         _ => None,
     }
@@ -285,11 +295,10 @@ struct FadeEdge {
     keep_duration: bool,
 }
 
-fn fade_edge(track: &Track, clip: ClipId) -> Option<FadeEdge> {
-    let item = track.item(clip)?;
+fn fade_edge(kind: TrackKind, item: &TrackItem) -> FadeEdge {
     // Track::multicam_fade_span bounds the rendered audio even when a break
     // leaves only the anchor piece. Keep the requested duration so it can regrow.
-    Some(FadeEdge { range: item.range(), keep_duration: track.kind == TrackKind::Audio && item.multicam.is_some() })
+    FadeEdge { range: item.range(), keep_duration: kind == TrackKind::Audio && item.multicam.is_some() }
 }
 
 fn place_edge_fade(tr: &mut Transition, edge: &FadeEdge) {
@@ -303,7 +312,7 @@ fn place_edge_fade(tr: &mut Transition, edge: &FadeEdge) {
 /// after a regular trim moved them (#374). Ordinary fades fit within the clip. Transitions between
 /// two clips are left alone: a regular trim cannot move their cut.
 fn fades_follow_edges(track: &mut Track, clip: ClipId) {
-    let Some(edge) = fade_edge(track, clip) else { return };
+    let Some(edge) = track.item(clip).map(|i| fade_edge(track.kind, i)) else { return };
     for tr in &mut track.transitions {
         if fade_clip(tr) == Some(clip) {
             place_edge_fade(tr, &edge);
@@ -315,7 +324,7 @@ fn fades_follow_edges(track: &mut Track, clip: ClipId) {
 /// or a non-ripple speed change made `clip` shorter ([`keep_within_clips`]).
 fn transitions_stay_within_clips(track: &mut Track, clip: ClipId, frame: Tick) {
     let spans: Vec<Option<(Tick, Tick, Tick)>> =
-        track.transitions.iter().map(|tr| clips_span(track, tr).filter(|_| tr.from == Some(clip) || tr.to == Some(clip))).collect();
+        track.transitions.iter().map(|tr| if tr.from == Some(clip) || tr.to == Some(clip) { clips_span(|c| track.item(c), tr) } else { None }).collect();
     for (tr, span) in track.transitions.iter_mut().zip(spans) {
         if let Some(span) = span {
             keep_within_clips(tr, span, frame);
