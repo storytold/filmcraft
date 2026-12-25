@@ -1024,7 +1024,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 ch("shape", "Shape", &["Circle", "Square"], 0),
                 pt("center", "Center", f64::NAN, f64::NAN),
-                fs("magnification", "Magnification", 200.0, (100.0, 600.0), (100.0, 600.0), "", 1),
+                fs("magnification", "Magnification", 150.0, (100.0, 600.0), (100.0, 600.0), "", 1),
                 px("size", "Size", 100.0, 4000.0, 600.0),
                 px("feather", "Feather", 0.0, 1000.0, 200.0),
                 pct("opacity", "Opacity", 100.0),
@@ -1052,7 +1052,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Twirl (Legacy)",
             LEGACY,
             vec![
-                ang("angle", "Angle", 50.0),
+                ang("angle", "Angle", 0.0),
                 fs("radius", "Twirl Radius", 30.0, (0.0, 100.0), (0.0, 100.0), "", 1),
                 pt("center", "Twirl Center", f64::NAN, f64::NAN),
             ],
