@@ -1365,6 +1365,7 @@ impl Session {
         if !display_only {
             self.drop_orphan_transitions(&mut p);
         }
+        p.edit_stamp = filmcraft_project::EditStamp::next();
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
@@ -1398,6 +1399,7 @@ impl Session {
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
+        p.edit_stamp = filmcraft_project::EditStamp::next();
         let before = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&before);
         self.state = st;

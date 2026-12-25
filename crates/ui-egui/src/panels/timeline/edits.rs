@@ -66,7 +66,15 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             MarkerEdit::Delete(id) => exec(app, "markers.delete", json!({"marker": id.0})),
             _ => {}
         },
-        TimelineEdit::Switch { track, switch, value, exclusive, .. } => switch_track(app, *track, *switch, *value, *exclusive),
+        TimelineEdit::Switch { track, switch, value, exclusive, every, range, .. } => {
+            let reach = match (exclusive, every, range) {
+                (true, ..) => Reach::Only,
+                (_, true, _) => Reach::Every,
+                (.., true) => Reach::Range,
+                _ => Reach::One,
+            };
+            switch_track(app, *track, *switch, *value, reach);
+        }
         TimelineEdit::Label { track, label, .. } => {
             // A `MarkerColor` is an index into `Label::ALL`.
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
@@ -396,7 +404,107 @@ fn transition(app: &mut FilmcraftApp, event: &EditEvent<TransitionEdit>) {
     }
 }
 
-fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
+/// The eye or mute of one track, and its solo: the switches that decide whether it is seen or heard.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    track: u64,
+    /// `None` for a submix, which only counts for its solo.
+    value: Option<bool>,
+    /// Always off for a video track.
+    solo: bool,
+}
+
+/// The track an Alt click left as the only one on, and how the switches of its kind stood before it.
+pub(crate) struct ShownOnly {
+    project: std::sync::Arc<()>,
+    sequence: Option<filmcraft_project::ItemId>,
+    key: &'static str,
+    track: u64,
+    before: Vec<Shown>,
+    /// The stamp of the project as the click left it. This one counts while that is the project or undo can bring it
+    /// back: undo past the click, an edit that replaces what was undone or a step the history let go leaves it out.
+    after: filmcraft_project::EditStamp,
+}
+
+impl ShownOnly {
+    /// How late in the history the project this click left stands: the undo steps before it, or none when it is
+    /// neither the project nor one undo can bring back.
+    fn at(&self, session: &filmcraft_engine::Session) -> Option<usize> {
+        if self.after.same(session.project.edit_stamp) {
+            return Some(session.history.undo.len());
+        }
+        session.history.undo.iter().rposition(|step| self.after.same(step.1.edit_stamp))
+    }
+}
+
+/// What an Alt click on the switch `key` of `track` makes of the tracks in `now` (`on` is the value of a track that is
+/// seen or heard): only `track` on, and when it is already the only one, every track back to what it was before, or
+/// all on when that is not known. With it, the state to keep for a second Alt click when this one leaves `track` the
+/// only one on.
+fn show_only(app: &FilmcraftApp, key: &'static str, now: &[Shown], track: u64, on: bool) -> (Vec<Shown>, Option<Vec<Shown>>) {
+    // the solo of another track or of a submix silences this one, whatever the mutes say
+    let only = |shown: u64| now.iter().all(|t| t.value.is_none_or(|value| (value == on) == (t.track == shown)) && (!t.solo || t.track == shown));
+    let sequence = app.session.state.active_sequence;
+    let project = app.session.project_instance.clone();
+    let same_tracks = |kept: &ShownOnly| {
+        std::sync::Arc::ptr_eq(&kept.project, &project)
+            && kept.sequence == sequence
+            && kept.key == key
+            && kept.before.len() == now.len()
+            && kept.before.iter().zip(now).all(|(a, b)| a.track == b.track)
+    };
+    // What the latest Alt click that the undo history still holds kept, when the tracks stand as it left them. Each one
+    // stays kept: undo can bring the state it left back.
+    let before = app
+        .shown_only
+        .iter()
+        .filter(|kept| same_tracks(kept) && only(kept.track))
+        .filter_map(|kept| Some((kept.at(&app.session)?, kept)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, kept)| kept.before.clone());
+    if only(track) {
+        let then = match before {
+            Some(before) if before != now => before,
+            _ => now.iter().map(|t| Shown { value: t.value.map(|_| on), solo: false, ..*t }).collect(),
+        };
+        return (then, None);
+    }
+    // from one track to the next, the state before the first click is the one to go back to
+    let before = before.unwrap_or_else(|| now.to_vec());
+    (now.iter().map(|t| Shown { value: t.value.map(|_| (t.track == track) == on), solo: t.solo && t.track == track, ..*t }).collect(), Some(before))
+}
+
+/// Keeps `before` for the Alt click on the switch `key` of `track` that has just made the project, and lets go of
+/// what was kept for clicks the history no longer holds or of another project.
+fn keep_shown_only(app: &mut FilmcraftApp, key: &'static str, track: u64, before: Vec<Shown>) {
+    let project = app.session.project_instance.clone();
+    let session = &app.session;
+    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && kept.at(session).is_some());
+    let (sequence, after) = (app.session.state.active_sequence, app.session.project.edit_stamp);
+    app.shown_only.push(ShownOnly { project, sequence, key, track, before, after });
+}
+
+/// Which tracks a click on a track switch changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    One,
+    /// Alt: the clicked track against the others of its kind.
+    Only,
+    /// Shift: every track of its kind.
+    Every,
+    /// Cmd: the tracks from the one the last Cmd-click set ([`FilmcraftApp::switch_anchor`]) to this one take the value
+    /// that click gave; with no such track, this one switches and becomes it.
+    Range,
+}
+
+/// A Cmd-click on the switch `switch` of `track`, in a Timeline header or the Track Mixer, asking for `value`.
+pub(crate) fn switch_range(app: &mut FilmcraftApp, track: u64, switch: TrackSwitch, value: bool) {
+    switch_track(app, craft::timeline::TrackId(track), switch, value, Reach::Range);
+}
+
+fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, reach: Reach) {
+    // any click on a switch ends the range a Cmd-click began; only a Cmd-click that starts one names a track again
+    let anchor = app.switch_anchor.take();
     let Some(seq) = app.session.active_sequence() else { return };
     if seq.caption_tracks.iter().any(|t| t.id.0 == track.0) {
         let key = match switch {
@@ -417,16 +525,62 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
         TrackSwitch::SourcePatch => ("timeline.setTargeting", "sourcePatch"),
         _ => return,
     };
-    // Alt: this track takes the value and every other track of its kind the opposite
-    let others: Vec<u64> = if exclusive {
-        let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
-        seq.all_tracks().filter(|t| Some(t.kind) == kind && t.id.0 != track.0).map(|t| t.id.0).collect()
-    } else {
-        Vec::new()
+    let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
+    let same_kind: Vec<&filmcraft_project::Track> = seq.all_tracks().filter(|t| Some(t.kind) == kind).collect();
+    // the command and its parameters for everything this click changes
+    let set = |id: u64, value: bool| (command, json!({"track": id, key: value}));
+    let index = |id: u64| same_kind.iter().position(|t| t.id.0 == id);
+    // the tracks from the one the last Cmd-click set to this one, and the value that click gave them
+    let range = match (reach, anchor) {
+        (Reach::Range, Some((from, on, given))) if on == switch && switch != TrackSwitch::SourcePatch => {
+            index(from).zip(index(track.0)).filter(|(a, b)| a != b).map(|(a, b)| (a.min(b)..=a.max(b), given))
+        }
+        _ => None,
     };
-    exec(app, command, json!({"track": track.0, key: value}));
-    for other in others {
-        exec(app, command, json!({"track": other, key: !value}));
+    // what an Alt click on an eye or mute keeps for a second one
+    let mut keep = None;
+    let changes: Vec<(&str, Value)> = match (reach, switch) {
+        (Reach::Range, _) => match range {
+            Some((between, given)) => same_kind[between].iter().map(|t| set(t.id.0, given)).collect(),
+            None => {
+                app.switch_anchor = Some((track.0, switch, value));
+                vec![set(track.0, value)]
+            }
+        },
+        // A source goes to one track only, so a source patch is never set on all of them.
+        (Reach::One, _) | (Reach::Every, TrackSwitch::SourcePatch) => vec![set(track.0, value)],
+        (Reach::Every, _) => same_kind.iter().map(|t| set(t.id.0, value)).collect(),
+        // Not the click's value: on a mute that would mute the track that was clicked.
+        (Reach::Only, TrackSwitch::Enabled | TrackSwitch::Muted) => {
+            let mute = matches!(switch, TrackSwitch::Muted);
+            let tracks = same_kind.iter().map(|t| Shown { track: t.id.0, value: Some(if mute { t.muted } else { t.enabled }), solo: mute && t.solo });
+            let submixes = seq.submix_tracks.iter().filter(|_| mute).map(|t| Shown { track: t.id.0, value: None, solo: t.solo });
+            let now: Vec<Shown> = tracks.chain(submixes).collect();
+            let (then, before) = show_only(app, key, &now, track.0, !mute);
+            keep = before;
+            let changed = now.iter().zip(&then).flat_map(|(was, is)| {
+                let value = is.value.filter(|_| was.value != is.value).map(|value| set(is.track, value));
+                // the mixer's command, as a submix is no track of the Timeline
+                value.into_iter().chain((was.solo != is.solo).then(|| ("mixer.setStrip", json!({"strip": is.track, "solo": is.solo}))))
+            });
+            changed.collect()
+        }
+        // this track takes the value and every other track of its kind the opposite
+        (Reach::Only, _) => same_kind.iter().map(|t| set(t.id.0, if t.id.0 == track.0 { value } else { !value })).collect(),
+    };
+    let grouped = app.session.edit_group("Track Settings", |session| {
+        for (command, params) in changes {
+            session.execute(command, params)?;
+        }
+        Ok(())
+    });
+    match grouped {
+        Ok(()) => {
+            if let Some(before) = keep {
+                keep_shown_only(app, key, track.0, before);
+            }
+        }
+        Err(error) => app.ui.status = error.to_string(),
     }
 }
 
@@ -640,4 +794,293 @@ fn with(mut base: Value, more: Value) -> Value {
         base.extend(more);
     }
     base
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    fn demo() -> FilmcraftApp {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        FilmcraftApp::new(session, &egui::Context::default())
+    }
+
+    /// (video output on, audio muted), bottom track first.
+    fn switches(app: &FilmcraftApp) -> (Vec<bool>, Vec<bool>) {
+        let seq = app.session.active_sequence().unwrap();
+        (seq.video_tracks.iter().map(|t| t.enabled).collect(), seq.audio_tracks.iter().map(|t| t.muted).collect())
+    }
+
+    fn video(app: &FilmcraftApp, i: usize) -> craft::timeline::TrackId {
+        craft::timeline::TrackId(app.session.active_sequence().unwrap().video_tracks[i].id.0)
+    }
+
+    fn audio(app: &FilmcraftApp, i: usize) -> craft::timeline::TrackId {
+        craft::timeline::TrackId(app.session.active_sequence().unwrap().audio_tracks[i].id.0)
+    }
+
+    #[test]
+    fn alt_on_a_video_eye_leaves_only_that_track_on_and_again_turns_all_on() {
+        let mut app = demo();
+        let before = switches(&app);
+        let v2 = video(&app, 1);
+
+        // the clicked eye was on, so the click would turn it off: with Alt it stays on
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, Reach::Only);
+        let now = switches(&app);
+        assert!(now.0[1], "the clicked track stays on");
+        assert_eq!(now.0.iter().filter(|on| **on).count(), 1, "the others are off: {:?}", now.0);
+        assert_eq!(now.1, before.1, "audio untouched");
+
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, Reach::Only);
+        assert!(switches(&app).0.iter().all(|on| *on), "a second Alt click turns every video track on");
+
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(switches(&app).0.iter().filter(|on| **on).count(), 1, "one undo step");
+    }
+
+    #[test]
+    fn alt_on_an_audio_mute_leaves_only_that_track_audible_whatever_value_the_click_carried() {
+        for value in [true, false] {
+            let mut app = demo();
+            let before = switches(&app);
+            let a2 = audio(&app, 1);
+
+            switch_track(&mut app, a2, TrackSwitch::Muted, value, Reach::Only);
+            let now = switches(&app);
+            assert!(!now.1[1], "the clicked track is audible");
+            assert_eq!(now.1.iter().filter(|muted| !**muted).count(), 1, "the others are muted: {:?}", now.1);
+            assert_eq!(now.0, before.0, "video untouched");
+
+            switch_track(&mut app, a2, TrackSwitch::Muted, value, Reach::Only);
+            assert!(switches(&app).1.iter().all(|muted| !*muted), "a second Alt click makes every audio track audible");
+        }
+    }
+
+    fn set(app: &mut FilmcraftApp, track: craft::timeline::TrackId, key: &str, value: bool) {
+        app.session.execute("timeline.setTrack", json!({"track": track.0, key: value})).unwrap();
+    }
+
+    #[test]
+    fn a_second_alt_click_puts_back_the_mutes_there_were_before() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        let before = switches(&app);
+        assert!(before.1.iter().any(|muted| !muted), "premise: one track muted, not all: {:?}", before.1);
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_ne!(switches(&app), before);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "the track muted before is muted again");
+    }
+
+    #[test]
+    fn alt_clicks_on_one_track_after_another_still_lead_back_to_the_first_state() {
+        let mut app = demo();
+        let (v1, v2) = (video(&app, 0), video(&app, 1));
+        set(&mut app, v1, "enabled", false);
+        let before = switches(&app);
+
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, Reach::Only);
+        switch_track(&mut app, v1, TrackSwitch::Enabled, true, Reach::Only);
+        let only = switches(&app).0;
+        assert!(only[0] && only[1..].iter().all(|on| !on), "only V1 on: {only:?}");
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, Reach::Only);
+        assert_eq!(switches(&app), before, "V1 hidden again, as before the first click");
+    }
+
+    #[test]
+    fn an_undone_alt_click_is_forgotten() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        app.session.execute("edit.undo", json!({})).unwrap();
+        set(&mut app, a1, "muted", false);
+        let before = switches(&app);
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "the state before the last Alt click, not before the undone one");
+    }
+
+    /// A soloed track silences the others whatever their mutes say.
+    #[test]
+    fn alt_on_a_mute_is_heard_past_another_tracks_solo() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "solo", true);
+        let solos = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks.iter().map(|t| t.solo).collect::<Vec<_>>();
+        let before = (switches(&app), solos(&app));
+        let steps = app.session.history.undo.len();
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert!(switches(&app).1.iter().enumerate().all(|(i, muted)| *muted == (i != 1)), "only A2 is unmuted");
+        assert!(solos(&app).iter().all(|solo| !solo), "and no other track is soloed over it");
+        assert_eq!(app.session.history.undo.len(), steps + 1, "one undo step");
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!((switches(&app), solos(&app)), before, "the second click puts the solo back too");
+    }
+
+    /// A soloed submix silences the tracks that do not feed it. It has no mute to change in the Timeline.
+    #[test]
+    fn alt_on_a_mute_is_heard_past_a_submixs_solo() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        app.session.execute("mixer.addSubmix", json!({})).unwrap();
+        app.session.execute("mixer.setStrip", json!({"strip": "S1", "solo": true, "muted": true})).unwrap();
+        app.session.execute("mixer.setStrip", json!({"strip": a1.0, "output": "S1"})).unwrap();
+        let submix = |app: &FilmcraftApp| app.session.active_sequence().unwrap().submix_tracks.iter().map(|t| (t.solo, t.muted)).collect::<Vec<_>>();
+        assert_eq!(submix(&app), [(true, true)], "premise");
+        let before = switches(&app);
+        let steps = app.session.history.undo.len();
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert!(switches(&app).1.iter().enumerate().all(|(i, muted)| *muted == (i != 1)), "only A2 is unmuted");
+        assert_eq!(submix(&app), [(false, true)], "the submix is not soloed over it, and keeps its own mute");
+        assert_eq!(app.session.history.undo.len(), steps + 1, "one undo step");
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!((switches(&app), submix(&app)), (before, vec![(true, true)]), "the second click puts its solo back");
+    }
+
+    #[test]
+    fn an_undone_second_alt_click_can_be_made_again() {
+        let mut app = demo();
+        let (a1, a2, a3) = (audio(&app, 0), audio(&app, 1), audio(&app, 2));
+        set(&mut app, a1, "muted", true);
+        let before = switches(&app);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "premise");
+        app.session.execute("edit.undo", json!({})).unwrap();
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "only A2 was on again, so this puts the others back");
+
+        // the same after undoing an Alt click on another track
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a3, TrackSwitch::Muted, true, Reach::Only);
+        app.session.execute("edit.undo", json!({})).unwrap();
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before);
+    }
+
+    /// With the history full, a click drops the oldest step and the number of steps stays the same.
+    #[test]
+    fn a_second_alt_click_puts_the_mutes_back_with_the_undo_history_full() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        let before = switches(&app);
+        app.session.history.limit = app.session.history.undo.len();
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "the track muted before is muted again");
+    }
+
+    /// A save under a new name renames the project without an undo step: what the click kept is still this one's.
+    #[test]
+    fn a_second_alt_click_puts_the_mutes_back_after_save_as() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        let before = switches(&app);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        let (name, steps) = (app.session.project.name.clone(), app.session.history.undo.len());
+        let path = std::env::temp_dir().join(format!("alt-click-save-as-{}.fcproj", std::process::id()));
+        app.session.execute("file.saveAs", json!({"path": path.to_str().unwrap()})).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_ne!(app.session.project.name, name, "premise: the project took the file's name");
+        assert_eq!(app.session.history.undo.len(), steps, "premise: with no undo step");
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert_eq!(switches(&app), before, "the track muted before is muted again");
+    }
+
+    /// Undo, then a plain click that leads back to the state the undone Alt click had made: that click is gone from
+    /// the history, so what it kept is not used.
+    #[test]
+    fn an_undone_alt_click_is_forgotten_when_a_plain_click_makes_the_same_state() {
+        let mut app = demo();
+        let (a1, a2, a3) = (audio(&app, 0), audio(&app, 1), audio(&app, 2));
+        set(&mut app, a1, "muted", true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        let isolated = switches(&app);
+        app.session.execute("edit.undo", json!({})).unwrap();
+        switch_track(&mut app, a3, TrackSwitch::Muted, true, Reach::One);
+        assert_eq!(switches(&app), isolated, "premise: the tracks stand as the undone Alt click left them");
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert!(switches(&app).1.iter().all(|muted| !muted), "what was before is not known: all on");
+    }
+
+    /// Another project can have the same sequence and track ids.
+    #[test]
+    fn an_alt_click_in_another_project_is_not_this_ones() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        let only = switches(&app).1;
+
+        app.session.execute("file.openDemoProject", json!({"force": true})).unwrap();
+        assert_eq!((audio(&app, 0), audio(&app, 1)), (a1, a2), "premise: the same ids");
+        for (i, muted) in only.iter().enumerate() {
+            let track = audio(&app, i);
+            set(&mut app, track, "muted", *muted);
+        }
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        assert!(switches(&app).1.iter().all(|muted| !muted), "what was before is not known here: all on");
+    }
+
+    #[test]
+    fn shift_gives_every_track_of_the_same_kind_the_clicked_value() {
+        let mut app = demo();
+        let before = switches(&app);
+        assert!(before.0.len() > 1 && before.1.len() > 1, "several tracks of each kind");
+        let v1 = video(&app, 0);
+
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, Reach::Every);
+        let now = switches(&app);
+        assert!(now.0.iter().all(|on| !on), "every video track off: {:?}", now.0);
+        assert_eq!(now.1, before.1, "audio untouched");
+
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(switches(&app), before, "one undo step");
+
+        let a1 = audio(&app, 0);
+        switch_track(&mut app, a1, TrackSwitch::Muted, true, Reach::Every);
+        let now = switches(&app);
+        assert!(now.1.iter().all(|muted| *muted), "every audio track muted: {:?}", now.1);
+        assert_eq!(now.0, before.0, "video untouched");
+
+        switch_track(&mut app, v1, TrackSwitch::Locked, true, Reach::Every);
+        let seq = app.session.active_sequence().unwrap();
+        assert!(seq.video_tracks.iter().all(|t| t.locked), "every video track locked");
+        assert!(seq.audio_tracks.iter().all(|t| !t.locked), "no audio track locked");
+    }
+
+    #[test]
+    fn shift_on_a_source_patch_patches_the_clicked_track() {
+        let mut app = demo();
+        let v1 = video(&app, 0);
+        assert!(app.session.active_sequence().unwrap().video_tracks.len() > 1);
+        switch_track(&mut app, v1, TrackSwitch::SourcePatch, true, Reach::Every);
+        assert_eq!(app.session.targeting().video_dest, Some(TrackId(v1.0)), "one source goes to one track: the clicked one");
+    }
+
+    #[test]
+    fn a_plain_click_changes_one_track() {
+        let mut app = demo();
+        let before = switches(&app);
+        let v1 = video(&app, 0);
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, Reach::One);
+        let now = switches(&app);
+        assert!(!now.0[0]);
+        assert_eq!(now.0[1..], before.0[1..]);
+    }
 }
