@@ -381,14 +381,13 @@ fn metadata_set(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("metadata.set", "need `field` + `value` or `fields`"));
     }
     for (k, v) in &changes {
-        if let Some(key) = filmcraft_project::find::metadata_key(k) {
-            if key.trim().is_empty() || crate::project_panel::is_internal_key(key) {
-                return Err(bad("metadata.set", "empty or internal metadata key"));
-            }
-            continue;
+        let exact = filmcraft_project::find::metadata_key(k);
+        let key = exact.unwrap_or(k);
+        if key.trim().is_empty() || crate::project_panel::is_internal_key(key) {
+            return Err(bad("metadata.set", "empty or internal metadata key"));
         }
-        if k.trim().is_empty() {
-            return Err(bad("metadata.set", "empty field name"));
+        if exact.is_some() {
+            continue;
         }
         if k.eq_ignore_ascii_case("label") && Label::from_color_name(v).is_none() && filmcraft_project::HexColor::parse(v).is_none() {
             return Err(bad("metadata.set", format!("unknown label `{v}`")));
