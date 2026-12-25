@@ -505,6 +505,8 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
         nodes.push(Node::Separator);
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));
         nodes.push(on_items(&one, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
+        // the clips it was opened on, each paired with the newest re-render of its file
+        nodes.push(on_items(targets, "media.replaceFromFolder", json!({}), "Replace From Folder…", k("replaceFromFolder")));
         // Create, Attach and Detach act on every target (#1885, #2280): Attach picks one file per clip and
         // pairs them by name, so it takes only the file clips (a sequence selected with one clip would be
         // the one a single pick attaches to). Reconnect picks a file for one clip

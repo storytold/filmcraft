@@ -723,3 +723,167 @@ fn unreadable_badge_says_why_on_hover() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A re-render that kept its file's name is told from the file in use by its folder.
+#[test]
+fn replace_from_folder_names_the_folder_of_a_file_with_the_same_name() {
+    let root = tmp_dir("replace-from-folder-same-name");
+    let old = root.join("Shot.mov");
+    make_movie(&old, DemoScene::OceanSunset, 64, 36, 2);
+    std::fs::create_dir_all(root.join("Again")).unwrap();
+    make_movie(&root.join("Again/Shot.mov"), DemoScene::OceanSunset, 64, 36, 2);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [old.to_string_lossy()]})).unwrap();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": r["items"]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(3);
+    d.click("replaceFromFolder.find");
+    d.frames(3);
+    d.snapshot("media-replace-from-folder-same-name");
+    let boxes = d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Shot.mov → Again/Shot.mov").count();
+    assert_eq!(boxes, 1, "the pair names the folder of the new file");
+    d.click("replaceFromFolder.cancel");
+    d.frames(3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Nick: a folder is read after a button is pressed, not as the dialog opens and not while its name is typed (a
+/// huge folder stalls the window). A list is of the folder that was read: once the field names another, the list
+/// goes, and OK replaces nothing until that folder is read too.
+#[test]
+fn replace_from_folder_reads_a_folder_only_when_its_button_is_pressed() {
+    let root = tmp_dir("replace-from-folder-button");
+    let old = root.join("Shot_r1.mov");
+    for file in [&old, &root.join("Shot_r2.mov")] {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    let empty = root.join("Empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [old.to_string_lossy()]})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    // frames 1/60 s apart, as on a display
+    let mut d = Driver::open(s, with_snapshots(builder().with_step_dt(1.0 / 60.0)));
+    let file = |d: &mut Driver| match d.app().session.project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).map(|m| m.media.clone())
+    {
+        Some(MediaRef::File { path }) => PathBuf::from(path).file_name().unwrap().to_string_lossy().into_owned(),
+        _ => panic!("file media"),
+    };
+    let pairs = |d: &Driver| d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Shot_r1.mov → Shot_r2.mov").count();
+    let ok_enabled = |d: &mut Driver| d.find_element("replaceFromFolder.ok").map(|e| e["enabled"].clone());
+    d.exec("project.select", json!({"items": [item]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(90);
+    assert_eq!(pairs(&d), 0, "the folder is not read as the dialog opens, however long it stays open");
+    assert_eq!(ok_enabled(&mut d), Some(json!(false)), "with no list there is nothing to replace");
+    d.snapshot("media-replace-from-folder-before");
+    d.click("replaceFromFolder.find");
+    d.frames(3);
+    assert_eq!(pairs(&d), 1, "the button reads the folder the field names");
+
+    // another folder in the field: the list on screen is not of it
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "folder", "value": empty.to_string_lossy()}));
+    d.frames(90);
+    assert_eq!(pairs(&d), 0, "the list of the other folder goes");
+    assert_eq!(ok_enabled(&mut d), Some(json!(false)));
+    d.click("replaceFromFolder.ok");
+    d.frames(3);
+    assert_eq!(file(&mut d), "Shot_r1.mov", "nothing is replaced from a folder that was not read");
+    assert!(d.dialog_id("replaceFromFolder").is_some(), "the dialog stays open");
+
+    // back to the first folder: still nothing until the button is pressed
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "folder", "value": root.to_string_lossy()}));
+    d.frames(90);
+    assert_eq!(pairs(&d), 0, "a typed folder waits for the button too");
+    d.click("replaceFromFolder.find");
+    d.frames(3);
+    assert_eq!(pairs(&d), 1);
+    d.click("replaceFromFolder.ok");
+    d.frames(3);
+    assert_eq!(file(&mut d), "Shot_r2.mov", "OK replaces from the list of the folder that was read");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Only so many files of a folder are read. With more in it, a newer version may be among the files that were not
+/// read: the dialog says so, and the pairs it found are not ticked for the user.
+#[test]
+fn replace_from_folder_says_when_a_folder_was_not_read_whole() {
+    let root = tmp_dir("replace-from-folder-cut");
+    let old = root.join("Shot_r1.mov");
+    for file in [&old, &root.join("Shot_r2.mov")] {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    // more files than are read (20,000), in a folder that is walked after the two movies
+    let frames = root.join("Frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    for k in 0..20_000 {
+        std::fs::File::create(frames.join(format!("frame{k:06}.dpx"))).unwrap();
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [old.to_string_lossy()]})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": [item]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(3);
+    d.click("replaceFromFolder.find");
+    d.frames(3);
+    assert_eq!(
+        d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Shot_r1.mov → Shot_r2.mov").count(),
+        1,
+        "the pair that was found is listed"
+    );
+    assert!(d.harness.query_all_by_label_contains("were read").count() > 0, "the dialog says that the folder was not read whole");
+    assert_eq!(d.find_element("replaceFromFolder.ok").map(|e| e["enabled"].clone()), Some(json!(false)), "no pair is ticked for the user");
+    // the user ticks the pair: it is theirs to replace
+    d.click(&format!("replaceFromFolder.pair.{item}"));
+    assert_eq!(d.find_element("replaceFromFolder.ok").map(|e| e["enabled"].clone()), Some(json!(true)));
+    d.click("replaceFromFolder.cancel");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Replace From Folder lists each clip's newer file once its folder is read, and replaces the pairs left ticked.
+#[test]
+fn replace_from_folder_lists_newer_files_and_replaces_the_ticked_pairs() {
+    let root = tmp_dir("replace-from-folder");
+    let old = [root.join("Map_r1.mov"), root.join("Title_r1.mov"), root.join("Wide_r1.mov"), root.join("Lone_r1.mov")];
+    // re-renders written next to the files they replace: the dialog opens on that folder
+    let new = [root.join("Map_r2.mov"), root.join("Title_r2.mov")];
+    for file in old.iter().chain(&new) {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    // a re-render at another frame size does not fit its clips
+    make_movie(&root.join("Wide_r2.mov"), DemoScene::OceanSunset, 128, 72, 2);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": old.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut d = Driver::new(s);
+    let file =
+        |d: &mut Driver, id: u64| match d.app().session.project.item(filmcraft_engine::project::ItemId(id)).and_then(|i| i.as_media()).map(|m| m.media.clone())
+        {
+            Some(MediaRef::File { path }) => PathBuf::from(path).file_name().unwrap().to_string_lossy().into_owned(),
+            _ => panic!("file media"),
+        };
+    d.exec("project.select", json!({"items": items}));
+    d.ok("ui.menu.invoke", json!({"id": "media.replaceFromFolder"}));
+    d.frames(3);
+    assert!(d.dialog_id("replaceFromFolder").is_some(), "Replace From Folder is open");
+    d.click("replaceFromFolder.find");
+    d.frames(3);
+    d.snapshot("media-replace-from-folder");
+    // each pair is a checkbox named for its two files; a refused pair is listed with its reason, not as a checkbox
+    let boxes = |d: &Driver, pair: &str| d.harness.query_all_by_role_and_label(egui::accesskit::Role::CheckBox, pair).count();
+    assert_eq!(boxes(&d, "Map_r1.mov → Map_r2.mov"), 1);
+    assert_eq!(boxes(&d, "Wide_r1.mov → Wide_r2.mov"), 0);
+    assert!(d.harness.query_all_by_label_contains("Wide_r1.mov → Wide_r2.mov").count() > 0, "the refused pair is listed");
+    // the second pair is left out
+    d.click(&format!("replaceFromFolder.pair.{}", items[1]));
+    d.click("replaceFromFolder.ok");
+    d.frames(3);
+    assert_eq!(file(&mut d, items[0]), "Map_r2.mov", "the ticked pair is replaced");
+    assert_eq!(file(&mut d, items[1]), "Title_r1.mov", "the pair left out keeps its file");
+    assert_eq!(file(&mut d, items[2]), "Wide_r1.mov", "a file the list refused replaces nothing");
+    assert!(d.dialog_id("replaceFromFolder").is_none(), "the dialog closes once it has replaced");
+    let _ = std::fs::remove_dir_all(&root);
+}
