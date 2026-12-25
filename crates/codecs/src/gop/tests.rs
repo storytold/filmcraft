@@ -926,6 +926,33 @@ fn a_decoder_that_replaced_the_hardware_stays() {
     assert_eq!((left(true), left(false)), ((1, 1), (0, 12)));
 }
 
+/// Clips far from their keyframes keep their decoders, but no more of them than any others.
+#[test]
+fn clips_far_from_their_keyframes_still_share_the_cap_on_decoders() {
+    let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, Duration::ZERO, FRAME_BUDGET));
+    let live = || pool.decoders.load(Ordering::Relaxed);
+    let files: Vec<Samples> = (0..=MAX_LIVE_DECODERS).map(|_| samples(3000, 3000, 0, false)).collect();
+    let caches: Vec<GopCache> = files.iter().map(|_| GopCache::in_pool(None, pool.clone())).collect();
+    for (s, c) in files.iter().zip(&caches) {
+        assert_eq!(index_of(&c.frame(s, 700_000).expect("frame")), 700);
+        for c in &caches {
+            c.rendered(Tick::ZERO);
+            c.rendered(LEFT_BEHIND);
+        }
+        assert!(live() <= MAX_LIVE_DECODERS);
+    }
+    assert_eq!(live(), MAX_LIVE_DECODERS);
+    let next = |n: usize| {
+        let before = files[n].decodes.load(Ordering::Relaxed);
+        assert_eq!(index_of(&caches[n].frame(&files[n], 701_000).expect("frame")), 701);
+        files[n].decodes.load(Ordering::Relaxed) - before
+    };
+    // the clip left last carries on; the one left first gave its decoder up and starts over
+    assert_eq!(next(MAX_LIVE_DECODERS), 1);
+    assert_eq!(next(0), 702);
+    assert_eq!(live(), MAX_LIVE_DECODERS);
+}
+
 #[test]
 fn a_cache_that_is_decoding_lets_go_of_nothing() {
     let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET));
