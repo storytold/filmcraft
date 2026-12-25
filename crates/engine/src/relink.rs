@@ -12,6 +12,7 @@
 //!   prefix → the new one) and applies it to every other missing file, checking each one.
 //! - **Search.** [`search`] walks a folder for files named like the missing ones.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -619,6 +620,19 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
+/// How well a candidate fits: a passing one first, then a readable one, by score, with the fewest failed checks.
+fn fit(c: &Candidate) -> (bool, bool, u32, Reverse<usize>) {
+    (c.ok, c.record.is_some(), c.score, Reverse(c.problems.len()))
+}
+
+/// Why a folder search left `m` missing: what the best refused file of its name failed, or that there is none.
+fn search_failure(m: &Missing, refused: Option<Candidate>) -> Value {
+    match refused {
+        Some(c) => json!({"item": m.item, "path": c.path, "problems": c.problems}),
+        None => json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]}),
+    }
+}
+
 /// `media.autoRelink`: `{from, to}` remaps a folder prefix; `{folder}` searches a folder tree.
 pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     let o = MatchOptions::from_params(p);
@@ -641,15 +655,14 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             let mut best: Option<Candidate> = None;
             for cand in index.get(&key).into_iter().flatten() {
                 if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
-                    && c.ok
-                    && best.as_ref().is_none_or(|b| c.score > b.score)
+                    && best.as_ref().is_none_or(|b| fit(&c) > fit(b))
                 {
                     best = Some(c);
                 }
             }
             match best {
-                Some(c) => plans.push(Plan { item: ItemId(m.item), cand: c }),
-                None => failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]})),
+                Some(c) if c.ok => plans.push(Plan { item: ItemId(m.item), cand: c }),
+                refused => failed.push(search_failure(m, refused)),
             }
         }
     } else {
