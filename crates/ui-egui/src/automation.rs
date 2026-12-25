@@ -62,6 +62,7 @@ impl Registry {
         // existing visible label/placeholder; this only fills a missing name.
         if response.ctx.has_accesskit_node(response.id) {
             response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_author_id(id.to_owned());
                 if node.label().is_none_or(|current| current.trim().is_empty()) {
                     node.set_label(label);
                 }
