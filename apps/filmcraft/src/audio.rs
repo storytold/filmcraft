@@ -239,10 +239,17 @@ pub(crate) fn list_devices(devs: impl Iterator<Item = cpal::Device>) -> Vec<List
     unique_labels(&keys).into_iter().zip(described).map(|(label, (name, driver, device))| Listed { label, name, driver, device }).collect()
 }
 
-/// Where in `entries` (label, name, backend id) the saved choice `saved` is: the label Settings
+/// A listed device as (label, name, backend id).
+pub(crate) type Entry<'a> = (&'a str, &'a str, Option<&'a str>);
+
+pub(crate) fn entries(devs: &[Listed]) -> Vec<Entry<'_>> {
+    devs.iter().map(|l| (l.label.as_str(), l.name.as_str(), l.driver.as_deref())).collect()
+}
+
+/// Where in `entries` the saved choice `saved` is: the label Settings
 /// stores, else a backend id (what CPAL 0.16 stored on ALSA: `default`, `pulse`, ...), else a name,
 /// else a card name (the part of a "Card, Device" name before the comma).
-fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<usize> {
+pub(crate) fn position_of(entries: &[Entry], saved: &str) -> Option<usize> {
     entries
         .iter()
         .position(|(label, ..)| *label == saved)
@@ -256,13 +263,8 @@ fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<us
 }
 
 /// The listed device a saved Settings choice stands for.
-pub(crate) fn device_index(devs: &[Listed], saved: &str) -> Option<usize> {
-    let entries: Vec<(&str, &str, Option<&str>)> = devs.iter().map(|l| (l.label.as_str(), l.name.as_str(), l.driver.as_deref())).collect();
-    position_of(&entries, saved)
-}
-
-pub(crate) fn pick_device(mut devs: Vec<Listed>, saved: &str) -> Option<Listed> {
-    let index = device_index(&devs, saved)?;
+fn pick_device(mut devs: Vec<Listed>, saved: &str) -> Option<Listed> {
+    let index = position_of(&entries(&devs), saved)?;
     Some(devs.swap_remove(index))
 }
 
