@@ -5823,6 +5823,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
     let active = s.state.active_sequence == Some(id);
     json!({
         "id": id.0,
+        "active": active,
         "name": s.project.item(id).map(|i| i.name.clone()),
         "settings": q.settings,
         "duration": q.duration().0,

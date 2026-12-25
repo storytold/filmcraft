@@ -191,6 +191,20 @@ fn sequence_inspect_params(p: &SequenceInspectParams) -> Value {
     p.item.map_or_else(|| json!({}), |item| json!({"item": item}))
 }
 
+/// The answer for a sequence named by `item`, without selections that may not be its own. An app older than this
+/// server reports the active sequence's selections for every sequence, and does not say whether the one it read is
+/// `active`.
+fn own_selection_only(mut sequence: Value) -> Value {
+    if let Some(fields) = sequence.as_object_mut()
+        && !fields.contains_key("active")
+    {
+        for key in ["selection", "transitionSelection", "gapSelection"] {
+            fields.remove(key);
+        }
+    }
+    sequence
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ElementsParams {
     /// Only element ids starting with this prefix (e.g. `timeline.clip.`).
@@ -448,7 +462,8 @@ impl FilmcraftMcp {
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn sequence_inspect(&self, Parameters(p): Parameters<SequenceInspectParams>) -> Result<CallToolResult, McpError> {
-        wrap(self.run("sequence.inspect", sequence_inspect_params(&p)).await)
+        let sequence = self.run("sequence.inspect", sequence_inspect_params(&p)).await;
+        wrap(if p.item.is_some() { sequence.map(own_selection_only) } else { sequence })
     }
 
     #[tool(
