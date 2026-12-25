@@ -182,7 +182,7 @@ impl FilmcraftApp {
                         .collect();
                     if !ksamples.is_empty() {
                         let kest = est_bytes.saturating_mul(ksamples.len());
-                        let _ = self.frames.request_warm_strip(ksamples, &proj, kest, 50);
+                        let _ = self.frames.request_warm_strip(ksamples, &proj, kest, 40);
                     }
                 }
             }
