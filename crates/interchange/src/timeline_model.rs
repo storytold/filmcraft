@@ -1007,6 +1007,7 @@ fn export_shared(
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
+    warn_saved_twirls(project, seq, report);
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
@@ -1025,6 +1026,20 @@ fn export_shared(
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
     result.map_err(convert_error)
+}
+
+/// FCP7 XML and FCPXML carry declared parameters only, so a Twirl saved before
+/// `film::effect::REFERENCE_TWIRL` cannot be converted to the twist it has now. Say so once when a
+/// written sequence holds one; OTIO keeps the instance whole and does not come through here.
+fn warn_saved_twirls(project: &film::Project, root: film::ItemId, report: &mut crate::Report) {
+    let found = written_sequences(project, root).into_iter().filter_map(|id| project.sequence(id)).any(|seq| {
+        seq.all_tracks().flat_map(|t| &t.items).flat_map(|c| &c.effects).any(|e| {
+            film::effect::takes_reference_twirl(&e.effect) && e.params.get(film::effect::REFERENCE_TWIRL).and_then(|p| p.value.as_bool()) != Some(true)
+        })
+    });
+    if found {
+        report.warn("A Twirl saved in an earlier version of FilmCraft turns differently once written to this format. Use a FilmCraft project or OTIO to keep how it looks.");
+    }
 }
 
 /// FCP7 XML and FCPXML hold the reference's directions (`film::effect::REFERENCE_SIGN`), as files
@@ -1079,6 +1094,9 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
                 if e.effect == "fft_filter" {
                     e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if film::effect::takes_reference_twirl(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_TWIRL.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
