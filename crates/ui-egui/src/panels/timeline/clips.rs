@@ -152,6 +152,7 @@ impl DuplicateCache {
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.tl.waveforms.get_mut().retain(|_, entry| std::mem::take(&mut entry.used));
     waveforms::pump_peaks(app, ctx);
+    app.tl.peaks.samples.pump(ctx);
     let view = &app.ui.timeline;
     let viewport = (view.time.start, view.time.points_per_second, view.v_scroll, view.a_scroll);
     let moved = app.tl.thumbs.viewport.replace(viewport).is_some_and(|last| last != viewport);
@@ -355,7 +356,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             && w > 3.0
             && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
         {
-            waveforms::paint(app, cx, face, visible, it, peaks, previewed.is_some());
+            waveforms::paint(app, cx, face, visible, (it, info.range), peaks, previewed.is_some());
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;

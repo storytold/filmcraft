@@ -29,6 +29,7 @@ pub(super) mod model;
 mod preview;
 mod probe;
 mod toolbar;
+mod waveform_samples;
 mod waveforms;
 
 #[cfg(test)]

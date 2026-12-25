@@ -8,8 +8,9 @@ use craft::ui::primitives::ContentPainterCx;
 use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
 
 use filmcraft_project::TrackItem;
-use filmcraft_time::Tick;
+use filmcraft_time::{Tick, TimeRange};
 
+use super::waveform_samples::{CLOSE, SampleCache, Samples};
 use super::{FilmcraftApp, ItemId, PeakKey};
 
 /// A job queue on the context host's job runner, built by the pump (`ready`) because the painter, which only submits
@@ -24,12 +25,22 @@ impl<K, R> Default for Lane<K, R> {
     }
 }
 
-/// Repaints its context when a job drops it, which the job does as it ends.
+/// Repaints its context when a job drops it, which the job does as it ends. Made for a job that is submitted in the same
+/// pass.
 pub(super) struct Repaint(egui::Context);
 
 impl Repaint {
     /// A guard that repaints `ctx`.
     pub(super) fn of(ctx: &egui::Context) -> Self {
+        Self::for_queue(ctx, cfg!(target_arch = "wasm32"))
+    }
+
+    /// Without threads (`threadless`, wasm32) a pass runs the job, so one has to follow; the job's own repaint brings
+    /// the next.
+    fn for_queue(ctx: &egui::Context, threadless: bool) -> Self {
+        if threadless {
+            ctx.request_repaint();
+        }
         Repaint(ctx.clone())
     }
 }
@@ -174,6 +185,8 @@ pub struct PeakCache {
     /// new file).
     partial: HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
     lane: Lane<PeakKey, PeakJobResult>,
+    /// The samples of the sounds shown at a close zoom.
+    pub(super) samples: SampleCache,
 }
 
 impl PeakCache {
@@ -189,10 +202,11 @@ impl PeakCache {
         self.failed.get(&key).is_some_and(|bound| bound.as_ref() == Some(identity))
     }
 
-    /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
-    /// were not taken yet, which the next pump would otherwise put back on show.
+    /// Drops one item's peaks and samples, and the jobs still making them: those waiting or running, and those that
+    /// finished but were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, failed, partial, lane } = self;
+        let PeakCache { shown, made_from, seen, failed, partial, lane, samples } = self;
+        samples.forget(item);
         if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
@@ -266,18 +280,7 @@ impl PeakCache {
     /// Peaks of a nested sequence's mix, in the same form as a media item's. They are mixed in the background, and again
     /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show.
     fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId) -> Option<&Peaks> {
-        let revision = app.session.revision;
-        let content = {
-            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-            match seen.get(&item) {
-                Some(&(rev, key)) if rev == revision => key,
-                _ => {
-                    let key = sequence_audio_key(&app.session.project, item);
-                    seen.insert(item, (revision, key));
-                    key
-                }
-            }
-        };
+        let content = self.sequence_content(app, item);
         let key = (item, 0);
         let have = self.shown.get(&key);
         if have.is_some() && self.made_from.get(&item) == Some(&content) {
@@ -305,6 +308,20 @@ impl PeakCache {
             }
         });
         have
+    }
+
+    /// The content key of a nested sequence's sound, as it is now.
+    pub(super) fn sequence_content(&self, app: &FilmcraftApp, item: ItemId) -> u64 {
+        let revision = app.session.revision;
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.get(&item) {
+            Some(&(rev, key)) if rev == revision => key,
+            _ => {
+                let key = sequence_audio_key(&app.session.project, item);
+                seen.insert(item, (revision, key));
+                key
+            }
+        }
     }
 }
 
@@ -400,8 +417,18 @@ struct Waveform {
 /// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
 /// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
 /// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one. Quiet sources
-/// keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
-pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, preview: bool) {
+/// keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled. `range` is where the clip shows on
+/// the timeline; zoomed in until a point covers less than half a peak, the waveform is drawn from the samples
+/// themselves.
+pub(super) fn paint(
+    app: &FilmcraftApp,
+    cx: &ContentPainterCx<'_>,
+    face: &ClipFace,
+    visible: Rect,
+    (it, range): (&TrackItem, TimeRange),
+    peaks: &Peaks,
+    preview: bool,
+) {
     let body = face.picture;
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
     let shown = visible.intersect(area);
@@ -411,8 +438,12 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let fill = face.fill.0;
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
     let style = Waveform { body, shown, col, dynamic: app.ui.extras.dynamic_waveforms, boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms };
-    // A live edit can change source timing or volume without changing the project's snapshot.
-    let shape = if preview {
+    let close = Close::of(face, range, it).and_then(|close| Some((close, close.samples(app, cx.painter.ctx(), it, shown)?)));
+    // A live edit can change source timing or volume without changing the project's snapshot. The samples arrive a
+    // block at a time, so a close zoom is drawn anew each pass too.
+    let shape = if let Some((close, samples)) = close {
+        style.draw_close(it, peaks, close, samples)
+    } else if preview {
         style.draw(it, peaks)
     } else {
         let mut meshes = app.tl.waveforms.borrow_mut();
@@ -481,6 +512,88 @@ impl Waveform {
         }
         Shape::from(mesh)
     }
+
+    /// [`draw`](Self::draw) at a close zoom: each bar from the samples under it, or from the peaks while their block is
+    /// not read yet, and placed from the lane's time view.
+    fn draw_close(self, it: &TrackItem, peaks: &Peaks, close: Close, samples: Samples<'_>) -> Shape {
+        const PEAKS_PER_SECOND: f64 = 48_000.0 / 256.0;
+        let Self { body, shown, col, dynamic, boost_quiet } = self;
+        let bottom = body.max.y - 1.0;
+        let height = bottom - body.min.y;
+        let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
+        let volume = crate::panels::timeline_volume::waveform_gain(it);
+        let mut mesh = egui::Mesh::default();
+        for x in (shown.min.x.floor() as i32)..(shown.max.x.ceil() as i32) {
+            let t0 = close.time_at(it, x as f32);
+            let (from, to) = (it.source_time_at(t0).seconds(), close.media_at(it, x as f32 + 1.0));
+            let level = samples
+                .span(from, to)
+                .map_or_else(|| loudest_over(&peaks.list, from * PEAKS_PER_SECOND, to * PEAKS_PER_SECOND), |(low, high)| low.abs().max(high.abs()));
+            let h = waveform_height_fraction(level * volume(t0) * gain, dynamic) * height;
+            if h > 0.3 {
+                mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, bottom - h), pos2(x as f32 + 1.0, bottom)), col);
+            }
+        }
+        Shape::from(mesh)
+    }
+}
+
+/// Where a clip lies on its lane, counted in f64 from the lane's time view: far into a long clip at a close zoom the
+/// body's left edge lies so far off the lane that an `f32` from it no longer tells one point from the next.
+#[derive(Clone, Copy)]
+struct Close {
+    /// The x of the view's start.
+    lane_left: f32,
+    /// Points a second of timeline.
+    per_second: f64,
+    /// Seconds from the view's start to the clip's start.
+    head: f64,
+    /// Seconds of the item a second of the clip on screen: while a gesture stretches the clip its item keeps its length,
+    /// and the sound stretches with the body.
+    stretch: f64,
+}
+
+impl Close {
+    /// The placing of `it`, shown over `range` in `face`; `None` for a view with no scale.
+    fn of(face: &ClipFace, range: TimeRange, it: &TrackItem) -> Option<Close> {
+        let per_second = face.view.points_per_second;
+        (per_second > 0.0).then(|| Close {
+            lane_left: face.lane_left,
+            per_second,
+            head: (range.start - face.view.start).seconds(),
+            stretch: it.duration.seconds() / range.duration.seconds().max(1e-9),
+        })
+    }
+
+    /// The timeline time of `it` at `x`.
+    fn time_at(self, it: &TrackItem, x: f32) -> Tick {
+        let seconds = f64::from(x - self.lane_left) / self.per_second - self.head;
+        it.start + Tick::from_seconds_f64(seconds * self.stretch)
+    }
+
+    /// The media time, in seconds, of `it` at `x`.
+    fn media_at(self, it: &TrackItem, x: f32) -> f64 {
+        it.source_time_at(self.time_at(it, x)).seconds()
+    }
+
+    /// The samples of `it` under `shown`, when a point there covers less than [`CLOSE`] of its media; the blocks not
+    /// read yet are read in the background. `None` at a farther zoom.
+    fn samples<'a>(self, app: &'a FilmcraftApp, ctx: &egui::Context, it: &TrackItem, shown: Rect) -> Option<Samples<'a>> {
+        let (first, last) = (shown.min.x.floor(), shown.max.x.ceil() + 1.0);
+        let from = self.media_at(it, first);
+        if (self.media_at(it, first + 1.0) - from).abs() >= CLOSE {
+            return None;
+        }
+        let to = self.media_at(it, last);
+        app.tl.peaks.samples.request(app, ctx, it.item, it.audio_stream, from.min(to)..=from.max(to))
+    }
+}
+
+/// The loudest peak of `list` between the peaks `from` and `to` (either way round, as a reversed clip reads its media),
+/// at least the one `from` falls in. Silence outside the list.
+fn loudest_over(list: &[(f32, f32)], from: f64, to: f64) -> f32 {
+    let (from, to) = (from.min(to).max(0.0) as usize, to.max(from).max(0.0) as usize);
+    list.iter().skip(from).take(to.saturating_sub(from).max(1)).fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()))
 }
 
 /// Display gain for a clip's waveform: clip gain and, if requested, up to +12 dB of source boost.
@@ -623,6 +736,20 @@ mod tests {
     use filmcraft_media::Generator;
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
+
+    #[test]
+    fn a_job_queued_without_threads_asks_for_the_pass_that_runs_it() {
+        for threadless in [false, true] {
+            let ctx = egui::Context::default();
+            // a new context asks for its first passes by itself
+            for _ in 0..8 {
+                ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            }
+            assert!(!ctx.has_requested_repaint(), "premise: nothing asks for a pass");
+            let _guard = Repaint::for_queue(&ctx, threadless);
+            assert_eq!(ctx.has_requested_repaint(), threadless);
+        }
+    }
 
     #[test]
     fn waveform_mesh_reuses_only_matching_snapshots_peaks_and_display_settings() {
