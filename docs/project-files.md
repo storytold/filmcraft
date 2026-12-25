@@ -943,6 +943,28 @@ Dialog ids: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `p
 `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.browse`,
 `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
+## Hue/Saturation
+
+Add Hue/Saturation in Color Correction to shift a clip’s existing hues.
+Hue rotates colours from −180 to +180. Saturation starts at +25. Set it
+to zero for the original strength or −100 for greyscale. Neutral greys
+stay grey, even with Saturation at +100.
+
+Colorize switches to a second Hue (0 to 360) and Saturation (0 to 100,
+initially 50). It can colour neutral greys. Each mode remembers its
+own values and keyframes. Lightness is shared and moves the result
+toward black at −100 or white at +100. Transparency is unchanged.
+
+In Effect Controls, right-click the effect header and choose Start Fresh
+to zero the unanimated settings and turn off Colorize. Reset Effect
+restores the defaults and places a key at the playhead on animated tracks.
+Use the row reset to change just the active parameter.
+
+Keep the native project for both sets of keys. FCPXML omits animation.
+Check Colorize after import because both FCPXML builds must support
+switches. Older FilmCraft builds without Hue/Saturation may open the
+project but skip the effect during preview and export.
+
 ## Effect presets
 
 Effect presets (Effects panel ▸ Presets; Effect Controls ▸ right-click an effect ▸ Save Preset…) are

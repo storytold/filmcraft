@@ -1534,6 +1534,12 @@ fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&fi
 fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
     let (mut picture, mut fill, mut animated_fill) = (0u32, 0u32, 0u32);
     for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
+        if fcpxml
+            && e.effect == "hue_saturation"
+            && (e.param("colorize").and_then(|p| p.value.as_bool()).unwrap_or(false) || e.params.values().any(|p| p.is_animated()))
+        {
+            report.warn("FCPXML omits Hue/Saturation animation. Colorize needs switch support on both export and import. Keep the FilmCraft project to preserve these settings.");
+        }
         if e.effect != "lens_distortion" {
             continue;
         }

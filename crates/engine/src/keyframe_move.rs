@@ -31,7 +31,11 @@ fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane, command: &str) -> Resu
     let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(command, "effect does not exist"))?;
     match lane.2 {
         Some(mask) => effect.masks.get_mut(mask).and_then(|m| m.param_mut(&lane.3)),
-        None => effect.params.get_mut(&lane.3),
+        None => {
+            // Split on the transaction copy before changing either side of a shared track.
+            effect.split_colorize_hue();
+            effect.params.get_mut(&lane.3)
+        }
     }
     .ok_or_else(|| bad(command, "parameter does not exist"))
 }
@@ -61,7 +65,7 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         let effect = it.effects.get(key.effect).ok_or_else(|| bad(COMMAND, "effect does not exist"))?;
         let param = match key.mask {
             Some(mask) => effect.masks.get(mask).and_then(|m| m.param(&key.param)),
-            None => effect.params.get(&key.param),
+            None => effect.keyframe_param(&key.param),
         }
         .ok_or_else(|| bad(COMMAND, "parameter does not exist"))?;
         let k = param.keyframes.iter().find(|k| k.time == key.time).ok_or_else(|| bad(COMMAND, "keyframe does not exist"))?;
@@ -187,6 +191,57 @@ mod tests {
     fn values(s: &Session, key: &Value) -> Vec<Keyframe> {
         let it = s.active_sequence().unwrap().find_item(ClipId(key["clip"].as_u64().unwrap())).unwrap().1;
         it.effects[key["effect"].as_u64().unwrap() as usize].params[key["param"].as_str().unwrap()].keyframes.clone()
+    }
+
+    #[test]
+    fn legacy_hue_batches_split_once_inside_the_transaction() {
+        use filmcraft_project::ParamValue;
+        for (param, other) in [("hue", "colorize_hue"), ("colorize_hue", "hue")] {
+            let (mut s, keys) = fixture();
+            let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+            let seq = s.state.active_sequence.unwrap();
+            let item = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+            let idx = item.effects.len();
+            let mut e = filmcraft_project::find_effect("hue_saturation").unwrap().instance();
+            e.params.remove("colorize_hue");
+            e.param_mut("colorize").unwrap().value = ParamValue::Bool(param == "colorize_hue");
+            for (k, hue) in keys[..2].iter().zip([35., 145.]) {
+                e.param_mut("hue").unwrap().put_keyframe(Tick(k["time"].as_i64().unwrap()), ParamValue::Float(hue));
+            }
+            item.effects.push(e.clone());
+            let key = json!({"clip":clip.0,"effect":idx,"param":param,"time":keys[0]["time"]});
+            let get = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects[idx].clone();
+            let undo = s.history.undo.len();
+            let mut missing = key.clone();
+            missing["time"] = json!(i64::MAX);
+            for (cmd, args) in [
+                ("effects.deleteKeyframes", json!({"keyframes":[key,missing]})),
+                ("effects.setInterpolation", json!({"keyframes":[key,missing],"interpolation":"hold"})),
+                ("effects.moveKeyframes", json!({"keyframes":[key,missing],"delta":100})),
+            ] {
+                assert!(s.execute(cmd, args).is_err());
+                assert_eq!(get(&s), e);
+                assert_eq!(s.history.undo.len(), undo);
+            }
+            let delta = s.active_sequence().unwrap().settings.frame_rate.frame_duration().0;
+            for (cmd, args, len) in [
+                ("effects.deleteKeyframes", json!({"keyframes":[key]}), 1),
+                ("effects.setInterpolation", json!({"keyframes":[key],"interpolation":"hold"}), 2),
+                ("effects.moveKeyframes", json!({"keyframes":[key],"delta":delta}), 2),
+                ("effects.moveKeyframes", json!({"keyframes":[key],"delta":delta,"copy":true}), 3),
+            ] {
+                s.execute(cmd, args).unwrap();
+                let edited = get(&s);
+                assert_eq!(edited.params[param].keyframes.len(), len);
+                assert_ne!(edited.params[param], e.params["hue"]);
+                s.execute("effects.setParam", json!({"clip":clip.0,"effect":idx,"param":"colorize","value":param=="hue"})).unwrap();
+                assert_eq!(get(&s).params[other], e.params["hue"], "{cmd} changed {other}");
+                s.execute("edit.undo", json!({})).unwrap();
+                s.execute("edit.undo", json!({})).unwrap();
+                assert_eq!(get(&s), e);
+                assert_eq!(s.history.undo.len(), undo);
+            }
+        }
     }
 
     #[test]

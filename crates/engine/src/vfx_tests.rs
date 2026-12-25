@@ -68,7 +68,8 @@ fn effects_list_reports_folders_and_badges() {
     let n =
         arr.iter().filter(|e| e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null).count();
     assert_eq!(find("fill")["folder"], "Generate");
-    assert_eq!(n, 94, "the 93 existing Video Effects plus Fill");
+    assert_eq!(find("hue_saturation")["folder"], "Color Correction");
+    assert_eq!(n, 95, "the 94 existing Video Effects plus Hue/Saturation");
 }
 
 #[test]
