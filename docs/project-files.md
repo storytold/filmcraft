@@ -52,6 +52,12 @@ Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
 FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
 FilmCraft warns on export when this will change a saved effect.
 
+### Color Key's Remove Fringe
+
+Color Key's Remove Fringe switch is off in a new effect and in one saved before it existed, which
+both draw as they did. An older FilmCraft keeps the setting when it saves but ignores it, and draws
+the plain key.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.

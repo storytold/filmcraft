@@ -431,3 +431,40 @@ fn lens_distortion_fill_alpha_refuses_new_keys_and_allows_removing_old_ones() {
     s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": idx, "param": "fill_alpha", "mediaTime": 0})).unwrap();
     assert_eq!(keys(&s), 0);
 }
+
+/// Color Key's Remove Fringe solves the edge itself: while it is on, Edge Thin and Edge Feather are refused with the
+/// reason, keyframes held for them can still be removed, and Reset Effect resets them with the switch.
+#[test]
+fn color_key_refuses_edge_thin_and_feather_while_remove_fringe_is_on() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "color_key"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let param = |s: &crate::Session, id: &str| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params[id].clone();
+    for (id, value) in [("thin", 2.0), ("feather", 10.0)] {
+        s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": id, "value": value})).unwrap();
+    }
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": idx, "param": "thin"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "fringe", "value": true})).unwrap();
+
+    for id in ["thin", "feather"] {
+        let with = |cmd: &str| json!({"clip": clip, "effect": idx, "param": id, "value": 1.0, "time": filmcraft_time::TICKS_PER_SECOND, "cmd": cmd});
+        for cmd in ["effects.setParam", "effects.addKeyframe", "effects.resetParam"] {
+            let held = param(&s, id);
+            let err = s.execute(cmd, with(cmd)).unwrap_err();
+            assert!(err.to_string().contains("Remove Fringe"), "{cmd} {id}: {err}");
+            assert_eq!(param(&s, id), held, "{cmd} {id}");
+        }
+    }
+    let toggle = |id: &str| json!({"clip": clip, "effect": idx, "param": id});
+    let err = s.execute("effects.toggleAnimation", toggle("feather")).unwrap_err();
+    assert!(err.to_string().contains("Remove Fringe"), "{err}");
+    s.execute("effects.toggleAnimation", toggle("thin")).unwrap();
+    assert!(!param(&s, "thin").is_animated());
+
+    s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+    assert_eq!(param(&s, "fringe").value, ParamValue::Bool(false));
+    for id in ["thin", "feather"] {
+        assert_eq!(param(&s, id).value, ParamValue::Float(0.0), "{id}");
+    }
+}
