@@ -387,7 +387,7 @@ const PASSED: Tick = Tick(2 * TICKS_PER_SECOND);
 
 /// And after this much the rest goes with the decoder. Until then a clip that carries on after a
 /// cutaway carries on decoding where it was, instead of from its keyframe with a new decoder.
-const LEFT_BEHIND: Tick = Tick(5 * TICKS_PER_SECOND);
+pub(crate) const LEFT_BEHIND: Tick = Tick(5 * TICKS_PER_SECOND);
 
 /// Except a decoder more than this many samples from the last one decoding can start from
 /// ([`State::hard_to_replace`]). Up to here coming back costs a second or two at 1080p; in a file

@@ -14,7 +14,7 @@
 //!   `filmcraft_media::still::dng`, as DNG stills and CinemaDNG folders are) into scene-linear
 //!   Rec. 709 float frames; size and pixel format come from the first DNG, not the descriptor.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_media::mxf::{Codec, MxfFile, Timecode, TrackKind};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
@@ -37,6 +37,27 @@ struct DngPictures {
     settings: filmcraft_media::raw::RawSettings,
     /// The first picture's as-shot white balance (temperature, tint).
     as_shot: Option<(f64, f64)>,
+    /// As the frame cache's of the other codecs: how much of its timeline a job has rendered since it
+    /// last asked for a picture.
+    passed: Mutex<Option<Tick>>,
+}
+
+impl DngPictures {
+    fn asked(&self) {
+        *self.passed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// A job that reads these pictures alone has rendered `span` more of its timeline: once it has left the
+    /// clip behind, they go ([`GopCache::rendered`]). They are intra-coded, so coming back costs one each.
+    fn rendered(&self, span: Tick) {
+        let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        // the span in which the last request came does not count
+        let so_far = passed.map_or(Tick::ZERO, |p| Tick(p.0.saturating_add(span.0.max(0))));
+        *passed = Some(so_far);
+        if so_far >= crate::gop::LEFT_BEHIND {
+            self.cache.clear();
+        }
+    }
 }
 
 pub struct MxfSource {
@@ -322,7 +343,12 @@ fn probe_cinema_dng(file: &MxfFile, bytes: &crate::Src, track: usize, name: &str
 fn cinema_dng_codec(probe: Option<&DngProbe>, dng: &mut Option<DngPictures>, unsupported: &mut Option<String>) -> String {
     match probe {
         Some(Ok((_, _, _, as_shot))) => {
-            *dng = Some(DngPictures { cache: filmcraft_media::FrameCache::new(256 << 20), settings: Default::default(), as_shot: *as_shot });
+            *dng = Some(DngPictures {
+                cache: filmcraft_media::FrameCache::new(256 << 20),
+                settings: Default::default(),
+                as_shot: *as_shot,
+                passed: Mutex::default(),
+            });
             filmcraft_media::still::dng::MXF_CODEC.into()
         }
         Some(Err(e)) => {
@@ -556,6 +582,7 @@ impl MxfSource {
     /// CinemaDNG: develop the picture shown at display position `d` at reduced-resolution `level`.
     fn dng_frame(&self, track: usize, dng: &DngPictures, d: i64, level: u8) -> Result<Arc<VideoFrame>, MediaError> {
         let stored = usize::try_from(d).ok().and_then(|d| self.vorder.get(d).copied()).ok_or(MediaError::Decode("MXF: picture out of range".into()))?;
+        dng.asked();
         if let Some(f) = dng.cache.get(&(stored, level)) {
             return Ok(f);
         }
@@ -635,7 +662,10 @@ impl MediaSource for MxfSource {
     }
 
     fn rendered(&self, span: Tick) {
-        self.video.rendered(span)
+        self.video.rendered(span);
+        if let Some(dng) = &self.dng {
+            dng.rendered(span);
+        }
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
@@ -745,6 +775,30 @@ fn pixel_aspect(display: (u64, u64), (w, h): (u32, u32)) -> (u32, u32) {
     match (u32::try_from(n / g), u32::try_from(d / g)) {
         (Ok(n), Ok(d)) if n > 0 && d > 0 => (n, d),
         _ => (1, 1),
+    }
+}
+
+#[cfg(test)]
+mod dng_pictures_tests {
+    use super::*;
+
+    /// Developed pictures go when a job has left their clip behind, counted anew from every request.
+    #[test]
+    fn a_passed_clip_lets_go_of_its_developed_pictures() {
+        let cache = filmcraft_media::FrameCache::new(1 << 20);
+        cache.insert((0, 0), Arc::new(VideoFrame::rgba8(1, 1, vec![0; 4])));
+        let dng = DngPictures { cache, settings: Default::default(), as_shot: None, passed: Mutex::default() };
+        let left = crate::gop::LEFT_BEHIND;
+        // the batch the picture was asked for in, then almost enough
+        dng.asked();
+        dng.rendered(left);
+        dng.rendered(Tick(left.0 - 1));
+        dng.asked();
+        dng.rendered(left);
+        dng.rendered(Tick(left.0 - 1));
+        assert!(dng.cache.bytes() > 0);
+        dng.rendered(Tick(1));
+        assert_eq!(dng.cache.bytes(), 0);
     }
 }
 
