@@ -450,6 +450,19 @@ fn the_queues_last_message_says_why_an_export_could_not_start() {
     let _ = std::fs::remove_dir_all(&q.dir);
 }
 
+/// An export whose thread the system refuses does have a job, which has failed: the reason is said once.
+#[test]
+fn the_queues_last_message_says_once_why_a_thread_could_not_start() {
+    let (mut q, mut s) = QueueRuns::new("queue-no-thread");
+    q.add(&mut s, q.good, true);
+    crate::export_tools::REFUSE_NEXT_SPAWN.set(true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let message = last_queue_message(&mut s, |_| ()).unwrap_or_default();
+    assert!(message.starts_with("Export queue finished (1 failed); Queue: "), "{message}");
+    assert_eq!(message.matches("could not start the job").count(), 1, "{message}");
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
 /// The queue's last message is about the run that ended: not about the items of earlier runs that
 /// are still listed, but about those cleared while it ran, and an item tried again counts once.
 #[test]

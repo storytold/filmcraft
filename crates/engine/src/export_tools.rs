@@ -1048,8 +1048,9 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     if reasons.len() > 3 {
                         message += &format!("; and {} more failed", reasons.len() - 3);
                     }
-                    // it also takes the place of what other exports that ended just now had to say
-                    for (_, why) in crate::panels::log_jobs(s).into_iter().filter(|(id, _)| !jobs.contains(id)) {
+                    // it also takes the place of what other exports that ended just now had to say; one
+                    // whose thread could not start is not in `jobs`, but its reason is given above
+                    for (_, why) in crate::panels::log_jobs(s).into_iter().filter(|(id, why)| !jobs.contains(id) && !reasons.contains(why)) {
                         message += &format!("; {why}");
                         error = true;
                     }
