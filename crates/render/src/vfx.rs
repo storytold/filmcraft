@@ -37,7 +37,7 @@ use crate::effects::FxCtx;
 use crate::image::Image;
 use crate::{RenderOptions, SourceProvider};
 
-pub use temporal::{StabilizerPath, analysis_usable, cached_stabilizer_path, clear_stabilizer_cache, stabilizer_path};
+pub use temporal::{StabilizerPath, analysis_usable, cached_stabilizer_path, clear_stabilizer_cache, smooth_gray, stabilizer_path};
 pub(crate) use text::film_time_format;
 
 /// What an effect may know about the clip beyond its own pixels.
