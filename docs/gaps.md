@@ -142,7 +142,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   D3D11: H.264, HEVC, VP8, VP9, AV1) and Linux (VA-API: H.264, HEVC, VP8, VP9, AV1; NVDEC: H.264, HEVC, VP8); hardware encode
   VideoToolbox H.264 / HEVC 8-bit, NVENC H.264 (Windows, Linux) and HEVC incl. Main 10 HDR
   (Windows and Linux), and AV1 Main 8-bit / Main 10 HDR (Windows only); AMD AMF H.264 / HEVC and
-  Intel Quick Sync H.264 / HEVC / AV1 (Windows); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
+  Intel Quick Sync H.264 / HEVC / AV1 (Windows); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette (also in Rec. 2100 PQ / HLG sequences),
   GPU export rendering (#421).
 - **Missing:** zero-copy decoded frames into wgpu (every frame is read back to the CPU and
   re-uploaded); VideoToolbox Main 10 / HDR HEVC encode and B-frames; ProRes hardware decode /
@@ -429,3 +429,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-12-07 | minor | G10: the export image overlay turns upright by its EXIF Orientation (#5327) |
 | 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; renamed from "10-bit and 4:2:2 camera media needs hardware" (links updated); the 15–25 h estimate is spent and what is left is not estimated yet |
 | 2026-12-09 | minor | G5: VP8 hardware decode on Windows (Media Foundation) listed |
+| 2026-10-24 | minor | G5: Color Grading basic / creative / vignette on the GPU in Rec. 2100 PQ / HLG sequences too |

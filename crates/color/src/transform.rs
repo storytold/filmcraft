@@ -255,8 +255,12 @@ impl SdrToneMap {
         match self {
             Self::Bt2390(t) => Some(GpuToneMap::Bt2390 { source_peak_nits: t.src_peak_nits as f32, target_peak_nits: t.dst_peak_nits as f32 }),
             Self::Bt2446A => Some(GpuToneMap::Bt2446A),
-            // OutputTransform is CPU-only, and an input transform never holds this variant.
-            Self::HlgDisplay => None,
+            // `hlg_display_to_sdr`: both OOTFs scale by a power of the same BT.2020 luminance, so
+            // their product is one power of it. An input transform never holds this variant.
+            Self::HlgDisplay => {
+                let (reference, sdr) = (f64::from(reference_display().exponent()) + 1.0, f64::from(Ootf::sdr().exponent()) + 1.0);
+                Some(GpuToneMap::HlgDisplay { scale: (REFERENCE_WHITE_NITS / HDR_PEAK_NITS) as f32, exponent: (sdr / reference - 1.0) as f32 })
+            }
         }
     }
 }
@@ -412,6 +416,12 @@ pub enum GpuToneMap {
     },
     /// Fixed 1000-nit HDR → 100-nit SDR, BT.2446-1 §4.1.
     Bt2446A,
+    /// HLG working light → SDR display light ([`OutputTransform`] only): the light times `scale`,
+    /// scaled by its BT.2020 luminance to the power `exponent`.
+    HlgDisplay {
+        scale: f32,
+        exponent: f32,
+    },
 }
 
 /// [`InputTransform`] for a shader ([`InputTransform::gpu_params`]), stage by stage as
@@ -513,6 +523,37 @@ impl OutputTransform {
             curve => l.map(|v| encode_channel(v as f64, curve, Range::Full).clamp(0.0, 1.0) as f32),
         }
     }
+
+    /// The transform as plain numbers for a shader, which runs [`apply`](Self::apply)'s stages
+    /// (tone mapping, the working → target matrix, desaturation into the target gamut) and
+    /// encodes the target's SDR curve itself. `None` for a target the shader does not encode (an
+    /// HDR export target), which stays on the CPU.
+    pub fn gpu_params(&self) -> Option<GpuOutputParams> {
+        if self.target.curve() != Curve::Sdr {
+            return None;
+        }
+        Some(GpuOutputParams {
+            target: self.target,
+            matrix: (!self.identity_matrix).then_some(self.matrix),
+            tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),
+            compress: self.compress,
+        })
+    }
+}
+
+/// [`OutputTransform`] as plain numbers for a shader ([`OutputTransform::gpu_params`]): the stages
+/// after the compositor — tone mapping, working → target matrix, gamut desaturation, in the order
+/// [`OutputTransform::apply`] runs them — with the target's SDR curve left to the shader's resolve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuOutputParams {
+    /// The target colour space (SDR: the shader's resolve is the sRGB curve).
+    pub target: ColorSpace,
+    /// Working → target primaries (row-major), when they differ.
+    pub matrix: Option<[[f32; 3]; 3]>,
+    /// HDR working space → SDR, in BT.2020 before the matrix.
+    pub tone: Option<GpuToneMap>,
+    /// Target luma weights to desaturate into the target gamut with ([`desaturate_into_gamut`]).
+    pub compress: Option<[f32; 3]>,
 }
 
 /// Convenience: a log colour space → display Rec. 709 (tone mapped), used for the built-in
@@ -576,6 +617,20 @@ mod tests {
         assert!((e[0] - 0.75).abs() < 1e-3, "{e:?}");
         let o = OutputTransform::new(&hdr(WorkingSpace::Rec2100Pq), ColorSpace::Rec2100Pq);
         assert!((o.encode([1.0; 3])[1] as f64 - pq203).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hlg_display_gpu_params_fold_both_ootfs() {
+        // the shader gets one scale and one exponent for the inverse and the SDR OOTF
+        let t = OutputTransform::display(&hdr(WorkingSpace::Rec2100Hlg));
+        let Some(GpuToneMap::HlgDisplay { scale, exponent }) = t.gpu_params().unwrap().tone else { panic!("{t:?}") };
+        for c in [[0.0f32; 3], [1e-4; 3], [0.18; 3], [1.0; 3], [4.9; 3], [0.9, 0.3, 0.05], [0.02, 2.5, 0.4], [-0.1, 0.6, 0.2]] {
+            let l = c.map(|v| v * scale);
+            let y = 0.2627 * l[0] + 0.6780 * l[1] + 0.0593 * l[2];
+            let folded = if y > 0.0 { l.map(|v| v * y.powf(exponent)) } else { [0.0; 3] };
+            let cpu = hlg_display_to_sdr(c);
+            assert!(cpu.iter().zip(folded).all(|(a, b)| (a - b).abs() < 1e-5), "{c:?}: {cpu:?} vs {folded:?}");
+        }
     }
 
     #[test]
@@ -807,5 +862,28 @@ mod tests {
         assert!((hi[0] - 1.0).abs() < 0.01);
         // plain pipeline is an identity
         assert!(OutputTransform::display(&ColorPipeline::REC709).is_identity());
+    }
+
+    #[test]
+    fn output_gpu_params_cover_the_display_transform() {
+        // a plain pipeline: the shader's sRGB resolve is the whole transform
+        let plain = OutputTransform::display(&ColorPipeline::REC709).gpu_params().unwrap();
+        assert!(plain.matrix.is_none() && plain.tone.is_none() && plain.compress.is_none());
+        // an HDR working space on a SDR monitor: tone mapping, the working → 709 matrix and the
+        // gamut compression, the stages the resolve pass runs
+        let hdr = OutputTransform::display(&self::hdr(WorkingSpace::Rec2100Pq)).gpu_params().unwrap();
+        assert_eq!(hdr.target, ColorSpace::Rec709);
+        assert!(hdr.matrix.is_some() && hdr.compress.is_some());
+        assert_eq!(hdr.tone, Some(GpuToneMap::Bt2390 { source_peak_nits: HDR_PEAK_NITS as f32, target_peak_nits: REFERENCE_WHITE_NITS as f32 }));
+        // HLG converts by the pipeline's own method
+        let hlg = |h| {
+            let pipe = ColorPipeline { hlg_sdr: h, ..self::hdr(WorkingSpace::Rec2100Hlg) };
+            OutputTransform::display(&pipe).gpu_params().unwrap().tone
+        };
+        assert!(matches!(hlg(crate::HlgSdr::Ootf), Some(GpuToneMap::HlgDisplay { .. })));
+        assert_eq!(hlg(crate::HlgSdr::Bt2446), Some(GpuToneMap::Bt2446A));
+        // an HDR export target has no shader encode yet: it stays on the CPU
+        let export = OutputTransform::new(&self::hdr(WorkingSpace::Rec2100Hlg), ColorSpace::Rec2100Pq);
+        assert!(export.gpu_params().is_none());
     }
 }

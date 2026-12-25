@@ -778,27 +778,218 @@ fn gpu_matches_cpu_on_golden_scenes() {
     let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
     let mut failures = Vec::new();
     for (name, _, make) in scenes() {
-        let s = make();
+        failures.extend(gpu_vs_cpu(&mut c, name, &make()));
+    }
+    assert!(failures.is_empty(), "GPU differs from the CPU reference:\n{}", failures.join("\n"));
+}
+
+/// Render `s` on both paths; a description of the difference when it is over the parity limit
+/// (99th percentile 6 of 255, mean under 1.5 over RGB).
+fn gpu_vs_cpu(c: &mut filmcraft_gpu::GpuCompositor, name: &str, s: &Scene) -> Option<String> {
+    let t = RATE.tick_of(s.frame);
+    let cpu = render_cpu(s);
+    let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, t, RenderOptions::default(), c.caps(), &s.sources);
+    let kind = match plan {
+        filmcraft_render::plan::FramePlan::Layers { .. } => "layers",
+        filmcraft_render::plan::FramePlan::Composite { .. } => "gpu steps",
+        filmcraft_render::plan::FramePlan::Image(_) => "cpu image",
+    };
+    // the resolve pass runs the sequence's display transform, as the app sets it (an HDR
+    // working space composites in working linear and is tone mapped there)
+    c.set_display_transform(display_for(s, &plan));
+    c.composite(&plan);
+    let (gw, gh, mut px) = c.read_output().expect("GPU readback");
+    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+    let gpu = Rgba8::new(gw, gh, px);
+    let d = diff(&cpu, &gpu).unwrap();
+    // mean over RGB only (alpha is equal by construction)
+    let mean_rgb = d.mean_abs * 4.0 / 3.0;
+    eprintln!("{name} ({kind}): GPU vs CPU {d}");
+    if d.p99 <= 6 && mean_rgb < 1.5 {
+        return None;
+    }
+    let dir = filmcraft_testkit::golden::failures_dir();
+    let _ = filmcraft_testkit::golden::write_png(&dir.join(format!("{name}.gpu.png")), &gpu);
+    let _ = filmcraft_testkit::golden::write_png(&dir.join(format!("{name}.cpu.png")), &cpu);
+    Some(format!("{name} ({kind}): {d}; images in {}", dir.display()))
+}
+
+/// A sequence in `working` with Rec. 2100 PQ footage at 60 % opacity over nothing, so the
+/// accumulator holds fractional alpha where the display transform runs.
+fn hdr_translucent(working: filmcraft_color::WorkingSpace, hlg_sdr: filmcraft_color::HlgSdr) -> Scene {
+    let mut b = Builder::new(1);
+    b.p.sequence_mut(b.seq).unwrap().settings.color = filmcraft_color::ColorPipeline { working, hlg_sdr, ..filmcraft_color::ColorPipeline::REC709 };
+    let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let src = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Pq, 6.0, Some(pq), None);
+    let c = b.place(0, src, 0, 48);
+    b.fixed(c, "opacity", &[("opacity", fl(60.0))]);
+    b.at(12)
+}
+
+/// A PQ sequence dissolving from PQ footage to SDR footage, halfway through.
+fn hdr_into_sdr() -> Scene {
+    let mut b = Builder::new(1);
+    b.p.sequence_mut(b.seq).unwrap().settings.color =
+        filmcraft_color::ColorPipeline { working: filmcraft_color::WorkingSpace::Rec2100Pq, ..filmcraft_color::ColorPipeline::REC709 };
+    let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let a = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Pq, 6.0, Some(pq), None);
+    let z = b.demo(DemoScene::Aurora);
+    let ca = b.place(0, a, 0, 24);
+    let cz = b.place(0, z, 24, 24);
+    b.transition(0, "cross_dissolve", ca, cz, 24, 12);
+    b.at(24)
+}
+
+/// HDR sequences on the GPU against the CPU: PQ and HLG working spaces, with fractional alpha at
+/// the display transform, and SDR footage mixed into a PQ sequence.
+#[test]
+fn gpu_matches_cpu_on_hdr_sequences() {
+    use filmcraft_color::{HlgSdr, WorkingSpace};
+    let Some((dev, q)) = device("gpu hdr parity", false) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    // HLG once per HLG → SDR method: the display OOTF and BT.2446-1 method A
+    let scenes: [(&str, Scene); 4] = [
+        ("hdr_translucent_pq", hdr_translucent(WorkingSpace::Rec2100Pq, HlgSdr::Ootf)),
+        ("hdr_translucent_hlg_ootf", hdr_translucent(WorkingSpace::Rec2100Hlg, HlgSdr::Ootf)),
+        ("hdr_translucent_hlg_bt2446a", hdr_translucent(WorkingSpace::Rec2100Hlg, HlgSdr::Bt2446)),
+        ("hdr_into_sdr", hdr_into_sdr()),
+    ];
+    let failures: Vec<String> = scenes.iter().filter_map(|(name, s)| gpu_vs_cpu(&mut c, name, s)).collect();
+    assert!(failures.is_empty(), "GPU differs from the CPU reference:\n{}", failures.join("\n"));
+}
+
+/// An HDR sequence with a caption over HLG footage.
+fn hdr_captioned(working: filmcraft_color::WorkingSpace, hlg_sdr: filmcraft_color::HlgSdr) -> Scene {
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, TrackId};
+    let mut b = Builder::new(1);
+    let flag = ColorInfo { transfer: Transfer::Hlg, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let src = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Hlg, 1.0, Some(flag), None);
+    b.place(0, src, 0, 48);
+    let mut track = CaptionTrack::new(TrackId(900), "Captions".into(), CaptionFormat::Subtitle);
+    track.captions.push(Caption {
+        id: ClipId(901),
+        start: Tick::ZERO,
+        duration: RATE.tick_of(24),
+        text: "WHITE CAPTION".into(),
+        speaker: None,
+        cue_id: None,
+        settings: String::new(),
+    });
+    let q = b.p.sequence_mut(b.seq).unwrap();
+    q.settings.color = filmcraft_color::ColorPipeline { working, hlg_sdr, ..filmcraft_color::ColorPipeline::REC709 };
+    q.caption_tracks.push(track);
+    b.at(12)
+}
+
+/// Captions over an HDR sequence in the Program monitor: drawn over the converted picture, as
+/// `render_sequence` does (tone mapped with it, white text comes out grey). Only the frames that
+/// show a caption leave the GPU.
+#[test]
+fn gpu_shows_captions_over_hdr_sequences_as_rendered() {
+    use filmcraft_color::{HlgSdr, WorkingSpace};
+    use filmcraft_render::plan::{FramePlan, plan_frame};
+    let Some((dev, q)) = device("gpu hdr captions", false) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    let opts = RenderOptions { captions: true, ..Default::default() };
+    for (working, hlg_sdr) in [(WorkingSpace::Rec2100Hlg, HlgSdr::Ootf), (WorkingSpace::Rec2100Hlg, HlgSdr::Bt2446), (WorkingSpace::Rec2100Pq, HlgSdr::Ootf)] {
+        let s = hdr_captioned(working, hlg_sdr);
         let t = RATE.tick_of(s.frame);
-        let cpu = render_cpu(&s);
-        let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, t, RenderOptions::default(), c.caps(), &s.sources);
-        let kind = if matches!(plan, filmcraft_render::plan::FramePlan::Layers { .. }) { "layers" } else { "cpu image" };
+        let cpu = render_sequence(&s.project, s.seq, t, opts, &s.sources);
+        let bare = render_sequence(&s.project, s.seq, t, RenderOptions::default(), &s.sources);
+        assert_ne!(cpu.px, bare.px, "no caption in the picture");
+        let plan = plan_frame(&s.project, s.seq, t, opts, c.caps(), &s.sources);
+        c.set_display_transform(display_for(&s, &plan));
         c.composite(&plan);
         let (gw, gh, mut px) = c.read_output().expect("GPU readback");
         px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-        let gpu = Rgba8::new(gw, gh, px);
-        let d = diff(&cpu, &gpu).unwrap();
-        // mean over RGB only (alpha is equal by construction)
-        let mean_rgb = d.mean_abs * 4.0 / 3.0;
-        eprintln!("{name} ({kind}): GPU vs CPU {d}");
-        if d.p99 > 6 || mean_rgb >= 1.5 {
-            let dir = filmcraft_testkit::golden::failures_dir();
-            let _ = filmcraft_testkit::golden::write_png(&dir.join(format!("{name}.gpu.png")), &gpu);
-            let _ = filmcraft_testkit::golden::write_png(&dir.join(format!("{name}.cpu.png")), &cpu);
-            failures.push(format!("{name} ({kind}): {d}; images in {}", dir.display()));
+        let d = diff(&Rgba8::new(cpu.w as u32, cpu.h as u32, cpu.over_black_rgba8()), &Rgba8::new(gw, gh, px)).unwrap();
+        eprintln!("captions {working:?} {hlg_sdr:?}: {d}");
+        assert!(d.max_abs <= 6, "{working:?} {hlg_sdr:?}: {d}");
+        // past the caption's end the sequence is back on the GPU
+        let after = plan_frame(&s.project, s.seq, RATE.tick_of(36), opts, c.caps(), &s.sources);
+        assert!(matches!(after, FramePlan::Layers { .. }), "{working:?}: a frame without a caption is composited on the GPU");
+    }
+}
+
+/// Color Grading in an HDR sequence, seen through the display transform: the GPU against the CPU at
+/// both ends of the HDR White slider, on a picture with saturated highlights. The grade is on an
+/// adjustment layer, which the compositor runs in the effect stage (the scene's RGB footage would
+/// have its own effects rendered on the CPU).
+#[test]
+fn gpu_matches_cpu_on_graded_hdr_sequences() {
+    use filmcraft_color::{ColorPipeline, HlgSdr, WorkingSpace};
+    use filmcraft_render::plan::{FramePlan, PlanStep};
+    let Some((dev, q)) = device("gpu hdr grading parity", true) else {
+        return;
+    };
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    let mut failures = Vec::new();
+    for (working, hlg_sdr) in [(WorkingSpace::Rec2100Hlg, HlgSdr::Ootf), (WorkingSpace::Rec2100Hlg, HlgSdr::Bt2446), (WorkingSpace::Rec2100Pq, HlgSdr::Ootf)] {
+        for white in [100.0, 10_000.0] {
+            let mut b = Builder::new(2);
+            b.p.sequence_mut(b.seq).unwrap().settings.color = ColorPipeline { working, hlg_sdr, ..ColorPipeline::REC709 };
+            let flag = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+            let src = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Pq, 6.0, Some(flag), None);
+            b.place(0, src, 0, 48);
+            let kind = ItemKind::AdjustmentLayer { width: 320, height: 180, rate: RATE, duration: RATE.tick_of(48) };
+            let item = b.p.add_item("Adjustment Layer", Label::Lavender, kind, None);
+            let look = b.place(1, item, 0, 48);
+            b.effect(look, "lumetri", &[("hdr_white", fl(white)), ("contrast", fl(-40.0)), ("hdr_specular", fl(30.0)), ("saturation", fl(150.0))]);
+            let s = b.at(12);
+            let t = RATE.tick_of(s.frame);
+            let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, t, RenderOptions::default(), c.caps(), &s.sources);
+            let on_gpu = matches!(&plan, FramePlan::Composite { steps, .. } if steps.iter().any(|s| matches!(s, PlanStep::Adjust { .. })));
+            assert!(on_gpu, "{working:?}: the grade is planned for the GPU");
+            // the picture before the grade, in working light (1.0 is the 203 cd/m² reference white)
+            let light = render_sequence(&s.project, s.seq, t, RenderOptions { working_output: true, effects: false, ..Default::default() }, &s.sources);
+            let saturated = |p: &[f32; 4]| p[0].max(p[1]).max(p[2]) * 203.0 > 200.0 && p[0].min(p[1]).min(p[2]) < 0.3 * p[0].max(p[1]).max(p[2]);
+            assert!(light.px.as_chunks::<4>().0.iter().any(saturated), "{working:?}: no saturated highlight in the picture");
+            failures.extend(gpu_vs_cpu(&mut c, &format!("graded_{working:?}_{hlg_sdr:?}_white_{white}"), &s));
         }
     }
     assert!(failures.is_empty(), "GPU differs from the CPU reference:\n{}", failures.join("\n"));
+}
+
+/// The resolve pass's display transform for `plan` of scene `s`, chosen as the app chooses it
+/// (`gpu_present`): none for a CPU-rendered frame, which is already in monitor space.
+fn display_for(s: &Scene, plan: &filmcraft_render::plan::FramePlan) -> Option<filmcraft_color::GpuOutputParams> {
+    let pipe = s.project.sequence(s.seq).map(|q| q.settings.color);
+    filmcraft_gpu::sequence_display(plan, pipe.and_then(|p| filmcraft_render::colorman::display_transform(&p).gpu_params()))
+}
+
+/// A frame of an HDR (Rec. 2100 PQ) sequence that the compositor cannot finish (a Wipe) comes
+/// back as one CPU image, already converted for the monitor: the GPU shows it as it is, without
+/// tone mapping it a second time.
+#[test]
+fn gpu_shows_an_hdr_cpu_frame_as_rendered() {
+    let Some((dev, q)) = device("gpu hdr cpu frame", false) else {
+        return;
+    };
+    let mut b = Builder::new(1);
+    b.p.sequence_mut(b.seq).unwrap().settings.color =
+        filmcraft_color::ColorPipeline { working: filmcraft_color::WorkingSpace::Rec2100Pq, ..filmcraft_color::ColorPipeline::REC709 };
+    let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let a = b.encoded(DemoScene::CityNight, ColorSpace::Rec2100Pq, 6.0, Some(pq), None);
+    let z = b.demo(DemoScene::Aurora);
+    let ca = b.place(0, a, 0, 24);
+    let cz = b.place(0, z, 24, 24);
+    b.transition(0, "wipe", ca, cz, 24, 12);
+    let s = b.at(24);
+    let t = RATE.tick_of(s.frame);
+    let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
+    let plan = filmcraft_render::plan::plan_frame(&s.project, s.seq, t, RenderOptions::default(), c.caps(), &s.sources);
+    assert!(matches!(plan, filmcraft_render::plan::FramePlan::Image(_)), "a Wipe is rendered on the CPU");
+    c.set_display_transform(display_for(&s, &plan));
+    c.composite(&plan);
+    let (gw, gh, mut px) = c.read_output().expect("GPU readback");
+    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+    let d = diff(&render_cpu(&s), &Rgba8::new(gw, gh, px)).unwrap();
+    let mean_rgb = d.mean_abs * 4.0 / 3.0;
+    assert!(d.p99 <= 6 && mean_rgb < 1.5, "HDR CPU frame on the GPU differs from the CPU: {d}");
 }
 
 /// Per-pixel max RGB difference (99th percentile, mean) over the pixels at least 1.5 px from every
