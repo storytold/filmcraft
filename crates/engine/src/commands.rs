@@ -1314,6 +1314,12 @@ fn import_paths(
             Value::Null
         }
     };
+    let left_out: Vec<ItemId> = image_sequences.iter().filter_map(|q| q["item"].as_u64()).map(ItemId).collect();
+    if let Some(line) = crate::proxies::sequences_left_out(s, &left_out) {
+        // the status line shows it for seconds only: the Events panel keeps it
+        s.log.push(crate::panels::Level::Warning, "file.import", line.clone());
+        errors.push(line);
+    }
     let mut out = if !ingest.is_null() {
         json!({"items": ids, "sequences": sequences, "documents": reports, "errors": errors, "ingest": ingest})
     } else if reports.is_empty() {
