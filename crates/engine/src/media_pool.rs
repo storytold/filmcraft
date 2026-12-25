@@ -749,10 +749,16 @@ impl MediaPool {
 
     /// Open `input`, the file `path` as the host gives it.
     pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
+        self.open_input_whole_if(path, input, &mut |_| true)
+    }
+
+    /// [`Self::open_input`], asking `whole`, with the length in bytes, before a file no streaming reader takes is read whole:
+    /// it is refused when the answer is no.
+    pub(crate) fn open_input_whole_if(&self, path: &str, input: Input, whole: &mut dyn FnMut(u64) -> bool) -> Result<SharedSource, MediaError> {
         match input.bytes {
             Bytes::Reader(r) => {
                 let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-                filmcraft_media::reader::open_reader(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers)
+                filmcraft_media::reader::open_reader_whole_if(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers, whole)
             }
             Bytes::Whole(bytes) => self.open_bytes(&file_name(path), bytes),
         }

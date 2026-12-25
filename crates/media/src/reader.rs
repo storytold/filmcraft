@@ -337,6 +337,18 @@ pub fn open_reader(name: &str, reader: SharedReader, reader_openers: &[ReaderOpe
 /// Media Browser's properties and thumbnails, #157): reading a multi-gigabyte AVI into
 /// memory to show its duration, or to find out it isn't supported, thrashes the disk.
 pub fn open_reader_within(name: &str, reader: SharedReader, reader_openers: &[ReaderOpener], extra: &[Opener], max_whole: u64) -> Result<SharedSource> {
+    open_reader_whole_if(name, reader, reader_openers, extra, &mut |len| len <= max_whole)
+}
+
+/// Like [`open_reader_within`], but `whole` is asked, with the file's length in bytes, whether a file no reader opener
+/// takes may be read whole. It is not asked about a file that is read in place.
+pub fn open_reader_whole_if(
+    name: &str,
+    reader: SharedReader,
+    reader_openers: &[ReaderOpener],
+    extra: &[Opener],
+    whole: &mut dyn FnMut(u64) -> bool,
+) -> Result<SharedSource> {
     let head = read_range(&*reader, 0, HEAD_LEN).map_err(|e| MediaError::Io(format!("{name}: {e}")))?;
     for o in reader_openers {
         if let Some(r) = o(name, &head, &reader) {
@@ -346,7 +358,7 @@ pub fn open_reader_within(name: &str, reader: SharedReader, reader_openers: &[Re
     if crate::wav::sniff(&head) {
         return Ok(Arc::new(crate::wav::WavSource::open(name, reader)?));
     }
-    if reader.len() > max_whole {
+    if !whole(reader.len()) {
         return Err(MediaError::Unsupported(format!("{name}: no streaming reader for this format, and it is too large to read whole here")));
     }
     let all = read_range(&*reader, 0, usize::try_from(reader.len()).unwrap_or(usize::MAX)).map_err(|e| MediaError::Io(format!("{name}: {e}")))?;
