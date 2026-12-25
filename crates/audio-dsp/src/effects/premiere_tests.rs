@@ -618,6 +618,125 @@ fn mastering_and_vocal_enhancer() {
     assert!((tone_db(music.as_mut(), 1500.0, 0.3) - music.response_db(1500.0).unwrap()).abs() < 0.1);
 }
 
+/// A Vocal Enhancer with the fitted voicings (#6468) in `mode` (0 Male, 1 Female, 2 Music).
+fn fitted(mode: f32) -> Box<dyn AudioEffect> {
+    fx("vocal_enhancer_reference", &[("mode", mode)])
+}
+
+#[test]
+fn fitted_male_boosts_a_quiet_tone_more_than_a_loud_one() {
+    let mut e = fitted(0.0);
+    let (quiet, quieter, loud) = (tone_db(e.as_mut(), 1000.0, 0.03), tone_db(e.as_mut(), 1000.0, 0.01), tone_db(e.as_mut(), 1000.0, 0.5));
+    assert!(quiet > 2.0, "a quiet tone is boosted: {quiet}");
+    assert!((quiet - quieter).abs() < 0.2, "below the threshold the gain does not depend on level: {quiet} vs {quieter}");
+    assert!(loud < quiet - 4.0, "a loud tone is boosted less: {loud} against {quiet}");
+}
+
+#[test]
+fn fitted_female_cuts_the_low_tone_hard_at_any_level() {
+    let mut e = fitted(1.0);
+    for amp in [0.03f32, 0.12, 0.5] {
+        let (low, mid) = (tone_db(e.as_mut(), 100.0, amp), tone_db(e.as_mut(), 1000.0, amp));
+        assert!(low < -10.0 && low < mid - 12.0, "{amp}: 100 Hz {low} dB against 1 kHz {mid} dB");
+    }
+}
+
+#[test]
+fn fitted_music_lowers_noise_and_the_old_voicing_raises_it() {
+    let n = SR as usize;
+    let x = noise(3, n, 0.5);
+    let level = |y: &[f32]| 10.0 * (y.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / y.len() as f64).log10();
+    let (new, _) = run(fitted(2.0).as_mut(), &x, &x);
+    let (old, _) = run(fx("vocal_enhancer", &[("mode", 2.0)]).as_mut(), &x, &x);
+    assert!(level(&new) < level(&x) - 1.0, "fitted Music: {} dB against {} dB in", level(&new), level(&x));
+    assert!(level(&old) > level(&new) + 2.0, "the saved voicing stays louder: {} dB", level(&old));
+}
+
+#[test]
+fn fitted_voicings_are_deterministic_and_have_no_latency() {
+    let n = 20000;
+    let (l, r) = (noise(7, n, 0.6), noise(8, n, 0.6));
+    for mode in 0..3 {
+        let mut e = fitted(mode as f32);
+        assert_eq!(e.latency(), 0);
+        let first = run(e.as_mut(), &l, &r);
+        e.reset();
+        assert_eq!(first, run(e.as_mut(), &l, &r), "mode {mode}");
+        assert!(first.0.iter().chain(&first.1).all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+fn fitted_mode_changes_start_at_the_playing_signal_and_reach_the_new_voice() {
+    let x = sine(100.0, 0.4, SR as f64, SR as usize, 0.7);
+    let mut switched = fitted(0.0);
+    let (unchanged, _) = run(fitted(0.0).as_mut(), &x, &x);
+    let (target, _) = run(fitted(1.0).as_mut(), &x, &x);
+    let at = x.len() / 2;
+    run(switched.as_mut(), &x[..at], &x[..at]);
+    assert!(switched.set_param("mode", 1.0));
+    let (out, right) = run(switched.as_mut(), &x[at..], &x[at..]);
+    assert_eq!(out, right, "the channels fade together");
+    assert_eq!(out[0], unchanged[at], "no step at the switch");
+    let tail = &out[out.len() - 4800..];
+    let error = |other: &[f32]| tail.iter().zip(&other[other.len() - tail.len()..]).map(|(a, b)| (a - b).abs()).sum::<f32>();
+    assert!(error(&target) < 0.01 * error(&unchanged), "the new mode takes over");
+
+    switched.reset();
+    assert_eq!(run(switched.as_mut(), &x, &x).0, target, "reset starts directly in the selected mode");
+}
+
+/// The Vocal Enhancer's saved voicings as they were before #6468, frozen here: the three fixed
+/// equalisers and the 2:1 compression above -18 dB, for Male and Female.
+fn frozen_vocal_enhancer(mode: usize, l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    use crate::biquad::{Biquad, Coeffs, FilterType::*};
+    let d = |k, f, q, g| Coeffs::design(k, SR as f64, f, q, g);
+    let eq = match mode {
+        0 => [d(HighPass, 80.0, 0.707, 0.0), d(Peaking, 250.0, 1.0, -3.0), d(Peaking, 3000.0, 1.0, 3.0), d(HighShelf, 10000.0, 0.707, 1.5)],
+        1 => [d(HighPass, 120.0, 0.707, 0.0), d(Peaking, 400.0, 1.0, -2.0), d(Peaking, 5000.0, 1.0, 3.0), d(HighShelf, 10000.0, 0.707, 2.0)],
+        _ => [d(HighPass, 40.0, 0.707, 0.0), d(Peaking, 1500.0, 0.7, -4.0), d(Peaking, 3500.0, 1.0, -2.0), Coeffs::IDENTITY],
+    };
+    let mut st = [[Biquad::new(); 4]; 2];
+    let mut out = (l.to_vec(), r.to_vec());
+    let (att, rel) = (super::util::coef(5.0, SR), super::util::coef(150.0, SR));
+    let mut env = 0.0f32;
+    for i in 0..l.len() {
+        for (ch, buf) in [&mut out.0, &mut out.1].into_iter().enumerate() {
+            let mut y = buf[i] as f64;
+            for (k, c) in eq.iter().enumerate() {
+                y = st[ch][k].tick(c, y);
+            }
+            buf[i] = y as f32;
+        }
+        if mode < 2 {
+            let peak = out.0[i].abs().max(out.1[i].abs());
+            let lv = super::util::lin_db(peak);
+            let target = if lv > -18.0 { (-18.0 + (lv + 18.0) / 2.0) - lv } else { 0.0 };
+            let c = if target < env { att } else { rel };
+            env = c * env + (1.0 - c) * target;
+            if !(1e-7..=f32::MAX).contains(&env.abs()) {
+                env = 0.0;
+            }
+            let g = crate::db_to_gain(env);
+            out.0[i] *= g;
+            out.1[i] *= g;
+        }
+    }
+    out
+}
+
+/// Saved projects keep their sound: with the original processor each voicing is bit-for-bit the frozen
+/// pre-#6468 process above, run in the same process so no platform maths differs.
+#[test]
+fn saved_vocal_enhancer_voicings_are_unchanged() {
+    let n = 12000;
+    let (l, r) = (noise(11, n, 0.5), noise(12, n, 0.5));
+    for mode in 0..3 {
+        let now = run(fx("vocal_enhancer", &[("mode", mode as f32)]).as_mut(), &l, &r);
+        assert!(now == frozen_vocal_enhancer(mode, &l, &r), "mode {mode}");
+    }
+}
+
 #[test]
 fn binaural_and_ambisonic_rendering() {
     let n = SR as usize;
@@ -681,6 +800,16 @@ fn realtime_factor_sanity() {
         assert!(rtf > 1.0, "{}: only {rtf:.1}× realtime", e.id);
     }
     eprintln!("slowest effect: {} at {:.0}× realtime", slowest.1, slowest.0);
+    for mode in 0..3 {
+        let mut f = fitted(mode as f32);
+        let (mut a, mut b) = (l.clone(), r.clone());
+        let t0 = std::time::Instant::now();
+        for (ca, cb) in a.chunks_mut(512).zip(b.chunks_mut(512)) {
+            f.process(&mut [ca, cb]);
+        }
+        let rtf = secs as f64 / t0.elapsed().as_secs_f64().max(1e-9);
+        assert!(rtf > 1.0, "fitted voicing {mode}: only {rtf:.1}× realtime");
+    }
 }
 
 fn gain_db(x: f32) -> f32 {
