@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 
 mod captions;
+pub(crate) use captions::shown_caption_track;
 mod graphics;
 pub(crate) mod search;
 pub(crate) mod transcript;

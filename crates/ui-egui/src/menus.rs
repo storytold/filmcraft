@@ -736,6 +736,34 @@ fn route(
     result
 }
 
+/// Route Select All to the focused field or panel before falling through to the engine.
+fn select_all_override(app: &mut FilmcraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
+    // Match the field's own Cmd+A even when the command came from a menu.
+    if ctx.text_edit_focused() {
+        let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+        let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A);
+        host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
+        ctx.request_repaint();
+        return Some(Ok(Value::Null));
+    }
+    // Export remembers the last Edit panel's focus, but the panel is hidden.
+    if !app.engine_call && app.ui.mode == Mode::Export {
+        return Some(Ok(Value::Null));
+    }
+    // Select only the items in the shown bin (#168, #456), including when the native menu takes Cmd+A (#1752).
+    if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) {
+        let (cmd, params) = crate::panels::project::select_all_command(app);
+        return Some(invoke(app, ctx, &cmd, params));
+    }
+    if !app.engine_call && app.ui.focused == PanelKind::Text && app.ui.text_tab == "Captions" {
+        return Some(match crate::panels::text::shown_caption_track(app) {
+            Some(track) => invoke(app, ctx, "captions.selectTrack", json!({"track": track.id.0})),
+            None => Ok(Value::Null),
+        });
+    }
+    crate::panels::effect_controls::select_all_keyframes(app).then_some(Ok(Value::Null))
+}
+
 fn route_command(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -838,35 +866,13 @@ fn route_command(
         }
         return Ok(Value::Null);
     }
-    // Select All while a text field holds the keyboard selects the field's text, as its own ⌘A
-    // does: the menu's click and an automation client's invoke reach the field, not the panel
-    // behind it.
-    if id == "edit.selectAll" && ctx.text_edit_focused() {
-        let host = craft::ui::runtime::windows::WindowHost::of(ctx);
-        let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A);
-        host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
-        ctx.request_repaint();
-        return Ok(Value::Null);
+    if id == "edit.selectAll"
+        && let Some(result) = select_all_override(app, ctx)
+    {
+        return result;
     }
-    // Export keeps the last Edit panel's focus for the return trip. With no
-    // text field taking Select All, don't pass it on to that hidden panel.
-    if !app.engine_call && app.ui.mode == Mode::Export && id == "edit.selectAll" {
-        return Ok(Value::Null);
-    }
-    // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
-    // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
-    // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
-    // A focused bin panel is a Project panel of its own bin.
-    let project_focused = matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_));
-    if project_focused && id == "edit.selectAll" {
-        let (cmd, params) = crate::panels::project::select_all_command(app);
-        return invoke(app, ctx, &cmd, params);
-    }
-    if project_focused && id == "edit.deselectAll" {
+    if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) && id == "edit.deselectAll" {
         return invoke(app, ctx, "project.deselectAll", params);
-    }
-    if id == "edit.selectAll" && crate::panels::effect_controls::select_all_keyframes(app) {
-        return Ok(Value::Null);
     }
     if id == "edit.undo" && crate::panels::masks::pen_undo(app) {
         return Ok(Value::Null);
@@ -1668,6 +1674,41 @@ pub(crate) fn menu_divider(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captions_panel_select_all_scopes_selection_to_the_shown_track() {
+        let ctx = egui::Context::default();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        for _ in 0..2 {
+            session.execute("captions.newTrack", json!({"format": "Subtitle"})).unwrap();
+        }
+        let add = |s: &mut filmcraft_engine::Session, track: &str, seconds| {
+            let id = s.execute("captions.add", json!({"track": track, "text": "Hi", "seconds": seconds, "durationSeconds": 0.5})).unwrap()["caption"]
+                .as_u64()
+                .unwrap();
+            filmcraft_project::ClipId(id)
+        };
+        let other_track = add(&mut session, "C1", 2.0);
+        let first = add(&mut session, "C2", 1.0);
+        let second = add(&mut session, "C2", 3.0);
+        let seq = session.active_sequence().unwrap();
+        let clip = seq.video_tracks[0].items[0].id;
+        let shown = seq.caption_tracks[1].id;
+        let mut app = FilmcraftApp::new(session, &ctx);
+        app.ui.caption_track = Some(shown);
+        app.ui.text_tab = "Captions".into();
+
+        app.ui.focused = PanelKind::Timeline;
+        invoke(&mut app, &ctx, "edit.selectAll", json!({})).unwrap();
+        assert!(app.session.state.selection.contains(&clip));
+        assert_eq!(app.session.state.caption_selection, vec![other_track, first, second]);
+
+        app.ui.focused = PanelKind::Text;
+        invoke(&mut app, &ctx, "edit.selectAll", json!({})).unwrap();
+        assert!(app.session.state.selection.is_empty());
+        assert_eq!(app.session.state.caption_selection, vec![first, second]);
+    }
 
     /// An image whose RGBA size exceeds the 128 MiB cap is rejected before any RGBA copy is allocated.
     #[test]
