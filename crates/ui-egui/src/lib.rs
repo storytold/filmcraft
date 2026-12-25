@@ -103,6 +103,7 @@ mod app;
 mod audio;
 mod gpu;
 mod hooks;
+mod live_sources;
 
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
@@ -324,6 +325,8 @@ pub struct FilmcraftApp {
     pub(crate) scrub_sequence: Option<filmcraft_project::ItemId>,
     /// Audio during scrubbing (#211).
     pub scrub: scrub::ScrubAudio,
+    /// The document (`Session::document_epoch`) that plays and scrubs ([`Self::sync_document`]).
+    document: u64,
     pub dialog: Option<Dialog>,
     pub(crate) system_info: Option<panels::info_dialogs::SystemInfo>,
     pub(crate) updates_rt: updates_ui::Runtime,

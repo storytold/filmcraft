@@ -985,6 +985,7 @@ fn window_method(_host: &WindowHost, _method: &str, _p: &Value) -> Option<Result
 /// Execute one control request: the app's own methods, then the framework's (`framework_method`).
 /// Injected input replies once the window has processed it; a screenshot replies once captured.
 pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
+    app.sync_document();
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     match req.method.as_str() {

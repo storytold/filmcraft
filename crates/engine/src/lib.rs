@@ -861,6 +861,14 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        // Every document has a media pool of its own: what still plays or draws the one before goes on with that one's.
+        let next = Arc::new(self.media.for_next_document());
+        let before = std::mem::replace(&mut self.media, next);
+        self.export_queue.close_media(&before);
+        // A recording pass left open would write its fader moves or cuts into this document when playback stops.
+        self.mixrec = Default::default();
+        self.mcrec = Default::default();
+        self.previews.live.clear_all();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -1221,7 +1229,7 @@ impl Session {
         }
         self.sync_persistence();
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
-        self.previews.live.publish_project(self.project.clone());
+        self.publish_live();
         if r.is_ok() && journal {
             self.journal.push((id.to_string(), params));
             if self.journal.len() > 10_000 {
@@ -1695,9 +1703,19 @@ impl Session {
         }
     }
 
+    /// Hand the project as it is now to what plays or scrubs this document.
+    pub fn publish_live(&self) {
+        self.previews.live.publish_project(self.document_epoch, self.project.clone());
+    }
+
     fn bump(&mut self) {
         self.revision += 1;
         self.events.push(Event::ProjectChanged { revision: self.revision });
+        // A command publishes the project it ends with. A change from outside one (a file read again, a finished
+        // proxy) is whole here, and is heard while playing too.
+        if self.exec_depth == 0 {
+            self.publish_live();
+        }
     }
 
     fn bump_edit(&mut self, display_only: bool) {

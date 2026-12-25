@@ -733,19 +733,45 @@ fn a_background_transcription_refuses_offline_audio_before_starting() {
     assert_eq!(s.project.transcripts[&ItemId(item)].words[0].text, "keep");
 }
 
+/// A session with a media item whose file is `path`, read through `services`.
+fn session_with_file(path: &str, services: impl crate::Services + 'static) -> (Session, ItemId) {
+    let (mut s, _, _) = session();
+    let item = ItemId(s.execute("file.newOfflineFile", json!({"name": "Take", "seconds": 4, "video": true, "audio": true})).unwrap()["item"].as_u64().unwrap());
+    let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+    media.media = MediaRef::File { path: path.into() };
+    media.offline = false;
+    s.services = Arc::new(services);
+    s.media.register_opener(online_proxy_opener);
+    (s, item)
+}
+
+/// A proxy that can't be opened at first and can a moment later: the original is what was read.
+#[test]
+fn a_transcript_is_filed_under_the_file_it_was_made_from() {
+    struct ProxyComesBack(std::sync::atomic::AtomicBool);
+    impl crate::Services for ProxyComesBack {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            let there = path == "original.testproxy" || self.0.swap(true, std::sync::atomic::Ordering::Relaxed);
+            if there { Ok(vec![0]) } else { Err(std::io::ErrorKind::NotFound.into()) }
+        }
+
+        fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (mut s, item) = session_with_file("original.testproxy", ProxyComesBack(Default::default()));
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "proxy.testproxy".into() });
+    s.media.set_use_proxies(true);
+
+    let first = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(first.starts_with("original.testproxy|"), "the original was read: {first}");
+    let next = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
+    assert!(next.starts_with("proxy.testproxy|"), "then the proxy: {next}");
+}
+
 #[test]
 fn generate_uses_an_online_proxy_after_the_original_was_missing() {
-    let (mut s, _, _) = session();
-    let item = ItemId(
-        s.execute("file.newOfflineFile", json!({"name": "Missing Original", "seconds": 4, "video": true, "audio": true})).unwrap()["item"].as_u64().unwrap(),
-    );
-    {
-        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
-        media.media = MediaRef::File { path: "missing-original.testav".into() };
-        media.offline = false;
-    }
-    s.services = Arc::new(MissingOriginalWithProxy);
-    s.media.register_opener(online_proxy_opener);
+    let (mut s, item) = session_with_file("missing-original.testav", MissingOriginalWithProxy);
 
     let slate = s.source(item).unwrap();
     assert!(slate.is_offline_slate());

@@ -729,6 +729,7 @@ fn route(
         return Err(tl!("Open or start a project first.").into());
     }
     let result = route_command(app, ctx, id, params, pasted);
+    app.sync_document();
     // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
     if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
         app.show_home_without_project();
@@ -743,8 +744,7 @@ fn route_command(
     mut params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
-    app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
-    app.ui.project_panel.sync_project(&app.session.project_instance);
+    app.sync_document();
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }

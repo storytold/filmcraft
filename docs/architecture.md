@@ -463,7 +463,13 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
 - **Live state.** `PreviewStore::live` (`LiveMix`) also carries per-strip meter peaks posted by the
   mix (one per channel; Track Mixer and Audio Meters read them), the voice-over input level (Meter
   Input(s) Only) and the newest project snapshot, which the audio callback uses, so edits made
-  during playback are heard.
+  during playback are heard. A snapshot belongs to its document: sound that started in one project
+  never reads another one's, and the app stops it (`FilmcraftApp::sync_document`) once another
+  project is open. The sources of that snapshot are read too (`ui-egui`'s
+  `live_sources`): media whose proxy is detached or goes stale, or that is linked to another file,
+  is heard from its new source as soon as that is open and has the samples asked for, and from the
+  one it was playing until then, so neither a device callback nor the browser waits for the new
+  file. Media not heard in the block before opens in the mix, as at any cut.
 - **Audio Clip Mixer automation.** Each audio track has a Clip Mixer mode (`clipMixer.setMode`,
   session state `EditorState::clip_mixer_modes`, Read by default). During a pass the Clip Mixer's
   fader and pan knob are gestures on the track's `clip.volume` / `clip.pan` lanes
@@ -807,6 +813,9 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
   clip or subclip is wrapped in a source-matched sequence that exists only in the item's snapshot
   of the project; a sequence queues as itself. A bin item that fails or is cancelled removes the
   caption sidecar it wrote, and its retry picks another name when the old one is now occupied.
+  An item keeps to the media of the project it was queued in after another one opens
+  (`ExportQueue::close_media`): it keeps none of those files open, and its export opens them
+  anew when it starts.
   `export.queue.start` encodes ready items one after another as
   ordinary jobs, advanced by `Session::poll_persistence` / `pump_jobs` (or synchronously with
   `wait`). Cancel, retry, reorder, remove and clear work per item. The queue is session state, not

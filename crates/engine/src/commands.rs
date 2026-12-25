@@ -1848,9 +1848,9 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
+            s.begin_document();
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
-            s.begin_document();
             s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
@@ -5996,9 +5996,7 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
-    let proxies = s.media.use_proxies();
-    s.media = std::sync::Arc::new(crate::MediaPool::default());
-    s.media.set_use_proxies(proxies);
+    s.begin_document();
     s.offline = Default::default();
     let first = proj.sequences().next().map(|i| i.id);
     s.media.add_stored(&proj, path.as_deref());
@@ -6006,7 +6004,6 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // unturned size and the anchors baked from it (#4613).
     crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
     s.project = std::sync::Arc::new(proj);
-    s.begin_document();
     s.history = Default::default();
     s.history.limit = 200;
     // The new pool opens every file anew: what is there now is what the project reads. Reads

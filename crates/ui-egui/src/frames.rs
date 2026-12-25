@@ -868,6 +868,14 @@ impl FrameServer {
         }
     }
 
+    /// Wake the UI that `before`, the server this one replaces, wakes.
+    pub(crate) fn wake_as(&self, before: &Self) {
+        let ctx = before.repaint.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(ctx) = ctx {
+            self.set_context(&ctx);
+        }
+    }
+
     /// Whether finished jobs wake the UI ([`Self::set_context`] has run).
     pub fn wakes_ui(&self) -> bool {
         self.repaint.lock().unwrap_or_else(|e| e.into_inner()).is_some()

@@ -730,6 +730,20 @@ fn a_held_pass_takes_late_keys_and_ends_before_another_edit() {
     assert_eq!(s.history.undo.len(), undo_before);
 }
 
+/// The project opened during a pass can have a sequence of the same id.
+#[test]
+fn a_pass_ends_with_its_project_and_cuts_nothing_in_the_next() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let (next, seq) = ((*s.project).clone(), s.state.active_sequence.unwrap());
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    crate::commands::install_project(&mut s, next, None, true);
+    s.execute("sequence.open", json!({"item": seq.0})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 48})).unwrap();
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert!(!s.is_dirty());
+}
+
 /// The History panel undoes and redoes through `Session::undo` / `redo`, not the command: that ends a
 /// held pass first too, so its cuts are never replayed over the state chosen there, and redo keeps
 /// the pass.

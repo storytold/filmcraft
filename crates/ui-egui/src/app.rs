@@ -44,6 +44,7 @@ impl FilmcraftApp {
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
+        let document = session.document_epoch;
         Self {
             session,
             script_practice: None,
@@ -103,6 +104,7 @@ impl FilmcraftApp {
             scrub_rate: None,
             scrub_sequence: None,
             scrub: Default::default(),
+            document,
             dialog: None,
             system_info: None,
             updates_rt: Default::default(),
@@ -323,12 +325,17 @@ impl FilmcraftApp {
     /// Rebuild the frame server if the session's media pool was replaced (e.g. project opened).
     fn sync_pool(&mut self) {
         if !Arc::ptr_eq(&self.frames.pool, &self.session.media) || !Arc::ptr_eq(&self.frames.previews, &self.session.previews) {
-            self.frames = Arc::new(FrameServer::new(
-                self.session.media.clone(),
-                self.session.services.clone(),
-                self.session.previews.clone(),
-                FrameServer::default_workers(),
-            ));
+            let before = std::mem::replace(
+                &mut self.frames,
+                Arc::new(FrameServer::new(
+                    self.session.media.clone(),
+                    self.session.services.clone(),
+                    self.session.previews.clone(),
+                    FrameServer::default_workers(),
+                )),
+            );
+            // no poll asks for the next frame, so its finished frames would wait for the mouse
+            self.frames.wake_as(&before);
             // a new server starts with raw 16-bit planes off: keep what the live compositor takes
             self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
             self.textures.clear();
@@ -337,6 +344,27 @@ impl FilmcraftApp {
             // the new frame server needs the Memory settings
             self.applied_prefs = None;
         }
+    }
+
+    /// Follow the project that is open, by whatever way it opened: what plays or scrubs of the one before stops, the
+    /// panels start afresh, and pictures are asked of its own media. Every pass runs this before it draws, and so does
+    /// every command before and after it runs: what one opens is drawn, and played by the next, in the same pass.
+    pub(crate) fn sync_document(&mut self) {
+        self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
+        self.ui.project_panel.sync_project(&self.session.project_instance);
+        if self.document == self.session.document_epoch {
+            return;
+        }
+        self.document = self.session.document_epoch;
+        self.sync_pool();
+        // Help's example plays on the same output: closed later, it would stop what the new project plays by then.
+        panels::script::close_example(self);
+        self.stop_source();
+        self.stop();
+        // An output still opening would play the grain once it is open, and the playhead that comes with the project was
+        // not scrubbed there.
+        self.scrub.end_grain();
+        self.scrub = Default::default();
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
@@ -391,9 +419,6 @@ impl FilmcraftApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         self.sync_pool();
-        // a frame server rebuilt by sync_pool (another project opened) gets its wake-up now: no
-        // poll asks for the next frame, so its finished frames would wait for the mouse (#2438 review)
-        self.frames.set_context(ctx);
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_media_refresh(ctx, now);
@@ -462,6 +487,7 @@ impl FilmcraftApp {
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_os_requests(ctx);
+        self.sync_document();
         self.advance_playback(ctx);
         // Help's example plays in its private monitor while that shows in Source.
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
@@ -489,6 +515,8 @@ impl FilmcraftApp {
         let tag = i18n::bcp47(i18n::lang());
         frame.set_ui_language(Some(tag.as_str()));
         let ctx = ui.ctx().clone();
+        // also in later passes of the frame: a dialog may have opened a project at the end of the one before
+        self.sync_document();
         if ctx.current_pass_index() == 0 {
             // Whether this frame's input carries a control client's injected input (or the window takes control input
             // only): what it clicks or types is an agent's or a script's. Later passes of the same frame get no new
@@ -499,8 +527,6 @@ impl FilmcraftApp {
             self.apply_prefs(&ctx);
             self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
-            self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
-            self.ui.project_panel.sync_project(&self.session.project_instance);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);
