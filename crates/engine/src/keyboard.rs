@@ -693,23 +693,26 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// The item Set / Clear Poster Frame acts on, and the frame: `item` + time, else the Source
-/// monitor clip at its playhead, else the first Project panel selection (its current poster).
-fn poster_target(s: &Session, p: &Value) -> Option<(filmcraft_project::ItemId, Tick)> {
+/// The item Set / Clear Poster Frame acts on, and the frame: `item`, else the Source monitor clip,
+/// else the first Project panel selection, at the time given. With no time it is the Source
+/// playhead for the Source monitor clip and the start for the others.
+fn poster_target(s: &Session, p: &Value) -> Result<Option<(filmcraft_project::ItemId, Tick)>> {
+    // read before the target is picked: a time in the wrong form is an error for every target
+    let time = time_p(s, p, "")?;
     if let Some(i) = item_p(p, "item") {
-        return Some((i, time_p(s, p, "").unwrap_or_default()));
+        return Ok(Some((i, time.unwrap_or_default())));
     }
     let sel = s.state.project_selection.first().copied();
-    match (s.state.source_item, sel) {
-        (Some(src), None) => Some((src, s.state.source_playhead)),
-        (Some(src), Some(sel)) if src == sel => Some((src, s.state.source_playhead)),
-        (_, Some(sel)) => Some((sel, time_p(s, p, "").unwrap_or_default())),
+    Ok(match (s.state.source_item, sel) {
+        (Some(src), None) => Some((src, time.unwrap_or(s.state.source_playhead))),
+        (Some(src), Some(sel)) if src == sel => Some((src, time.unwrap_or(s.state.source_playhead))),
+        (_, Some(sel)) => Some((sel, time.unwrap_or_default())),
         (None, None) => None,
-    }
+    })
 }
 
 fn set_poster(s: &mut Session, p: &Value, clear: bool) -> Result<Value> {
-    let (item, t) = poster_target(s, p).ok_or_else(|| EngineError::Other("open a clip in the Source monitor or select one in the Project panel".into()))?;
+    let (item, t) = poster_target(s, p)?.ok_or_else(|| EngineError::Other("open a clip in the Source monitor or select one in the Project panel".into()))?;
     let it = s.project.item(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
     // only a Clear that names no item clears the Source monitor or Project panel clip's poster
     if clear && p.get("item").is_some_and(|v| !v.is_u64()) {
