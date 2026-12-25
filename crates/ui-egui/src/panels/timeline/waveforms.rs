@@ -408,8 +408,9 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     if shown.width() <= 0.0 || shown.height() <= 0.0 {
         return;
     }
-    let fill = face.fill.0;
-    let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
+    // on a disabled clip the block itself is the darker shade, so its waveform is one darker still
+    let fill = if it.enabled { face.fill.0 } else { super::clips::darker(face.fill.0) };
+    let col = super::clips::darker(fill);
     let style = Waveform { body, shown, col, dynamic: app.ui.extras.dynamic_waveforms, boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms };
     // A live edit can change source timing or volume without changing the project's snapshot.
     let shape = if preview {
@@ -419,7 +420,12 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         let key = (app.session.state.active_sequence, it.id);
         style.cached(&mut meshes, key, &app.session.project, peaks, || style.draw(it, peaks))
     };
-    cx.data_shapes([shape]);
+    if it.enabled {
+        cx.data_shapes([shape]);
+    } else {
+        // the data path would paint it in the theme's disabled fill, lighter than the clip's own block
+        cx.painter.add(shape);
+    }
     // channel label box
     let cb = Rect::from_min_size(pos2(body.min.x + 3.0, body.max.y - 11.0), vec2(8.0, 9.0));
     if body.width() > 30.0 {

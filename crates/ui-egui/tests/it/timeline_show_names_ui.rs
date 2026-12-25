@@ -1,7 +1,9 @@
 //! The wrench menu's Show Video Names / Show Audio Names hide the name of the clips on video or on
-//! audio tracks.
+//! audio tracks, and how a disabled clip looks.
+//!
+//! With `FILMCRAFT_UI_SHOTS=<dir>` the disabled clips are also rendered with wgpu and written there.
 
-use crate::support::{Drive, Launch, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver, egui_rect, painted_rects, save_shot, with_shots};
 use serde_json::json;
 
 driver! {
@@ -74,4 +76,37 @@ fn the_timeline_panel_menu_has_the_name_toggles() {
         assert!(if video { v.show_video_names } else { v.show_audio_names }, "{id} turns them on again");
         d.frames(2);
     }
+}
+
+/// A disabled clip stays a solid block in a darker shade of its label colour, so it reads as a clip that is off and not
+/// as a hole in the track.
+#[test]
+fn a_disabled_clip_is_a_solid_darker_block_of_its_label_colour() {
+    let mut d = Driver::open(demo_session(), with_shots(builder()));
+    d.frames(3);
+    let (video, audio) = {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id.0, q.audio_tracks[0].items[0].id.0)
+    };
+    // the colour the clip's block ends up with: the last solid fill over its whole body
+    let block = |d: &mut Driver, clip: u64| {
+        let body = egui_rect(d.element_rect(&format!("timeline.clip.{clip}")).expect("the clip shows"));
+        let covers = |r: egui::Rect| r.expand(1.5).contains_rect(body);
+        painted_rects(&d.harness).into_iter().rfind(|(r, clip)| r.fill.is_opaque() && covers(r.rect.intersect(*clip))).expect("the clip has a fill").0.fill
+    };
+    let before = [video, audio].map(|clip| block(&mut d, clip));
+    save_shot(&mut d, 10, "clips-enabled.png");
+    d.ok("engine.execute", json!({"command": "clip.enable", "params": {"clips": [video, audio]}}));
+    d.frames(3);
+    save_shot(&mut d, 10, "clips-disabled.png");
+    for (clip, on) in [video, audio].into_iter().zip(before) {
+        let off = block(&mut d, clip);
+        let sum = |c: egui::Color32| u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b());
+        assert!(sum(off) < sum(on), "darker: {on:?} -> {off:?}");
+        let order = |c: egui::Color32| (c.r().cmp(&c.g()), c.g().cmp(&c.b()));
+        assert_eq!(order(off), order(on), "the same hue: {on:?} -> {off:?}");
+    }
+    d.ok("engine.execute", json!({"command": "clip.enable", "params": {"clips": [video, audio]}}));
+    d.frames(3);
+    assert_eq!([video, audio].map(|clip| block(&mut d, clip)), before, "enabled again, as before");
 }
