@@ -116,6 +116,65 @@ fn detects_cuts_in_our_own_render_and_applies_cuts_markers_and_subclips() {
     assert!(s.execute("clip.sceneEditDetection", json!({"applyCuts": false})).is_err());
 }
 
+/// A clip that plays backwards shows the same shots, so its markers and subclips begin with the same pictures.
+#[test]
+fn a_reversed_clip_has_the_shots_of_the_clip_played_forwards() {
+    let dir = tmp_dir("scene-reversed");
+    let path = dir.join("cuts.mov");
+    make_cut_movie(&path, &[(DemoScene::OceanSunset, 20), (DemoScene::CityNight, 16), (DemoScene::Forest, 14)], 160, 90);
+    let shots = |speed: f64, reverse: bool| {
+        let (mut s, items, _) = session_with(&[&path]);
+        let c = select_v1(&mut s);
+        s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": speed, "reverse": reverse, "ripple": false})).unwrap();
+        select_v1(&mut s);
+        s.execute("clip.sceneEditDetection", json!({"wait": true, "applyCuts": false, "generateMarkers": true, "createSubclips": true})).unwrap();
+        let markers: Vec<Tick> = s.project.item(items[0]).unwrap().as_media().unwrap().markers.iter().map(|m| m.start).collect();
+        let subclips = s.project.items.values().filter_map(|i| match &i.kind {
+            ItemKind::Subclip { range, .. } => Some(*range),
+            _ => None,
+        });
+        (markers, subclips.collect::<Vec<_>>())
+    };
+    // at 200 % every other picture is shown, and a shot begins with the first one that is
+    for (speed, step) in [(80.0, 1), (100.0, 1), (200.0, 2)] {
+        for reverse in [false, true] {
+            let (markers, subclips) = shots(speed, reverse);
+            let picture = |t: Tick| FrameRate::FPS_24.frame_at(t);
+            let begins = |shot: i64, at: usize| markers.get(at).is_some_and(|t| (shot..shot + step).contains(&picture(*t)));
+            assert!(markers.len() == 2 && begins(20, 0) && begins(36, 1), "at {speed} %, reverse {reverse}: {markers:?}");
+            assert_eq!(subclips.iter().map(|r| r.start).collect::<Vec<_>>(), [Tick::ZERO, markers[0], markers[1]], "at {speed} %, reverse {reverse}");
+            assert_eq!(subclips[..2].iter().map(|r| r.end()).collect::<Vec<_>>(), markers, "at {speed} %, reverse {reverse}");
+            assert_eq!(picture(subclips[2].end() - Tick(1)), 49, "at {speed} %, reverse {reverse}: up to the last picture");
+        }
+    }
+}
+
+/// Each picture of an animated image has a length of its own, so a shot can begin between two pictures of the clip's rate.
+/// Its marker is in it, less than a frame of the sequence after it begins, in both directions.
+#[test]
+fn a_shot_of_an_animated_image_is_marked_where_it_begins() {
+    let dir = tmp_dir("scene-animated");
+    let path = dir.join("shots.gif");
+    let picture = |n: u8| {
+        let color = if n < 5 { [250 - n, 40, 10, 255] } else { [10, 60, 250 - n, 255] };
+        let ms = if n == 4 { 150 } else { 100 };
+        image::Frame::from_parts(image::RgbaImage::from_pixel(64, 36, image::Rgba(color)), 0, 0, image::Delay::from_numer_denom_ms(ms, 1))
+    };
+    image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap()).encode_frames((0..11).map(picture)).unwrap();
+    let begins = Tick(550 * filmcraft_time::TICKS_PER_SECOND / 1000);
+    for reverse in [false, true] {
+        let (mut s, items, seq) = session_with(&[&path]);
+        Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = FrameRate::FPS_24;
+        let c = select_v1(&mut s);
+        s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": 100, "reverse": reverse, "ripple": false})).unwrap();
+        select_v1(&mut s);
+        s.execute("clip.sceneEditDetection", json!({"wait": true, "applyCuts": false, "generateMarkers": true})).unwrap();
+        let markers: Vec<Tick> = s.project.item(items[0]).unwrap().as_media().unwrap().markers.iter().map(|m| m.start).collect();
+        let after = markers.iter().map(|t| (*t - begins).seconds()).collect::<Vec<_>>();
+        assert!(after.len() == 1 && (0.0..1.0 / 24.0).contains(&after[0]), "reverse {reverse}: {after:?} s after it");
+    }
+}
+
 #[test]
 fn background_job_reports_progress_and_cancel_changes_nothing() {
     let dir = tmp_dir("scene-job");
