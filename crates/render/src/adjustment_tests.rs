@@ -447,7 +447,7 @@ fn a_gpu_adjustment_layer_plans_as_an_adjust_step() {
         let plan = crate::plan::plan_frame(&s.p, s.seq, R.tick_of(12), opts, crate::plan::DeviceCaps::ALL, &s.map);
         let crate::plan::FramePlan::Composite { steps, .. } = &plan else { panic!("at {scale}: not planned as steps") };
         assert!(
-            steps.iter().any(|st| matches!(st, crate::plan::PlanStep::Adjust { ops } if ops.len() == 3)),
+            steps.iter().any(|st| matches!(st, crate::plan::PlanStep::Adjust { ops, opacity } if ops.len() == 3 && (*opacity - 1.0).abs() < 1e-6)),
             "at {scale}: no Adjust step with the three effects"
         );
         let got = crate::plan::execute_cpu(&plan);
@@ -461,9 +461,9 @@ fn a_gpu_adjustment_layer_plans_as_an_adjust_step() {
 
 /// Every adjustment layer the GPU step doesn't cover yet keeps the whole frame on the CPU: an
 /// effect without a GPU implementation, one whose parameters the GPU doesn't run (a shrinking
-/// Transform, a Transform's shutter motion blur), an opacity below 100 %, a blend mode, a Motion
-/// that leaves part of the frame out. `is_cpu_frame` says so before planning, so the export
-/// doesn't take a GPU renderer for the frame.
+/// Transform, a Transform's shutter motion blur), a blend mode, a Motion that leaves part of the
+/// frame out. `is_cpu_frame` says so before planning, so the export doesn't take a GPU renderer
+/// for the frame.
 #[test]
 fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
     let base = || {
@@ -492,7 +492,6 @@ fn an_adjustment_layer_the_gpu_cant_run_plans_the_frame_on_the_cpu() {
                 set(s, a, "transform", "shutter_angle", ParamValue::Float(180.0));
             }),
         ),
-        ("opacity 50 %", Box::new(|s, a| set(s, a, "opacity", "opacity", ParamValue::Float(50.0)))),
         ("Multiply", Box::new(move |s, a| set(s, a, "opacity", "blend", ParamValue::Choice(multiply)))),
         ("Motion at 50 %", Box::new(|s, a| set(s, a, "motion", "scale", ParamValue::Float(50.0)))),
     ];
@@ -577,7 +576,7 @@ fn a_push_under_an_adjustment_layer_plans_the_push_then_the_adjustment() {
                 let plan = crate::plan::plan_frame(&s.p, s.seq, R.tick_of(f), opts, crate::plan::DeviceCaps::ALL, &s.map);
                 let crate::plan::FramePlan::Composite { steps, .. } = &plan else { panic!("{what}: not planned as steps") };
                 assert!(
-                    matches!(steps.as_slice(), [crate::plan::PlanStep::Transition { .. }, crate::plan::PlanStep::Adjust { ops }] if ops.len() == 2),
+                    matches!(steps.as_slice(), [crate::plan::PlanStep::Transition { .. }, crate::plan::PlanStep::Adjust { ops, .. }] if ops.len() == 2),
                     "{what}: not the Push and then the adjustment layer"
                 );
                 let d = max_diff(&crate::plan::execute_cpu(&plan), &render_sequence(&s.p, s.seq, R.tick_of(f), opts, &s.map));
@@ -644,5 +643,95 @@ fn an_adjustment_layer_that_does_nothing_is_not_a_step() {
         assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, t, RenderOptions::default(), caps), "{what}: not a CPU frame");
         let d = max_diff(&crate::plan::execute_cpu(&plan), &render(&s));
         assert!(d < 1e-4, "{what}: plan vs CPU renderer max diff {d}");
+    }
+}
+
+/// An adjustment layer below 100 % opacity, Normal, unmasked and covering the whole frame stays
+/// a `PlanStep::Adjust` that carries the opacity, and the plan draws what the CPU renderer draws.
+/// Opacity 0 % changes nothing, so it is not a step and does not send the frame to the CPU.
+#[test]
+fn an_adjustment_layer_below_full_opacity_plans_as_an_adjust_step() {
+    let mut s = scene(3);
+    let ocean = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+    let blue = matte(&mut s.p, &mut s.map, [0.0, 0.0, 1.0, 1.0]);
+    place(&mut s.p, s.seq, 0, ocean);
+    let adj = adjustment(&mut s.p, s.seq, 1);
+    fx(&mut s, adj, "invert");
+    set(&mut s, adj, "opacity", "opacity", ParamValue::Float(40.0));
+    let top = place(&mut s.p, s.seq, 2, blue);
+    set(&mut s, top, "motion", "scale", ParamValue::Float(25.0));
+    let t = R.tick_of(12);
+    for scale in [1.0, 0.5] {
+        let opts = RenderOptions { scale, ..Default::default() };
+        let plan = crate::plan::plan_frame(&s.p, s.seq, t, opts, crate::plan::DeviceCaps::ALL, &s.map);
+        let crate::plan::FramePlan::Composite { steps, .. } = &plan else { panic!("at {scale}: not planned as steps") };
+        assert!(
+            steps.iter().any(|st| matches!(st, crate::plan::PlanStep::Adjust { ops, opacity } if ops.len() == 1 && (*opacity - 0.4).abs() < 1e-5)),
+            "at {scale}: no Adjust step carrying 40 % opacity"
+        );
+        assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, t, opts, crate::plan::DeviceCaps::ALL), "at {scale}: 40 % opacity stays on the GPU");
+        let got = crate::plan::execute_cpu(&plan);
+        let want = render_sequence(&s.p, s.seq, t, opts, &s.map);
+        let d = max_diff(&got, &want);
+        assert!(d < 1e-4, "at {scale}: plan vs CPU renderer max diff {d}");
+        let (cx, cy) = (got.w / 2, got.h / 2);
+        assert!(near(got.get(cx, cy), [0.0, 0.0, 1.0], 1e-4), "at {scale}: the layer above is untouched: {:?}", got.get(cx, cy));
+    }
+    set(&mut s, adj, "opacity", "opacity", ParamValue::Float(0.0));
+    let plan = crate::plan::plan_frame(&s.p, s.seq, t, RenderOptions::default(), crate::plan::DeviceCaps::ALL, &s.map);
+    assert!(!matches!(plan, crate::plan::FramePlan::Image(_)), "0 % opacity: not a CPU image");
+    assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, t, RenderOptions::default(), crate::plan::DeviceCaps::ALL), "0 % opacity: not a CPU frame");
+    if let crate::plan::FramePlan::Composite { steps, .. } = &plan {
+        assert!(!steps.iter().any(|st| matches!(st, crate::plan::PlanStep::Adjust { .. })), "0 % opacity: not an Adjust step");
+    }
+    let d = max_diff(&crate::plan::execute_cpu(&plan), &render(&s));
+    assert!(d < 1e-4, "0 % opacity: plan vs CPU renderer max diff {d}");
+}
+
+/// Opacity below 100 % does not by itself keep a layer the GPU still cannot run: a non-Normal
+/// blend, an opacity mask, or partial coverage still plans the frame on the CPU.
+#[test]
+fn a_partial_opacity_adjustment_layer_the_gpu_cant_run_still_plans_on_the_cpu() {
+    let multiply = filmcraft_project::effect::BLEND_MODES.iter().position(|b| *b == "Multiply").unwrap() as u32;
+    let cases: Vec<(&str, Box<dyn Fn(&mut Scene, ClipId)>)> = vec![
+        (
+            "Multiply at 40 %",
+            Box::new(move |s, a| {
+                set(s, a, "opacity", "opacity", ParamValue::Float(40.0));
+                set(s, a, "opacity", "blend", ParamValue::Choice(multiply));
+            }),
+        ),
+        (
+            "an opacity mask at 40 %",
+            Box::new(|s, a| {
+                set(s, a, "opacity", "opacity", ParamValue::Float(40.0));
+                let op = clip(s, a).effect_mut("opacity").unwrap();
+                let mut m = Mask::new("o", MaskPath::rect(0.0, 0.0, 160.0, 180.0));
+                m.feather.value = ParamValue::Float(0.0);
+                op.masks.push(m);
+            }),
+        ),
+        (
+            "Motion at 50 % and 40 % opacity",
+            Box::new(|s, a| {
+                set(s, a, "opacity", "opacity", ParamValue::Float(40.0));
+                set(s, a, "motion", "scale", ParamValue::Float(50.0));
+            }),
+        ),
+    ];
+    for (what, change) in &cases {
+        let mut s = scene(2);
+        let ocean = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+        place(&mut s.p, s.seq, 0, ocean);
+        let adj = adjustment(&mut s.p, s.seq, 1);
+        fx(&mut s, adj, "invert");
+        change(&mut s, adj);
+        let t = R.tick_of(12);
+        let plan = crate::plan::plan_frame(&s.p, s.seq, t, RenderOptions::default(), crate::plan::DeviceCaps::ALL, &s.map);
+        assert!(matches!(plan, crate::plan::FramePlan::Image(_)), "{what}: should be rendered on the CPU");
+        assert!(
+            crate::plan::is_cpu_frame(&s.p, s.seq, t, RenderOptions::default(), crate::plan::DeviceCaps::ALL),
+            "{what}: the export should not hand it to the GPU"
+        );
     }
 }
