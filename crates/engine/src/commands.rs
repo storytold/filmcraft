@@ -791,6 +791,8 @@ fn caption_ids_p(p: &Value) -> Result<Vec<ClipId>> {
 
 /// Slip clips together: the media delta of each clip is scaled down by the same factor so that the
 /// most constrained clip (media end or start) still moves, and no linked partner slips further.
+///
+/// A remixed clip has nothing to slip, as its remix has picked the parts of the media: it stays, and its partners with it.
 pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit::EditCtx<'_>, deltas: &[(ClipId, Tick)]) -> Result<()> {
     let mut scale = 1.0_f64;
     let mut any = false;
@@ -801,6 +803,7 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
         match edit::slip(&mut q.clone(), *c, *d, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),
+            Ok(_) if q.find_item(*c).is_some_and(|(_, it)| filmcraft_render::remix::is_remixed(it)) => return Ok(()),
             Ok(x) => {
                 any = true;
                 // unsigned: `abs` of i64::MIN (a hostile `delta`) overflows

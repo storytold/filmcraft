@@ -118,6 +118,73 @@ fn remix_shorter_and_longer_hits_target_at_beats_with_undo() {
     assert_eq!(item(&s, c), cur);
 }
 
+/// A cut or a trim leaves the rest of the remixed music where it is on the timeline, and past the ends of the remix the
+/// media plays on.
+#[test]
+fn edits_leave_remixed_music_at_its_place_on_the_timeline() {
+    let (m, _) = music();
+    let (mut s, c) = session(&m, None);
+    let rate = s.sequence_rate();
+    let frame = |seconds: f64| rate.snap(Tick::from_seconds_f64(seconds));
+    let at = |t: Tick| t.to_units_floor(SR as i64) as usize;
+    let trim = |s: &mut Session, edge: &str, delta: Tick| {
+        s.execute("timeline.trim", json!({"clip": c.0, "edge": edge, "mode": "regular", "delta": delta.0})).unwrap();
+    };
+    let mix = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, m[0].len(), &provider).channels.swap_remove(0)
+    };
+    let source = mix(&s);
+    trim(&mut s, "in", frame(4.0));
+    trim(&mut s, "out", -frame(4.0));
+    let (start, out) = (at(item(&s, c).start), at(item(&s, c).end()));
+    s.execute("clip.remix", json!({"clip": c.0, "seconds": 18.0})).unwrap();
+    let (remixed, end) = (mix(&s), at(item(&s, c).end()));
+    assert_ne!(remixed[start..end], source[start..end]);
+
+    trim(&mut s, "in", frame(1.0));
+    let trimmed = at(item(&s, c).start);
+    let edited = mix(&s);
+    assert!(edited[..trimmed].iter().all(|v| *v == 0.0) && edited[trimmed..] == remixed[trimmed..], "the head trimmed");
+    trim(&mut s, "in", -frame(3.0));
+    trim(&mut s, "out", frame(2.0));
+    let (pulled, edited) = (at(item(&s, c).start), mix(&s));
+    assert!(pulled < start && edited[pulled..start] == source[pulled..start], "the head pulled out");
+    assert!(edited[start..end] == remixed[start..end], "what is between the ends");
+    let more = at(item(&s, c).end()) - end;
+    assert!(more > 0 && edited[end..end + more] == source[out..out + more], "the tail pulled out");
+
+    s.execute("timeline.slip", json!({"clip": c.0, "delta": frame(1.0).0})).unwrap();
+    for time in [frame(6.0), frame(19.0)] {
+        s.execute("timeline.razor", json!({"time": time.0})).unwrap();
+    }
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[0].items.len(), 3);
+    assert!(mix(&s) == edited, "cut in three");
+    // a crossfade over the first cut: both sides play the same there, and Constant Gain adds up to one
+    s.execute("sequence.applyAudioTransition", json!({"clip": c.0, "edge": "out", "effect": "constant_gain", "frames": 24})).unwrap();
+    let off = mix(&s).iter().zip(&edited).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(off < 1e-5, "crossfaded at the cut: off by {off}");
+}
+
+/// The speed and the direction of a clip do not apply to its remix, but a cut moves the In point by them.
+#[test]
+fn remixed_music_plays_on_after_a_cut_at_any_speed() {
+    let (m, _) = music();
+    for (speed, reverse) in [(200.0, false), (33.33, false), (100.0, true), (50.0, true)] {
+        let (mut s, c) = session(&m, None);
+        s.execute("clip.remix", json!({"clip": c.0, "seconds": 18.0})).unwrap();
+        s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": speed, "reverse": reverse})).unwrap();
+        let mix = |s: &Session| {
+            let provider = s.media.provider(s.project.clone(), s.services.clone());
+            filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, m[0].len(), &provider).channels
+        };
+        let before = mix(&s);
+        s.execute("timeline.razor", json!({"time": s.sequence_rate().tick_of(119).0})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().audio_tracks[0].items.len(), 2);
+        assert!(mix(&s) == before, "at {speed} %, reversed: {reverse}");
+    }
+}
+
 #[test]
 fn mixed_audio_is_the_source_pieces() {
     let (m, a) = music();
