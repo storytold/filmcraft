@@ -3,6 +3,7 @@
 //! Read back, the sound is the access units decoded back to back. MP3 is here for what it shares
 //! with ADTS: the scan that finds the frames.
 
+use std::cell::Cell;
 use std::io::Cursor;
 use std::ops::Range;
 use std::sync::Arc;
@@ -280,6 +281,28 @@ fn packed_he_aac_frames_play_at_their_output_rate() {
     assert_eq!(described(&pairs), ("HE-AAC".into(), 48_000, 2));
     assert_eq!((pairs.info().duration, single.info().duration), (Tick::from_rational(n as i64, 1, 48_000), Tick::from_rational(n as i64, 1, 48_000)));
     assert!(pairs.audio(0, n, 48_000).unwrap().channels == single.audio(0, n, 48_000).unwrap().channels);
+    // the SBR data in the frames after a damaged first one counts, in its chunk or in the next ones,
+    // also when the damaged header names a length that runs past the starts of those, when the
+    // damaged frame lost a byte, or when no chunk after the first starts with a frame
+    let mut damaged = frames.clone();
+    damaged[0][7..].fill(0xE0);
+    let together = avi(0xFF, 48_000, 2, &[], &[damaged.concat()]);
+    let apart = avi(0xFF, 48_000, 2, &[], &damaged);
+    assert!(together.audio(0, n, 48_000).unwrap().channels == apart.audio(0, n, 48_000).unwrap().channels, "after a damaged first frame");
+    let cut_small = avi(0xFF, 48_000, 2, &[], &damaged.concat().chunks(100).map(<[u8]>::to_vec).collect::<Vec<_>>());
+    let short = avi(0xFF, 48_000, 2, &[], &[[&damaged[0][..damaged[0].len() - 1], &damaged[1..].concat()].concat()]);
+    damaged[0][4] = 0xFF;
+    let long = avi(0xFF, 48_000, 2, &[], &damaged);
+    let cases = [
+        ("in its chunk", together),
+        ("in the next chunks", apart),
+        ("in chunks it claims", long),
+        ("cut every 100 bytes", cut_small),
+        ("a byte short, in its chunk", short),
+    ];
+    for (case, src) in cases {
+        assert_eq!(described(&src), ("HE-AAC".into(), 48_000, 2), "after a damaged first frame, {case}");
+    }
     // cut every 4 bytes, from the sine's first frame: the encoder's first is near silent, with its
     // SBR data early, while this one's lies past the first eight chunks of the cut
     let (sine, m) = (&frames[1..], (frames.len() - 1) * 2048);
@@ -319,10 +342,15 @@ fn aac_that_cannot_be_timed_is_refused() {
         b[4..8].copy_from_slice(&riff.to_le_bytes());
         Arc::<[u8]>::from(b)
     };
+    // a chunk of two frames, listed as often as the scan limit allows for its frames alone
+    let pair = packed(&adts(&asc, &units[..2]), 2);
+    let listed = |times: usize| last_chunk_listed(&pair, times);
+    let most = (1..).take_while(|&n| n * pair[0].len() <= 4 * listed(n).len()).last().unwrap();
     let cases = [
         ("raw, the header timing a chunk as two units", avi_timed(per_chunk(2048), 0xFF, 48_000, 2, &asc, &packed(&units[..pairable(&units)], 2))),
         ("raw, chunks larger than one unit can be", avi_bytes(0xFF, 48_000, 2, &asc, &packed(&units, 8))),
         ("ADTS past the scan limit", last_chunk_listed(&[adts(&asc, &units).concat()], 64)),
+        ("ADTS, the headers and then the frames past the scan limit", listed(most)),
         ("ADTS, damaged chunks past the scan limit", last_chunk_listed(&[adts(&asc, &units[..1]).remove(0), vec![0; 1 << 16]], 64)),
         ("ADTS, a frame of two raw data blocks", avi_bytes(0xFF, 48_000, 2, &[], &two_blocks)),
         ("ADTS, a frame of two raw data blocks, padded", avi_bytes(0xFF, 48_000, 2, &[], &padded_blocks)),
@@ -388,7 +416,7 @@ fn chunk_headers_and_the_search_for_frames_share_the_scan_limit() {
         let reader = Arc::new(Counted(MemReader(bytes), AtomicU64::new(0)));
         let src = crate::Src(reader.clone());
         let file = craft_media::avi::open(&src).unwrap();
-        let settles = |limit: u64| crate::avi::one_adts_frame_a_chunk(&file, &src, 0, &file.streams[0], limit).unwrap() == Some(true);
+        let settles = |limit: u64| crate::avi::one_adts_frame_a_chunk(&file, &src, 0, &file.streams[0], &Cell::new(limit)).unwrap() == Some(true);
         let (mut below, mut enough) = (0, 1 << 30);
         assert!(!settles(below) && settles(enough));
         while enough - below > 1 {
