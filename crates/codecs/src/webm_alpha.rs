@@ -212,6 +212,9 @@ impl VideoDecoder for AlphaDecoder {
     fn thread_limited(&self) -> bool {
         self.color.thread_limited()
     }
+    fn replaced_hardware(&self) -> bool {
+        self.color.replaced_hardware() || self.alpha.replaced_hardware()
+    }
 }
 
 /// The luma plane of `a` (an alpha picture) as `frame`'s alpha, converted to `frame`'s bit depth.

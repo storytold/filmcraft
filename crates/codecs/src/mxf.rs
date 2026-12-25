@@ -634,6 +634,10 @@ impl MediaSource for MxfSource {
         &self.info
     }
 
+    fn rendered(&self, span: Tick) {
+        self.video.rendered(span)
+    }
+
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
         let ti = self.vtrack.ok_or(MediaError::NoStream("video"))?;
         if let Some(why) = &self.unsupported {

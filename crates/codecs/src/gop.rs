@@ -13,6 +13,7 @@ use web_time::Instant;
 
 use filmcraft_color::ColorInfo;
 use filmcraft_frame::{Region, VideoFrame};
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use crate::CodecError;
 use crate::video::VideoDecoder;
@@ -223,6 +224,9 @@ struct State {
     /// Next sample (decode order) to feed, and the sync sample the current run started from.
     next: usize,
     start: usize,
+    /// The last sample fed in this run that decoding can start from: how far `next` is from it is
+    /// what coming back to this position costs a new decoder.
+    random_access: usize,
     /// Highest pts output in this run. Earlier pictures can still be in flight
     /// when a later disposable sample is skipped.
     out_max: i64,
@@ -237,6 +241,9 @@ struct State {
     bytes: usize,
     /// When a frame was last asked of this cache.
     last_used: Instant,
+    /// How much of its timeline the job reading this cache has rendered since its last request
+    /// ([`GopCache::rendered`]); `None` from a request until the job says so for the first time.
+    passed: Option<Tick>,
     /// Presentation pts of the frame the last request wanted: eviction keeps a window around it
     /// (not around the newest decoded picture). Walking a long GOP dumps pictures in decode
     /// order; a window around those would throw away the playhead frame and force another walk.
@@ -266,6 +273,13 @@ impl State {
         // than waiting for a picture that might never have been submitted.
         let known = self.skipped.len() < SKIP_HISTORY || self.skipped.front().is_some_and(|&oldest| i >= oldest);
         self.start <= i && pts > self.out_max && known && self.skipped.binary_search(&i).is_err()
+    }
+
+    /// Whether a new decoder could not take over from this one at a bearable price: it would have to
+    /// decode more than [`FAR_FROM_KEY`] samples to get back here (one keyframe in a long file), or
+    /// would try the hardware that failed on this stream again.
+    fn hard_to_replace(&self) -> bool {
+        self.decoder.as_ref().is_some_and(|d| d.replaced_hardware() || (self.next != usize::MAX && self.next.saturating_sub(self.random_access) > FAR_FROM_KEY))
     }
 
     /// Give up the decoder (and the spare intra decoders): the next request that has to decode
@@ -365,6 +379,20 @@ const IDLE: Duration = Duration::from_secs(3);
 /// as in use, so a burst held every clip's decoder (42 live hardware sessions, 6.5 GB of VRAM)
 /// and hundreds of MB of frames per clip.
 const RECENT: Duration = Duration::from_millis(500);
+
+/// A job that has rendered this much of its timeline without a picture from a cache has passed that
+/// clip: the frames before the last one it asked for go ([`GopCache::rendered`]). Long enough for
+/// a timeline that cuts back and forth every second to keep everything.
+const PASSED: Tick = Tick(2 * TICKS_PER_SECOND);
+
+/// And after this much the rest goes with the decoder. Until then a clip that carries on after a
+/// cutaway carries on decoding where it was, instead of from its keyframe with a new decoder.
+const LEFT_BEHIND: Tick = Tick(5 * TICKS_PER_SECOND);
+
+/// Except a decoder more than this many samples from the last one decoding can start from
+/// ([`State::hard_to_replace`]). Up to here coming back costs a second or two at 1080p; in a file
+/// with one keyframe it would cost everything before the cut, at every cut.
+const FAR_FROM_KEY: usize = 600;
 
 /// Most decoders caches idle for [`RECENT`] to [`IDLE`] keep together (a composite of a few
 /// layers plus the clips just left behind).
@@ -742,6 +770,7 @@ impl GopCache {
                 spare: Vec::new(),
                 next: usize::MAX,
                 start: 0,
+                random_access: 0,
                 out_max: i64::MIN,
                 skipped: VecDeque::new(),
                 frames: BTreeMap::new(),
@@ -749,6 +778,7 @@ impl GopCache {
                 raw: Default::default(),
                 bytes: 0,
                 last_used: Instant::now(),
+                passed: None,
                 pin: i64::MIN,
                 background: false,
                 inexact: false,
@@ -970,6 +1000,32 @@ impl GopCache {
         r
     }
 
+    /// A job that reads this cache alone, in timeline order, has rendered `span` more of its
+    /// timeline. A clip it has passed ([`PASSED`], [`LEFT_BEHIND`]) gives up its decoded frames and
+    /// its decoder, hundreds of MB of each at 4K, instead of keeping them until the job ends. A
+    /// later request starts again from the sync sample, as after any seek: for a stream that keeps
+    /// to its format that is the same picture. A decoder that is hard to replace
+    /// ([`State::hard_to_replace`]) stays, with the frames it is ahead by, so that a request further on
+    /// carries on from here; the pool's cap on live decoders still holds for it. Measured on the
+    /// timeline, not the clock, so that a slow render does not look like a clip left behind.
+    pub fn rendered(&self, span: Tick) {
+        // dropped after the lock's guard, as in `frame_late_locked`
+        let mut released: Vec<Box<dyn VideoDecoder>> = Vec::new();
+        // a cache another thread holds is decoding, so it is in use
+        let Some(mut st) = try_state(&self.shared) else { return };
+        // the span in which the last request came does not count
+        let passed = st.passed.map_or(Tick::ZERO, |p| Tick(p.0.saturating_add(span.0.max(0))));
+        st.passed = Some(passed);
+        let pool = &self.shared.pool;
+        if passed >= LEFT_BEHIND && !st.hard_to_replace() {
+            st.release_frames(pool, || true);
+            released.extend(st.release_decoder(pool));
+        } else if passed >= PASSED {
+            let behind = std::cell::Cell::new(st.frames.range(..st.pin).count());
+            st.release_frames(pool, || behind.replace(behind.get().saturating_sub(1)) > 0);
+        }
+    }
+
     /// Run once a request is answered, outside the cache's lock (see `release_background`). A
     /// thumbnail leaves the decoders of earlier thumbnails no reason to stay: each costs hundreds
     /// of MB at 4K.
@@ -1025,6 +1081,7 @@ impl GopCache {
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _decoding = DecodingGuard::enter(me);
         st.last_used = Instant::now();
+        st.passed = None;
         st.pin = want_pts;
         if exact && st.inexact {
             // An export never takes a picture from a decoder with a tolerance (#6446): what such
@@ -1102,6 +1159,7 @@ impl GopCache {
             }
             st.next = key;
             st.start = key;
+            st.random_access = key;
             st.out_max = i64::MIN;
             st.skipped.clear();
         }
@@ -1139,7 +1197,12 @@ impl GopCache {
             let Some(decoder) = st.decoder.as_mut() else {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
+            // the decoder first: a lookup in the container can walk back to its last sync sample
+            let random_access = decoder.is_random_access(&data) != Some(false) && s.sync_before(k) == k;
             let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            if random_access {
+                st.random_access = k;
+            }
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
             keep(&mut mine, self.store_output(st, out, want_pts));
