@@ -4269,6 +4269,7 @@ dependencies = [
  "chrono",
  "craft-docpath",
  "craft-fcproj-format",
+ "filmcraft-geom",
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-time",
