@@ -136,10 +136,6 @@ impl Session {
         self.slots.get(slot).and_then(|s| s.gpu.as_ref()).is_some_and(|input| !input.mapped.is_null())
     }
 
-    pub(in crate::nvenc) fn has_mapped_gpu_inputs(&self) -> bool {
-        self.slots.iter().any(|slot| slot.gpu.as_ref().is_some_and(|input| !input.mapped.is_null()))
-    }
-
     pub(super) fn unregister_gpu_inputs(&mut self) -> Vec<GpuAllocation> {
         if self.slots.iter().all(|slot| slot.gpu.is_none()) {
             return Vec::new();
