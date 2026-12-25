@@ -13,7 +13,7 @@ use std::fs;
 use std::hash::Hasher as _;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// The folder name used next to a project.
@@ -150,8 +150,9 @@ pub fn list_auto_saves(dir: &Path, name: &str) -> Vec<PathBuf> {
 }
 
 /// What this process last wrote to each file for a project that can't be opened again: for which
-/// session, and a hash of it.
-static UNOPENABLE_WRITTEN: Mutex<BTreeMap<PathBuf, (String, u64)>> = Mutex::new(BTreeMap::new());
+/// session and which project it had open (a `Weak`, so that no later one gets its address), and a
+/// hash of it.
+static UNOPENABLE_WRITTEN: Mutex<BTreeMap<PathBuf, (String, Weak<()>, u64)>> = Mutex::new(BTreeMap::new());
 
 fn hash_of(data: &[u8]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
@@ -160,14 +161,16 @@ fn hash_of(data: &[u8]) -> u64 {
 }
 
 /// Write `data`, a project that can't be opened again, to the file the session `session` has for it
-/// in `dir`. One that isn't as the session last wrote it was repaired, or is being: it stays, and
-/// the next name is used. Older files are cleaned up ([`remove_old_unopenable`]).
-pub fn write_unopenable(dir: &Path, name: &str, session: &str, data: &[u8]) -> io::Result<PathBuf> {
+/// in `dir`. One that isn't as the session last wrote it was repaired, or is being, and one it wrote
+/// for another project than `document` is the only copy of that: it stays, and the next name is
+/// used. Older files are cleaned up ([`remove_old_unopenable`]).
+pub fn write_unopenable(dir: &Path, name: &str, session: &str, document: &Arc<()>, data: &[u8]) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let prefix = unopenable_prefix(name);
+    let document = Arc::downgrade(document);
     let mut written = UNOPENABLE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     let is_free = |path: &Path| match fs::read(path) {
-        Ok(found) => written.get(path).is_some_and(|(by, hash)| by == session && *hash == hash_of(&found)),
+        Ok(found) => written.get(path).is_some_and(|(by, of, hash)| by == session && of.ptr_eq(&document) && *hash == hash_of(&found)),
         Err(e) => e.kind() == io::ErrorKind::NotFound,
     };
     let names = std::iter::once(String::new()).chain((2..=MAX_REPAIRED + 1).map(|n| format!("-{n}")));
@@ -176,7 +179,7 @@ pub fn write_unopenable(dir: &Path, name: &str, session: &str, data: &[u8]) -> i
         .find(|path| is_free(path))
         .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "every name for it is taken by a file that was changed since"))?;
     crate::atomic_write(&path, data)?;
-    written.insert(path.clone(), (session.to_owned(), hash_of(data)));
+    written.insert(path.clone(), (session.to_owned(), document, hash_of(data)));
     // with the lock still held, so that no other session of this process writes one meanwhile
     remove_old_unopenable(dir, &prefix, &path);
     Ok(path)
@@ -281,8 +284,9 @@ mod tests {
     #[test]
     fn unopenable_projects_are_kept_apart_and_bounded() {
         let dir = tempfile::tempdir().unwrap();
+        let one = Arc::new(());
         let write = |session: &str, data: &[u8], age: u64| {
-            let path = write_unopenable(dir.path(), "Film", session, data).unwrap();
+            let path = write_unopenable(dir.path(), "Film", session, &one, data).unwrap();
             let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + age);
             fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
             path
@@ -294,7 +298,7 @@ mod tests {
         let newer = write("0-1", newer.as_bytes(), 0);
         let named = write("by hand", b"broken", 0);
         let version = write_auto_save(dir.path(), "Film", 5, 0, b"version", 1).unwrap();
-        let other = write_unopenable(dir.path(), "Film 2", "1", b"other").unwrap();
+        let other = write_unopenable(dir.path(), "Film 2", "1", &one, b"other").unwrap();
         let broken: Vec<_> = (1..=8).map(|n| write(&n.to_string(), b"broken", n)).collect();
         assert_eq!(write("8", b"newer", 8), broken[7], "a session writes over its own");
         assert_eq!(fs::read(&broken[7]).unwrap(), b"newer");
@@ -303,7 +307,7 @@ mod tests {
         assert_eq!(left, [false, false, false, true, true, true, true, true], "the last five");
         assert_eq!(list_auto_saves(dir.path(), "Film"), [version]);
         // another FilmCraft may still run that wrote a file today
-        let today: Vec<_> = (10..=18).map(|n| write_unopenable(dir.path(), "Film", &n.to_string(), b"broken").unwrap()).collect();
+        let today: Vec<_> = (10..=18).map(|n| write_unopenable(dir.path(), "Film", &n.to_string(), &one, b"broken").unwrap()).collect();
         assert!(today.iter().all(|p| p.is_file()));
     }
 
@@ -311,7 +315,8 @@ mod tests {
     #[test]
     fn a_repaired_file_is_not_written_over_by_its_own_session() {
         let dir = tempfile::tempdir().unwrap();
-        let write = |data: &[u8]| write_unopenable(dir.path(), "Film", "7-1", data).unwrap();
+        let one = Arc::new(());
+        let write = |data: &[u8]| write_unopenable(dir.path(), "Film", "7-1", &one, data).unwrap();
         let first = write(b"broken");
         assert_eq!(write(b"still broken"), first);
         fs::write(&first, b"half repaired").unwrap();
@@ -320,18 +325,34 @@ mod tests {
         assert_eq!(write(b"and again"), second);
         assert_eq!((fs::read(&first).unwrap(), fs::read(&second).unwrap()), (b"half repaired".to_vec(), b"and again".to_vec()));
         // the third session of one second and process has the name the first uses second
-        assert_ne!(write_unopenable(dir.path(), "Film", "7-1-2", b"other").unwrap(), second);
+        assert_ne!(write_unopenable(dir.path(), "Film", "7-1-2", &one, b"other").unwrap(), second);
         fs::remove_file(&first).unwrap();
         assert_eq!(write(b"broken"), first, "a name that is free again");
         // when all are taken it says so, and writes over none
         for n in 0..=MAX_REPAIRED {
-            let mine = write_unopenable(dir.path(), "Full", "8", b"broken").unwrap();
+            let mine = write_unopenable(dir.path(), "Full", "8", &one, b"broken").unwrap();
             fs::write(mine, format!("repair {n}")).unwrap();
         }
-        let e = write_unopenable(dir.path(), "Full", "8", b"broken").unwrap_err();
+        let e = write_unopenable(dir.path(), "Full", "8", &one, b"broken").unwrap_err();
         assert!(e.to_string().contains("taken"), "{e}");
         let repairs = fs::read_dir(dir.path()).unwrap().filter(|e| fs::read(e.as_ref().unwrap().path()).unwrap().starts_with(b"repair ")).count();
         assert_eq!(repairs, MAX_REPAIRED + 1);
+    }
+
+    /// Two projects of one name that a session has open one after the other, with one folder for
+    /// both: the copy of the first is not written over by the second.
+    #[test]
+    fn another_project_of_the_same_name_has_a_file_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |document: &Arc<()>, data: &[u8]| write_unopenable(dir.path(), "Film", "9-1", document, data).unwrap();
+        let one = Arc::new(());
+        let first = write(&one, b"one");
+        drop(one);
+        let two = Arc::new(());
+        let second = write(&two, b"two");
+        assert_ne!(second, first);
+        assert_eq!(write(&two, b"two again"), second);
+        assert_eq!((fs::read(&first).unwrap(), fs::read(&second).unwrap()), (b"one".to_vec(), b"two again".to_vec()));
     }
 
     #[test]
