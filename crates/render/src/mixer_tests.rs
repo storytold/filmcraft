@@ -12,7 +12,7 @@ use filmcraft_project::{
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::audio::Pass;
-use crate::mix_states::MixStates;
+use crate::mix_states::{MixStates, Standing};
 use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
 use crate::{SourceMap, mixer};
 
@@ -994,15 +994,61 @@ fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
     assert_eq!(reads.get(), 0, "the source is not read");
     // a short read of the same clip is stretched
     assert!(crate::stretch::read(&item, &src, 0, 4_800, 48_000, 2, Pass::default()).is_some());
-    // A read just too long for a chain that starts anew falls back too when it goes on from the read
-    // before it, though the few grains that saves would fit it in.
-    let states = MixStates::default();
-    let read = |a0: i64, n: usize| crate::stretch::read(&item, &src, a0, n, 48_000, 2, Pass { states: &states, ..Pass::default() });
-    let (start, n) = (7_200, 230 * 720);
-    assert!(read(start, n).is_none(), "on its own");
-    assert!(read(0, start as usize).is_some());
-    assert!(read(start, n).is_none(), "going on from the read before it");
-    assert!(read(start, n - 4 * 720).is_some(), "one that fits is stretched");
+}
+
+/// A read can be too long for a stretch that starts anew and still fit when it goes on from the read
+/// before it. A question can't tell which its mix will do, as an earlier piece of the same block may
+/// be that read, so it asks for both.
+#[test]
+fn a_stretch_that_fits_only_when_it_goes_on_is_asked_for_too() {
+    // 48 kHz grains start 720 samples apart, and a new chain starts 4 of them early
+    let start = 7_200;
+    // too long for a stretch, and longer than the source reads at once
+    for (speed, n, limited) in [(100.0, 230 * 720, false), (2.0, 60 * 720, true)] {
+        for reverse in [false, true] {
+            let case = format!("{speed}x, reversed: {reverse}");
+            let (p, outer, _) = tone_at_speed(speed, reverse, true);
+            let mut item = p.sequence(outer).unwrap().audio_tracks[0].items[0].clone();
+            item.duration = Tick(1000 * TICKS_PER_SECOND);
+            let (reads, limit) = (std::cell::RefCell::new(Vec::new()), std::cell::Cell::new(usize::MAX));
+            let src = |from: i64, len: usize| {
+                (len <= limit.get()).then(|| {
+                    reads.borrow_mut().push((from, from + len as i64));
+                    // noise, which moves the grains off their nominal places
+                    let mut sound = AudioBuffer::silence(48_000, 1, len);
+                    sound.channels[0].iter_mut().zip(from..).for_each(|(s, at)| *s = noise(at, 0));
+                    sound
+                })
+            };
+            let read = |a0: i64, n: usize, pass: Pass| {
+                let stretched = crate::stretch::read(&item, &src, a0, n, 48_000, 2, pass).is_some();
+                (stretched, reads.take())
+            };
+            let states = MixStates::default();
+            let mix = Pass { states: &states, ..Pass::default() };
+            let goes_on = || {
+                assert!(read(0, start as usize, mix).0);
+                read(start, n, mix)
+            };
+            let (stretched, mixed) = goes_on();
+            assert!(stretched, "{case}: going on from the read before it");
+            let [(from, to)] = mixed[..] else { panic!("{case}: {mixed:?}") };
+            if limited {
+                limit.set((to - from) as usize);
+                assert_eq!(goes_on(), (true, mixed), "{case}: the source reads this much");
+            }
+            assert_eq!(read(start, n, Pass { states: &MixStates::default(), ..mix }), (false, vec![]), "{case}: on its own");
+            let asks = Pass { asks: Some(&Standing::default()), ..mix };
+            if !limited {
+                assert_eq!(read(start, 2 * n, asks), (false, vec![]), "{case}: too long to go on as well");
+            }
+            let (stretched, mut asked) = read(start, n, asks);
+            assert!(!stretched, "{case}: what the caller resamples is asked for as well");
+            asked.sort_unstable();
+            let reached = asked.iter().fold(from, |at, (a, b)| if *a <= at { at.max(*b) } else { at });
+            assert!(reached >= to, "{case}: the mix reads {from}..{to}, asked for were {asked:?}");
+        }
+    }
 }
 
 #[test]

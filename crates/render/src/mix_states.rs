@@ -68,11 +68,13 @@ impl MixStates {
 /// it finds one wherever the mix will and reads a pre-roll wherever the mix starts anew. That takes
 /// both to read the tracks in one order, which they do in the browser, where media can still be
 /// loading: it has a single thread.
+#[derive(Default)]
 pub(crate) struct Standing {
     pub graphs: Mutex<Kept<u64, usize>>,
     pub effects: Mutex<Kept<audio_fx::Key, usize>>,
     /// Only taken: where a read leaves the grains depends on the sound. One that goes on from another
-    /// of its block is asked for as if it started anew, which reads all of that and more.
+    /// of its block is asked for as if it started anew, which reads all of that and more, and where
+    /// that is too much for one read, as both.
     pub stretches: Mutex<Kept<stretch::Key, stretch::Chain>>,
 }
 

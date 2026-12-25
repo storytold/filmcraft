@@ -84,39 +84,46 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let nominal = |k: i64| q_at(k.saturating_mul(h));
     // the clip's own source in playing order, `[q_in, q_out)`: grains read silence outside it
     let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
-    // every q the grains from `first - 1`, at `before`, to `k1` read: positions stay within the
-    // tolerance of their nominal ones, and a grain is two hops long
+    // `[lo, hi)`: every q the grains from `first - 1`, at `before`, to `k1` read. Positions stay
+    // within the tolerance of their nominal ones, and a grain is two hops long.
     let window = |first: i64, before: i64| {
         let lo = before.min(nominal(first).saturating_sub(tol));
-        let hi = before.max(nominal(k1).saturating_add(tol)).saturating_add(2 * h);
-        hi.checked_sub(lo).filter(|span| (1..=MAX_SPAN).contains(span)).map(|span| (lo, hi, span))
+        (lo, before.max(nominal(k1).saturating_add(tol)).saturating_add(2 * h))
     };
-    let fresh = (k0 - WARMUP, nominal(k0 - WARMUP - 1));
-    // A fresh chain reads the most, and what it reads decides whether the read is too long, so that
-    // one going on from another is resampled just where it would be alone. A `pass` that asks only
-    // can't always tell the two apart.
-    window(fresh.0, fresh.1)?;
+    // the source over `[lo, hi)`: only the part inside the clip's own is read, `skip` samples in
+    let source = |(lo, hi): (i64, i64)| {
+        let len = hi.checked_sub(lo).filter(|span| (1..=MAX_SPAN).contains(span)).and_then(|span| usize::try_from(span).ok())?;
+        let (r0, r1) = (lo.max(q_in), hi.min(q_out));
+        let rlen = usize::try_from(r1.checked_sub(r0)?).ok().filter(|l| *l > 0)?;
+        let skip = usize::try_from(r0.checked_sub(lo)?).ok()?;
+        let raw = if dir > 0 { src(r0, rlen)? } else { src(1 - r1, rlen)? }.channels;
+        (!raw.is_empty()).then_some((raw, len, skip, rlen))
+    };
     let key = key(item, sr, w);
     // this reader's chain: the one its previous read left off at `a0`
     let taken = lock(pass.asks.map_or(&pass.states.stretches, |standing| &standing.stretches)).take(&key, a0);
     // `before`: the position of grain `first - 1`, which the chain continues from
-    let (first, before) = match taken.and_then(|c| c.position(k0 - 1)) {
-        Some(q) => (k0, q),
-        None => fresh,
-    };
-    let (lo, hi, span) = window(first, before)?;
-    let len = usize::try_from(span).ok()?;
-    // only the part inside the clip's source is read; the rest stays silent
-    let (r0, r1) = (lo.max(q_in), hi.min(q_out));
-    let rlen = usize::try_from(r1.checked_sub(r0)?).ok().filter(|l| *l > 0)?;
-    let skip = usize::try_from(r0.checked_sub(lo)?).ok()?;
-    let raw = if dir > 0 { src(r0, rlen)? } else { src(1 - r1, rlen)? }.channels;
-    if raw.is_empty() {
-        return None;
-    }
+    let chained = taken.and_then(|c| c.position(k0 - 1));
+    let (first, before) = chained.map_or((k0 - WARMUP, nominal(k0 - WARMUP - 1)), |q| (k0, q));
+    let (lo, hi) = window(first, before);
+    let read = source((lo, hi));
     if pass.asks.is_some() {
-        return Some(AudioBuffer::silence(sr, raw.len(), n));
+        if read.is_none() && chained.is_none() && !filmcraft_media::pending::is_set() {
+            // Nothing is loading, so a chain that starts anew can't read this much at once. The mix
+            // can go on from one its block left just before, whose shorter read may fit. That is
+            // asked for besides what the caller resamples: in halves, as from the earliest place
+            // that chain can stand at it may be too much again. That place is up to twice the
+            // tolerance early. What is longer still fits no stretch, and asking for sound the mix
+            // never reads could take more room than the media still loading has.
+            let (lo, hi) = window(k0, nominal(k0 - 1).saturating_sub(tol));
+            if hi.saturating_sub(lo) <= MAX_SPAN + 2 * tol {
+                let mid = lo.midpoint(hi);
+                let _ = (source((lo, mid)), source((mid, hi)));
+            }
+        }
+        return read.map(|(raw, ..)| AudioBuffer::silence(sr, raw.len(), n));
     }
+    let (raw, len, skip, rlen) = read?;
     let played = crate::audio::played_channels(item, raw.len(), w);
     // channels the clip doesn't play stay empty: not stretched, and they don't steer the grains
     let input: Vec<Vec<f32>> = raw
