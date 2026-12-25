@@ -670,8 +670,21 @@ impl Cache {
 
     /// [`Cache::insert`] for a speculatively warmed frame: marked so eviction takes it
     /// before any frame somebody actually asked to see.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn insert_warm(&mut self, k: FrameKey, v: Arc<Rgba>) {
         self.insert_marked(k, v, true);
+    }
+
+    /// Like [`Cache::insert_warm`], but refuses the insert when the frame's actual byte size
+    /// would push cached warm bytes over `MAX_WARM_BYTES.min(budget / 4)`.
+    fn insert_warm_bounded(&mut self, k: FrameKey, v: Arc<Rgba>) -> bool {
+        let limit = MAX_WARM_BYTES.min(self.budget / 4);
+        let existing_warm = if self.warm.contains(&k) { self.map.get(&k).map_or(0, |(old, _)| old.px.len()) } else { 0 };
+        if self.warm_bytes().saturating_sub(existing_warm).saturating_add(v.px.len()) > limit {
+            return false;
+        }
+        self.insert_marked(k, v, true);
+        true
     }
 
     fn insert_marked(&mut self, k: FrameKey, v: Arc<Rgba>, warm: bool) {
@@ -2249,9 +2262,25 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             let Some((img, pv)) = result else { continue };
                             pv_any |= pv;
                             if !job.cancel.load(Ordering::Relaxed) {
-                                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_warm(*key, Arc::new(img));
+                                // Honor claimed ownership on the strip head (idx == 0) so a normal
+                                // request joining a running warm strip caches it as non-warm;
+                                // speculative samples enforce the warm byte cap on actual image size.
+                                let is_warm = idx > 0 || job.warm.load(Ordering::Relaxed);
+                                let inserted = {
+                                    let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                                    if is_warm {
+                                        done.insert_warm_bounded(*key, Arc::new(img))
+                                    } else {
+                                        done.insert(*key, Arc::new(img));
+                                        true
+                                    }
+                                };
                                 if let Some(res) = &job.warm_reserve {
                                     res.release(strip.per_sample_est);
+                                }
+                                if !inserted {
+                                    end = strip.samples.len();
+                                    break;
                                 }
                             }
                         }
@@ -2294,7 +2323,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
                             if job.warm.load(Ordering::Relaxed) {
-                                done.insert_warm(job.key, Arc::new(img));
+                                done.insert_warm_bounded(job.key, Arc::new(img));
                             } else {
                                 done.insert(job.key, Arc::new(img));
                             }
@@ -3502,6 +3531,27 @@ mod tests {
         cache.insert_warm(key(30), rgba(60));
         assert!(!cache.map.contains_key(&key(30)), "a warmed frame that does not fit is evicted at once, not the asked-for one");
         assert!(cache.map.contains_key(&key(20)));
+    }
+
+    #[test]
+    fn insert_warm_bounded_rejects_underestimated_actual_image_bytes() {
+        use super::{Cache, Rgba};
+        use std::collections::{HashSet, VecDeque};
+        use std::sync::Arc;
+
+        // budget = 100 -> warm limit = 25 bytes. An underestimated sample whose actual RGBA buffer
+        // is 40 bytes is refused instead of overshooting the warm limit.
+        let mut cache =
+            Cache { map: Default::default(), warm: HashSet::new(), bytes: 0, budget: 100, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 112, revision: 0, draft: false };
+        let rgba = |n| Arc::new(Rgba { w: 1, h: 1, px: vec![0; n] });
+        assert!(cache.insert_warm_bounded(key(1), rgba(20)));
+        assert!(!cache.insert_warm_bounded(key(2), rgba(40)));
+        assert_eq!(cache.warm_bytes(), 20);
+        assert!(!cache.map.contains_key(&key(2)));
+        // Replacing an existing warm frame credits its old size.
+        assert!(cache.insert_warm_bounded(key(1), rgba(24)));
+        assert_eq!(cache.warm_bytes(), 24);
     }
 
     #[test]
