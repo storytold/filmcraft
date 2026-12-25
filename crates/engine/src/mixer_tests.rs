@@ -499,6 +499,29 @@ fn audio_gain_modes_and_peak() {
     assert!(s.execute("clip.audioGain", json!({"mode": "loud"})).is_err());
 }
 
+/// Normalizing brings a peak to a level. A silent clip has none: it went to the top of the gain range (+96 dB).
+#[test]
+fn normalizing_leaves_the_gain_of_a_silent_clip_alone() {
+    let dir = crate::media_test_util::tmp_dir("normalize-silence");
+    let mut s = demo();
+    let silence = s.execute("file.import", json!({"paths": [crate::media_test_util::write_wav(&dir.join("silence.wav"), 1.0)]})).unwrap()["items"][0].clone();
+    let sounding = a1(&s).items[0].id.0;
+    let end = s.active_sequence().unwrap().duration();
+    s.execute("timeline.place", json!({"item": silence, "track": "A1", "time": end.0})).unwrap();
+    let silent = a1(&s).items.last().unwrap().id;
+    let gain = |s: &Session| s.active_sequence().unwrap().find_item(silent).unwrap().1.gain_db;
+
+    s.execute("clip.audioGain", json!({"clips": [sounding, silent.0], "mode": "normalizeAll", "db": -6.0})).unwrap();
+    assert_ne!(a1(&s).items[0].gain_db, 0.0, "the clip with sound is normalized");
+    assert_eq!(gain(&s), 0.0);
+    for mode in ["normalizeAll", "normalizeMax"] {
+        let r = s.execute("clip.audioGain", json!({"clips": [silent.0], "mode": mode, "db": -6.0}));
+        assert!(r.is_err(), "{mode} of a silent clip: {r:?}");
+        assert_eq!(gain(&s), 0.0, "{mode}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn audio_gain_reports_only_audio_items_it_updates() {
     for mode in ["set", "adjust"] {
