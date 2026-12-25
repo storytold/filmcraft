@@ -393,6 +393,47 @@ fn the_queues_last_message_leaves_out_a_cancelled_export() {
     let _ = std::fs::remove_dir_all(&q.dir);
 }
 
+/// Cancelling the queue ends its run at once: an export added while the last one still stops is
+/// not said to have gone without the media an earlier one missed.
+#[test]
+fn a_cancelled_queue_is_not_part_of_the_next_run() {
+    let (mut q, mut s) = QueueRuns::new("queue-cancelled-run");
+    q.add(&mut s, q.bad, true);
+    q.add(&mut s, q.long, true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while s.export_queue.items[1].status != crate::export_tools::QueueStatus::Encoding && std::time::Instant::now() < until {
+        s.poll_persistence();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    s.execute("export.queue.cancel", json!({})).unwrap();
+    // nothing polled since, so the queue has not seen it stop
+    assert_eq!(s.export_queue.items[1].status, crate::export_tools::QueueStatus::Encoding);
+    q.add(&mut s, q.good, true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    assert_eq!(last_queue_message(&mut s, |_| ()).as_deref(), Some("Export queue finished"));
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
+/// The window shows the last message that comes, so the queue's also gives what another export
+/// that ended at the same time had to say.
+#[test]
+fn the_queues_last_message_keeps_that_of_another_export() {
+    let (mut q, mut s) = QueueRuns::new("queue-and-export");
+    q.add(&mut s, q.bad, true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let queued = s.export_queue.items[0].job.unwrap();
+    while !s.jobs.iter().any(|j| j.id == queued && j.result.lock().unwrap().is_some()) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let other = crate::Job::new(901, "Export one".into(), crate::JobKind::Export);
+    *other.result.lock().unwrap() = Some(Err("disk full".into()));
+    s.jobs.push(other);
+    let message = last_queue_message(&mut s, |_| ());
+    assert_eq!(message.as_deref(), Some("Export queue finished, without some media: gone.wav (missing); Export one failed: disk full"));
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
 /// An export that could not start has no job, and so no message of its own: the queue's last
 /// message says why, also of a run in one go that ends with it.
 #[test]

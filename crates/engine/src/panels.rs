@@ -138,8 +138,8 @@ pub(crate) fn unavailable_media(s: &Session, jobs: impl IntoIterator<Item = u64>
 
 /// Report background jobs that started or finished since the last call. An export that failed, or
 /// that finished without some of its media, also shows a message: it runs in the background, and
-/// its progress bar just goes away either way.
-pub fn log_jobs(s: &mut Session) {
+/// its progress bar just goes away either way. Returns what it showed, by job.
+pub fn log_jobs(s: &mut Session) -> Vec<(u64, String)> {
     let mut out = Vec::new();
     let mut messages = Vec::new();
     for j in &s.jobs {
@@ -161,7 +161,7 @@ pub fn log_jobs(s: &mut Session) {
                     if let Some(media) = unavailable_media(s, [j.id]) {
                         let message = format!("{} finished without some of its media: {media}", j.label);
                         out.push((Level::Warning, message.clone()));
-                        messages.push(message);
+                        messages.push((j.id, message));
                     }
                 }
                 Err(e) => {
@@ -170,7 +170,7 @@ pub fn log_jobs(s: &mut Session) {
                     } else {
                         out.push((Level::Error, format!("Failed: {}: {e}", j.label)));
                         if export {
-                            messages.push(format!("{} failed: {e}", j.label));
+                            messages.push((j.id, format!("{} failed: {e}", j.label)));
                         }
                     }
                     // what the work it finished before it stopped reported
@@ -188,8 +188,10 @@ pub fn log_jobs(s: &mut Session) {
     }
     // one message: the window shows the last of those that come together
     if !messages.is_empty() {
-        s.events.push(crate::Event::Toast { message: messages.join("; "), error: true });
+        let message = messages.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("; ");
+        s.events.push(crate::Event::Toast { message, error: true });
     }
+    messages
 }
 
 fn events_list(s: &mut Session, p: &Value) -> Result<Value> {

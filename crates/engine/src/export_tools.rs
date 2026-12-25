@@ -1007,6 +1007,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             let run = std::mem::take(&mut s.export_queue.run);
             // `finished_any` is this pass's: a waited run whose last item could not start says so too
             if !run.is_empty() || finished_any || !wait {
+                let jobs: Vec<u64> = run.iter().filter_map(|(_, job)| job.as_ref().ok().copied()).collect();
                 let (mut done, mut failed, mut unstarted, mut reasons) = (Vec::new(), 0usize, false, Vec::new());
                 for (_, job) in run {
                     let id = match job {
@@ -1037,6 +1038,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 if let Some(media) = &media {
                     message += &format!(", without some media: {media}");
                 }
+                let mut error = failed > 0 || media.is_some();
                 if media.is_some() || unstarted {
                     // The window shows the last message that comes. An export's own may be long gone, and
                     // one that could not start has none, so this one comes last and says why.
@@ -1046,9 +1048,13 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     if reasons.len() > 3 {
                         message += &format!("; and {} more failed", reasons.len() - 3);
                     }
-                    crate::panels::log_jobs(s);
+                    // it also takes the place of what other exports that ended just now had to say
+                    for (_, why) in crate::panels::log_jobs(s).into_iter().filter(|(id, _)| !jobs.contains(id)) {
+                        message += &format!("; {why}");
+                        error = true;
+                    }
                 }
-                s.events.push(Event::Toast { message, error: failed > 0 || media.is_some() });
+                s.events.push(Event::Toast { message, error });
             }
             return;
         };
@@ -1361,6 +1367,8 @@ fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
         target = Some(i);
     } else {
         s.export_queue.running = false;
+        // the run is over, also while its encode still stops: what it did is not part of the next one
+        s.export_queue.run.clear();
         for i in 0..s.export_queue.items.len() {
             cancel_item(s, i);
         }
