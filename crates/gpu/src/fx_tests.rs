@@ -475,6 +475,60 @@ fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
     assert!(failures.is_empty(), "GPU effects differ from the CPU:\n{}", failures.join("\n"));
 }
 
+/// Masked effects on the GPU against the CPU (`mask::apply_effect`'s maths): one-pass, multi-pass,
+/// Unsharp (which keeps its own original) and Bokeh (which reads its kernel) effects, alone and
+/// in a chain with unmasked ones, at full and half working scale.
+#[test]
+fn gpu_masked_effects_match_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let masked = |id: &str, params: &[(&str, ParamValue)]| {
+        let mut e = effect(id, params);
+        e.masks = super::tests::test_mask_shapes();
+        e
+    };
+    let chains: Vec<(&str, Vec<EffectInstance>)> = vec![
+        ("brightness", vec![masked("brightness_contrast", &[("brightness", fl(60.0)), ("contrast", fl(40.0))])]),
+        ("gaussian", vec![masked("gaussian_blur", &[("blurriness", fl(30.0))])]),
+        ("unsharp", vec![masked("unsharp_mask", &[("amount", fl(150.0)), ("radius", fl(6.0))])]),
+        ("bokeh", vec![masked("bokeh_blur", &[("amount", fl(8.0))])]),
+        (
+            "chain",
+            vec![
+                masked("gaussian_blur", &[("blurriness", fl(12.0))]),
+                effect("tint", &[("amount", fl(70.0))]),
+                masked("posterize", &[("levels", fl(5.0))]),
+                masked("unsharp_mask", &[("amount", fl(80.0)), ("radius", fl(3.0))]),
+            ],
+        ),
+    ];
+    for scale in [1.0f32, 0.5] {
+        let (w, h) = ((320.0 * scale) as u32, (180.0 * scale) as u32);
+        let px = picture(w, h);
+        let frame = VideoFrame::rgba_f32(w, h, px.clone());
+        for (name, chain) in &chains {
+            let ops: Vec<FxOp> = chain.iter().map(|e| FxOp::eval_masked(e, &cx(Tick::ZERO, scale), w as usize, h as usize).expect("op")).collect();
+            assert!(ops.iter().all(FxOp::gpu_ok), "{name}: not GPU-capable");
+            assert!(ops.iter().any(|o| matches!(o, FxOp::Masked { .. })), "{name}: no masked op");
+            let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+            for op in &ops {
+                op.apply(&mut cpu);
+            }
+            let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops }).expect("effect image");
+            assert_eq!(cpu.px.len(), gpu.len(), "{name} @{scale}: output size");
+            assert!(gpu.iter().all(|v| v.is_finite()), "{name} @{scale}: non-finite GPU value");
+            let worst = cpu.px.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            let changed = cpu.px.iter().zip(&px).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
+            eprintln!("{name} @{scale}: max |cpu - gpu| = {worst:.2e}, {changed} values changed");
+            assert!(worst < EXACT, "{name} @{scale}: {worst}");
+            assert!(changed > 0 && changed < px.len(), "{name} @{scale}: the masks should limit the effect, not remove or cover it");
+        }
+    }
+}
+
 /// #3465 review: a neutral Three-Way Color Corrector leaves every value alone on both paths,
 /// negative and HDR channels included.
 #[test]

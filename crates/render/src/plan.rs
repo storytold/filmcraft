@@ -6,7 +6,7 @@
 //! clip whose enabled standard effects all have a GPU implementation ([`crate::gpufx`]) carries
 //! them as a [`LayerFx`]: their parameters evaluated at the frame's time, run by the GPU on the
 //! clip's working image before Motion places it, in the CPU's order (effects → Motion → Opacity /
-//! blend). Anything the shaders don't cover yet — other standard effects, masks, adjustment
+//! blend). Anything the shaders don't cover yet — other standard effects, opacity masks, adjustment
 //! layers other than [`PlanStep::Adjust`]'s, nested sequences, transitions other than dissolves,
 //! dips and Push — is rendered on the CPU for that layer (or the whole frame) and handed over as a
 //! pre-composited image, so the GPU path is always exact with respect to the CPU reference.
@@ -256,8 +256,8 @@ pub fn gpu_transition(id: &str) -> bool {
 }
 
 /// The standard effects of a media clip if the GPU can draw it (any blend mode, no opacity masks,
-/// every enabled standard effect unmasked and with a GPU implementation; empty without effects or
-/// with effects off). None: the clip is rendered on the CPU.
+/// every enabled standard effect with a GPU implementation, masked or not; empty without effects
+/// or with effects off). None: the clip is rendered on the CPU.
 fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) -> Option<Vec<&'a filmcraft_project::EffectInstance>> {
     let is_media = project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }));
     if !is_media || item.has_opacity_masks() {
@@ -271,8 +271,7 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
         if !e.enabled {
             continue;
         }
-        let masked = e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
-        if masked || !crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()) {
+        if !crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()) {
             return None;
         }
         chain.push(e);
@@ -328,7 +327,7 @@ fn is_adjustment(project: &Project, it: &TrackItem) -> bool {
 
 /// The ops of an adjustment layer that can be a [`PlanStep::Adjust`] at `t` and render `scale` on
 /// a device that runs `caps`: the device adjusts a frame of this size, and the layer is opaque,
-/// Normal, unmasked, covering the whole frame, with every enabled standard effect unmasked and
+/// Normal, unmasked, covering the whole frame, with every enabled standard effect (masked or not)
 /// evaluating to an op the GPU runs (at the frame's size, as `adjustment_layer` applies them on the
 /// CPU). None sends the frame to the CPU. [`layered_at`] and [`push_adjustment`] both ask this, so
 /// [`is_cpu_frame`] knows which frames plan as one CPU image.
@@ -359,10 +358,7 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
     it.effects
         .iter()
         .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
-        .map(|e| {
-            let gpu = e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str());
-            if gpu { FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok) } else { None }
-        })
+        .map(|e| if crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()) { FxOp::eval_masked(e, &cx, w, h).filter(FxOp::gpu_ok) } else { None })
         .collect()
 }
 
@@ -638,7 +634,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 frame_rate: seq.settings.frame_rate.as_f64(),
                 working: seq.settings.color.working,
             };
-            let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
+            let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval_masked(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
             if let Some(ops) = ops {
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                     .then_apply(&motion)

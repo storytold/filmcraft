@@ -17,8 +17,10 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba32float, write>;
-// Unsharp Mask: the image before blurring.
+// Unsharp Mask: the image before blurring; a masked effect's mix: the image before the effect.
 @group(0) @binding(3) var aux: texture_2d<f32>;
+// A masked effect's mix: its masks (`fx.rs` `mask_table`).
+@group(0) @binding(4) var mask_table: texture_2d<f32>;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1u;
 const OP_PROC_AMP: u32 = 2u;
@@ -55,6 +57,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_MASK_MIX: u32 = 41u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -645,12 +648,58 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     return dec(v);
 }
 
+// ---- a masked effect's mix (`render::mask`): `lerp(before, after, coverage)`. The table holds
+// the mask count at entry 0, then per mask (start, length, mode, inverted), (feather, expansion,
+// opacity, 0) and the bounds of its points, then the polygon points (x, y, 0, 0) in working
+// pixels.
+
+fn mask_entry(k: u32) -> vec4<f32> {
+    return textureLoad(mask_table, vec2<i32>(i32(k % 64u), i32(k / 64u)), 0);
+}
+
+fn mask_coverage(p: vec2<f32>) -> f32 {
+    let count = u32(mask_entry(0u).x);
+    var acc = mode_start(u32(mask_entry(1u).z));
+    for (var i = 0u; i < count; i++) {
+        let head = mask_entry(1u + 3u * i);
+        let f = mask_entry(2u + 3u * i);
+        let bounds = mask_entry(3u + 3u * i);
+        let start = u32(head.x);
+        let len = u32(head.y);
+        let band = mask_band(f.y, f.x);
+        var wind = 0;
+        var d2 = band * band;
+        // Beyond the band around the points' bounds no edge is nearer than the band and the
+        // winding is 0, which is what the loop would find.
+        let near = all(p >= bounds.xy - band) && all(p <= bounds.zw + band);
+        if len >= 3u && near {
+            for (var j = 0u; j < len; j++) {
+                let a = mask_entry(start + j).xy;
+                let c = mask_entry(start + (j + 1u) % len).xy;
+                wind += edge_winding(p, a, c);
+                d2 = min(d2, seg_dist2(p, a, c));
+            }
+        }
+        let v = mask_level(wind, d2, f.y, f.x, f.z, head.w != 0.0);
+        acc = clamp(combine(u32(head.z), acc, v), 0.0, 1.0);
+    }
+    return acc;
+}
+
+fn mask_mix(p: vec2<i32>) -> vec4<f32> {
+    let before = textureLoad(aux, p, 0);
+    return before + (ld(p) - before) * mask_coverage(vec2<f32>(p) + 0.5);
+}
+
 // One output pixel of every op but the running-sum box blur.
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
     let pc = vec2<f32>(p) + 0.5;
     if op >= OP_BOKEH_DOWN && op <= OP_BOKEH_UP {
         return bokeh(op, p);
+    }
+    if op == OP_MASK_MIX {
+        return mask_mix(p);
     }
     switch op {
         case OP_INVERT_ALPHA: {
