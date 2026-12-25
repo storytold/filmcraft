@@ -35,6 +35,10 @@ pub enum ScriptColor {
 }
 
 impl ScriptColor {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+
     pub const ALL: [Self; 19] = [
         Self::Default,
         Self::White,
@@ -118,10 +122,33 @@ script_id!(ScriptSlateId);
 script_id!(ScriptTakeId);
 script_id!(ScriptMarkId);
 
+/// Screenplay formatting attached to a logical row, independent of its production labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScriptElement {
+    SceneHeading,
+    Action,
+    Character,
+    Dialogue,
+    Parenthetical,
+    Transition,
+}
+
+impl ScriptElement {
+    /// Default for a new row entered after a typed screenplay element.
+    pub fn following(self) -> Self {
+        match self {
+            Self::Character | Self::Parenthetical | Self::Dialogue => Self::Dialogue,
+            Self::SceneHeading | Self::Transition | Self::Action => Self::Action,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScriptLine {
     pub id: ScriptLineId,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element: Option<ScriptElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +197,9 @@ pub struct ScriptTake {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScriptSlate {
     pub id: ScriptSlateId,
+    /// Default follows the theme outline. Each take and row retains its own fill.
+    #[serde(default, skip_serializing_if = "ScriptColor::is_default")]
+    pub outline_color: ScriptColor,
     pub name: String,
     /// Optional independent row for the setup thumbnail; defaults to its first candle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +218,9 @@ pub struct ScriptDocument {
 }
 
 impl ScriptDocument {
+    /// Editable setup rows above the writing position in a new screenplay.
+    pub const LEADING_SETUP_ROWS: usize = 4;
+
     /// Maximum accepted plain text size and logical line count. Source text is untrusted input.
     pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
     pub const MAX_LINES: usize = 50_000;
@@ -225,7 +258,7 @@ impl ScriptDocument {
             if content.len() > Self::MAX_LINE_BYTES {
                 return Err("a script line exceeds the 16 KiB limit");
             }
-            doc.lines.push(ScriptLine { id, text: content.to_owned(), scene: None, page: None });
+            doc.lines.push(ScriptLine { id, text: content.to_owned(), element: None, scene: None, page: None });
         }
         Ok(doc)
     }
@@ -454,6 +487,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_row_labels_and_indentation_round_trip_without_a_role() {
+        let legacy = serde_json::json!({"id":1,"text":"    A line","scene":"1A","page":"3"});
+        let row: ScriptLine = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(row.element.is_none());
+        assert_eq!(serde_json::to_value(row).unwrap(), legacy);
+    }
+
+    #[test]
     fn text_import_preserves_logical_rows() {
         let doc = ScriptDocument::from_text("\u{feff} A\r\n\r\nA\n").unwrap();
         assert_eq!(doc.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [" A", "", "A"]);
@@ -465,6 +506,7 @@ mod tests {
     fn deleting_a_line_discards_its_marks_but_keeps_remaining_coverage() {
         let mut doc = ScriptDocument::from_text("one\ntwo\nthree").unwrap();
         doc.slates.push(ScriptSlate {
+            outline_color: ScriptColor::Default,
             id: ScriptSlateId(4),
             name: "setup".into(),
             thumbnail_line: None,
@@ -503,6 +545,7 @@ mod tests {
         assert!(doc.validate().is_err());
         doc.next_id = 4;
         doc.slates.push(ScriptSlate {
+            outline_color: ScriptColor::Default,
             id: ScriptSlateId(3),
             name: "setup".into(),
             thumbnail_line: None,

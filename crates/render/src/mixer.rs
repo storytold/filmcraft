@@ -41,7 +41,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_audio_dsp::AudioEffect;
@@ -84,6 +84,8 @@ pub struct Override {
 pub struct LiveMix {
     overrides: Mutex<HashMap<(TrackId, String), Override>>,
     active: AtomicBool,
+    /// Moves on every change to the overrides.
+    revision: AtomicU64,
     meters: Mutex<HashMap<TrackId, Vec<f32>>>,
     /// Peak levels of the recording input (voice-over), per input channel.
     input_meter: Mutex<Vec<f32>>,
@@ -102,6 +104,7 @@ impl LiveMix {
     pub fn hold(&self, strip: TrackId, lane: &str, value: f64) {
         lock(&self.overrides).insert((strip, lane.to_string()), Override { value, release: None });
         self.active.store(true, Ordering::Release);
+        self.changed();
     }
     /// Release a held control at `at`: playback ramps from the held value back to the automation
     /// over `ramp` (zero = jump back immediately).
@@ -113,15 +116,26 @@ impl LiveMix {
             o.release = Some((at, ramp));
         }
         self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
     }
     pub fn clear(&self, strip: TrackId, lane: &str) {
         let mut g = lock(&self.overrides);
         g.remove(&(strip, lane.to_string()));
         self.active.store(!g.is_empty(), Ordering::Release);
+        self.changed();
     }
     pub fn clear_all(&self) {
         lock(&self.overrides).clear();
         self.active.store(false, Ordering::Release);
+        self.changed();
+    }
+    /// A number that moves whenever a control is held, released or cleared: what a view caches its reading of the
+    /// overrides against.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
     /// Whether any control is overridden (rendered audio previews are bypassed then).
     pub fn is_active(&self) -> bool {
@@ -390,7 +404,8 @@ impl<'a> Plan<'a> {
             let id = s.track.id;
             for ins in s.pre.iter_mut().chain(s.post.iter_mut()) {
                 let slot = ins.slot;
-                let pids: Vec<String> = ins.effect.params.keys().cloned().collect();
+                // declared parameters only: a hidden flag has no lane
+                let pids: Vec<String> = ins.effect.params.keys().filter(|k| ins.effect.def().is_none_or(|d| d.param(k).is_some())).cloned().collect();
                 for pid in pids {
                     if let Some(o) = ovs.get(&(id, fx_lane(slot, &pid))) {
                         let e = ins.effect.to_mut();
@@ -480,6 +495,12 @@ impl<'a> Plan<'a> {
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    if i.effect.effect == "convolution_reverb" {
+                        i.effect.uses_convolution_room_decay().hash(&mut h);
+                    }
+                    if i.effect.effect == "fft_filter" {
+                        i.effect.uses_linear_fft_hz().hash(&mut h);
+                    }
                 }
             }
         }
@@ -874,6 +895,25 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
+    // The desktop mix-ahead thread must not queue its track work behind video
+    // renders (e.g. opacity masks). Nested mixes inherit this pool too. Leave
+    // offline work on the caller's pool and web playback on its single thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    if live.is_some() {
+        static PLAYBACK: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+        let pool = PLAYBACK.get_or_init(|| {
+            // Share a bounded pair of workers across plays, including scrubbing.
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .thread_name(|i| format!("filmcraft-audio-track-{i}"))
+                .build()
+                .inspect_err(|e| log::warn!("Live mixer using shared workers: {e}"))
+                .ok()
+        });
+        if let Some(pool) = pool {
+            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, 0));
+        }
+    }
     mix_graph_at(project, seq, start, frames, sources, live, 0)
 }
 

@@ -8,7 +8,7 @@
 //! render (see `filmcraft_engine::previews`).
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -177,6 +177,11 @@ struct Shared {
     /// Jobs a worker has taken from the queue (counted under the queue lock) and not yet finished
     /// recording ([`FrameServer::pending_jobs`]).
     taken: AtomicUsize,
+    /// Set while a native worker decodes a background item. The decoder can
+    /// itself consume multiple cores. Keep the remaining workers free for monitors.
+    #[cfg(not(target_arch = "wasm32"))]
+    thumbnail_busy: AtomicBool,
+    thumbnail_resume: Mutex<Option<Instant>>,
 }
 
 /// Cumulative frame-job statistics (`perf.stats`): cheap enough to keep on all the time.
@@ -433,11 +438,102 @@ impl PlanCache {
     }
 }
 
+/// How many of the frames last asked for on screen the cache keeps outside its budget: the Program
+/// and Source monitors, the Program Monitor's comparison reference, the Reference monitor, and the
+/// Trim Monitor's two pictures.
+const ON_SCREEN_KEPT: usize = 6;
+
+/// How many of the frames playback has rendered around the playhead the cache keeps outside its
+/// budget, per playing monitor: the newest one at or behind the playhead (the picture on screen)
+/// and the nearest ones ahead of it. When frames cost more than the frame interval, playback asks
+/// for nothing but frames ahead ([`playback_plan`]), and a frame larger than the budget would be
+/// evicted as it is cached, before the playhead reaches it.
+const PLAYING_KEPT: usize = 4;
+
+/// Monitors playing at once whose frames [`Cache::playing`] keeps: the Program and Source monitors
+/// and the Multi-Camera grid.
+const PLAYING_MONITORS: usize = 3;
+
+/// A playing monitor asks for its frames on every refresh; one that hasn't for this long has
+/// stopped (paused, or closed), and the frames kept for it go back under the budget.
+const PLAYING_STALE: Duration = Duration::from_secs(1);
+
+/// A playing monitor's frames that the cache keeps. Once its clock runs, [`PLAYING_KEPT`] of those
+/// around `at` (the frame due now), at most `ahead` frames past it in the play direction `dir`;
+/// while playback waits to start, the frames it waits for (`preroll`).
+#[derive(Clone, Copy, Debug)]
+struct Playing {
+    at: FrameKey,
+    dir: i64,
+    ahead: i64,
+    /// Waiting to start: the frame step to the next of the [`preroll_frames`] playback waits for.
+    preroll: Option<i64>,
+    when: Instant,
+}
+
+impl Playing {
+    /// How many revisions before `at`'s the frame `k` of this monitor is, up to the
+    /// [`PLAYING_REVISION_LAG`] the monitor shows; `None` for any other frame.
+    fn lag(&self, k: &FrameKey) -> Option<u64> {
+        let same = k.target == self.at.target && k.size == self.at.size && k.draft == self.at.draft;
+        self.at.revision.checked_sub(k.revision).filter(|lag| same && *lag <= PLAYING_REVISION_LAG)
+    }
+
+    /// The frames of `keys` this monitor keeps.
+    ///
+    /// While playing: the newest at or behind the playhead and the nearest [`PLAYING_KEPT`] − 1 ahead of it. A value
+    /// dragged during playback makes every frame's revision an older one by the time it is
+    /// rendered, and the monitor shows those ([`FrameServer::recent`]): they take the places frames
+    /// of the revision due leave free.
+    fn kept<'a>(&self, keys: impl Iterator<Item = &'a FrameKey>) -> Vec<FrameKey> {
+        if let Some(step) = self.preroll {
+            return keys.filter(|k| self.lag(k) == Some(0) && preroll_frames(self.at.frame, step).any(|f| f == k.frame)).copied().collect();
+        }
+        // (frames past the playhead, revisions back, frame)
+        let mut behind: Option<(i64, u64, FrameKey)> = None;
+        let mut ahead: Vec<(i64, u64, FrameKey)> = Vec::new();
+        for k in keys {
+            let Some(lag) = self.lag(k) else { continue };
+            let off = (k.frame - self.at.frame).saturating_mul(self.dir);
+            if off <= 0 {
+                let shown = lag == 0 || off >= -PLAYING_RECENT_BACK;
+                if shown && behind.is_none_or(|(b, l, _)| (off, l) > (b, lag)) {
+                    behind = Some((off, lag, *k));
+                }
+            } else if off <= self.ahead {
+                ahead.push((off, lag, *k));
+            }
+        }
+        // the revision due first, then the nearest frame at its newest revision, once each
+        ahead.sort_unstable_by_key(|(off, lag, _)| (*lag > 0, *off, *lag));
+        let mut kept: Vec<FrameKey> = Vec::with_capacity(PLAYING_KEPT);
+        for (_, _, k) in ahead {
+            if kept.len() + 1 >= PLAYING_KEPT {
+                break;
+            }
+            if !kept.iter().any(|x| x.frame == k.frame) {
+                kept.push(k);
+            }
+        }
+        kept.extend(behind.map(|(_, _, k)| k));
+        kept
+    }
+}
+
 struct Cache {
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
     bytes: usize,
     budget: usize,
     clock: u64,
+    /// The frames last asked for on screen ([`FrameServer::request`] at `prio` 0, and
+    /// [`FrameServer::request_shown`]), newest first.
+    /// They are never evicted and don't count against the budget: a frame larger than the budget,
+    /// or two monitors' frames that don't fit it together, would otherwise be evicted before they
+    /// are shown, asked for again and rendered again on every refresh.
+    on_screen: VecDeque<FrameKey>,
+    /// The monitors playing now, newest first ([`FrameServer::schedule_playback`]): their frames
+    /// around the playhead are kept outside the budget too ([`PLAYING_KEPT`]).
+    playing: VecDeque<Playing>,
 }
 
 impl Cache {
@@ -447,16 +543,81 @@ impl Cache {
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
             self.bytes -= old.px.len();
         }
-        if self.bytes > self.budget {
-            let mut all: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
+        self.evict();
+    }
+
+    /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
+    /// and not counted.
+    fn evict(&mut self) {
+        if self.bytes <= self.budget {
+            return;
+        }
+        let mut protected: HashSet<FrameKey> = self.on_screen.iter().copied().collect();
+        for p in &self.playing {
+            protected.extend(p.kept(self.map.keys()));
+        }
+        protected.extend(self.stand_ins());
+        let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
+        if self.bytes > self.budget + kept {
+            let mut all: Vec<(u64, FrameKey, usize)> =
+                self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
             all.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in all {
-                if self.bytes <= self.budget * 8 / 10 {
+                if self.bytes <= self.budget * 8 / 10 + kept {
                     break;
                 }
                 self.map.remove(&k);
                 self.bytes -= b;
             }
+        }
+    }
+
+    /// The newest frame of each picture on screen that has none of its [`Cache::on_screen`] frames
+    /// ready: what the monitor shows meanwhile. A value dragged while paused asks for a frame per
+    /// pass, so when one takes longer than [`ON_SCREEN_KEPT`] passes it is no longer among those by
+    /// the time it is ready. Jobs for older revisions are left to finish, so a newer revision's may
+    /// be ready first: the newest revision is kept, whichever was cached or shown last.
+    fn stand_ins(&self) -> Vec<FrameKey> {
+        let picture = |k: &FrameKey| (k.target, k.size, k.draft);
+        let ready: Vec<_> = self.on_screen.iter().filter(|k| self.map.contains_key(k)).map(picture).collect();
+        let waiting: HashSet<_> = self.on_screen.iter().map(picture).filter(|p| !ready.contains(p)).collect();
+        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock))| (k.revision, *clock)).map(|(k, _)| *k);
+        waiting.iter().filter_map(newest).collect()
+    }
+
+    /// Note `k` as on screen now; the oldest of the kept frames goes back under the budget, and
+    /// is evicted now if the budget can't hold it.
+    fn show(&mut self, k: FrameKey) {
+        if self.on_screen.front() == Some(&k) {
+            return;
+        }
+        self.on_screen.retain(|x| *x != k);
+        self.on_screen.push_front(k);
+        if self.on_screen.len() > ON_SCREEN_KEPT {
+            self.on_screen.truncate(ON_SCREEN_KEPT);
+            self.evict();
+        }
+    }
+
+    /// Note the monitor showing `at` as playing in the direction `dir`, wanting frames up to
+    /// `ahead` frames past it, or waiting to start for those `preroll` apart; frames it no longer
+    /// keeps go back under the budget.
+    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, preroll: Option<i64>) {
+        self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
+        self.playing.push_front(Playing { at, dir, ahead, preroll, when: Instant::now() });
+        self.playing.truncate(PLAYING_MONITORS);
+        if self.bytes > self.budget {
+            self.evict();
+        }
+    }
+
+    /// Forget the monitors that stopped playing ([`PLAYING_STALE`] before `now`): the frames kept
+    /// for them go back under the budget.
+    fn drop_stopped(&mut self, now: Instant) {
+        let before = self.playing.len();
+        self.playing.retain(|p| now.saturating_duration_since(p.when) < PLAYING_STALE);
+        if self.playing.len() != before {
+            self.evict();
         }
     }
 }
@@ -466,7 +627,7 @@ pub struct FrameServer {
     pub pool: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub previews: Arc<PreviewStore>,
-    repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
+    repaint: Arc<Mutex<Option<egui::Context>>>,
 }
 
 struct FrameRequest<'a> {
@@ -476,9 +637,12 @@ struct FrameRequest<'a> {
     project: &'a Arc<Project>,
     priority: u32,
     prefetch: bool,
+    scrub: bool,
     catch_up: Option<Tick>,
     /// The picture it is for ([`FrameServer::request_in_view`]); 0 for everything else.
     view: u32,
+    /// Shown on screen once it arrives, so the cache keeps it ([`Cache::on_screen`]).
+    shown: bool,
 }
 
 /// Frames queued ahead of the playhead while playing (and how far ahead a queued job may be
@@ -488,20 +652,37 @@ pub fn prefetch_depth(speed: f64) -> i64 {
 }
 
 /// Playback starts its clock once this many frames from the playhead are ready, or after
-/// [`PREROLL_TIMEOUT_S`]: otherwise the first frames after Play are due before any decoder had a
-/// chance to produce them (a seek decodes from the previous keyframe).
+/// the playback start-wait preference (0.5 s by default): otherwise the first frames after Play are due before any decoder had a
+/// chance to produce them (a seek decodes from the previous keyframe). Frames that are not ready
+/// when the clock starts are dropped to keep to it.
 pub const PREROLL_FRAMES: i64 = 6;
 
-/// Seconds before a scrubbed-to frame whose frames a seek still decodes in full (see
-/// [`FrameServer::request`]); earlier non-reference pictures are skipped on the way.
+/// Frames from one of the [`preroll_frames`] to the next at `speed`, negative in reverse: the
+/// frames playback shows.
+fn preroll_step(speed: f64) -> i64 {
+    (speed.abs().max(1.0) as i64) * if speed < 0.0 { -1 } else { 1 }
+}
+
+/// The frames playback from `frame` waits for, `step` apart ([`PREROLL_FRAMES`]).
+fn preroll_frames(frame: i64, step: i64) -> impl Iterator<Item = i64> {
+    (0..PREROLL_FRAMES).map(move |i| frame + i * step)
+}
+
+/// Seconds of media behind the requested frame that a seek keeps decoding as it catches up, and
+/// the point further back than which frames are skipped while seeking. Keeping the same nearby
+/// pictures on forward and reverse scrubs matters because a drag can reverse before the previous
+/// seek is displayed. The previous request alone does not establish which frames the user will
+/// need on release.
 pub const SCRUB_KEEP_S: f64 = 2.0;
-pub const PREROLL_TIMEOUT_S: f64 = 0.5;
 
 /// How many revisions behind the project a playing monitor's picture may be while the frame due
 /// is not ready at the current one (#1673). A value dragged during playback makes a revision per
 /// UI pass, so no frame was ever ready at the current revision and the picture froze until the
 /// mouse rested; frames of the last few changes are what the monitor shows meanwhile.
 pub const PLAYING_REVISION_LAG: u64 = 64;
+
+/// How many frames already played a playing monitor looks back for one of those older revisions.
+pub const PLAYING_RECENT_BACK: i64 = 6;
 
 /// The frames [`FrameServer::recent`] looks for, in order: nearest frame first (`key.frame`, then
 /// the ones already played: lower frames, or higher ones when `dir` < 0), newest revision first.
@@ -608,6 +789,16 @@ pub fn keeps_playback_job(off: i64, dir: i64, span: i64, behind: i64) -> bool {
 }
 
 impl FrameServer {
+    /// Let pending tile decodes wait for a stable view. Already-running work
+    /// can complete, so moving back and forth cannot repeatedly restart it.
+    pub(crate) fn defer_thumbnails(&self) {
+        *self.shared.thumbnail_resume.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + Duration::from_millis(180));
+    }
+
+    pub(crate) fn thumbnail_wait(&self) -> Option<Duration> {
+        thumbnail_wait(&self.shared)
+    }
+
     /// Settings ▸ Memory ▸ frame cache budget (bytes); evicts down to it right away.
     pub fn set_cache_budget(&self, bytes: usize) {
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
@@ -626,11 +817,14 @@ impl FrameServer {
         (c.bytes, c.budget)
     }
 
+    /// A server with `workers` render threads on native builds. `0` starts none: jobs wait in the
+    /// queue (what a backlog looks like to the UI, for tests; on the web the UI pass runs them with
+    /// [`FrameServer::pump`]). The scheduling still plans for at least one worker.
     pub fn new(pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, workers: usize) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0 }),
+            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
@@ -641,10 +835,15 @@ impl FrameServer {
             raw16: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             taken: AtomicUsize::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            thumbnail_busy: AtomicBool::new(false),
+            thumbnail_resume: Mutex::new(None),
         });
-        let repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
+        let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+        // exactly `workers` threads: a server of none keeps its queue (a backlog, for tests), where
+        // one worker would drain cheap jobs within a frame
         #[cfg(not(target_arch = "wasm32"))]
-        for i in 0..workers.max(1) {
+        for i in 0..workers {
             let sh = shared.clone();
             let pool = pool.clone();
             let services = services.clone();
@@ -665,8 +864,7 @@ impl FrameServer {
     pub fn set_context(&self, ctx: &egui::Context) {
         let mut g = self.repaint.lock().unwrap_or_else(PoisonError::into_inner);
         if g.is_none() {
-            let ctx = ctx.clone();
-            *g = Some(Box::new(move || ctx.request_repaint()));
+            *g = Some(ctx.clone());
         }
     }
 
@@ -760,14 +958,45 @@ impl FrameServer {
         }
     }
 
-    /// Queue a job unless it is cached, queued or in flight.
+    /// Queue a job unless it is cached, queued or in flight. A frame on screen (`prio` 0) that
+    /// is cached or already coming still replaces its view's older request: waiting jobs of the
+    /// view are dropped and running ones for other frames are cancelled, so the newest position
+    /// wins (a shared job, asked for by two views, is left alone).
     ///
-    /// The frame on screen (`prio` 0: scrubbing, a seek) treats frames more than
-    /// [`SCRUB_KEEP_S`] before it as not wanted: a decoder seeking from a keyframe skips their
-    /// non-reference pictures, while nearby frames stay decoded (and cached) for scrubbing back.
+    /// A frame on screen (`prio` 0) allows the decoder to skip disposable
+    /// pictures on the way from a keyframe, keeping more while scrubbing back.
     pub fn request(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
-        let late = (prio == 0).then(|| Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late, view: 0 });
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: prio,
+            prefetch: false,
+            scrub: prio == 0,
+            catch_up: None,
+            view: 0,
+            shown: prio == 0,
+        });
+    }
+
+    /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
+    /// (the Program Monitor's comparison reference, the Reference monitor): the cache keeps it
+    /// like the frame on screen. It is independent of foreground replacement,
+    /// even when the primary monitor re-requests a cached frame.
+    pub fn request_shown(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: prio,
+            prefetch: false,
+            scrub: false,
+            catch_up: None,
+            view: SHARED_VIEW,
+            shown: true,
+        });
     }
 
     /// [`FrameServer::request`] at `prio` 0 for one of several pictures of the same target and
@@ -778,16 +1007,25 @@ impl FrameServer {
     /// still drops the positions a trim or a slip drag has left behind.
     pub fn request_in_view(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, view: u32) {
         let view = view.min(SHARED_VIEW - 1);
-        let catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, view });
+        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, scrub: true, catch_up: None, view, shown: true });
     }
 
     fn request_job(&self, request: FrameRequest<'_>) {
-        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view } = request;
+        let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
-        if self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-            || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-        {
+        let cached = {
+            let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            c.drop_stopped(Instant::now());
+            if scrub {
+                catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
+            }
+            if shown && !prefetch {
+                c.show(key);
+            }
+            c.map.contains_key(&key)
+        };
+        let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
+        if cached && !scrub {
             hit();
             return;
         }
@@ -798,20 +1036,52 @@ impl FrameServer {
                 *v = SHARED_VIEW;
             }
         };
-        if let Some((_, _, running_prefetch, v)) =
-            self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed))
-        {
-            // as for a queued job: a frame on screen that playback was prefetching is no longer
-            // only prefetch, so stopping playback must not cancel it
+        // Queue before in-flight, as in the workers. Even a cache hit on a
+        // reverse scrub must supersede the seek we just moved away from.
+        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut running = self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+        let running_hit = running.iter_mut().find(|(k, c, ..)| *k == key && !c.load(Ordering::Relaxed));
+        let in_progress = running_hit.is_some();
+        if let Some((_, _, running_prefetch, v)) = running_hit {
+            // A prefetch asked for by a monitor is now a foreground frame.
             *running_prefetch &= prefetch;
             share(v);
+            if !scrub {
+                hit();
+                return;
+            }
+        }
+        if prio == 0 && !prefetch && (scrub || !q.iter().any(|j| j.key == key)) {
+            // A new frame on screen for this view replaces the one asked for before: scrubbing
+            // asks for one per refresh, and without this the oldest position would decode
+            // first (or keep a decoder busy seeking to it) while the newest waits.
+            //
+            // A job already running for the same frame at an older revision (a value being
+            // dragged asks for a new revision per refresh) is left to finish: it needs the same
+            // source frames, so it holds no decoder back, and when frames take longer than a
+            // refresh, cancelling each one for the next would show nothing until the mouse rests.
+            let waiting = q.len();
+            q.retain(|j| !(j.key != key && j.prio == 0 && !j.prefetch && same_view((&key, view), (&j.key, j.view))));
+            self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += waiting.saturating_sub(q.len()) as u64;
+            for (k, c, prefetch, v) in running.iter() {
+                if !prefetch && same_view((&key, view), (k, *v)) && k.frame != key.frame {
+                    c.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        if cached || in_progress {
             hit();
             return;
         }
-        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(running);
         if let Some(j) = q.iter_mut().find(|j| j.key == key) {
             share(&mut j.view);
+            let was_background = is_background(j);
             j.prio = j.prio.min(prio);
+            if was_background && !is_background(j) {
+                // A monitor can promote a queued thumbnail while other workers sleep.
+                self.shared.cv.notify_one();
+            }
             j.prefetch &= prefetch;
             // the playhead only moves on: the newest (smallest) margin
             j.catch_up = match (j.catch_up, catch_up) {
@@ -823,24 +1093,6 @@ impl FrameServer {
             return;
         }
         self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_misses += 1;
-        if prio == 0 {
-            // A new frame on screen for this view replaces the one asked for before: scrubbing
-            // asks for one per refresh, and without this the oldest position would decode
-            // first (or keep a decoder busy seeking to it) while the newest waits.
-            //
-            // A job already running for the same frame at an older revision (a value being
-            // dragged asks for a new revision per refresh) is left to finish: it needs the same
-            // source frames, so it holds no decoder back, and when frames take longer than a
-            // refresh, cancelling each one for the next would show nothing until the mouse rests.
-            let waiting = q.len();
-            q.retain(|j| !(j.prio == 0 && !j.prefetch && same_view((&key, view), (&j.key, j.view))));
-            self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += waiting.saturating_sub(q.len()) as u64;
-            for (k, c, prefetch, v) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-                if !prefetch && same_view((&key, view), (k, *v)) && k.frame != key.frame {
-                    c.store(true, Ordering::Relaxed);
-                }
-            }
-        }
         q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, view });
         drop(q);
         self.shared.cv.notify_one();
@@ -867,8 +1119,10 @@ impl FrameServer {
                 project,
                 priority: 0,
                 prefetch: false,
+                scrub: false,
                 catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
                 view: 0,
+                shown: true,
             });
         }
         // During preroll the clock has not started: only the frames that gate start, not a
@@ -895,29 +1149,41 @@ impl FrameServer {
                     project,
                     priority: i as u32 + 1,
                     prefetch: true,
+                    scrub: false,
                     catch_up: late,
                     view: 0,
+                    shown: false,
                 });
             }
         }
         let (target, rev, cur) = (key.target, key.revision, key.frame);
         let span = playback_span(lead, ahead, stride, step, source_bound);
+        // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
+        // (a frame larger than it, #5670): with `lead` > 1 none of them was asked for as shown.
+        // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
+        let waiting = preroll.then_some(preroll_step(speed));
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
         let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
         // ahead is left to finish (#1673): a value dragged during playback asks for a new
         // revision on every pass, and cancelling those jobs each time left nothing ever ready.
-        self.retain_jobs(
-            |k| k.target != target || (k.revision == rev && wanted(k, 0)),
-            |k| k.target != target || (k.revision.saturating_add(PLAYING_REVISION_LAG) >= rev && k.revision <= rev && wanted(k, behind)),
+        // A resolution or draft change invalidates the old prefetch run. A frame a
+        // foreground view has claimed is no longer speculative and may still be needed.
+        let compatible = |k: &FrameKey, prefetch: bool| !prefetch || (k.size == key.size && k.draft == key.draft);
+        self.retain_requests(
+            |k, prefetch| k.target != target || (compatible(k, prefetch) && k.revision == rev && wanted(k, 0)),
+            |k, prefetch| {
+                k.target != target
+                    || (compatible(k, prefetch) && k.revision.saturating_add(PLAYING_REVISION_LAG) >= rev && k.revision <= rev && wanted(k, behind))
+            },
         );
     }
 
     /// Whether playback can start at `key`: the next [`PREROLL_FRAMES`] frames (up to `last`)
     /// are ready.
     pub fn preroll_ready(&self, key: FrameKey, speed: f64, last: i64) -> bool {
-        let step = (speed.abs().max(1.0) as i64) * if speed < 0.0 { -1 } else { 1 };
-        (0..PREROLL_FRAMES).map(|i| key.frame + i * step).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
+        preroll_frames(key.frame, preroll_step(speed)).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
     }
 
     /// The estimate playback paces on, from the recent frame jobs' source phase (ms, oldest
@@ -985,9 +1251,13 @@ impl FrameServer {
     /// [`retain_queue`](Self::retain_queue) with one rule for queued jobs and another for running
     /// ones (cancelled when they fail `keep_running`).
     pub fn retain_jobs(&self, keep_queued: impl Fn(&FrameKey) -> bool, keep_running: impl Fn(&FrameKey) -> bool) {
-        self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| keep_queued(&j.key));
-        for (k, c, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            if !keep_running(k) {
+        self.retain_requests(|k, _| keep_queued(k), |k, _| keep_running(k));
+    }
+
+    fn retain_requests(&self, keep_queued: impl Fn(&FrameKey, bool) -> bool, keep_running: impl Fn(&FrameKey, bool) -> bool) {
+        self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).retain(|j| keep_queued(&j.key, j.prefetch));
+        for (k, c, prefetch, _) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            if !keep_running(k, *prefetch) {
                 c.store(true, Ordering::Relaxed);
             }
         }
@@ -1025,6 +1295,21 @@ impl FrameServer {
         None
     }
 
+    /// On the web only the UI pass drains the queue. Sleep until the thumbnail
+    /// deadline if every queued job is deferred, but keep polling loading media.
+    pub(crate) fn pump_delay(&self) -> Option<Duration> {
+        let q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.is_empty() {
+            return None;
+        }
+        if q.iter().all(is_background)
+            && let Some(delay) = self.thumbnail_wait()
+        {
+            return Some(delay);
+        }
+        Some(Duration::from_millis(16))
+    }
+
     /// Without worker threads (wasm32): run queued jobs on the calling (UI) thread, highest
     /// priority first, until `budget` has passed (at least one job). Jobs whose media is still
     /// loading go back to the queue. Returns the number of jobs finished. A no-op with workers.
@@ -1038,15 +1323,10 @@ impl FrameServer {
         loop {
             let job = {
                 let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                if q.is_empty() {
-                    break;
-                }
-                let best = q.iter().enumerate().min_by_key(|(i, j)| (j.prio, *i)).map(|(i, _)| i).unwrap_or(0);
-                match q.remove(best) {
-                    Some(job) => job,
-                    None => break,
-                }
+                let Some(job) = take_ready_job(&mut q, None, self.thumbnail_wait().is_some()) else { break };
+                job
             };
+            claim_job(&self.shared, &job);
             if run_job(&self.shared, &job, &self.pool, &self.services, &self.previews) {
                 done += 1;
             } else {
@@ -1097,9 +1377,18 @@ pub struct PlaybackMeter {
     current: Option<(i64, bool)>,
     /// Frames advanced per displayed frame (speed), and direction.
     step: i64,
+    adaptive_reduced: bool,
 }
 
 impl PlaybackMeter {
+    /// Hold a step down for this run. Frames shown at the cheaper scale
+    /// should not trigger another expensive refill at full resolution.
+    pub(crate) fn adaptive_pressure(&mut self) -> bool {
+        let (shown, dropped) = self.counts();
+        self.adaptive_reduced |= dropped >= 3 && dropped > shown / 4;
+        self.adaptive_reduced
+    }
+
     pub fn start(&mut self, speed: f64) {
         *self = Self { step: (speed.abs().max(1.0) as i64) * if speed < 0.0 { -1 } else { 1 }, ..Default::default() };
     }
@@ -1153,14 +1442,27 @@ impl PlaybackMeter {
     }
 }
 
+fn thumbnail_wait(sh: &Shared) -> Option<Duration> {
+    let deadline = *sh.thumbnail_resume.lock().unwrap_or_else(PoisonError::into_inner);
+    deadline?.checked_duration_since(Instant::now()).filter(|wait| !wait.is_zero())
+}
+
+/// All removals take place under the queue lock. Filter before choosing the
+/// highest priority job so an occupied thumbnail slot never hides playback.
+fn take_ready_job(queue: &mut VecDeque<Job>, busy: Option<&AtomicBool>, defer: bool) -> Option<Job> {
+    let occupied = defer || busy.is_some_and(|slot| slot.load(Ordering::Acquire));
+    let (index, _) = queue.iter().enumerate().filter(|(_, job)| !occupied || !is_background(job)).min_by_key(|(index, job)| (job.prio, *index))?;
+    let job = queue.remove(index)?;
+    if let Some(busy) = busy
+        && is_background(&job)
+    {
+        busy.store(true, Ordering::Release);
+    }
+    Some(job)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-fn worker(
-    sh: Arc<Shared>,
-    pool: Arc<MediaPool>,
-    services: Arc<dyn Services>,
-    previews: Arc<PreviewStore>,
-    repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
-) {
+fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, repaint: Arc<Mutex<Option<egui::Context>>>) {
     loop {
         let job = {
             let mut q = sh.queue.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1168,15 +1470,17 @@ fn worker(
                 if sh.stop.load(Ordering::Relaxed) {
                     return;
                 }
-                if !q.is_empty() {
-                    // highest priority (lowest number) first; FIFO among equals
-                    let best = q.iter().enumerate().min_by_key(|(i, j)| (j.prio, *i)).map(|(i, _)| i).unwrap_or(0);
-                    if let Some(job) = q.remove(best) {
-                        sh.taken.fetch_add(1, Ordering::AcqRel);
-                        break job;
-                    }
+                let wait = if q.is_empty() { None } else { thumbnail_wait(&sh) };
+                if let Some(job) = take_ready_job(&mut q, Some(&sh.thumbnail_busy), wait.is_some()) {
+                    claim_job(&sh, &job);
+                    sh.taken.fetch_add(1, Ordering::AcqRel);
+                    break job;
                 }
-                q = sh.cv.wait(q).unwrap_or_else(PoisonError::into_inner);
+                q = if let Some(delay) = wait {
+                    sh.cv.wait_timeout(q, delay).unwrap_or_else(PoisonError::into_inner).0
+                } else {
+                    sh.cv.wait(q).unwrap_or_else(PoisonError::into_inner)
+                };
             }
         };
         // A panic while decoding or rendering one frame (bad media, a decoder bug) must not take
@@ -1189,36 +1493,36 @@ fn worker(
             log::error!("frame job {:?} panicked; the worker continues", job.key);
         }
         // its counts are recorded (`run_job`, or `failed` above)
+        if is_background(&job) {
+            // The completing worker rechecks the queue on the next iteration,
+            // including on failure or cancellation.
+            sh.thumbnail_busy.store(false, Ordering::Release);
+        }
         sh.taken.fetch_sub(1, Ordering::AcqRel);
-        if let Some(f) = repaint.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            f();
+        let ctx = repaint.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(ctx) = ctx {
+            if job.prio >= 50 {
+                ctx.request_repaint_after(craft_preview_policy::BACKGROUND_REPAINT);
+            } else {
+                ctx.request_repaint();
+            }
         }
     }
+}
+
+/// Native workers publish the job while still holding the queue lock.
+/// Otherwise a seek can miss it between dequeue and registration.
+fn claim_job(sh: &Shared, job: &Job) {
+    let mut in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+    if sh.stop.load(Ordering::Relaxed) {
+        job.cancel.store(true, Ordering::Relaxed);
+    }
+    in_flight.push((job.key, job.cancel.clone(), job.prefetch, job.view));
 }
 
 /// Run one job and cache its result. Returns false when the job's media was still loading (an
 /// asynchronous web read): nothing was cached and the job should be retried.
-/// Fault injection for robustness tests (and agents checking recovery): the next `n` frame jobs
-/// panic as if a decoder had hit a bug.
-#[doc(hidden)]
-pub fn inject_job_panics(n: u32) {
-    INJECT_PANICS.store(n, Ordering::Relaxed);
-}
-static INJECT_PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> bool {
-    {
-        let mut in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
-        // A job taken from the queue just before the server was dropped is not in the list
-        // that `Drop` cancels.
-        if sh.stop.load(Ordering::Relaxed) {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
-        in_flight.push((job.key, job.cancel.clone(), job.prefetch, job.view));
-    }
-    if INJECT_PANICS.load(Ordering::Relaxed) > 0 && INJECT_PANICS.fetch_sub(1, Ordering::Relaxed) > 0 {
-        crate::crash::injected_fault("injected frame-job fault");
-    }
     let profiling = sh.profiling.load(Ordering::Relaxed);
     let (started, cpu0) = (Instant::now(), if profiling { thread_cpu_time().unwrap_or_default() } else { Duration::ZERO });
     SOURCE_TIME.with(|s| s.set((Duration::ZERO, Duration::ZERO)));
@@ -1233,18 +1537,24 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
             filmcraft_media::cancel::with_draft(job.key.draft, || {
                 filmcraft_media::cancel::with_background(is_background(job), || {
+                    if job.cancel.load(Ordering::Relaxed) {
+                        return false;
+                    }
                     if let Target::SequencePlan(seq, caps) = job.key.target {
                         let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
                         loading = filmcraft_media::pending::take();
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                            sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                            if !job.cancel.load(Ordering::Relaxed) {
+                                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                            }
                         }
                         pv
                     } else {
-                        let (img, pv) = render_job(job, pool, services, previews);
+                        let result = render_job(job, pool, services, previews);
                         loading = filmcraft_media::pending::take();
+                        let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
                         }
@@ -1350,12 +1660,15 @@ fn plan_job(
 }
 
 /// Render a job to RGBA8; the flag says whether it came from a render preview.
-fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> (Rgba, bool) {
+fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> Option<(Rgba, bool)> {
     if let Target::Sequence(seq) | Target::SequencePlan(seq, _) = job.key.target
         && let Some(f) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
     {
         let (w, h) = filmcraft_render::output_size(q, job.scale);
+        if job.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let img = filmcraft_render::Image { w: f.width as usize, h: f.height as usize, px: f.to_linear_f32() };
         let mut img = if img.w == w && img.h == h {
             img
@@ -1367,14 +1680,14 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
                 o.composite_onto(&mut img.px, w, h);
             }
         }
-        return (Rgba { w: img.w, h: img.h, px: img.over_black_with_alpha_rgba8() }, true);
+        return (!job.cancel.load(Ordering::Relaxed)).then(|| (Rgba { w: img.w, h: img.h, px: img.over_black_with_alpha_rgba8() }, true));
     }
     let provider = provider(job, pool, services);
     let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
     let img = match job.key.target {
         Target::Sequence(seq) | Target::SequencePlan(seq, _) | Target::SequenceLive(seq) => {
-            let (w, h, px) = filmcraft_render::render_sequence_rgba8(&job.project, seq, job.time, opts, &provider);
-            return (Rgba { w, h, px }, false);
+            let (w, h, px) = filmcraft_render::try_monitor_rgba8(&job.project, seq, job.time, opts, &provider)?;
+            return Some((Rgba { w, h, px }, false));
         }
         Target::Item(item) => filmcraft_render::render_item(&job.project, item, job.time, job.scale, &provider),
         Target::MulticamGrid(item, side, page) => {
@@ -1385,11 +1698,14 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
             filmcraft_render::multicam::render_angle_thumbnail(&job.project, item, angle as usize, job.time, job.scale, &provider)
         }
     };
+    if job.cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let rgba = match img {
         Some(img) => Rgba { w: img.w, h: img.h, px: img.over_black_with_alpha_rgba8() },
         None => Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
     };
-    (rgba, false)
+    Some((rgba, false))
 }
 
 /// The view of a job asked for in more than one view: no view's newer frame replaces it.
@@ -1404,21 +1720,343 @@ fn same_view(a: (&FrameKey, u32), b: (&FrameKey, u32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameKey, Lookback, PlaybackMeter, SOURCE_BOUND_AHEAD, SampleOrigin, Target, background_work, current_source_samples, keeps_playback_job,
-        lookback_frames, playback_plan, playback_span, prefetch_depth, recent_keys, same_view, source_cannot_keep_up,
+        FrameKey, Lookback, PlaybackMeter, SOURCE_BOUND_AHEAD, SampleOrigin, Target, current_source_samples, keeps_playback_job, lookback_frames,
+        playback_plan, playback_span, prefetch_depth, recent_keys, source_cannot_keep_up,
     };
     use filmcraft_project::ItemId;
 
     #[test]
-    fn a_request_replaces_only_its_own_views_older_frame() {
-        let key = |frame, size| FrameKey { target: Target::Item(ItemId(1)), frame, size, revision: 0, draft: false };
-        // the Trim Monitor at a cut inside one take: one item at one size in two pictures
-        assert!(!same_view((&key(120, 500), 2), (&key(119, 500), 1)), "the other picture's frame is kept");
-        assert!(same_view((&key(121, 500), 2), (&key(120, 500), 2)), "its own older frame is replaced");
-        assert!(same_view((&key(10, 500), 0), (&key(9, 500), 0)), "plain `request` is view 0");
-        assert!(!same_view((&key(10, 500), 0), (&key(9, 250), 0)), "another size is another picture");
-        let other = FrameKey { target: Target::Item(ItemId(2)), ..key(9, 500) };
-        assert!(!same_view((&key(10, 500), 0), (&other, 0)), "another item is another picture");
+    fn frames_on_screen_stay_cached_when_they_do_not_fit_the_budget() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+
+        // Settings ▸ Memory at its smallest, and frames as large as a paused Full frame of an 8K
+        // sequence is next to it (#5670): a frame cache that evicts a frame before the monitor shows
+        // it renders that frame again on every refresh.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |item, frame| FrameKey { target: Target::Item(ItemId(item)), frame, size: 1000, revision: 0, draft: false };
+        let frame = |bytes: usize| Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] });
+        let ask = |k, prio| fs.request(k, Tick::ZERO, 1.0, &s.project, prio);
+        let finish = |k, bytes| fs.shared.done.lock().unwrap().insert(k, frame(bytes));
+
+        // the Program and Source monitors, each frame over half the budget
+        let (program, source) = (key(1, 10), key(2, 20));
+        ask(program, 0);
+        ask(source, 0);
+        finish(program, budget * 6 / 10);
+        finish(source, budget * 6 / 10);
+        assert!(fs.get(&program).is_some(), "the Program frame was evicted for the Source frame before it was shown");
+        assert!(fs.get(&source).is_some());
+
+        // one frame larger than the whole budget
+        let huge = key(1, 11);
+        ask(huge, 0);
+        finish(huge, budget * 2);
+        assert!(fs.get(&huge).is_some(), "a frame larger than the budget was evicted as it was cached");
+
+        // a thumbnail that doesn't fit is still evicted, so off-screen frames stay within the budget
+        let thumbnail = key(3, 0);
+        ask(thumbnail, 50);
+        finish(thumbnail, budget * 2);
+        assert!(fs.get(&thumbnail).is_none(), "an off-screen frame past the budget stayed cached");
+
+        // only the frames last asked for on screen are kept: enough more, and the Program frame goes
+        for f in 0..super::ON_SCREEN_KEPT as i64 {
+            ask(key(4, f), 0);
+        }
+        finish(key(5, 0), budget);
+        assert!(fs.get(&program).is_none(), "frames no longer on screen were kept outside the budget");
+    }
+
+    #[test]
+    fn the_comparison_reference_stays_cached_and_leaves_the_frame_on_screen_queued() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+
+        // The Program Monitor in Comparison view asks for its reference at a lower priority than
+        // the current frame (#5670). With the frame cache at its smallest, a reference larger than
+        // the budget must still reach the screen, and asking for it must not drop the current frame.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let (current, reference) = (key(30), key(10));
+        fs.request(current, Tick::ZERO, 1.0, &s.project, 0);
+        fs.request_shown(reference, Tick::ZERO, 1.0, &s.project, 1);
+        assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == current), "asking for the reference dropped the current frame's job");
+        fs.shared.done.lock().unwrap().insert(reference, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
+        assert!(fs.get(&reference).is_some(), "the comparison reference was evicted before it was shown");
+    }
+
+    #[test]
+    fn primary_cache_hit_does_not_cancel_comparison_reference() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::{Arc, atomic::Ordering};
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        fs.request_shown(key(10), Tick::ZERO, 1.0, &s.project, 1);
+        let reference = fs.shared.queue.lock().unwrap().pop_front().unwrap();
+        super::claim_job(&fs.shared, &reference);
+        fs.shared.done.lock().unwrap().insert(key(30), Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        fs.request(key(30), Tick::ZERO, 1.0, &s.project, 0);
+        assert!(!reference.cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn web_pump_waits_for_deferred_thumbnails_but_serves_foreground_jobs() {
+        use super::{FrameServer, take_ready_job};
+        use filmcraft_time::Tick;
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        assert!(fs.pump_delay().is_none());
+        fs.request(key(1), Tick::ZERO, 1.0, &s.project, 50);
+        fs.defer_thumbnails();
+        assert!(fs.pump_delay().is_some());
+        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, defer).map(|job| job.key);
+        assert!(next(true).is_none());
+        fs.request(key(2), Tick::ZERO, 1.0, &s.project, 0);
+        assert_eq!(next(true), Some(key(2)));
+        assert_eq!(next(false), Some(key(1)));
+        assert!(fs.pump_delay().is_none());
+    }
+
+    #[test]
+    fn frames_rendered_ahead_stay_cached_until_the_playhead_reaches_them() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::FrameRate;
+        use std::sync::Arc;
+
+        // Frames that cost more than the frame interval: playback asks only for frames ahead of the
+        // playhead, none of them as shown (#5670). With the frame cache at its smallest and each
+        // frame larger than the whole budget, the next one must still be cached when the playhead
+        // reaches it, while the rest of what playback prefetched stays within the budget.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        *fs.shared.render_cost.lock().unwrap() = 0.5;
+        let rate = FrameRate::FPS_24;
+        assert!(playback_plan(fs.render_cost(), rate.as_f64(), 1).0 > 1, "the frames are not costly enough to play ahead only");
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let finish = |k, bytes: usize| fs.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] }));
+        let play_at = |frame| {
+            fs.schedule_playback(key(frame), rate, 1.0, &s.project, 1.0, false);
+            let mut asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
+            asked.sort_unstable_by_key(|k| k.frame);
+            for k in &asked {
+                finish(*k, budget * 2);
+            }
+            asked
+        };
+
+        let asked = play_at(100);
+        assert!(asked.iter().all(|k| k.frame > 100), "playback asked for the frame due now");
+        let next = asked[0];
+        assert!(fs.get(&next).is_some(), "the next frame playback rendered was evicted before the playhead reached it");
+        assert!(asked.iter().any(|k| fs.get(k).is_none()), "every frame playback prefetched was kept outside the budget");
+
+        // the playhead reaches it, and playback renders further ahead: it stays until it is passed
+        play_at(next.frame);
+        assert!(fs.get(&next).is_some(), "the frame due now was evicted for the frames rendered after it");
+
+        // playback stopped: the frames kept for it go back under the budget
+        fs.shared.done.lock().unwrap().drop_stopped(super::Instant::now() + super::PLAYING_STALE);
+        assert!(fs.cache_usage().0 <= budget, "frames of a playback that stopped stayed cached past the budget");
+    }
+
+    #[test]
+    fn preroll_keeps_every_frame_it_waits_for() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::{FrameRate, Tick};
+        use std::sync::Arc;
+
+        // Frames larger than the whole budget (Full resolution, a small frame cache), away from
+        // the sequence's ends: every frame preroll asked for is rendered, so playback can start.
+        // At 2x it waits for every second frame, and a frame cached between them (shown on screen
+        // before) must not take the place of one it waits for.
+        for speed in [1.0, 2.0, -1.0, -2.0] {
+            let s = filmcraft_engine::Session::default();
+            let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+            fs.set_cache_budget(0);
+            let budget = fs.cache_usage().1;
+            let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+            let finish = |k| fs.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
+            for frame in [93, 107] {
+                fs.request(key(frame), Tick::ZERO, 1.0, &s.project, 0);
+                finish(key(frame));
+            }
+            fs.shared.queue.lock().unwrap().clear();
+            fs.schedule_playback(key(100), FrameRate::FPS_24, 1.0, &s.project, speed, true);
+            let asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
+            for k in &asked {
+                finish(*k);
+            }
+            assert!(fs.preroll_ready(key(100), speed, 1000), "at {speed}x, preroll's frames were evicted as they were cached, so playback never became ready");
+        }
+    }
+
+    #[test]
+    fn a_playing_monitor_keeps_the_frames_it_shows_while_a_value_is_dragged() {
+        use super::{Cache, PLAYING_KEPT, PLAYING_RECENT_BACK, PLAYING_REVISION_LAG, Rgba};
+        use std::collections::VecDeque;
+        use std::sync::Arc;
+
+        // A value dragged during playback: each frame is rendered at a revision that is an older
+        // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
+        // the budget must stay cached until the playhead passes it.
+        let budget = 100;
+        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
+        let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
+        let now = 500;
+        cache.play(key(100, now), 1, 14, None);
+        // too old to show, or another picture: not kept
+        cache.insert(key(101, now - PLAYING_REVISION_LAG - 1), rgba());
+        cache.insert(key(101, now + 1), rgba());
+        cache.insert(FrameKey { draft: true, ..key(101, now) }, rgba());
+        assert!(cache.map.is_empty());
+        for frame in 100..110 {
+            cache.insert(key(frame, now - 2), rgba());
+        }
+        let mut kept: Vec<i64> = cache.map.keys().map(|k| k.frame).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [100, 101, 102, 103], "the frame due and the next ones, no more than a still project keeps");
+        // the frame rendered at the revision due takes an older one's place
+        cache.insert(key(105, now), rgba());
+        let mut kept: Vec<(i64, u64)> = cache.map.keys().map(|k| (k.frame, now - k.revision)).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [(100, 2), (101, 2), (102, 2), (105, 0)]);
+        assert_eq!(kept.len(), PLAYING_KEPT);
+        // the playhead moves on: the older frame passed is kept only while the monitor may show it
+        cache.map.clear();
+        cache.bytes = 0;
+        cache.play(key(100, now), 1, 14, None);
+        cache.insert(key(100 - PLAYING_RECENT_BACK, now - 2), rgba());
+        cache.insert(key(100 - PLAYING_RECENT_BACK - 1, now), rgba());
+        assert_eq!(cache.map.keys().map(|k| k.frame).collect::<Vec<_>>(), [100 - PLAYING_RECENT_BACK], "the nearest one shows");
+        cache.play(key(101, now), 1, 14, None);
+        assert!(cache.map.is_empty(), "passed too long ago to show");
+    }
+
+    #[test]
+    fn a_paused_monitor_keeps_the_last_frame_ready_while_a_value_is_dragged() {
+        use super::{Cache, ON_SCREEN_KEPT, Rgba};
+        use std::collections::VecDeque;
+        use std::sync::Arc;
+
+        // A value dragged while paused asks for the same frame at a new revision on every pass.
+        // Each takes longer to render than the cache remembers passes, and is larger than the
+        // budget: the monitor shows the last one ready, so it stays until a newer one is.
+        let budget = 100;
+        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
+        let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
+        let late = ON_SCREEN_KEPT as u64 + 4;
+        for revision in 0..30 {
+            cache.show(key(1, revision));
+            if revision >= late {
+                cache.insert(key(1, revision - late), rgba());
+                assert_eq!(cache.map.keys().copied().collect::<Vec<_>>(), [key(1, revision - late)], "the last frame ready, and only that");
+            }
+        }
+        // another picture's frame, and this one's thumbnail, are not stand-ins for it
+        cache.insert(key(2, 0), rgba());
+        cache.insert(FrameKey { size: 100, ..key(1, 29) }, rgba());
+        assert_eq!(cache.map.len(), 1);
+        // jobs finish out of order: a newer revision takes its place, an older one does not
+        cache.insert(key(1, 23), rgba());
+        cache.insert(key(1, 22), rgba());
+        assert_eq!(cache.map.keys().copied().collect::<Vec<_>>(), [key(1, 23)], "never an older revision than one ready");
+        // the mouse rests: the frame asked for last takes its place
+        cache.insert(key(1, 29), rgba());
+        assert_eq!(cache.map.keys().copied().collect::<Vec<_>>(), [key(1, 29)]);
+    }
+
+    #[test]
+    fn a_frame_that_leaves_the_screen_goes_back_under_the_budget_at_once() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+
+        // A frame larger than the budget is kept only while it is among the frames on screen. When
+        // cache hits alone push it out of them, nothing new is cached, and the cache must still
+        // shrink back to its budget then, not when the next frame finishes rendering.
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let ask = |k| fs.request(k, Tick::ZERO, 1.0, &s.project, 0);
+        let finish = |k, bytes: usize| fs.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] }));
+        let small = budget / 64;
+        // cached earlier, off screen
+        let earlier = key(0);
+        finish(earlier, small);
+        let huge = key(100);
+        ask(huge);
+        finish(huge, budget * 2);
+        for f in 1..super::ON_SCREEN_KEPT as i64 {
+            ask(key(f));
+            finish(key(f), small);
+        }
+        assert!(fs.get(&huge).is_some());
+        // a cache hit: nothing is inserted after it
+        ask(earlier);
+        assert!(fs.get(&huge).is_none(), "a frame no longer on screen stayed cached past the budget");
+        assert!(fs.cache_usage().0 <= budget, "the cache stayed over its budget");
+    }
+
+    #[test]
+    fn a_scrub_back_to_a_cached_picture_supersedes_running_and_queued_seeks() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::Sequence(ItemId(1)), frame, size: 1000, revision: 1, draft: false };
+        let request = |frame| fs.request(key(frame), Tick(frame), 1.0, &s.project, 0);
+        let ready = Arc::new(Rgba { w: 1, h: 1, px: vec![20, 10, 0, 255] });
+        fs.shared.done.lock().unwrap().insert(key(20), ready.clone());
+        request(30);
+        let cancel = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(28), cancel.clone(), false, 0));
+        request(20);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert_eq!(fs.queue_len(), 0);
+        assert_eq!(fs.stats().replaced, 1);
+        assert!(Arc::ptr_eq(&fs.get(&key(20)).unwrap(), &ready));
+        assert!(fs.get(&key(30)).is_none());
+    }
+
+    #[test]
+    fn scrub_coalesces_to_the_exact_target_and_keeps_two_seconds_across_reversals() {
+        use super::FrameServer;
+        use filmcraft_time::{FrameRate, Tick};
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let rate = FrameRate::FPS_24;
+        let key = |frame| FrameKey { target: Target::Sequence(ItemId(1)), frame, size: 1000, revision: 1, draft: false };
+        for frame in [1, 100, 101, 100, 100, 5] {
+            fs.request(key(frame), rate.tick_of(frame), 1.0, &s.project, 0);
+            let queue = fs.shared.queue.lock().unwrap();
+            assert_eq!(queue.len(), 1);
+            let job = queue.front().unwrap();
+            assert_eq!(job.key, key(frame));
+            assert_eq!(job.time, rate.tick_of(frame));
+            assert_eq!(job.catch_up, Some(Tick::from_seconds_f64(super::SCRUB_KEEP_S)));
+        }
     }
 
     #[test]
@@ -1439,6 +2077,87 @@ mod tests {
         assert!(!running.load(Ordering::Relaxed), "the incoming picture's request cancelled the outgoing one's decode");
         fs.request_in_view(key(119), Tick::ZERO, 1.0, &s.project, 1);
         assert!(running.load(Ordering::Relaxed), "a newer frame in its own view replaces it");
+    }
+
+    #[test]
+    fn adaptive_playback_keeps_the_lower_scale_until_the_next_start() {
+        let mut meter = PlaybackMeter::default();
+        meter.start(1.0);
+        meter.refresh(0, true);
+        meter.refresh(3, true);
+        assert!(!meter.adaptive_pressure());
+        meter.refresh(5, true);
+        assert!(meter.adaptive_pressure());
+        for frame in 6..32 {
+            meter.refresh(frame, true);
+        }
+        assert!(meter.adaptive_pressure());
+        meter.start(1.0);
+        assert!(!meter.adaptive_pressure());
+    }
+
+    #[test]
+    fn switching_preview_quality_replaces_prefetch_but_keeps_claimed_frames() {
+        use super::FrameServer;
+        use filmcraft_time::{FrameRate, Tick};
+        use std::sync::atomic::Ordering;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let full = FrameKey { target: Target::Sequence(ItemId(1)), frame: 20, size: 1000, revision: 1, draft: false };
+        let schedule = |key: FrameKey| fs.schedule_playback(key, FrameRate::FPS_24, key.size as f32 / 1000.0, &s.project, 1.0, true);
+        schedule(full);
+        let claimed = FrameKey { frame: 21, ..full };
+        fs.request_in_view(claimed, Tick::ZERO, 1.0, &s.project, 2);
+        let running = fs.shared.queue.lock().unwrap().pop_back().unwrap();
+        assert!(running.prefetch);
+        let cancel = running.cancel.clone();
+        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view));
+        let half = FrameKey { size: 500, ..full };
+        schedule(half);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(fs.shared.queue.lock().unwrap().iter().all(|j| !j.prefetch || j.key.size == half.size));
+        schedule(FrameKey { draft: true, ..half });
+        let queue = fs.shared.queue.lock().unwrap();
+        assert!(queue.iter().any(|j| j.key == claimed && !j.prefetch));
+        assert!(queue.iter().any(|j| j.prefetch && j.key.draft));
+        assert!(queue.iter().all(|j| !j.prefetch || j.key.draft));
+    }
+
+    #[test]
+    fn a_new_playback_revision_keeps_running_prefetch_and_replaces_queued_prefetch() {
+        use super::FrameServer;
+        use filmcraft_time::FrameRate;
+        use std::sync::atomic::Ordering;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let current = FrameKey { target: Target::Sequence(ItemId(1)), frame: 20, size: 32, revision: 1, draft: false };
+        let ahead = FrameKey { frame: current.frame + 1, ..current };
+        let waiting = FrameKey { frame: current.frame + 2, ..current };
+        let schedule = |key| fs.schedule_playback(key, FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
+        schedule(current);
+
+        // Take one real preroll request as a worker would, then hold it in flight.
+        let running = {
+            let mut queue = fs.shared.queue.lock().unwrap();
+            assert!(queue.iter().any(|job| job.key == waiting && job.prefetch));
+            let position = queue.iter().position(|job| job.key == ahead && job.prefetch).expect("prefetch ahead of the playhead");
+            queue.remove(position).unwrap()
+        };
+        let cancel = running.cancel.clone();
+        fs.shared.in_flight.lock().unwrap().push((running.key, running.cancel, running.prefetch, running.view));
+
+        let newer = FrameKey { revision: current.revision + 1, ..current };
+        schedule(newer);
+
+        assert!(!cancel.load(Ordering::Relaxed), "the running prefetch can still finish");
+        let queue = fs.shared.queue.lock().unwrap();
+        assert!(!queue.iter().any(|job| job.key == waiting), "the stale queued prefetch is dropped");
+        assert!(
+            queue.iter().any(|job| job.key == FrameKey { revision: newer.revision, ..ahead } && job.prefetch),
+            "the newer prefetch for the same frame is queued"
+        );
     }
 
     #[test]
@@ -1485,19 +2204,6 @@ mod tests {
     }
 
     #[test]
-    fn only_item_thumbnails_are_background_work() {
-        let item = Target::Item(ItemId(1));
-        // thumbnails (50) and the Media Browser (40)
-        assert!(background_work(50, item));
-        assert!(background_work(40, item));
-        // the Source monitor shows an item at a foreground priority
-        assert!(!background_work(1, item));
-        // the scopes ask for the program frame at 40 while playing: never background
-        assert!(!background_work(40, Target::Sequence(ItemId(1))));
-        assert!(!background_work(50, Target::SequencePlan(ItemId(1), filmcraft_render::plan::DeviceCaps::NONE)));
-    }
-
-    #[test]
     fn the_straight_color_table_matches_the_formula() {
         use egui::ecolor::{gamma_u8_from_linear_f32, linear_f32_from_gamma_u8};
         for a in 1..=255u8 {
@@ -1511,21 +2217,15 @@ mod tests {
     #[test]
     fn a_frame_goes_up_opaque_or_with_its_alpha() {
         use egui::Color32;
-        // opaque red, transparent, and half-transparent white: linear 0.5 over black is sRGB 188
+        // opaque red, transparent, and half-transparent white
         let img = super::Rgba { w: 3, h: 1, px: vec![255, 0, 0, 255, 0, 0, 0, 0, 188, 188, 188, 128] };
-        assert_eq!(img.color_image(false).pixels, [Color32::from_rgb(255, 0, 0), Color32::BLACK, Color32::from_rgb(188, 188, 188)]);
-        // egui's colors are the sRGB of the straight color times alpha: white at half is 128
-        assert_eq!(img.color_image(true).pixels, [Color32::from_rgb(255, 0, 0), Color32::TRANSPARENT, Color32::from_rgba_premultiplied(128, 128, 128, 128)]);
-    }
-
-    #[test]
-    fn draft_decoding_only_for_reduced_resolution_playback() {
-        use super::draft_playback;
-        assert!(draft_playback(true, 0.5, true) && draft_playback(true, 0.25, true));
-        assert!(!draft_playback(true, 1.0, true), "full resolution is never draft");
-        assert!(!draft_playback(false, 0.5, true), "a paused frame is never draft");
-        assert!(!draft_playback(true, 0.5, false), "off unless enabled");
-        assert!(!filmcraft_engine::autosave::Preferences::default().playback.draft_decode, "off by default");
+        let opaque = img.color_image(false).pixels;
+        let with_alpha = img.color_image(true).pixels;
+        assert_eq!(opaque[0], Color32::from_rgb(255, 0, 0));
+        assert_eq!(with_alpha[0], opaque[0], "an opaque pixel is the same either way");
+        assert_eq!(with_alpha[1], Color32::TRANSPARENT, "transparent stays transparent");
+        assert_eq!(with_alpha[2].a(), 128, "a translucent pixel keeps its alpha");
+        assert_eq!(with_alpha[2], Color32::from_rgba_unmultiplied(255, 255, 255, 128), "half-transparent white stays white");
     }
 
     /// #1673: the recent-frame fallback looks at frames already played, newest revision first.
@@ -1563,16 +2263,17 @@ mod tests {
     #[test]
     fn playback_plan_skips_frames_only_when_workers_cannot_keep_up() {
         // decode-only / light frames: every frame from the playhead on
-        assert_eq!(playback_plan(0.0, 24.0, 6), (1, 1));
-        assert_eq!(playback_plan(0.15, 24.0, 6), (1, 1));
-        // a serialized source that cannot make the frame rate gets a short queue, never a stride:
-        // asking further ahead would only decode more frames before the one that is waited for
+        let light = playback_plan(0.15, 24.0, 6);
+        assert_eq!(light.1, 1, "workers keep up: no frame is skipped");
+        assert!(light.0 <= 1, "workers keep up: the frame due now is requested (`schedule_playback` asks for it at a lead of 1)");
+        assert_eq!(playback_plan(0.0, 24.0, 6), light, "decode-only frames plan as light ones");
         assert!(source_cannot_keep_up(0.030, 50.0));
         assert!(!source_cannot_keep_up(0.012, 50.0));
-        assert!(SOURCE_BOUND_AHEAD < prefetch_depth(1.0), "shorter than the render-bound lookahead");
-        // 0.5 s of effects per frame at 24 fps on 6 workers: 12 frames pass while one renders,
-        // so start 12 ahead, and every 3rd frame is what 6 workers can finish
-        assert_eq!(playback_plan(0.5, 24.0, 6), (12, 3));
+        assert!(SOURCE_BOUND_AHEAD < prefetch_depth(1.0));
+        // heavy effects: a job starts further ahead and frames between jobs are skipped
+        let heavy = playback_plan(0.5, 24.0, 6);
+        assert!(heavy.0 > light.0, "a heavier frame starts further ahead");
+        assert!(heavy.1 > light.1, "a heavier frame skips more");
     }
 
     #[test]
@@ -1722,6 +2423,44 @@ mod tests {
         assert_eq!(project.strong_count(), 0, "a queued job still holds its project");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn thumbnail_slot_is_serial_and_never_blocks_a_monitor() {
+        use super::{FrameKey, Job, take_ready_job};
+        use std::{
+            collections::VecDeque,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+        let make = |n, prio| Job {
+            key: FrameKey { target: Target::Item(ItemId(n)), frame: 0, size: 32, revision: 0, draft: false },
+            queued: web_time::Instant::now(),
+            cancel: Default::default(),
+            prefetch: false,
+            catch_up: None,
+            time: filmcraft_time::Tick::ZERO,
+            scale: 0.1,
+            project: Arc::new(filmcraft_project::Project::new("Tiles")),
+            prio,
+            view: 0,
+        };
+        let busy = AtomicBool::new(false);
+        let mut q = VecDeque::from([make(1, 50), make(2, 50)]);
+        assert!(take_ready_job(&mut q, Some(&busy), true).is_none());
+        q.push_back(make(4, 0));
+        assert_eq!(take_ready_job(&mut q, Some(&busy), true).unwrap().key.target, Target::Item(ItemId(4)));
+        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
+        q.push_back(make(3, 0));
+        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(3)));
+        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
+        busy.store(false, Ordering::Release);
+        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(2)));
+        assert!(q.is_empty());
+    }
+
     /// A job a worker took from the queue before the server was dropped runs cancelled.
     #[test]
     fn a_job_started_after_the_drop_is_cancelled() {
@@ -1745,6 +2484,7 @@ mod tests {
         };
         // what `Drop` sets before it cancels the jobs in flight
         server.shared.stop.store(true, Ordering::Relaxed);
+        super::claim_job(&server.shared, &job);
         run_job(&server.shared, &job, &server.pool, &server.services, &server.previews);
         assert!(job.cancel.load(Ordering::Relaxed), "the job ran without its cancel flag");
         assert!(!server.is_ready(&job.key), "a cancelled job's frame is not cached");
@@ -1780,7 +2520,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

@@ -19,6 +19,14 @@ cargo xtask web --dev           # unoptimised build (faster to compile, slow to 
 cargo xtask web --serve 8765    # build, then serve dist on http://127.0.0.1:8765/
 ```
 
+The Simplified Chinese interface font is a separate static asset, `filmcraft-cjk-sc.otf`, copied
+from the `CRAFT_FONTS_DIR` checkout (the manifest's `Noto Sans CJK SC` row). The app fetches it when
+Chinese is chosen. Without it the Chinese choice cannot draw, so set `CRAFT_FONTS_DIR` for a
+release. A failed download keeps the current language and shows a message; choosing Chinese again
+retries. Japanese is embedded in the wasm and Korean is served on demand under `fonts/ui/`, so
+neither takes this path. `apps/filmcraft-web/tests/smoke.mjs --language-fonts` checks the
+Chinese failure and retry flow in the browser.
+
 `--serve` is a tiny localhost-only static server that sends `Cross-Origin-Opener-Policy` /
 `Cross-Origin-Embedder-Policy`, so the page is cross-origin isolated like a production deployment
 should be. Any static server works (`python3 -m http.server -d target/web/dist 8765`); it must
@@ -47,9 +55,9 @@ panic on `wasm32-unknown-unknown` (use `filmcraft_engine::temp_dir`, `web_time`,
 |---|---|
 | frame worker threads | `FrameServer::pump`: queued frame jobs run on the UI thread between egui frames, highest priority first, within a time budget (24 ms while playing, 40 ms otherwise) |
 | export on a worker thread | `filmcraft_export::Exporter`: the export advances one frame per step from `Session::pump_jobs`, 30 ms per UI frame; progress shows in the header like on the desktop |
-| `std::fs` (`FsServices`) | `fs::WebServices`: a virtual file table. Picked/dropped files are `File` handles (never copied); files the app writes are kept in memory and offered as downloads |
-| file dialogs | File System Access `showOpenFilePicker` where available, else `<input type=file>`; drop files anywhere on the page |
-| crash-recovery journal | OPFS: `recovery/snapshot.fcproj` every 5 s while there are unsaved changes, plus copies of imported media in `media/`; the next visit reopens the snapshot |
+| `std::fs` (`FsServices`) | `fs::WebServices`: a virtual file table. `BrowserFiles` handles picks and drops by reference and paces downloads |
+| file dialogs | `BrowserFiles` opens the browser picker; files can also be dropped on the canvas |
+| crash-recovery journal | OPFS: the framework autosave timer writes `recovery/snapshot.fcproj` every 5 s while there are unsaved changes, plus copies of imported media in `media/`; the next visit reopens the snapshot |
 | cpal output | WebAudio `AudioWorklet` |
 | VideoToolbox & co. | WebCodecs `VideoDecoder` |
 | TCP control channel / MCP | `window.filmcraft` (below) |
@@ -139,8 +147,8 @@ const {job} = await filmcraft.execute("file.exportMedia", {format: "h264", path:
 ## Browser test
 
 `apps/filmcraft-web/tests/smoke.mjs` drives headless Chrome over the DevTools protocol (Node ≥ 22,
-no npm packages): load, demo playback, import of a generated MP4, playback, H.264 export
-(download). It writes screenshots and `report.json`:
+no npm packages): load, a save in a page that hosts the app, demo playback, import of a generated
+MP4, playback, H.264 export (download). It writes screenshots and `report.json`:
 
 ```sh
 cargo xtask web --serve 8765 &

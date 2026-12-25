@@ -243,8 +243,11 @@ fn safe_name(s: &str) -> String {
 }
 
 fn ensure_dir(s: &Session, dir: &str) {
-    if !s.services.export_in_memory() && !dir.is_empty() {
-        let _ = std::fs::create_dir_all(dir);
+    if !s.services.export_in_memory()
+        && !dir.is_empty()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("create_dir_all failed: {:?}", e.kind());
     }
 }
 
