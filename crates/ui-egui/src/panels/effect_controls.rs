@@ -613,6 +613,102 @@ mod graph_drag_tests {
         assert_eq!(after[1], second);
     }
 
+    /// A Bezier handle eases the curve on every move of its drag (#7063); the drag is one undo step, and Escape puts
+    /// the easing back.
+    #[test]
+    fn a_dragged_bezier_handle_eases_the_curve_before_the_release() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let mut first = Keyframe::new(item.source_in + Tick(item.duration.0 / 4), ParamValue::Float(20.0));
+        let mut second = Keyframe::new(item.source_in + Tick(item.duration.0 * 3 / 4), ParamValue::Float(80.0));
+        first.interp = Interpolation::Bezier;
+        second.interp = Interpolation::Bezier;
+        let index = item.effects.iter().position(|effect| effect.effect == "motion").unwrap();
+        item.effects[index].params.insert("rotation".into(), Param { value: first.value.clone(), keyframes: vec![first.clone(), second.clone()] });
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.keyframe_selection = vec![KeyframeRef { clip: clip.0, effect: index, param: "rotation".into(), mask: None, time: first.time }];
+        let mut harness = ui_harness(vec2(800.0, 300.0), app, move |ui, app| {
+            let item = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+            let effect = &item.effects[index];
+            let definition = effect.def().unwrap().param("rotation").unwrap();
+            let format = TimeFormat::timecode(app.session.sequence_rate());
+            let range = TimeRange::new(item.start, Tick(item.duration.0.max(1)));
+            let view = TimeView::fit(range, ui.available_width(), 0.0);
+            TimelineView::new("Graph", Bind::given(view), format, range.end()).show(ui, |ui, _| {
+                let at = ParamAt { clip, it: &item, idx: index, e: effect, mask: None, pd: definition };
+                graphs::show(app, ui, Cell::DetailLane, at, false);
+            });
+        });
+        let step = |harness: &mut egui_kittest::Harness<'_, FilmcraftApp>, event: Option<egui::Event>| {
+            harness.input_mut().events.extend(event);
+            let ctx = harness.ctx.clone();
+            crate::framework::before_input(&ctx, harness.state_mut());
+            ctx.request_repaint();
+            harness.step();
+        };
+        let keys_of = |harness: &egui_kittest::Harness<'_, FilmcraftApp>| {
+            harness.state().session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[index].params["rotation"].keyframes.clone()
+        };
+        let undo_steps = |harness: &egui_kittest::Harness<'_, FilmcraftApp>| harness.state().session.history.undo.len();
+        step(&mut harness, None);
+        let key_centre = |time: Tick| {
+            let id = format!("effectControls.rotation.graph.keyframe.{}", time.0);
+            harness.query_by(|node| node.author_id() == Some(id.as_str())).expect("the key").rect().center()
+        };
+        let (from, to) = (key_centre(first.time), key_centre(second.time));
+        let handle = egui::pos2(from.x + (to.x - from.x) * first.out_influence as f32, from.y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let before = undo_steps(&harness);
+
+        step(&mut harness, Some(egui::Event::PointerMoved(handle)));
+        step(&mut harness, Some(button(handle, true)));
+        let mut eased = first.out_influence;
+        for dx in [20.0, 40.0, 60.0] {
+            step(&mut harness, Some(egui::Event::PointerMoved(handle + vec2(dx, 0.0))));
+            let keys = keys_of(&harness);
+            assert!(keys[0].out_influence > eased, "the held handle has moved {dx} points: {} after {eased}", keys[0].out_influence);
+            assert_eq!(keys[1], second);
+            eased = keys[0].out_influence;
+        }
+        let held = harness.state().session.render_revision();
+        step(&mut harness, None);
+        assert_eq!(harness.state().session.render_revision(), held, "a pointer held still edits nothing");
+        // the release may come further on than the last move
+        let end = handle + vec2(80.0, 0.0);
+        step(&mut harness, Some(button(end, false)));
+        let released = keys_of(&harness)[0].out_influence;
+        assert!(released > eased, "the release's own position counts: {released} after {eased}");
+        assert_eq!(undo_steps(&harness), before + 1, "the drag is one undo step");
+
+        step(&mut harness, Some(egui::Event::PointerMoved(end)));
+        step(&mut harness, Some(button(end, true)));
+        step(&mut harness, Some(egui::Event::PointerMoved(end - vec2(50.0, 0.0))));
+        assert!(keys_of(&harness)[0].out_influence < released);
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        step(&mut harness, Some(escape));
+        step(&mut harness, Some(button(end, false)));
+        assert_eq!(keys_of(&harness)[0].out_influence, released, "Escape puts the easing back");
+        assert_eq!(undo_steps(&harness), before + 1);
+
+        step(&mut harness, Some(egui::Event::PointerMoved(end)));
+        step(&mut harness, Some(button(end, true)));
+        step(&mut harness, Some(button(end, false)));
+        assert_eq!(undo_steps(&harness), before + 1, "a click changes nothing");
+
+        step(&mut harness, Some(button(end, true)));
+        step(&mut harness, Some(button(end - vec2(2.0, 0.0), false)));
+        assert!(keys_of(&harness)[0].out_influence < released, "a nudge eases the curve too");
+        assert_eq!(undo_steps(&harness), before + 2, "the nudge is a step of its own");
+        harness.state_mut().session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(keys_of(&harness)[0].out_influence, released);
+
+        harness.state_mut().session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(keys_of(&harness), vec![first, second]);
+    }
+
     /// A double-click on the empty value graph keys the parameter there; a scalar takes the pointer's value.
     #[test]
     fn a_double_click_on_the_value_graph_adds_a_keyframe() {
