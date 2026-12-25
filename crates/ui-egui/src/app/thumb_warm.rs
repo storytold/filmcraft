@@ -8,7 +8,7 @@
 //! playback or a scrub owns the workers, and is bounded by the frame server's warm
 //! queue and byte budgets ([`FrameServer::request_warm`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use filmcraft_project::{ItemId, ItemKind};
@@ -38,7 +38,12 @@ pub(crate) struct ThumbWarm {
     revision: u64,
     side: u32,
     warmed: HashSet<(ItemId, u64, u32)>,
+    /// Strips enqueued but not yet known complete, keyed like `warmed`, valued by their
+    /// last sample's key: when that frame is cached the strip has run to the end. A strip
+    /// dropped by a playback pause never completes, so a rescan re-enqueues its remainder.
+    pending: HashMap<(ItemId, u64, u32), FrameKey>,
     refused_at: Option<Instant>,
+    was_busy: bool,
 }
 
 /// The times warm-up samples for one clip: its poster time, plus (when `grid`) an
@@ -65,7 +70,9 @@ impl ThumbWarm {
             self.epoch = epoch;
             self.revision = 0;
             self.warmed.clear();
+            self.pending.clear();
             self.refused_at = None;
+            self.was_busy = false;
         }
     }
 }
@@ -77,16 +84,21 @@ impl FilmcraftApp {
     pub(crate) fn warm_thumbnails(&mut self, pixels_per_point: f32) {
         let busy = self.playback.playing || self.source_playback.clock.playing || self.ui.monitors.iter().any(|m| m.editing_picture);
         if busy {
-            self.frames.pause_warm();
+            if !self.thumb_warm.was_busy {
+                self.frames.pause_warm();
+            }
+            self.thumb_warm.was_busy = true;
             return;
         }
+        let resumed = self.thumb_warm.was_busy;
+        self.thumb_warm.was_busy = false;
         let epoch = self.session.document_epoch;
         self.thumb_warm.fresh_for(epoch);
         let revision = self.session.revision;
         // A bin zoom change re-asks every card at a new side, so it re-warms too, even
         // though it need not move the session revision.
         let side0 = ThumbRequest::for_cell(self.session.prefs.project_panel.view.icon_size, pixels_per_point).side;
-        let changed = revision != self.thumb_warm.revision || side0 != self.thumb_warm.side;
+        let changed = revision != self.thumb_warm.revision || side0 != self.thumb_warm.side || resumed;
         let retry = self.thumb_warm.refused_at.is_some_and(|t| t.elapsed() >= REFUSED_RETRY);
         if !changed && !retry {
             return;
@@ -101,6 +113,14 @@ impl FilmcraftApp {
         // that decodes on demand behind the nearest-cached stand-in.
         let side = side0;
         let ids: Vec<ItemId> = proj.items.keys().copied().collect();
+        // Strips whose last sample landed are complete: promote them out of pending.
+        let pending_keys: Vec<((ItemId, u64, u32), FrameKey)> = self.thumb_warm.pending.iter().map(|(k, v)| (*k, *v)).collect();
+        for (wkey, last) in pending_keys {
+            if self.frames.contains(&last) {
+                self.thumb_warm.warmed.insert(wkey);
+                self.thumb_warm.pending.remove(&wkey);
+            }
+        }
         let mut refused = false;
         for id in ids {
             let rev = self.item_revision(id);
@@ -124,21 +144,29 @@ impl FilmcraftApp {
             let poster = filmcraft_engine::keyboard::poster_frame(item).unwrap_or(Tick(duration.0 * 3 / 10));
             let scale = side as f32 / src_w as f32;
             let est_bytes = (side as usize).saturating_mul(((side as u64 * src_h as u64) / src_w as u64).max(1) as usize).saturating_mul(4).max(1);
-            let mut pending = false;
+            let wkey = (id, rev, side);
+            let mut samples = Vec::new();
+            let mut last_key = None;
             for t in warm_times(duration, poster, is_media && hover_scrub) {
                 let frame = rate.frame_at(crate::panels::project::quantize(t));
                 let key = FrameKey { target: Target::Item(id), frame, size: side, revision: rev, draft: false };
-                if self.frames.get(&key).is_some() {
-                    continue;
-                }
-                if !self.frames.request_warm(key, rate.tick_of(frame), scale, &proj, est_bytes) {
-                    pending = true;
+                last_key = Some(key);
+                if !self.frames.contains(&key) {
+                    samples.push((key, rate.tick_of(frame), scale));
                 }
             }
-            if pending {
-                refused = true;
+            if samples.is_empty() {
+                self.thumb_warm.warmed.insert(wkey);
+                self.thumb_warm.pending.remove(&wkey);
+                continue;
+            }
+            let est_total = est_bytes.saturating_mul(samples.len());
+            if self.frames.request_warm_strip(samples, &proj, est_total) {
+                if let Some(last) = last_key {
+                    self.thumb_warm.pending.insert(wkey, last);
+                }
             } else {
-                self.thumb_warm.warmed.insert((id, rev, side));
+                refused = true;
             }
         }
         if refused {
@@ -174,7 +202,12 @@ mod tests {
         s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         let mut app = FilmcraftApp::new(s, &egui::Context::default());
         app.warm_thumbnails(1.0);
-        assert!(!app.thumb_warm.warmed.is_empty(), "at least one demo item's poster was warmed: {:?}", app.thumb_warm.warmed);
+        assert!(
+            !app.thumb_warm.warmed.is_empty() || !app.thumb_warm.pending.is_empty(),
+            "at least one demo item's poster was warmed or has a strip pending: warmed={:?} pending={:?}",
+            app.thumb_warm.warmed,
+            app.thumb_warm.pending.keys().collect::<Vec<_>>()
+        );
         app.frames.pause_warm();
     }
 }

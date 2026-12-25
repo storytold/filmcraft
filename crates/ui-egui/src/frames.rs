@@ -57,6 +57,11 @@ const MAX_WARM_QUEUED: usize = 256;
 /// Warm-up may hold at most this much of the frame cache (see also a quarter of the budget).
 const MAX_WARM_BYTES: usize = 192 << 20;
 
+/// Samples one warm-up strip job decodes before requeueing its remainder, so a hover
+/// scrub (priority [`BACKGROUND_PRIO`]) interleaves between chunks instead of waiting
+/// for a whole clip's walk.
+const STRIP_CHUNK: usize = 16;
+
 /// Whether a job is a thumbnail: a single item at a background priority. Sequence frames are never
 /// background, whatever their priority (the scopes ask for the program frame at 40 while playing,
 /// and must not turn the program's decoders into small ones).
@@ -202,6 +207,16 @@ struct Job {
     /// Queued speculatively by thumbnail warm-up: dropped and cancelled as a class when
     /// playback or a scrub takes the workers back, and evicted from the cache first.
     warm: bool,
+    /// A warm-up strip: decode `samples[next..]` chunk by chunk in this job, one
+    /// continuing decoder pass over the clip instead of a fresh seek per sample.
+    strip: Option<std::sync::Arc<WarmStrip>>,
+    /// Index of the next sample this strip job decodes.
+    strip_at: usize,
+}
+
+/// The samples of one warm-up strip (see [`Job::strip`]), in ascending time order.
+pub(crate) struct WarmStrip {
+    samples: Vec<(FrameKey, Tick, f32)>,
 }
 
 struct Shared {
@@ -1218,6 +1233,51 @@ impl FrameServer {
         }
     }
 
+    /// [`FrameServer::request_warm`] for a whole clip's worth of samples at once: one
+    /// strip job walks the samples in ascending order (chunked, so scrubs interleave),
+    /// skipping disposable frames between samples, and marks each result warm. `samples`
+    /// must already exclude cached frames (see [`FrameServer::contains`]); `est_bytes`
+    /// is their total estimated size, charged against the warm budget up front. Returns
+    /// whether the strip was queued.
+    pub fn request_warm_strip(&self, samples: Vec<(FrameKey, Tick, f32)>, project: &Arc<Project>, est_bytes: usize) -> bool {
+        if samples.is_empty() {
+            return true;
+        }
+        {
+            let q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            if q.iter().filter(|j| j.warm).count() >= MAX_WARM_QUEUED {
+                return false;
+            }
+        }
+        {
+            let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            if c.warm_bytes() + est_bytes > MAX_WARM_BYTES.min(c.budget / 4) {
+                return false;
+            }
+        }
+        let (key, time, scale) = samples[0];
+        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        q.push_back(Job {
+            key,
+            queued: Instant::now(),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            prefetch: false,
+            catch_up: None,
+            time,
+            scale,
+            project: project.clone(),
+            prio: WARM_PRIO,
+            view: 0,
+            scrub_thumb: false,
+            warm: true,
+            strip: Some(Arc::new(WarmStrip { samples })),
+            strip_at: 0,
+        });
+        drop(q);
+        self.shared.cv.notify_one();
+        true
+    }
+
     /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
     /// (the Program Monitor's comparison reference, the Reference monitor): the cache keeps it
     /// like the frame on screen. It is independent of foreground replacement,
@@ -1261,6 +1321,12 @@ impl FrameServer {
             scrub_thumb: false,
             warm: false,
         });
+    }
+
+    /// Whether `key` is in the cache, without marking anything used (warm-up asks
+    /// without promoting the warmed frames it is checking on a rescan).
+    pub(crate) fn contains(&self, k: &FrameKey) -> bool {
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k)
     }
 
     /// Whether the job is queued, already coming, or already cached. Warm-up asks so it
@@ -1384,6 +1450,8 @@ impl FrameServer {
             view,
             scrub_thumb,
             warm,
+            strip: None,
+            strip_at: 0,
         });
         drop(q);
         self.shared.cv.notify_one();
@@ -1862,6 +1930,62 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             }
                         }
                         pv
+                    } else if let Some(strip) = &job.strip {
+                        // One continuing decode pass over the samples, disposable frames
+                        // skipped between them (catch-up to each sample's time). The chunk
+                        // requeues its remainder so scrubs interleave; a cancelled chunk
+                        // drops the rest (the warm-up controller re-enqueues what is missing).
+                        let end = (job.strip_at + STRIP_CHUNK).min(strip.samples.len());
+                        let mut pv_any = false;
+                        for (key, time, scale) in &strip.samples[job.strip_at..end] {
+                            if job.cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let sub = Job {
+                                key: *key,
+                                queued: job.queued,
+                                cancel: job.cancel.clone(),
+                                prefetch: false,
+                                catch_up: Some(*time),
+                                time: *time,
+                                scale: *scale,
+                                project: job.project.clone(),
+                                prio: job.prio,
+                                view: 0,
+                                scrub_thumb: false,
+                                warm: true,
+                                strip: None,
+                                strip_at: 0,
+                            };
+                            let result = filmcraft_media::cancel::with_catch_up(Some(*time), || render_job(&sub, pool, services, previews));
+                            loading = filmcraft_media::pending::take();
+                            let Some((img, pv)) = result else { continue };
+                            pv_any |= pv;
+                            if !job.cancel.load(Ordering::Relaxed) && !loading {
+                                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_warm(*key, Arc::new(img));
+                            }
+                        }
+                        if !job.cancel.load(Ordering::Relaxed) && end < strip.samples.len() {
+                            let (key, time, scale) = strip.samples[end];
+                            sh.queue.lock().unwrap_or_else(PoisonError::into_inner).push_back(Job {
+                                key,
+                                queued: Instant::now(),
+                                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                                prefetch: false,
+                                catch_up: None,
+                                time,
+                                scale,
+                                project: job.project.clone(),
+                                prio: job.prio,
+                                view: 0,
+                                scrub_thumb: false,
+                                warm: true,
+                                strip: Some(strip.clone()),
+                                strip_at: end,
+                            });
+                            sh.cv.notify_one();
+                        }
+                        pv_any
                     } else {
                         let result = render_job(job, pool, services, previews);
                         loading = filmcraft_media::pending::take();
@@ -2770,6 +2894,8 @@ mod tests {
             view: 0,
             scrub_thumb: false,
             warm: false,
+            strip: None,
+            strip_at: 0,
         };
         let slots = (AtomicUsize::new(0), 1usize);
         let mut q = VecDeque::from([make(1, 50), make(2, 50)]);
@@ -2867,6 +2993,28 @@ mod tests {
         let q = fs.shared.queue.lock().unwrap();
         assert_eq!(q.len(), 1, "only the warm job was dropped");
         assert_eq!(q[0].key, key(2, 10), "the resting thumbnail job survives pause_warm");
+    }
+
+    #[test]
+    fn request_warm_strip_queues_one_chunked_job_for_the_whole_clip() {
+        use super::{FrameKey, FrameServer};
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 112, revision: 0, draft: false };
+        let samples: Vec<_> = (0..20).map(|i| (key(i * 15), filmcraft_time::Tick(i * 15), 0.03)).collect();
+        assert!(fs.request_warm_strip(samples, &p, 20_000), "the strip queues");
+        {
+            let q = fs.shared.queue.lock().unwrap();
+            assert_eq!(q.len(), 1, "twenty samples queue as one strip job, not twenty jobs");
+            let job = &q[0];
+            assert!(job.warm && job.strip.is_some() && job.strip_at == 0, "the strip head job carries the strip");
+            assert_eq!(job.prio, 60);
+        }
+        fs.pause_warm();
+        assert!(fs.shared.queue.lock().unwrap().is_empty(), "pause drops the queued strip (the controller re-enqueues its missing samples on resume)");
     }
 
     #[test]
@@ -3018,6 +3166,8 @@ mod tests {
             view: 0,
             scrub_thumb: false,
             warm: false,
+            strip: None,
+            strip_at: 0,
         };
         // what `Drop` sets before it cancels the jobs in flight
         server.shared.stop.store(true, Ordering::Relaxed);
