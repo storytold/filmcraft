@@ -762,9 +762,15 @@ fn dragging_the_cut_in_effect_controls_moves_it_with_the_transition() {
 
 /// With Start at Cut the cut is at the transition's edge, where a press over the transition grabs
 /// its In end, so the cut line is grabbed where it crosses clip A. A drag past what the clips
-/// allow stops where `timeline.roll` stops.
+/// allow stops where `timeline.roll` stops, also with a fade at the far end of clip B.
 #[test]
 fn the_cut_is_grabbed_over_the_clips_and_stops_at_the_rolls_limit() {
+    for fade in [false, true] {
+        drag_the_cut_to_the_rolls_limit(fade);
+    }
+}
+
+fn drag_the_cut_to_the_rolls_limit(fade: bool) {
     let mut d = Driver::demo();
     let c = d.crossing();
     d.click(&format!("timeline.transition.{}", c.id));
@@ -783,6 +789,15 @@ fn the_cut_is_grabbed_over_the_clips_and_stops_at_the_rolls_limit() {
         d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + by, "y": cy}, "steps": 8}));
         d.frames(3);
     };
+    if fade {
+        // over everything of clip B that the crossfade leaves
+        let q = d.exec("sequence.inspect", json!({}));
+        let clip = q["video"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).find(|i| i["clip"] == to).unwrap();
+        let taken = d.transition(c.id).unwrap()["duration"].as_i64().unwrap();
+        let frames = (clip["duration"].as_i64().unwrap() - taken) / frame_ticks(d.rate());
+        d.exec("sequence.applyVideoTransition", json!({"clip": to, "edge": "out", "frames": frames}));
+        d.click(&format!("timeline.transition.{}", c.id));
+    }
     let (cut0, start0) = (cut_of(&mut d), start_of(&mut d));
     assert_eq!(start0, cut0, "Start at Cut");
     drag_cut(&mut d, 20.0);

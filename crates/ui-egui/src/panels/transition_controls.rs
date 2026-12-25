@@ -383,11 +383,16 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
         if x.effect.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::AudioTransition) { TransitionKind::Audio } else { TransitionKind::Video };
     let name = x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name);
     let (left, right) = (x.from, x.to);
+    let a = left.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
+    let b = right.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
+    // the clips' own ends: `lo` and `hi` also stop at the transitions at their other ends, which limit no roll
+    let clips_start = a.as_ref().map_or(lo, |clip| clip.range.start);
+    let clips_end = b.as_ref().map_or(hi, |clip| clip.range.end());
     let roll = match (left, right) {
         (Some(a), Some(b)) => {
-            // the roll stays within the clips the transition joins, so their reach bounds the probe
-            let low = filmcraft_engine::commands::roll_delta(&app.session, a, b, lo - cut).unwrap_or(Tick::ZERO);
-            let high = filmcraft_engine::commands::roll_delta(&app.session, a, b, hi - cut).unwrap_or(Tick::ZERO);
+            // the roll stays within the clips the transition joins, so their ends bound the probe
+            let low = filmcraft_engine::commands::roll_delta(&app.session, a, b, clips_start - cut).unwrap_or(Tick::ZERO);
+            let high = filmcraft_engine::commands::roll_delta(&app.session, a, b, clips_end - cut).unwrap_or(Tick::ZERO);
             TimeRange::from_bounds(cut + low, cut + high)
         }
         _ => TimeRange::from_bounds(cut, cut),
@@ -399,13 +404,11 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
         .reach(TimeRange::from_bounds(lo, hi))
         .roll(roll)
         .ends(ends);
-    let a = left.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
-    let b = right.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
     let mut view = TimeView::fit(view_range, rect.width(), 0.0);
     let mut playhead = app.session.playhead();
     // the playhead's line runs from the ruler down the whole timeline, as production's
     let overlay = Overlay::default();
-    let output = TimelineView::new(tl!("Transition timeline"), Bind::bound(&mut view), format, hi)
+    let output = TimelineView::new(tl!("Transition timeline"), Bind::bound(&mut view), format, clips_end)
         .strip()
         .follow(FollowMode::None, false, playhead)
         .press_view(PressView::Held)

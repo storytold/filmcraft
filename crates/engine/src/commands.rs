@@ -5730,8 +5730,19 @@ pub(crate) fn plan_transition(s: &Session, p: &Value, kind: TrackKind) -> Result
             (None, None) => return Err(EngineError::Other("the edit point has no clip to transition on".into())),
         }
     };
+    // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
+    // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
+    let align = match str_p(p, "align") {
+        Some(a) => edit::transitions::Alignment::parse(a).ok_or_else(|| bad("transition", format!("`align` is center, start or end, not `{a}`")))?,
+        None => edit::transitions::Alignment::Center,
+    };
+    // Past a clip it joins, a transition would reach over the next cut and push the one there off it.
     let room = if from.is_some() && to.is_some() {
-        (cut - lo).min(hi - cut).mul_ratio(2, 1)
+        match align {
+            edit::transitions::Alignment::Start => hi - cut,
+            edit::transitions::Alignment::End => cut - lo,
+            _ => (cut - lo).min(hi - cut).mul_ratio(2, 1),
+        }
     } else if to.is_some() {
         hi - cut
     } else {
@@ -5741,12 +5752,6 @@ pub(crate) fn plan_transition(s: &Session, p: &Value, kind: TrackKind) -> Result
     if dur < rate.tick_of(1) {
         return Err(bad("transition", "no room for a transition at this cut: the clip(s) around it are shorter than a frame"));
     }
-    // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
-    // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
-    let align = match str_p(p, "align") {
-        Some(a) => edit::transitions::Alignment::parse(a).ok_or_else(|| bad("transition", format!("`align` is center, start or end, not `{a}`")))?,
-        None => edit::transitions::Alignment::Center,
-    };
     let (start, align) = if from.is_some() && to.is_some() {
         match align {
             edit::transitions::Alignment::Start => (cut, TransitionAlign::StartAtCut),

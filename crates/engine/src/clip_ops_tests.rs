@@ -2049,6 +2049,40 @@ fn fades_at_both_ends_of_a_clip_never_cross() {
     assert_eq!(fades(&s), [(0, 1), (9, 10)]);
 }
 
+/// A Start at Cut or End at Cut transition longer than the clip beside its cut stops at that clip's far end, so the
+/// ones on the next cuts stay on theirs.
+#[test]
+fn a_transition_added_off_centre_stays_inside_its_clips() {
+    // (clip lengths, the transitions added as (clip it starts, align, frames))
+    for (lengths, added) in
+        [([100, 20, 100], [(2, "start", 30), (1, "start", 30)].as_slice()), ([30, 20, 60], &[(1, "end", 28), (2, "end", 40), (0, "start", 30)])]
+    {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("edit.selectAll", json!({})).unwrap();
+        let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+        s.execute("edit.clear", json!({})).unwrap();
+        let rate = s.active_sequence().unwrap().settings.frame_rate;
+        let mut at = 0;
+        for frames in lengths {
+            let place = json!({"item": item, "track": "A1", "time": rate.tick_of(at).0, "sourceIn": 0, "duration": rate.tick_of(frames).0, "video": false});
+            s.execute("timeline.place", place).unwrap();
+            at += frames;
+        }
+        for &(n, align, frames) in added {
+            let clip = s.active_sequence().unwrap().audio_tracks[0].items[n].id.0;
+            s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "in", "align": align, "frames": frames})).unwrap();
+            let t = &s.active_sequence().unwrap().audio_tracks[0];
+            for x in &t.transitions {
+                let (from, to) = (x.from.and_then(|c| t.item(c)), x.to.and_then(|c| t.item(c)).unwrap());
+                assert!(x.duration >= rate.tick_of(1), "{lengths:?} after {align} on {n}: {:?}", x.range());
+                assert!(x.start >= from.map_or(to.start, |c| c.start) && x.end() <= to.end(), "{lengths:?} after {align} on {n}: {:?}", x.range());
+                assert!(x.start <= to.start && to.start <= x.end(), "{lengths:?} after {align} on {n}: {:?} left its cut", x.range());
+            }
+        }
+    }
+}
+
 /// Fades that cross on a locked track, as an older project can have them, stay as they are when something else is edited.
 #[test]
 fn crossing_fades_on_a_locked_track_are_left_alone() {
