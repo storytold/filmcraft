@@ -136,6 +136,14 @@ pub trait VideoSamples: Sync {
     }
 }
 
+/// Whether the decode with `d`, on hardware until then, ended because the hardware failed too far
+/// from the keyframe for software to have caught up. Fed from there, the software decoder would
+/// lack the pictures the next samples refer to: errors, or wrong pictures without one. The decode
+/// has to start over, which it does once, in software.
+fn lost_hardware<T>(r: &crate::Result<T>, d: &dyn VideoDecoder) -> bool {
+    d.replaced_hardware() && r.as_ref().is_err_and(|e| !matches!(e, CodecError::Cancelled))
+}
+
 /// The decoder a request gets from `s`: one with exact pictures when the request asks for them.
 /// A reader that offers a decoder with a tolerance for such a request (it makes its decoders from
 /// the registry and lacks a [`VideoSamples::make_exact_decoder`]) fails the request, as a picture
@@ -1077,7 +1085,13 @@ impl GopCache {
         }
         // with the lock held: see `isolated`
         let st = &mut *st;
-        isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
+        let hardware = st.decoder.as_ref().is_some_and(|d| !d.replaced_hardware());
+        let r = isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft));
+        if hardware && st.decoder.as_deref().is_some_and(|d| lost_hardware(&r, d)) {
+            st.next = usize::MAX;
+            return isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft));
+        }
+        r
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
@@ -1172,7 +1186,13 @@ impl GopCache {
     fn private_decode(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<(Taken, bool)> {
         let mut d = decoder_for(s, filmcraft_media::cancel::exact())?;
         let mut next = usize::MAX;
-        let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
+        let hardware = !d.replaced_hardware();
+        let mut out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n);
+        if hardware && lost_hardware(&out, d.as_ref()) {
+            next = usize::MAX;
+            out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n);
+        }
+        let out = out?;
         let picture = out.into_iter().filter(|p| p.pts <= want_pts).max_by_key(|p| p.pts).ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
         let pixels = match picture.frame.cpu_pixels() {
             Ok(pixels) => pixels,
