@@ -2995,8 +2995,12 @@ fn build() -> Vec<CommandSpec> {
         cmd!("sequence.deleteTrack", "Delete Track", [], None, r#"{"track":"V3"|id}"#, has_seq, |s, p| {
             let tr = track_p(s, p, "track", "sequence.deleteTrack")?.ok_or_else(|| bad("sequence.deleteTrack", "need `track`"))?;
             s.edit_sequence("Delete Track", |q, _, _| {
-                q.video_tracks.retain(|t| t.id != tr);
-                q.audio_tracks.retain(|t| t.id != tr);
+                for tracks in [&mut q.video_tracks, &mut q.audio_tracks] {
+                    if matches!(tracks.as_slice(), [only] if only.id == tr) {
+                        return Err(EngineError::Other("a sequence keeps at least one video and one audio track".into()));
+                    }
+                    tracks.retain(|t| t.id != tr);
+                }
                 Ok(())
             })?;
             Ok(Value::Null)

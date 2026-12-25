@@ -492,12 +492,18 @@ fn track_menu(app: &FilmcraftApp, track: Option<TrackId>) -> Vec<Node> {
         let video = seq.video_tracks.iter().any(|t| t.id == id);
         Some((id, video, track_label(seq, id)?))
     });
+    // a sequence keeps one track of each kind
+    let last = track.and_then(|id| {
+        let seq = app.session.active_sequence()?;
+        Some(seq.tracks(seq.track(id)?.kind).len() == 1)
+    });
     let item = |key: &str, text: &str, command: &str, params: serde_json::Value| {
         let key = match &placed {
             Some((_, _, label)) => format!("timeline.track.{label}.menu.{key}"),
             None => format!("timeline.tracks.menu.{key}"),
         };
-        Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), text).to_string()).enabled(app.session.is_enabled(command)).key(key))
+        let enabled = app.session.is_enabled(command) && !(command == "sequence.deleteTrack" && last == Some(true));
+        Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), text).to_string()).enabled(enabled).key(key))
     };
     let dialogs = |nodes: &mut Vec<Node>| {
         nodes.push(item("addTracks", "Add Tracks…", "sequence.addTracks", json!({})));
