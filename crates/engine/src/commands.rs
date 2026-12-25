@@ -479,27 +479,29 @@ fn resolve_effect_alias(name: &str) -> Option<&'static str> {
 
 /// Effect by id or display name. Names shared by several definitions ("Invert", "Volume",
 /// "Channel Volume") resolve to an applicable (non-intrinsic) effect whose kind matches the
-/// target clips' tracks.
-fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<&'static filmcraft_project::EffectDef> {
+/// target clips' tracks. A clip on a locked track does not count, unless every target is on one.
+/// With the effect comes whether the clips chose it, because its name is shared.
+fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<(&'static filmcraft_project::EffectDef, bool)> {
     if let Some(d) = filmcraft_project::find_effect(name) {
-        return Some(d);
+        return Some((d, false));
     }
     if let Some(alias_id) = resolve_effect_alias(name)
         && let Some(d) = filmcraft_project::find_effect(alias_id)
     {
-        return Some(d);
+        return Some((d, false));
     }
     let n = name.to_ascii_lowercase();
     let cands: Vec<_> = filmcraft_project::effect_defs().iter().filter(|e| e.name.to_ascii_lowercase() == n).collect();
     if cands.len() <= 1 {
-        return cands.first().copied().or_else(|| filmcraft_project::find_effect(&n));
+        return cands.first().copied().or_else(|| filmcraft_project::find_effect(&n)).map(|d| (d, false));
     }
     let on_audio = s.active_sequence().is_some_and(|q| {
         let clips = clips_p(s, p);
+        let clips = unlocked_effect_targets(s, &clips).unwrap_or(clips);
         !clips.is_empty() && clips.iter().all(|c| q.find_item(*c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
     });
     let want = if on_audio { filmcraft_project::EffectKind::Audio } else { filmcraft_project::EffectKind::Video };
-    cands.iter().find(|d| !d.intrinsic && d.kind == want).or_else(|| cands.iter().find(|d| !d.intrinsic)).or(cands.first()).copied()
+    cands.iter().find(|d| !d.intrinsic && d.kind == want).or_else(|| cands.iter().find(|d| !d.intrinsic)).or(cands.first()).map(|d| (*d, true))
 }
 
 pub(crate) fn clips_p(s: &Session, p: &Value) -> Vec<ClipId> {
@@ -839,6 +841,27 @@ fn slip_delta_p(s: &Session, p: &Value) -> Tick {
         .map(Tick)
         .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
         .unwrap_or_default()
+}
+
+/// Refuses a clip id the sequence does not hold, as `effects.remove` does. For ids the caller named.
+pub(crate) fn refuse_unknown_clips(s: &Session, clips: &[ClipId]) -> Result<()> {
+    match clips.iter().find(|c| s.active_sequence().is_none_or(|q| q.find_item(**c).is_none())) {
+        Some(c) => Err(edit::EditError::NoItem(*c).into()),
+        None => Ok(()),
+    }
+}
+
+/// The clips of `clips` an effect command may change: all but those on a locked track (a clip the
+/// sequence does not hold is not locked and stays). With only locked
+/// clips the command is refused, as `timeline.trim` refuses a locked clip, so a locked track keeps
+/// its effects as they are while a mixed selection still changes its unlocked clips.
+pub fn unlocked_effect_targets(s: &Session, clips: &[ClipId]) -> Result<Vec<ClipId>> {
+    let locked = |c: &ClipId| s.active_sequence().is_some_and(|q| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| tr.locked)));
+    let open: Vec<ClipId> = clips.iter().copied().filter(|c| !locked(c)).collect();
+    if open.is_empty() && !clips.is_empty() {
+        return Err(edit::EditError::Locked.into());
+    }
+    Ok(open)
 }
 
 /// Clips an audio effect should land on: audio ids as given, plus the linked audio of any video
@@ -3875,7 +3898,7 @@ fn build() -> Vec<CommandSpec> {
         // ================= Effects =================
         cmd!("effects.apply", "Apply Effect", [], None, r#"{"clips":[id]?,"effect":"gaussian_blur|Gaussian Blur|…"}"#, has_seq, |s, p| {
             let name = str_p(p, "effect").ok_or_else(|| bad("effects.apply", "need `effect`"))?;
-            let def = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
+            let (def, by_clips) = resolve_effect_name(s, p, name).ok_or_else(|| bad("effects.apply", format!("unknown effect `{name}`")))?;
             if filmcraft_project::graphic::is_layer_id(def.id) {
                 return Err(bad("effects.apply", "graphic layers are added with graphics.newText / graphics.newShape"));
             }
@@ -3888,13 +3911,19 @@ fn build() -> Vec<CommandSpec> {
             if clips.is_empty() {
                 return Err(bad("effects.apply", "select clips first"));
             }
+            if p.get("clips").is_some_and(Value::is_array) || clip_p(p, "clip").is_some() {
+                refuse_unknown_clips(s, &clips)?;
+            }
             let is_audio = def.kind == filmcraft_project::EffectKind::Audio;
+            // A locked clip had no part in what a shared name means, so the effect does not reach sound through it either.
+            let clips = if by_clips { unlocked_effect_targets(s, &clips)? } else { clips };
             // Audio effects belong on audio clips. A video clip in an A/V pair is retargeted to
             // its linked audio so double-click / drop on the picture still applies Parametric EQ.
             let clips = if is_audio { audio_effect_targets(s, &clips) } else { clips };
             if clips.is_empty() {
                 return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
             }
+            let clips = unlocked_effect_targets(s, &clips)?;
             let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let label = format!("Apply {}", def.name);
             // standard effects run on the clip's source picture, so "auto" points (the centre) are
@@ -3937,6 +3966,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
+            unlocked_effect_targets(s, &[c])?;
             // the selected effect: where it is, and its selection once the effect at `idx` is gone
             let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
             let sel = s.state.selected_effect.clone().filter(|e| e.clip == c).and_then(|e| e.index(&effects));
@@ -3982,6 +4012,7 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
+                unlocked_effect_targets(s, &[c])?;
                 let pid = str_p(p, "param").ok_or_else(|| bad("effects.setParam", "need `param`"))?.to_string();
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));

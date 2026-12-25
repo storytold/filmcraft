@@ -324,6 +324,12 @@ fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
             app.ui.status = tl!("The clip's effects changed while the LUT was chosen; the LUT was not set.").to_string();
             return;
         }
+        // The track may have been locked meanwhile. Refused before the import: taking an import back leaves the project
+        // marked as changed.
+        if let Err(err) = filmcraft_engine::commands::unlocked_effect_targets(&app.session, &[clip]) {
+            app.ui.status = err.to_string();
+            return;
+        }
         let result = app.session.edit_group(label, |session| {
             let reference = session.execute("lut.import", json!({"path": path}))?["ref"].clone();
             let mut params = json!({"clip": clip.0, "effect": idx, "param": param, "value": reference});

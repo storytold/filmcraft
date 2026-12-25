@@ -966,6 +966,10 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if clips.is_empty() {
         return Err(bad("presets.apply", "select clips first"));
     }
+    if p.get("clips").is_some_and(Value::is_array) {
+        crate::commands::refuse_unknown_clips(s, &clips)?;
+    }
+    let clips = crate::commands::unlocked_effect_targets(s, &clips)?;
     let has_video = preset.effects.iter().any(|e| e.def().is_some_and(|d| d.kind != filmcraft_project::EffectKind::Audio));
     let has_audio = preset.effects.iter().any(|e| e.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::Audio));
     let sizes: Vec<(ClipId, (u32, u32))> = {

@@ -204,8 +204,8 @@ fn export_cube(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "path": path, "size": size, "bytes": text.len(), "leftOut": left_out}))
 }
 
-/// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
-pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
+/// The video clip a Color Grading command goes to, and whether it has Color Grading already.
+fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipId, bool)> {
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
     let video = |c: &ClipId| seq.find_item(*c).is_some_and(|(t, _)| seq.track(t).is_some_and(|t| t.kind == TrackKind::Video));
     let has = |c: &ClipId| seq.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.effect == "lumetri"));
@@ -214,10 +214,20 @@ pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(Cli
         Some(_) => return Err(bad(cmd, "not a video clip")),
         None => {
             let sel: Vec<ClipId> = s.state.selection.iter().copied().filter(video).collect();
+            // a locked clip is chosen only when every selected one is locked: the command then refuses it
+            let sel = crate::commands::unlocked_effect_targets(s, &sel).unwrap_or(sel);
             sel.iter().copied().find(has).or(sel.first().copied()).ok_or_else(|| bad(cmd, "select a video clip"))?
         }
     };
-    if !has(&clip) {
+    Ok((clip, has(&clip)))
+}
+
+/// The target clip and the index of its Color Grading effect (applying Color Grading when missing).
+pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(ClipId, usize)> {
+    let (clip, has) = lumetri_target(s, p, cmd)?;
+    // every Color Grading command comes through here: a locked clip keeps the grade it has
+    crate::commands::unlocked_effect_targets(s, &[clip])?;
+    if !has {
         s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}))?;
     }
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
@@ -239,6 +249,9 @@ pub(crate) fn set_lumetri_param(s: &mut Session, clip: ClipId, idx: usize, param
 
 fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
     let cmd = if param == "input_lut" { "lumetri.setInputLut" } else { "lumetri.setLook" };
+    // refused before the import: a locked clip must not leave the LUT in the project
+    let (target, _) = lumetri_target(s, p, cmd)?;
+    crate::commands::unlocked_effect_targets(s, &[target])?;
     let r = match (str_p(p, "path"), str_p(p, "lut")) {
         (Some(path), _) => {
             let path = path.to_string();
@@ -472,6 +485,10 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if clips.is_empty() {
         return Err(bad(cmd, "select clips first"));
     }
+    if p.get("clips").is_some_and(Value::is_array) || crate::commands::clip_p(p, "clip").is_some() {
+        crate::commands::refuse_unknown_clips(s, &clips)?;
+    }
+    let clips = crate::commands::unlocked_effect_targets(s, &clips)?;
     let inst = preset.instance();
     let n = s.edit_sequence(&format!("Apply {}", preset.name), |q, _, _| {
         let mut n = 0;
@@ -481,11 +498,12 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
                 n += 1;
             }
         }
+        // refused inside the edit, so a list with no video clip left records no undo step
+        if n == 0 {
+            return Err(bad(cmd, "no video clips among the clips"));
+        }
         Ok(n)
     })?;
-    if n == 0 {
-        return Err(bad(cmd, "no video clips among the clips"));
-    }
     Ok(json!({"preset": preset.name, "clips": n}))
 }
 
@@ -515,29 +533,35 @@ fn preset_thumbnails(s: &mut Session, p: &Value) -> Result<Value> {
 /// clip at the playhead to the sequence frame at the reference time. Sets the three wheels, their
 /// lightness and Basic saturation in one undo step.
 fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
-    let (clip, idx) = lumetri_clip(s, p, "lumetri.applyMatch")?;
+    // everything that can refuse the match comes before Color Grading goes on the clip: a refused match changes nothing
+    let (target, _) = lumetri_target(s, p, "lumetri.applyMatch")?;
+    crate::commands::unlocked_effect_targets(s, &[target])?;
     let seq_id = s.state.active_sequence.ok_or_else(|| bad("lumetri.applyMatch", "no active sequence"))?;
     let reference_t = time_p(s, p, "reference").ok_or_else(|| bad("lumetri.applyMatch", "need `referenceTime`, `referenceFrame` or `referenceTimecode`"))?;
     let skin = bool_p(p, "faceDetection").unwrap_or(true);
     let q = s.active_sequence().ok_or_else(|| bad("lumetri.applyMatch", "no active sequence"))?;
-    let (_, it) = q.find_item(clip).ok_or_else(|| bad("lumetri.applyMatch", "no such clip"))?;
+    let (_, it) = q.find_item(target).ok_or_else(|| bad("lumetri.applyMatch", "no such clip"))?;
     let t = s.playhead().clamp(it.start, it.end() - filmcraft_time::Tick(1));
     if it.range().contains(reference_t) {
         return Err(bad("lumetri.applyMatch", "the reference frame is inside the clip being matched; pick a frame from another shot"));
     }
-    let base = it.effects[idx].clone();
     // the current shot as Color Grading sees it: the clip with its Color Grading switched off
     let mut probe = (*s.project).clone();
-    if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(clip)) {
-        pi.effects[idx].enabled = false;
+    if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(target))
+        && let Some(e) = pi.effects.iter_mut().find(|e| e.effect == "lumetri")
+    {
+        e.enabled = false;
     }
     let provider = s.media.provider(s.project.clone(), s.services.clone());
     let opts = filmcraft_render::RenderOptions { scale: 0.25, working_output: true, ..Default::default() };
     let current =
-        filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
+        filmcraft_render::render_clip(&probe, seq_id, target, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
     let reference = filmcraft_render::render_sequence(&s.project, seq_id, reference_t, opts, &provider);
+    let (clip, idx) = lumetri_clip(s, p, "lumetri.applyMatch")?;
+    let (_, it) = s.active_sequence().and_then(|q| q.find_item(clip)).ok_or_else(|| bad("lumetri.applyMatch", "no such clip"))?;
+    let base = it.effects.get(idx).ok_or_else(|| bad("lumetri.applyMatch", "no Color Grading"))?;
     // the grade as the preview shows it at the playhead: keyframed settings (curves) at that time
-    let m = filmcraft_render::color_match::solve(&current, &reference, &base, it.effect_time_at(t), skin);
+    let m = filmcraft_render::color_match::solve(&current, &reference, base, it.effect_time_at(t), skin);
     let v2 = |a: [f32; 2]| ParamValue::Vec2(filmcraft_geom::Vec2::new(a[0] as f64, a[1] as f64));
     let values = [
         ("wheel_shadows", v2(m.shadows)),

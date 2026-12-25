@@ -94,6 +94,24 @@ fn effect_controls_lut_rows_pick_a_lut() {
     assert_eq!(e["params"]["input_lut"]["value"], json!("Text(\"\")"), "{e}");
 }
 
+/// Opens the Input LUT list in Effect Controls and picks Browse…
+fn browse_for_input_lut(d: &mut Driver) {
+    d.click("effectControls.lumetri.input_lut");
+    d.frames(2);
+    // Browse… is the list's last entry, below the LUTs; the list is taller than the room beside the row (as in
+    // production at this size), so the wheel over it scrolls Browse… into view first
+    assert!(d.has("effectControls.lumetri.input_lut.lut.none"), "the LUT list is open");
+    let over = d.expect_rect("effectControls.lumetri.input_lut.lut.none");
+    for _ in 0..20 {
+        if d.has("effectControls.lumetri.input_lut.browse") {
+            break;
+        }
+        d.ok("ui.scroll", json!({"x": over[0] + over[2] / 2.0, "y": over[1] + over[3] / 2.0, "dy": -120.0}));
+        d.frames(2);
+    }
+    d.click("effectControls.lumetri.input_lut.browse");
+}
+
 #[test]
 fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     // Browse… imports the picked file into the LUT library and sets the row; one undo takes both back
@@ -119,20 +137,7 @@ fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     d.frames(4);
     let luts = |d: &mut Driver| d.harness.state().session.project.luts.len();
     let before = luts(&mut d);
-    d.click("effectControls.lumetri.input_lut");
-    d.frames(2);
-    // Browse… is the list's last entry, below the LUTs; the list is taller than the room beside the row (as in
-    // production at this size), so the wheel over it scrolls Browse… into view first
-    assert!(d.has("effectControls.lumetri.input_lut.lut.none"), "the LUT list is open");
-    let over = d.expect_rect("effectControls.lumetri.input_lut.lut.none");
-    for _ in 0..20 {
-        if d.has("effectControls.lumetri.input_lut.browse") {
-            break;
-        }
-        d.ok("ui.scroll", json!({"x": over[0] + over[2] / 2.0, "y": over[1] + over[3] / 2.0, "dy": -120.0}));
-        d.frames(2);
-    }
-    d.click("effectControls.lumetri.input_lut.browse");
+    browse_for_input_lut(&mut d);
     let requests = files.requests();
     assert_eq!(requests.len(), 1, "one file picker: {requests:?}");
     assert_eq!(requests[0].kind, PickKind::Open, "it opens an existing file");
@@ -148,6 +153,34 @@ fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     assert_eq!(luts(&mut d), before, "one undo removes the import too");
     let e = lumetri(&mut d, clip);
     assert_eq!(e["params"]["input_lut"]["value"], json!("Text(\"\")"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The track may be locked while the file picker is open: the picked LUT is refused before it is imported, so nothing in
+/// the project changes, not even its revision (which marks a saved project as changed).
+#[test]
+fn effect_controls_lut_browse_on_a_track_locked_meanwhile_changes_nothing() {
+    let dir = std::env::temp_dir().join(format!("fc-lut-browse-locked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("plain.cube");
+    std::fs::write(&path, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+    let mut d = Driver::demo();
+    let files = d.scripted_files();
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    d.frames(4);
+    browse_for_input_lut(&mut d);
+    d.exec("timeline.setTrack", json!({"track": "V1", "locked": true}));
+    let state = |d: &Driver| (d.harness.state().session.revision, d.harness.state().session.project.luts.len());
+    let before = state(&d);
+    files.answer_next(Picked::Paths(vec![path])).unwrap();
+    d.frames(6);
+    let status = d.harness.state().ui.status.clone();
+    assert!(status.contains("locked"), "{status}");
+    assert_eq!(state(&d), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
