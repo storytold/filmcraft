@@ -663,6 +663,10 @@ fn weights(n_src: usize, n_dst: usize) -> Vec<(usize, Vec<f32>)> {
 }
 
 fn resample_axis(src: &Image, n: usize, horizontal: bool) -> Image {
+    // an image whose buffer was refused stays empty
+    if src.px.is_empty() {
+        return Image::new(0, 0);
+    }
     let (w, h) = if horizontal { (n, src.h) } else { (src.w, n) };
     if (horizontal && n == src.w) || (!horizontal && n == src.h) {
         return src.clone();
@@ -850,6 +854,14 @@ mod overlay_budget_tests {
         assert_eq!((out.w, out.h), (6000, 1));
         assert!(out.px.iter().all(|v| (v - 0.5).abs() < 1e-4));
     }
+
+    #[test]
+    fn an_image_without_a_buffer_stays_empty() {
+        for (w, h) in [(4, 4), (0, 4), (4, 0)] {
+            assert!(resample(&Image::new(0, 0), w, h).px.is_empty());
+        }
+    }
+
     /// A 3 x 2 PNG whose six pixels all differ, carrying `exif` in an eXIf chunk.
     fn wide_png(exif: Option<Vec<u8>>) -> Vec<u8> {
         let pixels: Vec<u8> = (0..6u8).flat_map(|i| [40 * i, 255 - 40 * i, 90]).collect();

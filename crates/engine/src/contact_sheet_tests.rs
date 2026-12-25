@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use filmcraft_media::DemoScene;
 use filmcraft_project::gtemplate::base64_decode;
-use filmcraft_project::{ItemId, Sequence};
+use filmcraft_project::{ItemId, Sequence, TrackItem};
+use filmcraft_render::Image;
 use filmcraft_time::{FrameRate, Tick};
 use image::RgbaImage;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::contact_sheet::resized;
 use crate::media_test_util::{make_movie, make_movie_at, session_with, tmp_dir};
 
 const SHEET: &str = "file.exportContactSheet";
@@ -276,6 +278,31 @@ fn the_session_is_left_as_it_was() {
 }
 
 #[test]
+fn the_frames_of_too_many_edits_are_refused() {
+    let mut c = cut();
+    let frame = c.ticks(1);
+    c.edit_sequence(|q| {
+        let clip = q.video_tracks[0].items[0].clone();
+        q.video_tracks[0].items = (0..100).map(|k| TrackItem { start: Tick(2 * k * frame), duration: Tick(2 * frame), ..clip.clone() }).collect();
+        q.audio_tracks[0].items.clear();
+    });
+    // 101 edits: the first has no frame before it
+    assert!(c.error(json!({"edits": {}})).contains("at most 200 frames"));
+    let all_but_one = c.s.execute(SHEET, json!({"edits": {"start": 1}, "width": 64})).unwrap();
+    assert_eq!(all_but_one["frames"].as_array().unwrap().len(), 200);
+}
+
+#[test]
+fn a_picture_without_memory_for_it_is_no_picture() {
+    let mut frame = Image::new(1, 1);
+    frame.px.fill(1.0);
+    assert!(resized(&frame, (64, 36)).is_some());
+    let past_the_limit = (1 << 16, 1 << 16);
+    assert!(resized(&frame, past_the_limit).is_none());
+    assert!(resized(&Image::new(0, 0), (64, 36)).is_none());
+}
+
+#[test]
 fn what_does_not_fit_is_refused_and_nothing_is_written() {
     let mut c = cut();
     let path = c.file("refused.png");
@@ -286,7 +313,8 @@ fn what_does_not_fit_is_refused_and_nothing_is_written() {
         (json!({"times": ["0"]}), "neither ticks nor a time object"),
         (json!({"edits": {"start": "0"}}), "`start` must be ticks or a time object"),
         (json!({"times": [-1]}), "non-negative"),
-        (json!({"times": vec![0; 201]}), "201 frames are too many"),
+        (json!({"times": vec![0; 201]}), "at most 200 frames"),
+        (json!({"times": vec!["0"; 201]}), "at most 200 frames"),
         (json!({"times": [0], "width": 63}), "width must be 64 to 1920"),
         (json!({"times": [0], "width": 1921}), "width must be 64 to 1920"),
         (json!({"times": [0], "columns": 0}), "columns must be 1 to 32"),

@@ -37,7 +37,7 @@ use filmcraft_edit as edit;
 pub use filmcraft_export::still::StillFormat;
 use filmcraft_geom::Vec2;
 use filmcraft_project::{ClipId, ItemKind, ParamValue, Sequence, TrackId, TrackKind};
-use filmcraft_time::Tick;
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, has_selection, has_seq, item_p, slip_together, time_p, with_links};
@@ -604,12 +604,21 @@ pub fn frame_export_target(s: &Session, p: &Value) -> Result<FrameExportTarget> 
     if rate.num <= 0 || rate.den <= 0 || requested.0 < 0 {
         return Err(bad(CMD, "frame rate must be positive and time non-negative"));
     }
+    if !frame_length_fits_ticks(rate) {
+        return Err(bad(CMD, "frame time exceeds the supported range"));
+    }
     let t = bounds.map(|(a, b)| requested.clamp(a, Tick(b.0.saturating_sub(1)).max(a))).unwrap_or(requested);
     let mut time = rate.snap(t);
     if let Some((a, _)) = bounds {
         time = time.max(a);
     }
     Ok(FrameExportTarget { source, item, time, name: pi.name.clone(), width, height })
+}
+
+/// Whether one frame at `rate` lasts at least one tick and no more than a [`Tick`] can hold.
+fn frame_length_fits_ticks(rate: FrameRate) -> bool {
+    let ticks = i128::from(filmcraft_time::TICKS_PER_SECOND) * i128::from(rate.den) / i128::from(rate.num);
+    (1..=i128::from(i64::MAX)).contains(&ticks)
 }
 
 /// The full-resolution picture a file gets of `target`; `None` when a Source frame cannot be decoded.

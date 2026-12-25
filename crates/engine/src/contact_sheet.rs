@@ -104,15 +104,17 @@ fn cells(s: &Session, p: &Value) -> Result<Vec<Cell>> {
         (None, Some(edits)) => frames_beside_edits(s.project.sequence(shown.item).ok_or(EngineError::NoSequence)?, edits)?,
         _ => return Err(bad(CMD, "give either `times` or `edits`")),
     };
-    if wanted.len() > MAX_CELLS {
-        return Err(bad(CMD, format!("{} frames are too many for one sheet (at most {MAX_CELLS})", wanted.len())));
-    }
     let cell = |(time, edit)| frame_at(s, p, time).map(|frame| Cell { timecode: clock.timecode(frame.time), frame, edit });
     wanted.into_iter().map(cell).collect()
 }
 
+fn check_count(frames: usize) -> Result<()> {
+    if frames > MAX_CELLS { Err(bad(CMD, format!("a sheet has at most {MAX_CELLS} frames"))) } else { Ok(()) }
+}
+
 fn asked_times(times: &Value, clock: Clock) -> Result<Vec<(Tick, Option<Edit>)>> {
     let times = times.as_array().filter(|t| !t.is_empty()).ok_or_else(|| bad(CMD, "times must be a list of at least one time"))?;
+    check_count(times.len())?;
     let time = |t: &Value| {
         tick_or_time(t, clock.rate, clock.drop_frame).ok_or_else(|| {
             bad(CMD, format!("{t} in times is neither ticks nor a time object like {{\"seconds\": n}}, {{\"frame\": n}} or {{\"timecode\": \"…\"}}"))
@@ -134,7 +136,10 @@ fn frames_beside_edits(seq: &Sequence, edits: &Value) -> Result<Vec<(Tick, Optio
         let side = move |f| if f < after { "before" } else { "after" };
         ((after - per_side).max(0)..after + per_side).map(move |f| (rate.tick_of(f), Some(Edit { at, side: side(f) })))
     };
-    Ok(edit_points(seq, edits)?.into_iter().flat_map(beside).collect())
+    // one more than fits is enough to refuse the rest
+    let frames: Vec<_> = edit_points(seq, edits)?.into_iter().flat_map(beside).take(MAX_CELLS + 1).collect();
+    check_count(frames.len())?;
+    Ok(frames)
 }
 
 /// The edit points from `start` to `end`, both included, on the given tracks or on all of them.
@@ -248,13 +253,17 @@ fn draw(s: &Session, cells: &[Cell], look: &Look) -> Result<(Sheet, Vec<OfflineM
     let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).recording();
     let mut sheet = Sheet::new(cells.len(), look.columns, look.cell());
     for (k, cell) in cells.iter().enumerate() {
-        let frame = written_frame(s, &cell.frame, &provider)?
-            .filter(|frame| !frame.px.is_empty())
+        let picture = written_frame(s, &cell.frame, &provider)?
+            .and_then(|frame| resized(&frame, look.picture))
             .ok_or_else(|| bad(CMD, format!("cannot render the frame at {}", cell.timecode)))?;
-        let picture = filmcraft_export::resample(&frame, look.picture.0, look.picture.1);
         sheet.put(k, &picture_with_label(picture, cell, look));
     }
     Ok((sheet, provider.offline_used()))
+}
+
+/// `frame` at the size of a cell's picture; `None` when there is no memory for it.
+pub(crate) fn resized(frame: &Image, (w, h): (usize, usize)) -> Option<Image> {
+    Some(filmcraft_export::resample(frame, w, h)).filter(|picture| !picture.px.is_empty())
 }
 
 /// `picture` with the cell's timecode centred under it.
