@@ -16,13 +16,15 @@ pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_form
 }
 
 pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<Value> {
-    let mut source = read(&*s.services, path)?.project;
-    crate::doc_path::absolutize(&mut source, Some(path), crate::doc_path::FindMedia::of(s));
+    let document = crate::doc_path::document_of(path);
+    let mut source = read(&*s.services, &document)?.project;
+    crate::doc_path::absolutize(&mut source, Some(&document), crate::doc_path::FindMedia::of(s));
     // Use the source document's path policy for the same legacy-still repair as opening it.
     let source_media = MediaPool::default();
     let stored: Vec<_> = media_paths(&source).cloned().collect();
-    source_media.add_stored_paths(stored.iter().cloned(), Some(path));
-    let destination = s.path.as_deref().map(std::path::Path::new);
+    source_media.add_stored_paths(stored.iter().cloned(), Some(&document));
+    let destination = s.path.as_deref().map(crate::doc_path::document_of);
+    let destination = destination.as_deref().map(std::path::Path::new);
     for media_path in &stored {
         let source_resolution = source_media.follow(media_path);
         let now_allowed = source_resolution.is_err() && crate::doc_path::resolve(media_path, destination).is_ok();
@@ -52,7 +54,7 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
             s.media.remove(id);
         }
     }
-    s.media.add_stored_paths(stored, Some(path));
+    s.media.add_stored_paths(stored, Some(&document));
     let missing = crate::relink::scan_items(s.project.items.range(first..).map(|(_, item)| item), &s.media, &*s.services);
     Ok(
         json!({"format": "FilmCraft Project", "path": path, "items": items, "sequences": sequences.iter().map(|id| id.0).collect::<Vec<_>>(), "missingMedia": missing}),

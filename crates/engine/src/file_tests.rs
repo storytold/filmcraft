@@ -67,6 +67,19 @@ fn legacy_project_opens_and_first_save_keeps_a_backup() {
     assert_eq!(v["schema_version"], filmcraft_format::SCHEMA_VERSION);
     // Second save: no new backup.
     assert!(s.execute("file.save", json!({})).unwrap()["backup"].is_null());
+    // Opened through a link, the backup is beside the file it is a copy of, where its media paths start.
+    #[cfg(unix)]
+    {
+        let (real, link) = (d.join("linked.fcproj"), d.join("links/latest.fcproj"));
+        std::fs::copy(&fixture, &real).unwrap();
+        std::fs::create_dir_all(d.join("links")).unwrap();
+        std::os::unix::fs::symlink("../linked.fcproj", &link).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": link.to_string_lossy()})).unwrap();
+        let backup = s.execute("file.save", json!({})).unwrap()["backup"].as_str().unwrap().to_string();
+        assert_eq!(std::path::Path::new(&backup).parent(), real.parent(), "{backup}");
+        assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(&fixture).unwrap());
+    }
     // A file from the future is refused clearly.
     let mut v = v;
     v["schema_version"] = json!(filmcraft_format::SCHEMA_VERSION + 1);
@@ -800,5 +813,69 @@ fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
     let sent = s.persistence.as_ref().and_then(|p| p.last_sent.clone()).unwrap();
     assert_eq!(sent.revision, sent.saved_revision, "the worker was last told the project is clean");
     s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The media beside a project reached through a symbolic link is beside the file the link leads
+/// to: a save through the link writes that file, so its media paths keep meaning the same files,
+/// also after the project's folder moves. `links` has a file named like the project's clip.
+#[cfg(unix)]
+#[test]
+fn a_project_reached_through_a_link_keeps_the_media_beside_its_file() {
+    use filmcraft_project::MediaRef;
+    let d = temp_dir("linked-media").canonicalize().unwrap();
+    let (film, links) = (d.join("film"), d.join("deep/links"));
+    for folder in [&film, &links] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("clip.mp4"), b"x").unwrap();
+    }
+    let mut p = (*demo().project).clone();
+    let id = *p.items.iter().find(|(_, i)| i.as_media().is_some()).map(|(id, _)| id).unwrap();
+    p.items.get_mut(&id).and_then(|i| i.as_media_mut()).unwrap().media = MediaRef::File { path: "clip.mp4".into() };
+    let real = film.join("cut.fcproj");
+    std::fs::write(&real, filmcraft_format::encode(&p, false)).unwrap();
+    let link = links.join("cut.fcproj");
+    std::os::unix::fs::symlink("../../film/cut.fcproj", &link).unwrap();
+    let link = link.to_string_lossy().to_string();
+    let files = |p: &filmcraft_project::Project| -> Vec<String> {
+        let media = p.items.values().filter_map(|i| i.as_media());
+        media.filter_map(|m| if let MediaRef::File { path } = &m.media { Some(path.clone()) } else { None }).collect()
+    };
+    let stored = |file: &std::path::Path| files(&filmcraft_format::decode(&std::fs::read(file).unwrap()).unwrap().project);
+    let clip = vec![film.join("clip.mp4").to_string_lossy().to_string()];
+
+    for (command, params) in
+        [("file.open", json!({"path": link})), ("file.import", json!({"paths": [link]})), ("file.newProjectFromTemplate", json!({"template": link}))]
+    {
+        let mut s = Session::default();
+        s.execute(command, params).unwrap();
+        assert_eq!(files(&s.project), clip, "{command}");
+    }
+
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": link})).unwrap();
+    s.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+    for (command, params) in [("file.save", json!({})), ("file.saveAs", json!({"path": link})), ("file.saveCopy", json!({"path": link}))] {
+        s.execute(command, params).unwrap();
+        assert_eq!(stored(&real), ["clip.mp4"], "{command}");
+    }
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!(files(&s.project), clip, "file.revert");
+
+    // Media named through a linked folder stays beside the project written through a link in it.
+    std::os::unix::fs::symlink(&film, d.join("shortcut")).unwrap();
+    std::os::unix::fs::symlink("cut.fcproj", film.join("latest.fcproj")).unwrap();
+    let through = d.join("shortcut/latest.fcproj").to_string_lossy().to_string();
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": through})).unwrap();
+    assert_eq!(files(&t.project), [d.join("shortcut/clip.mp4").to_string_lossy()]);
+    t.execute("file.save", json!({})).unwrap();
+    assert_eq!(stored(&real), ["clip.mp4"], "saved through a link in a linked folder");
+
+    let moved = d.join("moved");
+    std::fs::rename(&film, &moved).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": moved.join("cut.fcproj").to_string_lossy()})).unwrap();
+    assert_eq!(files(&s.project), [moved.join("clip.mp4").to_string_lossy()], "after the folder moved");
     let _ = std::fs::remove_dir_all(&d);
 }

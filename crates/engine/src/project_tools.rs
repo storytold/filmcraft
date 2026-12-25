@@ -690,8 +690,9 @@ fn save_as_template(s: &mut Session, p: &Value) -> Result<Value> {
     let mut proj = (*s.project).clone();
     proj.name = name.clone();
     proj.root.name = name.clone();
-    let stored = crate::doc_path::project_for_document(&proj, Some(&path), |p| s.media.follow(p));
-    s.services.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let document = crate::doc_path::document_of(&path);
+    let stored = crate::doc_path::project_for_document(&proj, Some(&document), |p| s.media.follow(p));
+    s.services.write_file(&document, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "name": name}))
 }
 
@@ -720,6 +721,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         templates_dir(s).map(|d| d.join(format!("{}.fcproj", sanitize(t))).to_string_lossy().to_string()).unwrap_or_else(|| t.to_string())
     };
+    let path = crate::doc_path::document_of(&path);
     let bytes = s.services.read_file_bounded(&path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut proj = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(e.to_string()))?.project;
     crate::doc_path::absolutize(&mut proj, Some(&path), crate::doc_path::FindMedia::of(s));
@@ -865,8 +867,9 @@ fn export_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let name = std::path::Path::new(&path).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| sub.name.clone());
     sub.name = name.clone();
     sub.root.name = name;
-    let stored = crate::doc_path::project_for_document(&sub, Some(&path), |p| s.media.follow(p));
-    s.services.write_file(&path, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let document = crate::doc_path::document_of(&path);
+    let stored = crate::doc_path::project_for_document(&sub, Some(&document), |p| s.media.follow(p));
+    s.services.write_file(&document, &filmcraft_format::encode(&stored, false)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "items": keep.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
