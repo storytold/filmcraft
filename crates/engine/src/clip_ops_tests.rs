@@ -2030,6 +2030,12 @@ fn fades_at_both_ends_of_a_clip_never_cross() {
     s.execute("sequence.applyAudioTransition", out).unwrap();
     assert_eq!(fades(&s), [(0, 20), (20, 40)]);
     assert_eq!(rate.frame_at(shown.start), 20, "the drop shows what it makes");
+    // a length or a place that only the other fade is in the way of: the refusal says so
+    let fade_in = s.active_sequence().unwrap().audio_tracks[0].transitions.iter().find(|x| x.to.is_some()).unwrap().id.0;
+    for asked in [json!({"transition": fade_in, "frames": 30}), json!({"transition": fade_in, "start": rate.tick_of(30).0})] {
+        let refused = s.execute("sequence.setTransition", asked).unwrap_err().to_string();
+        assert!(refused.contains("another one"), "{refused}");
+    }
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(fades(&s), [(0, 30)], "one undo step");
     s.execute("edit.redo", json!({})).unwrap();

@@ -5563,7 +5563,9 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(_), Some(_)) => return Err(bad(CMD, "give `duration` or `frames`, not both")),
         (Some(f), None) if (1..=10_000_000).contains(&f) && rate.tick_of(f) <= room => Some(rate.tick_of(f)),
         (None, Some(d)) if d > 0 && d <= room.0 => Some(rate.snap_nearest(Tick(d)).max(frame)),
-        (Some(_), None) | (None, Some(_)) => return Err(bad(CMD, "a transition lasts at least one frame and can't extend past the clips it joins")),
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(bad(CMD, "a transition lasts at least one frame and can't extend past the clips it joins or over another one on them"));
+        }
         (None, None) => None,
     };
     let align = match str_p(p, "align") {
@@ -5572,7 +5574,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let start = match p.get("start").and_then(Value::as_i64) {
         Some(t) if (lo.0..=hi.0).contains(&t) => Some(rate.snap_nearest(Tick(t))),
-        Some(_) => return Err(bad(CMD, "a transition can't extend past the clips it joins")),
+        Some(_) => return Err(bad(CMD, "a transition can't extend past the clips it joins or over another one on them")),
         None => None,
     };
     if start.is_some() && align.is_some() {
@@ -5657,7 +5659,7 @@ pub(crate) fn fit_transition(q: &filmcraft_project::Sequence, track: TrackId, tr
 }
 
 /// [`preview_transition`] before the transitions already on the track are looked at. Several added in one edit are each
-/// fitted only once, beside the ones added before them ([`fit_transition`]): fitting a fitted span again shortens it less.
+/// fitted only once, beside the ones added before them ([`fit_transition`]): fitting a fitted span again would shorten it further.
 pub(crate) fn plan_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(TrackId, Transition)> {
     let eff_id = str_p(p, "effect")
         .map(str::to_string)

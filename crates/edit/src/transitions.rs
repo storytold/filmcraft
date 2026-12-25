@@ -82,9 +82,12 @@ pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
 }
 
 /// The transitions at the other ends of the clips `tr` joins: the one at its outgoing clip's start and the one at its
-/// incoming clip's end; where two meet at that cut, the one that [`reaches_further`] into the clip. Fades of a
-/// multicamera clip are not among them: they may cross.
+/// incoming clip's end; where two meet at that cut, the one that [`reaches_further`] into the clip. The audio fades of a
+/// multicamera clip ([`Track::multicam_fade_span`]) may cross: one is neither among them nor has any itself.
 fn neighbours<'a>(track: &'a Track, tr: &Transition) -> (Option<&'a Transition>, Option<&'a Transition>) {
+    if track.multicam_fade_span(tr).is_some() {
+        return (None, None);
+    }
     let find = |edge: Edge, wanted: &dyn Fn(&Transition) -> bool| {
         let others = track.transitions.iter().filter(|x| x.id != tr.id && wanted(x) && track.multicam_fade_span(x).is_none());
         others.reduce(|kept, x| if reaches_further(edge, x, kept) { x } else { kept })
@@ -131,7 +134,7 @@ pub fn keep_apart(track: &mut Track, frame: Tick) {
 }
 
 /// [`keep_apart`] after an edit, where `before` is the track as it was: a clip that kept its place and its two
-/// transitions is left alone, unless the edit made a multicamera clip into a plain one. Fades that crossed before the
+/// transitions is left alone, unless one of them was a multicamera audio fade and no longer is. Fades that crossed before the
 /// edit (a project made before they shared their clip can hold them) are so not rewritten by an edit elsewhere on the
 /// track.
 pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) {
@@ -143,6 +146,9 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
         let mut at: HashMap<ClipId, usize> = HashMap::new();
         for (n, x) in track.transitions.iter().enumerate() {
             let Some(clip) = clip(x) else { continue };
+            if track.multicam_fade_span(x).is_some() {
+                continue;
+            }
             let kept = at.entry(clip).or_insert(n);
             if reaches_further(edge, x, &track.transitions[*kept]) {
                 *kept = n;
@@ -151,13 +157,13 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
         at
     };
     let (at_start, at_end) = (reaching(Edge::In, |x| x.to), reaching(Edge::Out, |x| x.from));
-    for item in track.items.iter().filter(|i| i.multicam.is_none()) {
+    for item in &track.items {
         let (Some(&head), Some(&tail)) = (at_start.get(&item.id), at_end.get(&item.id)) else { continue };
         let (first, last) = (&track.transitions[head], &track.transitions[tail]);
         if let Some(old) = before {
-            let same = |x: &Transition| old.transitions.iter().find(|o| o.id == x.id) == Some(x);
-            // (`item` is not a multicamera clip; one that was, and could so hold crossing fades, is looked at)
-            let kept = |o: &TrackItem| (o.start, o.duration) == (item.start, item.duration) && o.multicam.is_none();
+            // one that was a multicamera audio fade, and so could cross, is looked at
+            let same = |x: &Transition| old.transitions.iter().find(|o| o.id == x.id) == Some(x) && old.multicam_fade_span(x).is_none();
+            let kept = |o: &TrackItem| (o.start, o.duration) == (item.start, item.duration);
             if old.item(item.id).is_some_and(kept) && same(first) && same(last) {
                 continue;
             }
@@ -181,7 +187,7 @@ pub fn keep_apart_since(track: &mut Track, before: Option<&Track>, frame: Tick) 
 /// however often the place is filled again.
 pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let mut out = tr.clone();
-    let plain = |c: Option<ClipId>| c.and_then(|c| track.item(c)).filter(|i| i.multicam.is_none());
+    let item = |c: Option<ClipId>| c.and_then(|c| track.item(c));
     // Those `add_transition` takes away for `tr`, by the clip end they are on. The room one of them leaves is used
     // only when it covered at least a frame of that clip and at least a frame is free: a transition that starts (or
     // ends) on its cut had none there, and the two share the clip.
@@ -189,14 +195,14 @@ pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     let (old_head, old_tail) = (replaced().find(|x| x.from == tr.from), replaced().find(|x| x.to == tr.to));
     let (before, after) = neighbours(track, tr);
     let mut end = tr.end();
-    if let (Some(x), Some(clip)) = (before, plain(tr.from)) {
+    if let (Some(x), Some(clip)) = (before, item(tr.from)) {
         if old_head.is_some_and(|old| x.end() <= old.start && old.start <= clip.end() - frame) && x.end() > out.start {
             out.start = x.end();
         } else if let Some(keep) = share(clip.duration, x.end() - clip.start, clip.end() - tr.start, frame) {
             out.start = clip.start + keep;
         }
     }
-    if let (Some(x), Some(clip)) = (after, plain(tr.to)) {
+    if let (Some(x), Some(clip)) = (after, item(tr.to)) {
         if old_tail.is_some_and(|old| x.start >= old.end() && old.end() >= clip.start + frame) && x.start < end {
             end = x.start;
         } else if let Some(keep) = share(clip.duration, tr.end() - clip.start, clip.end() - x.start, frame) {
@@ -205,7 +211,7 @@ pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     }
     if tr.align == TransitionAlign::CenterAtCut
         && (out.start, end) != (tr.start, tr.end())
-        && let Some(cut) = tr.to.and_then(|c| track.item(c)).map(|clip| clip.start)
+        && let Some(cut) = item(tr.to).map(|clip| clip.start)
     {
         let side = (cut - out.start).min(end - cut);
         (out.start, end) = (cut - side, cut + side);
@@ -275,8 +281,8 @@ pub fn start_for(seq: &Sequence, id: TransitionId, duration: Tick, align: Alignm
 }
 
 /// Move / resize a transition to cover `start .. start + duration`. Refused (leaving the sequence
-/// as it was) when its track is locked, it would be shorter than `min`, it would leave its clips,
-/// or it would no longer touch its cut (a one-sided one must keep its edge).
+/// as it was) when its track is locked, it would be shorter than `min`, it would leave its clips or
+/// cross another transition on them, or it would no longer touch its cut (a one-sided one must keep its edge).
 pub fn set_span(seq: &mut Sequence, id: TransitionId, start: Tick, duration: Tick, min: Tick, frame: Tick) -> Result<()> {
     let (track, tr) = find(seq, id).ok_or_else(|| EditError::Other(format!("no transition {}", id.0)))?;
     if track.locked {
@@ -363,7 +369,7 @@ pub fn remove(seq: &mut Sequence, ids: &[TransitionId]) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filmcraft_project::{ItemId, Label, Project, SequenceSettings, TrackItem, find_effect};
+    use filmcraft_project::{ItemId, Label, Project, SequenceSettings, TrackItem, TrackKind, find_effect};
     use filmcraft_time::FrameRate;
 
     const R: FrameRate = FrameRate::FPS_24;
@@ -593,13 +599,41 @@ mod tests {
         q.video_tracks[0].transitions[0].duration = f(9);
         keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
         assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
-        // it stopped being a multicamera clip, whose fades may cross
+        // it stopped being a multicamera clip, whose audio fades may cross
         let mut old = old;
+        old.video_tracks[0].kind = TrackKind::Audio;
         old.video_tracks[0].items[1].multicam = Some(filmcraft_project::multicam::MulticamSel { enabled: true, angle: 0 });
         let mut q = old.clone();
         q.video_tracks[0].items[1].multicam = None;
         keep_apart_since(&mut q.video_tracks[0], Some(&old.video_tracks[0]), f(1));
         assert!(span(&q, 4).0 + span(&q, 4).1 <= span(&q, 5).0, "{:?} {:?}", span(&q, 4), span(&q, 5));
+    }
+
+    /// Only the audio fades of a multicamera clip may cross: its video transitions share it like those of any clip.
+    #[test]
+    fn only_multicam_audio_fades_may_cross() {
+        for kind in [TrackKind::Video, TrackKind::Audio] {
+            // beside a fade at the clip's other end, and beside a crossfade there
+            for there in [transition(4, 48, 8, None, Some(2)), transition(4, 40, 16, Some(1), Some(2))] {
+                let mut q = short(1, 1);
+                let t = &mut q.video_tracks[0];
+                t.kind = kind;
+                t.items[1].multicam = Some(filmcraft_project::multicam::MulticamSel { enabled: true, angle: 0 });
+                t.transitions = vec![there.clone()];
+                let added = transition(6, 50, 8, Some(2), None);
+                let may_cross = kind == TrackKind::Audio;
+
+                let planned = fit(t, &added, f(1));
+                assert_eq!(planned == added, may_cross, "{kind:?}: planned {planned:?}");
+                let mut roomy = t.clone();
+                make_room(&mut roomy, &added, f(1));
+                assert_eq!(roomy.transitions == [there.clone()], may_cross, "{kind:?}: {:?}", roomy.transitions);
+                t.transitions.push(added);
+                let crossing = t.transitions.clone();
+                keep_apart(t, f(1));
+                assert_eq!(t.transitions == crossing, may_cross, "{kind:?}: {:?}", t.transitions);
+            }
+        }
     }
 
     /// Two transitions that cross on a clip share it by their lengths, each at least a frame.
