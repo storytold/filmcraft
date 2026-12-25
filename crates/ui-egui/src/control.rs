@@ -873,6 +873,9 @@ fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     if let Some(v) = tl.get("showWaveforms").and_then(Value::as_bool) {
         app.ui.timeline.show_waveforms = v;
     }
+    if let Some(v) = tl.get("audioSamples").and_then(Value::as_bool) {
+        app.ui.timeline.audio_samples = v;
+    }
     // Show Video Thumbnails: "off" or a mode. The names are the control protocol's; the saved
     // names are the framework enum's own, and its `Off` is `show_thumbnails` here.
     if let Some(m) = tl.get("thumbnails").and_then(Value::as_str) {
