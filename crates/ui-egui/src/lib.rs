@@ -69,6 +69,7 @@ pub mod links;
 pub mod menu_model;
 pub mod menus;
 pub mod native_dialogs;
+mod new_fonts;
 pub mod notices;
 pub mod os_window;
 pub mod panels;
@@ -380,6 +381,8 @@ pub struct FilmcraftApp {
     /// The frame whose forwarded floating-window keys were last replayed: a later pass or
     /// repeated body run of that frame forwards the same batch again, and it must fire once.
     pub(crate) dock_forwarded_keys_frame: Option<u64>,
+    /// The fonts changed, and the titles don't know yet.
+    pub(crate) fonts_changed: bool,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a

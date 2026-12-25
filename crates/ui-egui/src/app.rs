@@ -126,6 +126,7 @@ impl FilmcraftApp {
             dock_frame_input: false,
             dock_last_frame_input: false,
             dock_forwarded_keys_frame: None,
+            fonts_changed: false,
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
@@ -190,7 +191,7 @@ impl FilmcraftApp {
 
     /// Whether a background job (an export, a render, a media job) is still running.
     pub(crate) fn background_job_running(&self) -> bool {
-        self.session.jobs.iter().any(|job| !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+        self.session.jobs_running()
     }
 
     /// Notes a project that opened since the last pass while none was open, however it opened (a Home card, a menu,
@@ -397,6 +398,7 @@ impl FilmcraftApp {
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_media_refresh(ctx, now);
+        self.tick_fonts(ctx);
     }
 
     /// Apply engine events that change the active sequence/view, toast or project.
