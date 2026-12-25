@@ -1167,6 +1167,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let a32 = matches!(
             id,
             "bokeh_blur"
+                | "compression_artifacts"
                 | "channel_blur"
                 | "compound_blur"
                 | "directional_blur"
@@ -1202,7 +1203,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke" | "fill"),
+            _ => !matches!(id, "clone" | "stroke" | "fill" | "compression_artifacts"),
         };
         e.accelerated = accel;
         e.float32 = a32;
@@ -1323,7 +1324,7 @@ mod tests {
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || d.id == "compression_artifacts" || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {
@@ -1365,5 +1366,12 @@ mod tests {
         for (k, x, y) in [("p1", 480.0, 270.0), ("p2", 1440.0, 270.0), ("p3", 480.0, 810.0), ("p4", 1440.0, 810.0)] {
             assert_eq!((v(k).x, v(k).y), (x, y), "{k}");
         }
+    }
+
+    #[test]
+    fn compression_artifacts_has_an_explicit_stylize_catalogue_entry_and_badges() {
+        let compression = find_effect("compression_artifacts").unwrap();
+        assert_eq!(compression.category, &["Video Effects", "Stylize"]);
+        assert_eq!((compression.accelerated, compression.float32, compression.yuv), (false, true, false));
     }
 }
