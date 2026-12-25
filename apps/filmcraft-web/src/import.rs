@@ -220,6 +220,10 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
             ImportPathOutcome::Cancelled { dispatched } => {
                 if !dispatched {
                     release_blob_if_unused(path.clone()).await;
+                } else if !crate::host::is_project(&name) {
+                    // The import reached the engine and may have linked clips, which a saved or
+                    // recovered project then names: keep the media for recovery as success does.
+                    crate::recovery::keep_media(&path, &f);
                 }
                 return ImportBatch { value: json!({"items": [], "errors": errors, "paths": paths, "cancelled": true}), cancelled: true };
             }
