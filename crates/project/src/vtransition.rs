@@ -630,6 +630,11 @@ mod tests {
     fn transition_lookup_by_kind() {
         assert_eq!(find_transition("Mosaic", EffectKind::VideoTransition).unwrap().id, "mosaic_transition");
         assert_eq!(crate::effect::find_effect_by_name("Mosaic").unwrap().kind, EffectKind::Video);
+        // Radial Blur and Zoom Blur are both a transition and an effect: each lookup finds its own
+        assert_eq!(find_transition("Radial Blur", EffectKind::VideoTransition).unwrap().id, "radial_blur");
+        assert_eq!(crate::effect::find_effect_by_name("Radial Blur").unwrap().id, "radial_blur_effect");
+        assert_eq!(find_transition("Zoom Blur", EffectKind::VideoTransition).unwrap().id, "zoom_blur");
+        assert_eq!(crate::effect::find_effect_by_name("Zoom Blur").unwrap().id, "zoom_blur_effect");
         assert_eq!(find_transition("push (legacy)", EffectKind::VideoTransition).unwrap().id, "push_legacy");
         assert_eq!(find_transition("3D Spinback", EffectKind::VideoTransition).unwrap().id, "spinback_3d");
         assert!(find_transition("Constant Power", EffectKind::VideoTransition).is_none());
