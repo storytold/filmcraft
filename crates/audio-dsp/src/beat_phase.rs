@@ -50,8 +50,8 @@ impl BassHits {
     fn of(mono: &[f32], sample_rate: u32) -> BassHits {
         let frame = onset_frame(sample_rate);
         let hop = frame / 4;
-        let bin = |hz: f64| (hz * frame as f64 / f64::from(sample_rate)).round() as usize;
-        let bins = bin(BASS.start).max(1)..bin(BASS.end) + 1;
+        let bin = |hz: f64| ((hz * frame as f64 / f64::from(sample_rate)).round() as usize).clamp(1, frame / 2);
+        let bins = bin(BASS.start)..bin(BASS.end) + 1;
         let level = |v: &f32| (1.0 + 1000.0 * v).ln();
         let bass: Vec<Vec<f32>> = stft_mag(mono, frame, hop).iter().map(|m| m[bins.clone()].iter().map(level).collect()).collect();
         let rise = |w: &[Vec<f32>]| w[1].iter().zip(&w[0]).map(|(now, before)| (now - before).max(0.0)).sum();
@@ -150,6 +150,13 @@ mod tests {
         let (hats, _) = drums(100.0, 0.5, hat, |_| 0.0);
         let (tracked, beats) = found(&hats);
         assert_eq!(beats, tracked);
+    }
+
+    #[test]
+    fn a_sample_rate_too_low_for_bass_is_accepted() {
+        for rate in [0, 1, 50, 200, 299] {
+            assert_eq!(beats_on_the_bass(&vec![0.5; 2_000], rate, &[100, 200, 300]), [100, 200, 300], "{rate} Hz");
+        }
     }
 
     #[test]

@@ -630,14 +630,16 @@ such as gradient stops.
 ### Markers on the beat
 
 Markers ▸ Detect Audio Beats (`markers.detectBeats {clip?}`) adds a green marker named "Beat N" on
-every beat of the selected audio clip, in one Undo step. The clip's own sound is analysed, with its
-speed, reverse, Remix, clip gain and effects, but without Volume and the track's controls. Nested
-sequences are not analysed. When the kick and bass clearly play halfway between the sharpest sounds,
-such as hi-hats, the markers go to the kick. Each marker sits on the frame nearest to its beat. A frame that
-already has a marker, your own included, gets no second one, and the numbers go on after the
-highest "Beat N" in the sequence. The result is `{clip, bpm, count, markers}` with the new marker
-ids. A clip needs about ten beats and may be up to ten minutes long; one without a steady beat is
-refused. Slow music can get a marker on every half beat and fast music on every second beat.
+every beat of an audio clip, in one Undo step: the clip with the id `clip`, or the selected one
+without it. The clip's own sound is analysed, with its speed, reverse, Remix, clip gain and effects,
+but without Volume and the track's controls. Nested sequences are not analysed. When the kick and
+bass clearly play halfway between the sharpest sounds, such as hi-hats, the markers go to the kick.
+Each marker sits on the frame nearest to its beat, or on the clip's first whole frame when the
+nearest one is before the clip. A frame that already has a marker, your own included, gets no second
+one, and the numbers go on after the highest "Beat N" in the sequence. The result is `{clip, bpm,
+count, markers}` with the new marker ids. A clip needs about ten beats and may play up to ten
+minutes of its media; one without a steady beat is refused. Slow music can get a marker on every
+half beat and fast music on every second beat.
 
 ### Finding markers across the project
 

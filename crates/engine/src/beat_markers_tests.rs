@@ -114,6 +114,29 @@ fn beats_follow_speed_and_reverse() {
     }
 }
 
+/// Effects run on the reversed sound, so an echo comes after the beat it repeats.
+#[test]
+fn an_echo_on_a_reversed_clip_is_marked_where_it_plays() {
+    for reverse in [false, true] {
+        let (mut s, c) = session(&music().0, None);
+        change_clip(&mut s, c, |it| {
+            it.reverse = reverse;
+            it.duration = secs(20.0);
+        });
+        s.execute("effects.apply", json!({"clips": [c.0], "effect": "delay"})).unwrap();
+        let echo = item(&s, c).effects.len() - 1;
+        for (param, value) in [("delay", 0.1), ("feedback", 0.0), ("mix", 100.0)] {
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": echo, "param": param, "value": value})).unwrap();
+        }
+        s.execute(DETECT, json!({})).unwrap();
+        assert!(markers(&s).len() >= 38, "{reverse}: {}", markers(&s).len());
+        for m in markers(&s) {
+            let after_beat = m.start.seconds().rem_euclid(0.5);
+            assert!((after_beat - 0.1).abs() < 0.05, "{reverse}: {} is {after_beat:.3} s after a beat", m.name);
+        }
+    }
+}
+
 #[test]
 fn a_remixed_clip_gets_the_beats_it_plays() {
     let (mut s, c) = session(&music().0, None);
@@ -191,7 +214,9 @@ fn clips_that_cannot_be_analysed_are_refused() {
     assert!(refusal(&mut s, json!({})).contains("too short"));
     change_clip(&mut s, c, |it| it.duration = secs(601.0));
     assert!(refusal(&mut s, json!({})).contains("up to 10 minutes"));
-    change_clip(&mut s, c, |it| it.audio_stream = 7);
+    change_clip(&mut s, c, |it| (it.duration, it.speed) = (secs(20.0), 31.0));
+    assert!(refusal(&mut s, json!({})).contains("up to 10 minutes"), "20 s that play more than ten minutes of media");
+    change_clip(&mut s, c, |it| (it.audio_stream, it.speed) = (7, 1.0));
     change_clip(&mut s, c, |it| it.duration = secs(20.0));
     assert!(refusal(&mut s, json!({})).contains("cannot read"));
     s.execute("edit.deselectAll", json!({})).unwrap();
@@ -203,6 +228,22 @@ fn a_clip_of_ten_minutes_is_analysed() {
     let (mut s, c) = session(&music().0, None);
     change_clip(&mut s, c, |it| it.duration = secs(600.0));
     assert!(s.execute(DETECT, json!({})).is_ok());
+}
+
+#[test]
+fn numbers_go_on_after_the_highest_one() {
+    let named = |number: u64| {
+        let (mut s, _) = session(&music().0, None);
+        s.execute("markers.add", json!({"time": secs(0.25).0, "name": format!("Beat {number}")})).unwrap();
+        s
+    };
+    for last in [4_294_967_296, u64::MAX - 64] {
+        let mut s = named(last);
+        assert_eq!(s.execute(DETECT, json!({})).unwrap()["count"], 64);
+        let names: Vec<String> = markers(&s).into_iter().map(|m| m.name).collect();
+        assert!(names.contains(&format!("Beat {}", last + 1)) && names.contains(&format!("Beat {}", last + 64)), "{names:?}");
+    }
+    assert!(refusal(&mut named(u64::MAX - 63), json!({})).contains("no numbers are left"));
 }
 
 /// Media whose sound can be read up to `readable` samples.
@@ -237,6 +278,20 @@ fn unreadable_media_is_not_taken_for_music_without_a_beat() {
         s.media.insert(media, Arc::new(Damaged { whole, readable, slate }));
         let error = refusal(&mut s, json!({}));
         assert!(error.contains(reason), "{error}");
+    }
+}
+
+/// A disabled Remix leaves its length behind, but playback reads the clip's own range again.
+#[test]
+fn a_disabled_remix_does_not_ask_for_sound_that_is_not_played() {
+    for enabled in [true, false] {
+        let (mut s, c) = session(&music().0, None);
+        s.execute("clip.remix", json!({"seconds": 18.0})).unwrap();
+        change_clip(&mut s, c, |it| it.effects.iter_mut().for_each(|e| e.enabled = enabled));
+        let media = item(&s, c).item;
+        let whole = s.media.full_res_source(&s.project, media, &*s.services).unwrap();
+        s.media.insert(media, Arc::new(Damaged { whole, readable: 20 * i64::from(SR), slate: false }));
+        assert_eq!(s.execute(DETECT, json!({})).is_ok(), !enabled, "enabled: {enabled}");
     }
 }
 
