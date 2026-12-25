@@ -164,21 +164,39 @@ fn hash_of(data: &[u8]) -> u64 {
 /// in `dir`. One that isn't as the session last wrote it was repaired, or is being, and one it wrote
 /// for another project than `document` is the only copy of that: it stays, and the next name is
 /// used. Older files are cleaned up ([`remove_old_unopenable`]).
-pub fn write_unopenable(dir: &Path, name: &str, session: &str, document: &Arc<()>, data: &[u8]) -> io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
+///
+/// `private`: `dir` is FilmCraft's own, where a project's folder does not say who may read it. On
+/// Unix the file, and a folder made for it, are then for this account only, as in the recovery journal.
+pub fn write_unopenable(dir: &Path, name: &str, session: &str, document: &Arc<()>, data: &[u8], private: bool) -> io::Result<PathBuf> {
+    let mut folder = fs::DirBuilder::new();
+    folder.recursive(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    }
+    folder.create(dir)?;
     let prefix = unopenable_prefix(name);
     let document = Arc::downgrade(document);
     let mut written = UNOPENABLE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    let is_free = |path: &Path| match fs::read(path) {
+    let mut unreadable = None;
+    let mut is_free = |path: &Path| match fs::read(path) {
         Ok(found) => written.get(path).is_some_and(|(by, of, hash)| by == session && of.ptr_eq(&document) && *hash == hash_of(&found)),
-        Err(e) => e.kind() == io::ErrorKind::NotFound,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => {
+            unreadable = Some(e);
+            false
+        }
     };
     let names = std::iter::once(String::new()).chain((2..=MAX_REPAIRED + 1).map(|n| format!("-{n}")));
-    let path = names
-        .map(|n| dir.join(format!("{prefix}{session}{n}).fcproj")))
-        .find(|path| is_free(path))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "every name for it is taken by a file that was changed since"))?;
-    crate::atomic_write(&path, data)?;
+    let path = names.map(|n| dir.join(format!("{prefix}{session}{n}).fcproj"))).find(|path| is_free(path));
+    let Some(path) = path else {
+        return Err(unreadable.unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "every name for it is taken")));
+    };
+    if private && !cfg!(target_arch = "wasm32") {
+        crate::atomic_write_no_follow(&path, data)?
+    } else {
+        crate::atomic_write(&path, data)?
+    }
     written.insert(path.clone(), (session.to_owned(), document, hash_of(data)));
     // with the lock still held, so that no other session of this process writes one meanwhile
     remove_old_unopenable(dir, &prefix, &path);
@@ -286,7 +304,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let one = Arc::new(());
         let write = |session: &str, data: &[u8], age: u64| {
-            let path = write_unopenable(dir.path(), "Film", session, &one, data).unwrap();
+            let path = write_unopenable(dir.path(), "Film", session, &one, data, false).unwrap();
             let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + age);
             fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
             path
@@ -298,7 +316,7 @@ mod tests {
         let newer = write("0-1", newer.as_bytes(), 0);
         let named = write("by hand", b"broken", 0);
         let version = write_auto_save(dir.path(), "Film", 5, 0, b"version", 1).unwrap();
-        let other = write_unopenable(dir.path(), "Film 2", "1", &one, b"other").unwrap();
+        let other = write_unopenable(dir.path(), "Film 2", "1", &one, b"other", false).unwrap();
         let broken: Vec<_> = (1..=8).map(|n| write(&n.to_string(), b"broken", n)).collect();
         assert_eq!(write("8", b"newer", 8), broken[7], "a session writes over its own");
         assert_eq!(fs::read(&broken[7]).unwrap(), b"newer");
@@ -307,7 +325,7 @@ mod tests {
         assert_eq!(left, [false, false, false, true, true, true, true, true], "the last five");
         assert_eq!(list_auto_saves(dir.path(), "Film"), [version]);
         // another FilmCraft may still run that wrote a file today
-        let today: Vec<_> = (10..=18).map(|n| write_unopenable(dir.path(), "Film", &n.to_string(), &one, b"broken").unwrap()).collect();
+        let today: Vec<_> = (10..=18).map(|n| write_unopenable(dir.path(), "Film", &n.to_string(), &one, b"broken", false).unwrap()).collect();
         assert!(today.iter().all(|p| p.is_file()));
     }
 
@@ -316,7 +334,7 @@ mod tests {
     fn a_repaired_file_is_not_written_over_by_its_own_session() {
         let dir = tempfile::tempdir().unwrap();
         let one = Arc::new(());
-        let write = |data: &[u8]| write_unopenable(dir.path(), "Film", "7-1", &one, data).unwrap();
+        let write = |data: &[u8]| write_unopenable(dir.path(), "Film", "7-1", &one, data, false).unwrap();
         let first = write(b"broken");
         assert_eq!(write(b"still broken"), first);
         fs::write(&first, b"half repaired").unwrap();
@@ -325,18 +343,42 @@ mod tests {
         assert_eq!(write(b"and again"), second);
         assert_eq!((fs::read(&first).unwrap(), fs::read(&second).unwrap()), (b"half repaired".to_vec(), b"and again".to_vec()));
         // the third session of one second and process has the name the first uses second
-        assert_ne!(write_unopenable(dir.path(), "Film", "7-1-2", &one, b"other").unwrap(), second);
+        assert_ne!(write_unopenable(dir.path(), "Film", "7-1-2", &one, b"other", false).unwrap(), second);
         fs::remove_file(&first).unwrap();
         assert_eq!(write(b"broken"), first, "a name that is free again");
         // when all are taken it says so, and writes over none
         for n in 0..=MAX_REPAIRED {
-            let mine = write_unopenable(dir.path(), "Full", "8", &one, b"broken").unwrap();
+            let mine = write_unopenable(dir.path(), "Full", "8", &one, b"broken", false).unwrap();
             fs::write(mine, format!("repair {n}")).unwrap();
         }
-        let e = write_unopenable(dir.path(), "Full", "8", &one, b"broken").unwrap_err();
-        assert!(e.to_string().contains("taken"), "{e}");
+        let e = write_unopenable(dir.path(), "Full", "8", &one, b"broken", false).unwrap_err();
+        assert!(e.to_string().contains("every name for it is taken"), "{e}");
         let repairs = fs::read_dir(dir.path()).unwrap().filter(|e| fs::read(e.as_ref().unwrap().path()).unwrap().starts_with(b"repair ")).count();
         assert_eq!(repairs, MAX_REPAIRED + 1);
+    }
+
+    /// A name that can't be looked at is not said to be taken: the reason is the system's.
+    #[test]
+    fn a_name_the_system_refuses_is_not_said_to_be_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = write_unopenable(dir.path(), &"n".repeat(300), "1", &Arc::new(()), b"broken", false).unwrap_err();
+        assert!(!e.to_string().contains("taken"), "{e}");
+        assert_ne!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// In FilmCraft's own folder nobody else may read the file, as nobody else may read the journal.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_for_this_account_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = root.path().join("data").join(AUTO_SAVE_DIR);
+        let one = Arc::new(());
+        for data in [b"broken", b"newer!"] {
+            let path = write_unopenable(&dir, "Film", "11-1", &one, data, true).unwrap();
+            assert_eq!((mode(&path), mode(&dir)), (0o600, 0o700));
+        }
     }
 
     /// Two projects of one name that a session has open one after the other, with one folder for
@@ -344,7 +386,7 @@ mod tests {
     #[test]
     fn another_project_of_the_same_name_has_a_file_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
-        let write = |document: &Arc<()>, data: &[u8]| write_unopenable(dir.path(), "Film", "9-1", document, data).unwrap();
+        let write = |document: &Arc<()>, data: &[u8]| write_unopenable(dir.path(), "Film", "9-1", document, data, false).unwrap();
         let one = Arc::new(());
         let first = write(&one, b"one");
         drop(one);
