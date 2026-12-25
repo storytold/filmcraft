@@ -74,7 +74,17 @@ pub(super) fn textures(
         }
         // A separately parked Reference, hidden monitor or working-space PQ signal
         // needs its own input. Upload it once, then render every trace on the GPU.
-        let sf = frame_signal(app, ctx, slot, frame, st, prio)?;
+        let sf = frame_signal(app, ctx, slot, frame, st, prio);
+        // Traces last drawn from Program's picture stay until a signal of this frame and
+        // revision lands. An older signal kept for the slot would replace them with stale ones.
+        // Program's picture is never PQ working-space data, so those scopes keep only a signal.
+        if !pq && sf.as_ref().is_none_or(|sf| !sf.exact) {
+            let names: Vec<&str> = shown.iter().map(|kind| kind.name()).collect();
+            if let Some(kept) = app.scope_last_preview_textures(slot, &names) {
+                return Some(kept);
+            }
+        }
+        let sf = sf?;
         let (view, size) = app.scope_signal_source(slot, sf.key, &sf.signal)?;
         (view, size, None, hash_of(("signal", sf.key)))
     };

@@ -80,9 +80,23 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     assert!(reference.is_disjoint(&program), "the reference has independent trace registrations");
     assert_eq!(requests, 0);
     app.ui.panels.reference.ganged = false;
-    assert_eq!(draw(app, key.frame, true), (reference, 0), "a parked reference may reuse the exact picture");
+    assert_eq!(draw(app, key.frame, true), (reference.clone(), 0), "a parked reference may reuse the exact picture");
+    // Program stops showing that picture (an edit it has not rendered yet, or a hidden monitor):
+    // the parked reference keeps the traces it drew from it, not an older signal or nothing.
+    let drawn = app.rendered_scope_key("reference-histogram");
+    app.program_shown = None;
+    assert_eq!(draw(app, key.frame, true).0, reference, "a parked reference keeps the traces it drew from Program's picture");
+    assert_eq!(app.rendered_scope_key("reference-histogram"), drawn, "the kept traces are not re-rendered");
+    app.program_shown = Some(key);
     assert!(draw(app, key.frame + 1, true).1 > 0, "a parked reference requests its own frame at another time");
-    let parked = until_drawn(|| draw(app, key.frame + 1, true).0, "the parked reference's own signal never finished");
+    let parked = until_drawn(
+        || {
+            let textures = draw(app, key.frame + 1, true).0;
+            // the traces drawn from Program's picture stay until the signal's own replace them
+            if app.rendered_scope_key("reference-histogram") == drawn { Default::default() } else { textures }
+        },
+        "the parked reference's own signal never finished",
+    );
     assert_eq!(parked.len(), ScopeKind::ALL.len());
     assert_eq!(draw(app, key.frame + 3, true).0, parked, "a seek of a parked reference keeps its traces until the new signal is ready");
     app.playback.playing = false;

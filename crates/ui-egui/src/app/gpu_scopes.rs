@@ -120,6 +120,17 @@ impl FilmcraftApp {
     /// waiting for is still rendering. Only those of the current document count, and only when
     /// every named trace has one; the cache keys still change when the exact picture arrives.
     pub(crate) fn scope_last_textures(&self, slot: &str, names: &[&str]) -> Option<Vec<egui::TextureId>> {
+        self.last_textures(slot, names, false)
+    }
+
+    /// Like [`Self::scope_last_textures`], but only when every named trace was last drawn from
+    /// Program's picture of the active sequence. A signal kept for the slot may be older than
+    /// those traces, so it must not replace them before a signal of the current frame lands.
+    pub(crate) fn scope_last_preview_textures(&self, slot: &str, names: &[&str]) -> Option<Vec<egui::TextureId>> {
+        self.last_textures(slot, names, true)
+    }
+
+    fn last_textures(&self, slot: &str, names: &[&str], from_preview: bool) -> Option<Vec<egui::TextureId>> {
         if !self.supports_gpu_scopes() {
             return None;
         }
@@ -128,8 +139,11 @@ impl FilmcraftApp {
             .iter()
             .map(|name| {
                 let image = gpu.scopes.images.get(&format!("{slot}-{name}"))?;
-                let (epoch, _, _) = image.rendered?;
+                let (epoch, _, source) = image.rendered?;
                 (epoch == self.session.document_epoch).then_some(())?;
+                let active = self.session.state.active_sequence;
+                (!from_preview || matches!(source, TraceSource::Preview(shown) if matches!(shown.target, Target::SequencePlan(id, _) if Some(id) == active)))
+                    .then_some(())?;
                 image.registered.as_ref().map(|r| r.0)
             })
             .collect()

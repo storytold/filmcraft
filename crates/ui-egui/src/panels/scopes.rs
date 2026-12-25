@@ -55,6 +55,9 @@ pub struct ScopeFrame {
     /// PQ code values of a working-space render (levels in cd/m²).
     pub pq: bool,
     pub space: ColorSpace,
+    /// The signal is of the frame and project revision asked for, not an earlier one kept
+    /// while the new one is made.
+    pub exact: bool,
 }
 
 fn hash_of(v: impl Hash) -> u64 {
@@ -100,11 +103,12 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
     // The worker retains the newest result for each slot. Never carry a signal
     // across sequences or documents, even when their frame numbers coincide.
     let wslot = format!("signal-{slot}");
+    let wanted = key;
     let cached = app.scope_worker.result(&wslot).and_then(|(key, done)| {
         let out = done.downcast_ref::<SignalOut>()?;
-        (out.source == source && out.pq == pq).then(|| ScopeFrame { signal: out.signal.clone(), key, pq, space })
+        (out.source == source && out.pq == pq).then(|| ScopeFrame { signal: out.signal.clone(), key, pq, space, exact: key == wanted })
     });
-    if cached.as_ref().is_some_and(|s| s.key == key) {
+    if cached.as_ref().is_some_and(|s| s.exact) {
         return cached;
     }
     if pq {
@@ -650,7 +654,7 @@ mod tests {
     }
 
     fn frame_of(rgb: [f32; 3], pq: bool) -> ScopeFrame {
-        ScopeFrame { signal: Arc::new(Signal::from_fn(8, 8, |_, _| rgb)), key: 1, pq, space: ColorSpace::default() }
+        ScopeFrame { signal: Arc::new(Signal::from_fn(8, 8, |_, _| rgb)), key: 1, pq, space: ColorSpace::default(), exact: true }
     }
 
     /// The YC waveform keeps luma and chroma apart: Y in the luma channel, C in the blue, over each other; Luma and
