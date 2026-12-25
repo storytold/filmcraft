@@ -430,8 +430,9 @@ impl PreviewStore {
         let has_audio = self.files.read().unwrap_or_else(|e| e.into_inner()).iter().any(|n| n.ends_with(".wav"));
         let surround = q.settings.audio_master == filmcraft_project::AudioChannels::Surround51;
         let previews_ok = layout == Layout::Stereo && (!surround || mixdown == Mixdown::FrontRear);
-        // held mixer controls are heard live (rendered previews don't know them)
-        if !has_audio || self.live.is_active() || !previews_ok {
+        // held mixer controls are heard live (rendered previews don't know them), and an analysed
+        // insert is tapped only in the live mix
+        if !has_audio || self.live.is_active() || self.live.is_tapping() || !previews_ok {
             return to_layout(filmcraft_render::mixer::mix_graph(project, q, start, frames, sources, live), layout, mixdown);
         }
         let segs = self.audio_segments(project, seq);
