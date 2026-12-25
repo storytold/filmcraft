@@ -165,7 +165,7 @@ impl Project {
             custom_colors: Vec::new(),
             custom_color_names: BTreeMap::new(),
             settings: ProjectSettings::default(),
-            root: Bin { id: BinId(0), name: name.into(), children: Vec::new() },
+            root: Bin { id: BinId(0), name: name.into(), children: Vec::new(), instance: Bin::fresh_instance() },
             items: BTreeMap::new(),
             next_id: 1,
             luts: Vec::new(),
@@ -254,6 +254,7 @@ impl Project {
     pub fn add_item(&mut self, name: &str, label: Label, kind: ItemKind, bin: Option<BinId>) -> ItemId {
         self.insert_new_item(bin, |id| ProjectItem {
             id,
+            instance: ProjectItem::fresh_instance(),
             name: name.into(),
             label,
             custom_label_color: None,
@@ -272,7 +273,7 @@ impl Project {
         let mut copy = self.items.get(&id)?.clone();
         copy.kind.reassign_ids(&mut || self.alloc_id());
         let bin = self.root.parent_of(id);
-        let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, instance: ProjectItem::fresh_instance(), ..copy });
         self.items.get_mut(&copy_id)
     }
 
@@ -291,7 +292,7 @@ impl Project {
 
     pub fn add_bin(&mut self, name: &str, parent: Option<BinId>) -> BinId {
         let id = BinId(self.alloc_id());
-        let bin = Bin { id, name: name.into(), children: Vec::new() };
+        let bin = Bin { id, name: name.into(), children: Vec::new(), instance: Bin::fresh_instance() };
         match parent.and_then(|p| self.root.find_bin_mut(p)) {
             Some(p) => p.children.push(BinEntry::Bin(bin)),
             None => self.root.children.push(BinEntry::Bin(bin)),

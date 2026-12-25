@@ -59,7 +59,7 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
     )
 }
 
-fn media_paths(project: &Project) -> impl Iterator<Item = &String> {
+pub(crate) fn media_paths(project: &Project) -> impl Iterator<Item = &String> {
     project.items.values().filter_map(|item| item.as_media()).flat_map(|m| [&m.media].into_iter().chain(m.proxy.iter())).filter_map(|media| match media {
         MediaRef::File { path } => Some(path),
         MediaRef::Generator(_) => None,

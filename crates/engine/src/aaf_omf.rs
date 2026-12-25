@@ -467,9 +467,16 @@ pub fn export_omf(s: &mut Session, p: &Value) -> Result<Value> {
 /// `file.importAaf` (and OMF): import a document as sequences.
 pub fn import_document(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad(cmd, "need `path`"))?.to_string();
-    let bytes = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let format = crate::interchange::detect(&path, &bytes).filter(|f| matches!(f, filmcraft_interchange::Format::Aaf | filmcraft_interchange::Format::Omf));
-    let format = format.ok_or_else(|| bad(cmd, format!("{path} is not an AAF or OMF file")))?;
-    let bin = u64_p(p, "bin").map(filmcraft_project::BinId);
-    crate::interchange::import(s, &path, &bytes, format, bin)
+    let (result, deferred) = crate::media_pool::deferring(|| -> Result<Value> {
+        let bytes = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        let format = crate::interchange::detect(&path, &bytes).filter(|f| matches!(f, filmcraft_interchange::Format::Aaf | filmcraft_interchange::Format::Omf));
+        let format = format.ok_or_else(|| bad(cmd, format!("{path} is not an AAF or OMF file")))?;
+        let bin = u64_p(p, "bin").map(filmcraft_project::BinId);
+        crate::interchange::import(s, &path, &bytes, format, bin)
+    });
+    if result.is_err() && !deferred {
+        // A direct command has no attempt owner to retry or release the files this attempt opened.
+        s.abandon_interchange_preflight_for(&path);
+    }
+    result
 }
