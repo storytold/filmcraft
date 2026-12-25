@@ -8,6 +8,7 @@ mod eac3_oracle;
 mod frame_color_oracle;
 mod h264_draft;
 mod h264_high_oracle;
+mod h264_open_gop_seek;
 mod matroska_audio_oracle;
 mod media_oracle;
 mod mkv_mp1_oracle;
