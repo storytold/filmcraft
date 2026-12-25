@@ -130,11 +130,11 @@ fn maintain_pitch_shuttling_controls_the_samples_sent_to_the_device() {
             2.0 * re.hypot(im) / (samples.len() / 2) as f64
         };
         for (ch, tone) in [440.0, 660.0].into_iter().enumerate() {
-            let hz = if maintain { tone } else { tone * speed };
+            let hz = if maintain { tone } else { tone * speed.abs() };
             let level = amplitude(buf, ch, hz);
             assert!(level > 0.08, "maintain={maintain}, speed={speed}, channel={ch}: {hz} Hz level={level}");
-            if speed != 1.0 {
-                let wrong = if maintain { tone * speed } else { tone };
+            if speed.abs() != 1.0 {
+                let wrong = if maintain { tone * speed.abs() } else { tone };
                 assert!(amplitude(buf, ch, wrong) < level * 0.3, "wrong pitch {wrong} Hz at {speed}x, maintain={maintain}");
             }
         }
@@ -152,7 +152,7 @@ fn maintain_pitch_shuttling_controls_the_samples_sent_to_the_device() {
     let mut normal = None;
     for maintain in [true, false] {
         app.session.prefs.audio.maintain_pitch_shuttling = maintain;
-        for speed in [0.5, 1.0, 1.5, 2.0, 4.0] {
+        for speed in [0.5, 1.0, 1.5, 2.0, 4.0, -0.5, -1.0, -2.0, -4.0] {
             app.session.set_playhead(Tick::from_seconds_f64(1.0));
             let expected = app.session.sequence_rate().snap(app.session.playhead() + Tick::from_seconds_f64(0.1 * speed));
             app.play(speed);

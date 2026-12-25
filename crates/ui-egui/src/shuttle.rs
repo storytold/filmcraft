@@ -2,7 +2,8 @@
 //! modification. The program mix is read at the device rate and re-assembled from overlapping
 //! grains taken `speed` times as far apart as they are laid down; each grain is slid to where
 //! it best continues the previous one, so periodic sound (voice, tones) joins without a click or
-//! a flutter and keeps its pitch.
+//! a flutter and keeps its pitch. Reverse shuttle gets the same treatment by feeding WSOLA a
+//! time-reversed mix from `reverse_wrap`.
 
 use filmcraft_engine::Session;
 use filmcraft_project::ItemId;
@@ -19,16 +20,28 @@ const FRAME_MARGIN: i128 = 1 << 20;
 ///
 /// * **Forward** (`speed > 0`): the mixer renders at a reduced sample rate so the device plays
 ///   back faster; pitch correction is applied when the preference is set.
-/// * **Reverse** (`speed < 0`): the device runs at `device_rate`; `reverse_wrap` interpolates each
-///   output frame from a forward-rendered cache at a position that retreats `abs(speed)` timeline
-///   frames per device frame. Pitch follows speed; the pitch preference does not apply.
+/// * **Reverse** (`speed < 0`): with the preference set (and not at 1×), `reverse_wrap` mirrors
+///   the timeline around the playhead at 1×, which leaves the pitch alone, and WSOLA speeds that
+///   up exactly as it does forward, at the forward mix rate for `abs(speed)`. Otherwise the mixer
+///   rate is `device_rate` and `reverse_wrap` retreats `abs(speed)` timeline frames per device
+///   frame, so the pitch follows the speed.
 pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f64) -> Option<(u32, Mixer)> {
     let rate = super::shuttle_mix_rate(device_rate, speed)?;
     if speed < 0.0 {
-        // Reverse playback: device runs at `rate` == `device_rate`; `reverse_wrap` walks the
-        // timeline backward from the playhead, interpolating each frame from a forward render.
-        let inner = super::playback_mix(session, seq_id, rate);
-        return Some((rate, Box::new(reverse_wrap(inner, speed.abs()))));
+        let abs = speed.abs();
+        let corrected_rate = super::shuttle_mix_rate(device_rate, abs)?;
+        let inner = super::playback_mix(session, seq_id, device_rate);
+        if !session.prefs.audio.maintain_pitch_shuttling || corrected_rate == device_rate || device_rate > MAX_DEVICE_RATE {
+            // `rate` == `device_rate`: `reverse_wrap` walks the timeline backward from the
+            // playhead, interpolating each frame from a forward render.
+            return Some((rate, Box::new(reverse_wrap(inner, abs, None))));
+        }
+        // WSOLA reads source frames a little before the cursor it is asked for, so the mirror is
+        // fixed at the playhead, where `start_audio` also starts the cursor, rather than taken
+        // from the first frame read.
+        let playhead = session.playhead().to_units_floor(i64::from(device_rate));
+        let mirrored = reverse_wrap(inner, 1.0, Some(playhead));
+        return Some((corrected_rate, Box::new(corrected(mirrored, device_rate, corrected_rate))));
     }
     if !session.prefs.audio.maintain_pitch_shuttling || rate == device_rate || device_rate > MAX_DEVICE_RATE {
         return Some((rate, Box::new(super::playback_mix(session, seq_id, rate))));
@@ -38,10 +51,10 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 
 /// Wraps a forward mixer so the device hears it playing backward.
 ///
-/// The `fill` closure from `play_ahead` calls this with a *device-frame cursor* that starts at the
-/// current timeline position and increases monotonically (device always consumes frames in order).
-/// We record the cursor on the first call (`start`). Device frame `k` after it plays the
-/// fractional timeline position
+/// Without `mirror`, the `fill` closure from `play_ahead` calls this with a *device-frame cursor*
+/// that starts at the current timeline position and only moves forward (the device consumes
+/// frames in order), and the cursor of the first call is recorded as `start`. Device frame `k`
+/// after it plays the fractional timeline position
 ///
 ///   start − 1 − k × abs_speed
 ///
@@ -51,17 +64,25 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 /// callbacks. A stateful effect chain can still differ, because where a cache refill starts
 /// depends on the callback that triggered it.
 ///
+/// With `mirror` set, `start` is that timeline frame from the outset and never moves, even for a
+/// cursor before it (which plays the timeline after `start`). At 1× that makes the wrapper a
+/// plain time-reversal that WSOLA's source reader can address with its own cursor.
+///
 /// **Caching**: the inner `mix` renders `WINDOW` timeline frames per call rather than one output
 /// block's worth, so a run of output blocks is served from one render. Each refill starts earlier
 /// on the timeline than the last, so a stateful effect chain restarts with its full pre-roll on
 /// every refill; effects whose pre-roll exceeds the window (reverb, delays, dereverb, denoise)
 /// pay more than the window they return.
-fn reverse_wrap(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, abs_speed: f64) -> impl FnMut(i64, &mut [f32], usize) + Send {
+fn reverse_wrap(
+    mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static,
+    abs_speed: f64,
+    mirror: Option<i64>,
+) -> impl FnMut(i64, &mut [f32], usize) + Send {
     // Forward-render this many timeline frames per refill (about 0.68 s at 48 kHz). Larger than
     // speech enhance's pre-roll, but smaller than denoise, dereverb, reverb and delay pre-rolls.
     const WINDOW: usize = 32_768;
 
-    let mut start: Option<i64> = None;
+    let mut start: Option<i64> = mirror;
     // Forward-rendered cache covering timeline [cache_start, cache_start + cache_frames).
     // Successive reverse output blocks are sliced from this cache without re-invoking `mix`.
     let mut cache: Vec<f32> = Vec::new();
@@ -75,10 +96,10 @@ fn reverse_wrap(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, ab
             return;
         }
         let out_frames = buf.len() / ch;
-        // Record the cursor at the moment J is first pressed (= timeline position at that instant).
-        // Reset (and invalidate the cache) if cursor jumps backward.
+        // Without a fixed mirror, record the first cursor (the timeline position when J was
+        // pressed), and start again (invalidating the cache) if the cursor ever jumps backward.
         let s = match start {
-            Some(s) if cursor >= s => s,
+            Some(s) if cursor >= s || mirror.is_some() => s,
             _ => {
                 cache_frames = 0; // cursor reset: stale cache must not be served
                 start = Some(cursor);
@@ -510,7 +531,7 @@ mod tests {
         let sr = 48_000u32;
         let tones = vec![440.0, 660.0];
         let inner = tone_mix(sr, tones, false);
-        let mut rev = reverse_wrap(inner, 1.0);
+        let mut rev = reverse_wrap(inner, 1.0, None);
         // At cursor=48000 (1 second in), there should be reversed audio.
         let mut buf = vec![0.0f32; 2048];
         rev(sr as i64, &mut buf, 2);
@@ -522,7 +543,7 @@ mod tests {
     fn reverse_wrap_at_start_of_timeline_produces_silence() {
         let sr = 48_000u32;
         let inner = tone_mix(sr, vec![440.0], false);
-        let mut rev = reverse_wrap(inner, 1.0);
+        let mut rev = reverse_wrap(inner, 1.0, None);
         // cursor=0: timeline_end=0, so we've hit the start — must output silence.
         let mut buf = vec![1.0f32; 512];
         rev(0, &mut buf, 1);
@@ -542,7 +563,7 @@ mod tests {
         };
         // Start 4 seconds in so 2× retreat won't hit timeline zero within two blocks.
         let start_cursor: i64 = sr as i64 * 4;
-        let mut rev = reverse_wrap(ramp_mix, 2.0);
+        let mut rev = reverse_wrap(ramp_mix, 2.0, None);
 
         // First call.
         let mut buf1 = vec![0.0f32; block * 2]; // stereo
@@ -574,7 +595,7 @@ mod tests {
             }
         };
         let start_cursor: i64 = sr as i64 * 10;
-        let mut rev = reverse_wrap(sine_mix, 1.0);
+        let mut rev = reverse_wrap(sine_mix, 1.0, None);
         let mut buf1 = vec![0.0f32; block];
         let mut buf2 = vec![0.0f32; block];
         rev(start_cursor, &mut buf1, 1);
@@ -597,7 +618,7 @@ mod tests {
         };
         let start_cursor = 10_000i64;
         let play = |sizes: &[usize]| {
-            let mut rev = reverse_wrap(ramp_mix, 0.5);
+            let mut rev = reverse_wrap(ramp_mix, 0.5, None);
             let mut out = Vec::new();
             let mut cursor = start_cursor;
             for &n in sizes {
@@ -631,7 +652,7 @@ mod tests {
             }
         };
         let start_cursor: i64 = sr as i64 * 10; // 10 seconds in
-        let mut rev = reverse_wrap(ramp_mix, 1.0);
+        let mut rev = reverse_wrap(ramp_mix, 1.0, None);
         // First call plays timeline frames start-1 down to start-block, so buf1[0] ≈ start/sr.
         let mut buf1 = vec![0.0f32; block];
         rev(start_cursor, &mut buf1, 1);
@@ -642,6 +663,29 @@ mod tests {
         assert!(buf1[0] > buf2[0], "reverse must retreat on the timeline: buf1[0]={} buf2[0]={}", buf1[0], buf2[0]);
         // Adjacent: buf1 ends where buf2 began (within float rounding).
         assert!((buf1[block - 1] - buf2[0]).abs() < 1e-4, "blocks must be adjacent on the timeline");
+    }
+
+    /// With a fixed mirror, a read that starts before the mirror (as WSOLA's first grains do)
+    /// must not move it: the same cursor plays the same timeline frame before and after.
+    #[test]
+    fn reverse_wrap_fixed_mirror_survives_reads_before_it() {
+        let ramp_mix = |start: i64, buf: &mut [f32], ch: usize| {
+            for (i, frame) in buf.chunks_exact_mut(ch).enumerate() {
+                frame.fill((start + i as i64) as f32);
+            }
+        };
+        let mirror: i64 = 100_000;
+        let mut rev = reverse_wrap(ramp_mix, 1.0, Some(mirror));
+        let mut at_mirror = vec![0.0f32; 256];
+        rev(mirror, &mut at_mirror, 1);
+        let mut before = vec![0.0f32; 512];
+        rev(mirror - 256, &mut before, 1);
+        let mut again = vec![0.0f32; 256];
+        rev(mirror, &mut again, 1);
+        assert_eq!(at_mirror, again, "a read before the mirror moved it");
+        // frames read before the mirror play the timeline after it, continuing into the frames at it
+        assert!(before[0] > before[255] && before[255] > at_mirror[0], "the mirror must reverse time on both sides of it");
+        assert!(before[256..] == at_mirror[..], "frames from the mirror on must not depend on what was read before them");
     }
 
     /// A stationary voiced-speech stand-in: harmonics of `f0` falling off as 1/h.
