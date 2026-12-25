@@ -161,7 +161,14 @@ impl Front {
     }
 
     /// Decode one VP8 frame and return it if `show_frame` is set.
+    #[cfg(test)]
     pub fn decode_frame(&mut self, accel: &mut dyn Accel, frame: &[u8]) -> Result<Option<VideoFrame>, String> {
+        self.decode_frame_opt(accel, frame, true)
+    }
+
+    /// Decode one VP8 frame; when `read_output` is false, reference surfaces are still updated
+    /// on the GPU without reading pixels back.
+    pub fn decode_frame_opt(&mut self, accel: &mut dyn Accel, frame: &[u8], read_output: bool) -> Result<Option<VideoFrame>, String> {
         if frame.len() < 3 {
             return Err("VP8 frame shorter than 3-byte tag".into());
         }
@@ -274,7 +281,7 @@ impl Front {
             (u32::from(header.copy_to_golden), u32::from(header.copy_to_altref)),
         );
 
-        if tag.show_frame { Ok(Some(accel.read(target)?)) } else { Ok(None) }
+        if tag.show_frame && read_output { Ok(Some(accel.read(target)?)) } else { Ok(None) }
     }
 }
 

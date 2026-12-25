@@ -24,6 +24,7 @@ pub struct Recorder {
     ids: Vec<ffi::VASurfaceID>,
     decoded: Vec<bool>,
     pictures: usize,
+    reads: usize,
     frame: VideoFrame,
 }
 
@@ -31,7 +32,7 @@ impl Recorder {
     pub(super) fn new(count: usize) -> Self {
         let g = Geometry { crop: (0, 0, 2, 2), bits: 8, color: Default::default(), par: (1, 1) };
         let frame = biplanar::to_frame(&Biplanar { luma: &[128; 4], chroma: &[128; 2], stride: 2, chroma_stride: 2, rows: 2 }, &g).unwrap();
-        Self { ids: (0..count as u32).map(|i| 0x100 + i).collect(), decoded: vec![false; count], pictures: 0, frame }
+        Self { ids: (0..count as u32).map(|i| 0x100 + i).collect(), decoded: vec![false; count], pictures: 0, reads: 0, frame }
     }
 }
 
@@ -162,6 +163,7 @@ impl Accel for Recorder {
 
     fn read(&mut self, index: usize) -> Result<VideoFrame, String> {
         assert!(self.decoded[index], "read back a decoded surface");
+        self.reads += 1;
         Ok(self.frame.clone())
     }
 
@@ -426,4 +428,32 @@ fn vp9_front_decodes_a_keyframe_then_show_existing_reads_its_slot() {
     assert_eq!(out.len(), 1, "the referenced slot's picture comes back");
     assert_eq!(out[0].pts, 42);
     assert_eq!(front.accel().pictures, 1, "show-existing reads back, it does not decode again");
+    assert_eq!(front.accel().reads, 1);
+
+    // Pictures strictly before `drop_before` skip `accel.read` and report their dropped pts.
+    front.set_drop_output_before(Some(100));
+    let skipped = front.decode(&[0x88], 50).unwrap();
+    assert!(skipped.is_empty(), "pts < 100 skips readback");
+    assert_eq!(front.accel().reads, 1, "no GPU readback happened for the dropped picture");
+    assert_eq!(front.take_dropped_pts(), Some(50));
+    let kept = front.decode(&[0x88], 100).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].pts, 100);
+    assert_eq!(front.accel().reads, 2);
+}
+
+#[test]
+fn hevc_drop_output_before_skips_intermediate_readbacks_and_keeps_references() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let (name, pix_fmt, params) = HEVC_STREAMS[0];
+    let Some(path) = hevc_fixture(&ff, name, pix_fmt, params) else { return };
+    let s = read_stream(&path);
+    let mut f = hevc_front(&s);
+    let target_pts = s.samples.iter().map(|(_, p)| *p).max().unwrap();
+    f.set_drop_output_before(Some(target_pts));
+    let out = run_hevc(&mut f, &s.samples);
+    assert_eq!(out, vec![target_pts], "only the target picture is returned");
+    assert_eq!(f.accel().pictures, s.samples.len(), "every sample still decoded on the GPU");
+    assert_eq!(f.accel().reads, 1, "only the wanted picture was read back from the GPU");
+    assert!(f.take_dropped_pts().is_some_and(|p| p < target_pts), "dropped pts was recorded");
 }
