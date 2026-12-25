@@ -47,6 +47,8 @@ const MAX_INPUT: usize = 1_048_576;
 const MAX_PAUSE_MS: u32 = 10_000;
 /// Numbers with more than this many digits are read digit by digit (never overflow).
 const MAX_CARDINAL_DIGITS: usize = 12;
+/// How far before a number a word or code that makes it a telephone number is looked for.
+const MAX_PHONE_LABEL_CHARS: usize = 40;
 /// A malformed pause marker is only inspected within this bounded prefix.
 const MAX_PAUSE_MARKER_BYTES: usize = 64;
 
@@ -120,7 +122,7 @@ pub fn normalize(text: &str, lang: Lang) -> Result<Vec<Token>, NormalizeError> {
                     None => out.push(Token::Punct(c)),
                 }
             }
-            _ if c.is_ascii_digit() => match parse_number_cluster(rest, lang) {
+            _ if c.is_ascii_digit() => match phone_groups(text.get(..pos).unwrap_or(""), rest).or_else(|| parse_number_cluster(rest, lang)) {
                 Some((tokens, used)) => {
                     pos += used;
                     out.extend(tokens);
@@ -662,7 +664,7 @@ fn parse_number_core(rest: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
         return Some((words, used));
     }
     let value: u64 = digits.parse().ok()?;
-    if let Some((tokens, u)) = parse_continuation(rest, used, value, &digits) {
+    if let Some((tokens, u)) = parse_continuation(rest, used, value, &digits, lang) {
         return Some((tokens, u));
     }
     if has_leading_zero_str(&digits) {
@@ -724,7 +726,7 @@ fn spoken_integer(value: u64, digits: &str) -> Vec<String> {
     if has_leading_zero_str(digits) { digits.chars().map(|c| english_digit_word(c).into()).collect() } else { english_cardinal(value) }
 }
 
-fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Option<(Vec<Token>, usize)> {
+fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?;
     if let Some(suffix_len) = percent_suffix_len(after) {
         let mut words = spoken_integer(value, digits);
@@ -754,14 +756,15 @@ fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Opti
             }
             Some((words.into_iter().map(Token::Word).collect(), number_end))
         }
-        Some('-') => parse_digit_groups(rest, used),
+        Some('-') => parse_digit_groups(rest, used, lang),
         _ => None,
     }
 }
 
 /// `555-0134` → digit words (any group with a leading zero, or 7+ digits in total);
-/// otherwise `A-B` with two small groups reads "A to B".
-fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
+/// otherwise `A-B` with two small groups reads "A to B". Two years (`2019-2020`) are
+/// checked first and read as years: see [`year_range`].
+fn parse_digit_groups(rest: &str, used: usize, lang: Lang) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
     let mut groups: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -785,6 +788,9 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     }
     if groups.len() == 1 {
         let group = groups.first()?;
+        if let Some((words, year_end)) = year_range(rest, used, group, lang) {
+            return Some((words, year_end));
+        }
         let leading_zero = has_leading_zero_str(rest.get(..used)?) || group.starts_with('0');
         // Total digits across the whole cluster: the integer before the dash plus this group.
         let total = rest.get(..used).map_or(0, |head| head.chars().filter(char::is_ascii_digit).count()) + group.len();
@@ -843,6 +849,86 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
         return Some((words.into_iter().map(Token::Word).collect(), end));
     }
     None
+}
+
+/// `2019-2020` → "twenty nineteen to twenty twenty". Both sides must read as years on
+/// their own (bare 4-digit numbers from 1100 to 2099, the same rule as a lone year) and
+/// the range must go up. Without this, the eight digits fell into the phone-number rule
+/// (7+ digits) and were read one by one. `rest[..used]` is the first year and `group` the
+/// one after the hyphen. Anything after the second year that continues it (a letter, a
+/// digit, another hyphen, `.`, `,`, `:` or `/` before a digit, or a percent sign) leaves
+/// the cluster to the other rules. Returns the words and the bytes consumed.
+fn year_range(rest: &str, used: usize, group: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
+    let head = rest.get(..used)?;
+    if head.len() != 4 || group.len() != 4 || !head.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let from: u64 = head.parse().ok()?;
+    let to: u64 = group.parse().ok()?;
+    if !(1100..=2099).contains(&from) || !(1100..=2099).contains(&to) || from >= to {
+        return None;
+    }
+    let end = used + 1 + group.len();
+    let after = rest.get(end..)?;
+    let continues = match peek(after, 0) {
+        Some(c) if c.is_alphanumeric() || c == '-' => true,
+        Some('.' | ',' | ':' | '/') => peek(after, 1).is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    };
+    if continues || percent_suffix_len(after).is_some() {
+        return None;
+    }
+    let mut words = year_words(from, lang);
+    words.push(Token::Word("to".into()));
+    words.extend(year_words(to, lang));
+    Some((words, end))
+}
+
+/// `2020-2021` after a word or a country code that says it is a telephone number: digit by digit,
+/// where it would read as two years otherwise ([`year_range`]).
+fn phone_groups(before: &str, rest: &str) -> Option<(Vec<Token>, usize)> {
+    let group = |s: &str| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit());
+    let (head, tail) = (rest.get(..4)?, rest.get(4..)?.strip_prefix('-')?.get(..4)?);
+    if !group(head) || !group(tail) || peek(rest, 9).is_some_and(|c| c.is_alphanumeric() || c == '-') || !names_phone_number(before) {
+        return None;
+    }
+    Some((head.chars().chain(tail.chars()).map(|c| Token::Word(english_digit_word(c).into())).collect(), 9))
+}
+
+/// Whether `before` ends in what introduces a telephone number: a label ("Phone:", "tel.", "fax
+/// number"), a country code ("+36"), or both, with area codes after it.
+fn names_phone_number(before: &str) -> bool {
+    // a label and the codes after it are short: look no further back
+    let start = before.char_indices().rev().nth(MAX_PHONE_LABEL_CHARS).map_or(0, |(i, _)| i);
+    let mut introduction = before.get(start..).unwrap_or("").trim_end();
+    if before.get(..start).is_some_and(|cut| cut.ends_with(char::is_alphanumeric)) {
+        // It starts inside a word ("[Head]phone"), which is no label then. Its last character stays:
+        // it tells "8+36" from "+36".
+        let after = introduction.trim_start_matches(char::is_alphanumeric).len();
+        let last = introduction.get(..introduction.len() - after).and_then(|word| word.chars().next_back()).map_or(0, char::len_utf8);
+        introduction = introduction.get(introduction.len() - after - last..).unwrap_or("");
+    }
+    let mut s = introduction;
+    let codes = s.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, ' ' | '(' | ')' | '-' | '.'));
+    if let Some(label) = codes.strip_suffix('+')
+        && s.get(codes.len()..).is_some_and(|code| code.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        if !label.ends_with(|c: char| c.is_alphanumeric()) {
+            return true;
+        }
+    } else {
+        s = codes;
+    }
+    let label = s.trim_end_matches([':', '.', ' ']);
+    // "I sold the phone. 2020-2021 was hard.": the full stop ends a sentence, except after "Tel." and "No."
+    let stopped = introduction.get(label.len()..).is_some_and(|gap| gap.trim_start().starts_with('.'));
+    let abbreviated = label.rsplit(|c: char| !c.is_alphanumeric()).next().is_some_and(|w| w.eq_ignore_ascii_case("tel") || w.eq_ignore_ascii_case("no"));
+    if stopped && !abbreviated {
+        return false;
+    }
+    let mut words = label.rsplit(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    let last = words.next().filter(|w| !w.eq_ignore_ascii_case("number") && !w.eq_ignore_ascii_case("no")).or_else(|| words.next());
+    last.is_some_and(|w| ["phone", "telephone", "tel", "fax"].iter().any(|label| w.eq_ignore_ascii_case(label)))
 }
 
 fn is_ordinal_suffix(suffix: &str) -> bool {
