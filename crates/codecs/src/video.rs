@@ -1266,12 +1266,19 @@ impl RawVideoDecoder {
         }
         Ok(Self { layout, width, height, bottom_up })
     }
+    fn unsupported_size(&self) -> CodecError {
+        CodecError::Unsupported(format!("{}x{} uncompressed video", self.width, self.height))
+    }
+    fn too_short(&self, sample: &[u8]) -> CodecError {
+        CodecError::Decode(format!("{} frame of {} bytes is too short for {}x{}", self.layout.label(), sample.len(), self.width, self.height))
+    }
     fn picture(&self, sample: &[u8]) -> Result<VideoFrame> {
+        if self.layout == RawLayout::Opaque(RawFormat::V210) {
+            return self.v210_picture(sample);
+        }
         let pixels = self.layout.decode(self.width, self.height, self.bottom_up, sample).map_err(|e| match e {
-            craft_video::raw_video::Error::UnsupportedDimensions => CodecError::Unsupported(format!("{}x{} uncompressed video", self.width, self.height)),
-            craft_video::raw_video::Error::Truncated => {
-                CodecError::Decode(format!("{} frame of {} bytes is too short for {}x{}", self.layout.label(), sample.len(), self.width, self.height))
-            }
+            craft_video::raw_video::Error::UnsupportedDimensions => self.unsupported_size(),
+            craft_video::raw_video::Error::Truncated => self.too_short(sample),
         })?;
         match pixels {
             craft_video::raw_video::RawPixels::Rgba(rgba) => Ok(VideoFrame::rgba8(self.width, self.height, rgba)),
@@ -1279,13 +1286,33 @@ impl RawVideoDecoder {
             craft_video::raw_video::RawPixels::Yuv422(planes) => Ok(self.yuv(planes, filmcraft_frame::Chroma::C422)),
         }
     }
-    fn yuv(&self, planes: [Vec<u8>; 3], chroma: filmcraft_frame::Chroma) -> VideoFrame {
+    /// `v210` with its 10-bit samples: [`RawLayout::decode`] gives them rounded down to 8 bits.
+    fn v210_picture(&self, sample: &[u8]) -> Result<VideoFrame> {
+        use craft_video::rawvideo;
         use std::sync::Arc;
-        let [y, u, v] = planes;
+        // The unpacker only takes even widths. An odd width is stored like the next even one, so
+        // the extra luma sample of each row is dropped afterwards.
+        let stored = self.width.next_multiple_of(2);
+        let frame = rawvideo::decode(rawvideo::Layout::V210, stored, self.height, sample).map_err(|e| match e {
+            rawvideo::Error::Short { .. } => self.too_short(sample),
+            _ => self.unsupported_size(),
+        })?;
+        let bits = u32::from(frame.bit_depth);
+        let [mut y, u, v] = frame.planes;
+        if stored != self.width {
+            y = y.chunks_exact(stored as usize).flat_map(|row| row.iter().take(self.width as usize)).copied().collect();
+        }
+        let planes = [Arc::new(y), Arc::new(u), Arc::new(v)];
+        Ok(self.frame(filmcraft_frame::PixelData::Yuv16 { planes, chroma: filmcraft_frame::Chroma::C422, bits, alpha: None }))
+    }
+    fn yuv(&self, planes: [Vec<u8>; 3], chroma: filmcraft_frame::Chroma) -> VideoFrame {
+        self.frame(filmcraft_frame::PixelData::Yuv8 { planes: planes.map(std::sync::Arc::new), chroma, alpha: None })
+    }
+    fn frame(&self, data: filmcraft_frame::PixelData) -> VideoFrame {
         VideoFrame {
             width: self.width,
             height: self.height,
-            data: filmcraft_frame::PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(u), Arc::new(v)], chroma, alpha: None },
+            data,
             color: vui_color(self.width, self.height, 2, 2, 2, false),
             par: (1, 1),
             pts: filmcraft_time::Tick::ZERO,
@@ -1329,6 +1356,26 @@ mod raw_video_tests {
         assert!(matches!(&f.data, PixelData::Yuv8 { chroma: Chroma::C420, planes, .. } if planes[1].as_slice() == [10] && planes[2].as_slice() == [20]));
         assert!(uyvy.flush().is_empty());
         uyvy.reset();
+    }
+
+    /// An odd width is stored like the next even one; the extra sample must not shift the rows.
+    #[test]
+    fn v210_pictures_of_odd_width_keep_ten_bits() {
+        // one group of six pixels in a 128-byte row: Cb0 Y0 Cr0 | Y1 Cb1 Y2 | Cr1 Y3 Cb2 | Y4 Cr2 Y5
+        let row = |y: u32| {
+            let word = |a: u32, b: u32, c: u32| (a | b << 10 | c << 20).to_le_bytes();
+            let mut row = [word(401, y, 601), word(y + 1, 402, y + 2), word(602, y + 3, 403), word(y + 4, 603, y + 5)].concat();
+            row.resize(128, 0);
+            row
+        };
+        let sample = [row(101), row(201)].concat();
+        let mut decoder = RawVideoDecoder::new(RawFormat::V210, 5, 2, false).unwrap();
+        let f = &decoder.decode(&sample, 0).unwrap()[0].frame;
+        let PixelData::Yuv16 { planes, chroma: Chroma::C422, bits: 10, alpha: None } = &f.data else { panic!("{}", f.format_label()) };
+        assert_eq!(planes[0].as_slice(), [101, 102, 103, 104, 105, 201, 202, 203, 204, 205]);
+        assert_eq!(planes[1].as_slice(), [401, 402, 403, 401, 402, 403]);
+        assert_eq!(planes[2].as_slice(), [601, 602, 603, 601, 602, 603]);
+        assert!(matches!(decoder.decode(&sample[..255], 0), Err(CodecError::Decode(m)) if m.contains("255 bytes is too short for 5x2")));
     }
 
     #[test]

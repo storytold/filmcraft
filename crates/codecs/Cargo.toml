@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 craft-y4m = { workspace = true }
 craft-audio = { workspace = true }
-craft-video = { workspace = true }
+craft-video = { workspace = true, features = ["rawvideo"] }
 filmcraft-time = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }
