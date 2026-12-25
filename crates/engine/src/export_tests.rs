@@ -2171,6 +2171,36 @@ fn a_file_still_being_exported_is_not_exported_to_again() {
     assert!(!refused(&mut s, "0.png") && refused(&mut s, "1.png"), "only the first one is cancelled");
 }
 
+/// The same goes for every other file a command names: a project saved there would be lost, and the
+/// session would still take it for saved.
+#[test]
+fn a_file_still_being_exported_is_not_written_by_another_command() {
+    let dir = Scratch::new("written-over");
+    let (mut s, _host, _, seq) = exports_that_wait(&dir, 1, &[]);
+    let out = dir.path("out.wav");
+    start_advanced(&mut s, seq, filmcraft_export::ExportSettings { format: filmcraft_export::Format::Wav, path: out.clone(), ..Default::default() });
+    s.execute("captions.newTrack", json!({})).unwrap();
+    let name = s.project.name.clone();
+    let commands = [
+        ("file.saveAs", json!({"path": out})),
+        ("file.saveCopy", json!({"path": out})),
+        ("file.newProject", json!({"path": out, "force": true})),
+        ("markers.exportCsv", json!({"path": out})),
+        ("captions.export", json!({"path": out})),
+        ("file.exportAaf", json!({"path": out, "sequence": seq.0})),
+        ("file.exportInterchange", json!({"path": out, "format": "edl"})),
+    ];
+    let run = |s: &mut Session, (command, p): &(&str, Value)| s.execute(command, p.clone()).map_err(|e| e.to_string());
+    for command in &commands {
+        let refused = run(&mut s, command).unwrap_err();
+        assert_eq!(refused, format!("{out}: still being exported: wait for that export to end, or cancel it"), "{}", command.0);
+    }
+    assert_eq!((s.path.clone(), &s.project.name), (None, &name), "the project is not saved");
+    s.jobs.last().unwrap().progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    run(&mut s, &commands[0]).unwrap();
+    assert_eq!(s.path, Some(out), "a cancelled export lets go of its file");
+}
+
 /// A command that picks the name of a new file itself passes over what an export has yet to write.
 #[test]
 fn new_files_are_not_named_like_what_an_export_will_write() {

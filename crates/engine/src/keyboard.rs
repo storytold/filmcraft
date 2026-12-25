@@ -657,7 +657,6 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             candidate.ok_or_else(|| bad("file.exportFrame", "choose a path: all default still names already exist"))?
         }
     };
-    crate::export_tools::refuse_file_if_exporting(s, &path)?;
     let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
     // a written picture: from exact decoders only, like an export's
     let provider = filmcraft_render::ExactSources(&provider);
@@ -685,7 +684,7 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(dir) = std::path::Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let mut out =
         json!({"path": path, "width": w, "height": h, "depth": depth, "target": if target.source { "source" } else { "program" }, "time": target.time.0});
     if import {

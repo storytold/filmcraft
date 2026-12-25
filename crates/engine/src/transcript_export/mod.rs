@@ -160,7 +160,7 @@ pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("transcript.export", "the sequence has no transcript"));
     }
     let bytes = render(&script, format).map_err(|e| bad("transcript.export", e))?;
-    let written = if bool_p(p, "replace").unwrap_or(true) { s.services.write_file(&path, &bytes) } else { s.services.write_file_new(&path, &bytes) };
+    let written = if bool_p(p, "replace").unwrap_or(true) { s.write_file(&path, &bytes) } else { s.write_file_new(&path, &bytes) };
     written.map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => EngineError::Other(format!("{path} already exists")),
         _ => EngineError::Other(format!("{path}: {e}")),

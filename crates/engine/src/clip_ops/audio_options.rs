@@ -99,7 +99,7 @@ fn extract_each(s: &mut Session, p: &Value) -> Result<Value> {
             k += 1;
         }
         let path_s = path.to_string_lossy().into_owned();
-        s.services.write_file(&path_s, &bytes).map_err(|e| EngineError::Other(format!("{path_s}: {e}")))?;
+        s.write_file(&path_s, &bytes).map_err(|e| EngineError::Other(format!("{path_s}: {e}")))?;
         let bin = s.project.root.parent_of(item).filter(|b| *b != s.project.root.id);
         let id = crate::commands::import_bytes(s, &path_s, bytes.into(), bin)?;
         out.push(json!({"item": id.0, "path": path_s, "from": item.0}));

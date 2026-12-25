@@ -5889,11 +5889,11 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             if s.services.read_file(&b).is_err()
                 && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
             {
-                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
+                s.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
                 backup = Some(b);
             }
         }
-        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+        s.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     })();
     if let Err(e) = written {
         // nothing was saved: the project keeps its name
@@ -5952,7 +5952,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
     if let Some(path) = &path {
         // The folder can be gone by now: it isn't made again.
-        s.services.write_file_new_in_folder(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
+        s.write_file_new_in_folder(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => taken(path),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => no_folder(path),
             _ => EngineError::Other(format!("{path}: {e}")),

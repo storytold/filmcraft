@@ -630,7 +630,9 @@ pub fn spawn_export(
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
     let output = OutputClaims::of(&project, seq, &settings);
-    refuse_if_exporting(s, &settings.path, |other| other.overlap(&output))?;
+    if exporting(s, |other| other.overlap(&output)) {
+        return Err(EngineError::Other(format!("{} is {STILL_EXPORTING}", settings.path)));
+    }
     if s.services.export_in_memory() {
         let services = s.services.clone();
         let exclusive = settings.exclusive_output;
@@ -669,16 +671,39 @@ pub fn name_is_free(s: &Session, path: &str) -> bool {
         && !OutputClaims::queued(s, None).any(|item| OutputClaims::of(&item.project, item.sequence, &item.settings).writes(path))
 }
 
-fn refuse_if_exporting(s: &Session, path: &str, holds: impl Fn(&OutputClaims) -> bool) -> Result<()> {
-    if exporting(s, holds) {
-        return Err(EngineError::Other(format!("{path} is still being exported: wait for that export to end, or cancel it")));
-    }
-    Ok(())
-}
+const STILL_EXPORTING: &str = "still being exported: wait for that export to end, or cancel it";
 
-/// Refuse to write the file `path`, which the user named, where a stepped export has yet to write it.
-pub(crate) fn refuse_file_if_exporting(s: &Session, path: &str) -> Result<()> {
-    refuse_if_exporting(s, path, |output| output.writes(path))
+/// Commands write the files they name with these, not with the host's own functions: a stepped export
+/// goes on after its command, and would replace the file when it ends. The path of one that has yet to
+/// write it is refused.
+impl Session {
+    /// The host, to write the file `path` with.
+    pub(crate) fn host_to_write(&self, path: &str) -> std::io::Result<&dyn crate::Services> {
+        if exporting(self, |output| output.writes(path)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, STILL_EXPORTING));
+        }
+        Ok(&*self.services)
+    }
+
+    /// [`crate::Services::write_file`].
+    pub(crate) fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file(path, data)
+    }
+
+    /// [`crate::Services::write_file_with`].
+    pub(crate) fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file_with(path, fill)
+    }
+
+    /// [`crate::Services::write_file_new`].
+    pub(crate) fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file_new(path, data)
+    }
+
+    /// [`crate::Services::write_file_new_in_folder`].
+    pub(crate) fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.host_to_write(path)?.write_file_new_in_folder(path, data)
+    }
 }
 
 /// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
@@ -1700,7 +1725,7 @@ fn presets_export(s: &mut Session, p: &Value) -> Result<Value> {
         None => s.export_presets.user.clone(),
     };
     let favs: Vec<String> = s.export_presets.favorites.iter().filter(|f| list.iter().any(|x| preset_key(&x.name) == preset_key(f))).cloned().collect();
-    s.services.write_file(path, &file_bytes(&list, &favs)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(path, &file_bytes(&list, &favs)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "presets": list.len()}))
 }
 

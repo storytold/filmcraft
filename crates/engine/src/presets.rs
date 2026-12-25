@@ -1246,7 +1246,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("presets.export", "no presets to export"));
     }
     // through the host: atomic on the desktop, a download on the web (no filesystem there)
-    s.services.write_file(path, &file_bytes(&chosen)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(path, &file_bytes(&chosen)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "count": chosen.len()}))
 }
 

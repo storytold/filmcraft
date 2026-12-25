@@ -532,7 +532,7 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
             dir.join(format!("{}.{TEMPLATE_EXTENSION}", gtemplate::slug(&name))).to_string_lossy().to_string()
         }
     };
-    s.services.write_file(&path, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.write_file(&path, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     library_changed(s);
     // the clip's layers keep the uids the template refers to
     if base_uids.contains(&0) {
@@ -565,7 +565,7 @@ fn install_template(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = user_templates_dir(s).ok_or_else(|| bad("graphics.template.install", "no data directory for templates"))?;
     let _ = std::fs::create_dir_all(&dir);
     let dest = dir.join(format!("{}.{TEMPLATE_EXTENSION}", gtemplate::slug(&t.name))).to_string_lossy().to_string();
-    s.services.write_file(&dest, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
+    s.write_file(&dest, t.to_json().as_bytes()).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
     library_changed(s);
     let fonts = register_fonts(&t);
     s.toast(format!("Installed graphics template \"{}\"", t.name));
@@ -601,7 +601,7 @@ fn template_thumbnail(s: &mut Session, p: &Value) -> Result<Value> {
     let (w, h, rgba) = thumbnail(&e.template, u64_p(p, "width").unwrap_or(320) as u32);
     let png = filmcraft_export::encode_png(rgba, w, h).map_err(|x| EngineError::Other(x.to_string()))?;
     if let Some(path) = str_p(p, "path") {
-        s.services.write_file(path, &png).map_err(|x| EngineError::Other(format!("{path}: {x}")))?;
+        s.write_file(path, &png).map_err(|x| EngineError::Other(format!("{path}: {x}")))?;
         return Ok(json!({"width": w, "height": h, "path": path}));
     }
     Ok(json!({"width": w, "height": h, "pngBase64": base64_encode(&png)}))

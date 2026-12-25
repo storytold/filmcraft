@@ -54,7 +54,7 @@ panic on `wasm32-unknown-unknown` (use `filmcraft_engine::temp_dir`, `web_time`,
 | Desktop | Web |
 |---|---|
 | frame worker threads | `FrameServer::pump`: queued frame jobs run on the UI thread between egui frames, highest priority first, within a time budget (24 ms while playing, 40 ms otherwise) |
-| export on a worker thread | `filmcraft_export::SteppedExport`: an export of any format advances one frame (sound alone: one second) per step from `Session::pump_jobs`, 30 ms per UI frame; one that waits for its media lets those behind it go on, and a second export to a file still being written is refused, as is a frame exported to a still of a running image sequence; progress shows in the header like on the desktop |
+| export on a worker thread | `filmcraft_export::SteppedExport`: an export of any format advances one frame (sound alone: one second) per step from `Session::pump_jobs`, 30 ms per UI frame; one that waits for its media lets those behind it go on, and a second export to a file still being written is refused, as is any other command that would write that file; progress shows in the header like on the desktop |
 | `std::fs` (`FsServices`) | `fs::WebServices`: a virtual file table. `BrowserFiles` handles picks and drops by reference and paces downloads |
 | file dialogs | `BrowserFiles` opens the browser picker; files can also be dropped on the canvas |
 | crash-recovery journal | OPFS: the framework autosave timer writes `recovery/snapshot.fcproj` every 5 s while there are unsaved changes, plus copies of imported media in `media/`; the next visit reopens the snapshot |
