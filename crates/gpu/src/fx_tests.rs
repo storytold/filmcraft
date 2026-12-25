@@ -216,7 +216,7 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("sharpen", vec![("amount", fl(80.0))], false),
         ("sharpen", vec![("amount", fl(4000.0))], false),
         ("unsharp_mask", vec![("amount", fl(150.0)), ("radius", fl(3.0)), ("threshold", fl(10.0))], true),
-        ("unsharp_mask", vec![("radius", fl(0.1))], false),
+        ("unsharp_mask", vec![("amount", fl(50.0)), ("radius", fl(0.1))], false),
         ("unsharp_mask", vec![("amount", fl(300.0)), ("radius", fl(250.0))], false),
         ("crop", vec![("left", fl(10.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("bottom", fl(15.0))], false),
         ("crop", vec![("left", fl(10.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("bottom", fl(15.0)), ("feather", fl(12.0))], false),

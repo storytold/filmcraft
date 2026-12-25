@@ -444,6 +444,28 @@ fn parse_prfpset_extracts_presets_cleanly() {
 }
 
 #[test]
+fn imported_unsharp_mask_keeps_an_omitted_amount_but_accepts_explicit_zero() {
+    let xml = SAMPLE_PRFPSET_XML.replace("ae.adbe black and white", "Unsharp Mask");
+    let amount = |xml: &str| {
+        let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).unwrap();
+        parsed.presets[0].effects[0].f64_at("amount", Tick::ZERO)
+    };
+    assert_eq!(amount(&xml), 50.0);
+    let with_field = |name| {
+        xml.replace("</Component>", r#"<Params><Param Index="0" ObjectRef="7"/></Params></Component>"#).replace(
+            "</PremiereData>",
+            &format!(r#"<VideoComponentParam ObjectID="7"><Name>{name}</Name><CurrentValue>0</CurrentValue></VideoComponentParam></PremiereData>"#),
+        )
+    };
+    assert_eq!(amount(&with_field("Threshold")), 50.0);
+    let explicit = with_field("Amount");
+    assert_eq!(amount(&explicit), 0.0);
+    for value in ["", "<CurrentValue>invalid</CurrentValue>"] {
+        assert_eq!(amount(&explicit.replace("<CurrentValue>0</CurrentValue>", value)), 50.0);
+    }
+}
+
+#[test]
 fn mixed_supported_and_unsupported_preset_reports_warning() {
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PremiereData Version="3">
