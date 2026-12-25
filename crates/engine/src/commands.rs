@@ -5645,6 +5645,20 @@ fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value
 /// Uses the same `effect`, `clip`, `edge`, `align`, `frames` and settings as transition
 /// application, so a drag preview shows the exact range that release will commit.
 pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(TrackId, Transition)> {
+    let (track, tr) = plan_transition(s, p, kind)?;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    Ok((track, fit_transition(q, track, tr)))
+}
+
+/// A planned transition beside the ones `q` holds: see [`edit::transitions::fit`].
+pub(crate) fn fit_transition(q: &filmcraft_project::Sequence, track: TrackId, tr: Transition) -> Transition {
+    let frame = q.settings.frame_rate.sane().frame_duration();
+    q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, frame))
+}
+
+/// [`preview_transition`] before the transitions already on the track are looked at. Several added in one edit are each
+/// fitted only once, beside the ones added before them ([`fit_transition`]): fitting a fitted span again shortens it less.
+pub(crate) fn plan_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(TrackId, Transition)> {
     let eff_id = str_p(p, "effect")
         .map(str::to_string)
         .unwrap_or_else(|| if kind == TrackKind::Video { s.state.default_video_transition.clone() } else { s.state.default_audio_transition.clone() });
@@ -5743,7 +5757,6 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         (cut - dur, TransitionAlign::EndAtCut)
     };
     let tr = Transition { id: TransitionId(0), effect: instance, start: rate.snap(start), duration: dur, from, to, align, reverse };
-    let tr = q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, rate.sane().frame_duration()));
     Ok((track, tr))
 }
 

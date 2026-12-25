@@ -450,3 +450,67 @@ fn cmd_d_on_an_adjustment_layer_fades_its_effects_in_and_out() {
         assert!((0.25..0.75).contains(&k), "halfway through the dissolve the grade is about half on: {k:.3}");
     }
 }
+
+/// `count` adjacent pictures of `frames` frames each, in a new sequence.
+fn short_clips(count: i64, frames: i64) -> (Session, Vec<u64>) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Short", "video": 1, "audio": 1})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+    let rate = s.sequence_rate();
+    for n in 0..count {
+        s.execute("timeline.place", json!({"item": item, "frame": 100 + frames * n, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(frames).0}))
+            .unwrap();
+    }
+    let clips = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id.0).collect();
+    (s, clips)
+}
+
+fn spans(s: &Session) -> Vec<(Tick, Tick)> {
+    s.active_sequence().unwrap().video_tracks[0].transitions.iter().map(|t| (t.start, t.duration)).collect()
+}
+
+#[test]
+fn transitions_added_together_share_a_short_clip() {
+    let (mut s, clips) = short_clips(1, 40);
+    s.execute("timeline.select", json!({"clips": clips})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"frames": 30})).unwrap();
+    let added = spans(&s);
+    assert_eq!(added.len(), 2);
+    assert_eq!(added[0].1, added[1].1, "as long as each other");
+    assert_eq!(added[0].0 + added[0].1, added[1].0, "they meet");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(spans(&s).is_empty(), "one undo step");
+}
+
+#[test]
+fn transitions_added_together_to_a_row_of_short_clips_are_sized_as_one_at_a_time() {
+    // the middle one of three: a crossfade on each of its cuts, too long to share it
+    let (mut s, clips) = short_clips(3, 24);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyVideoTransition", json!({"clip": clips[1], "edge": edge, "frames": 30})).unwrap();
+    }
+    let one_at_a_time = spans(&s);
+    let (mut s, clips) = short_clips(3, 24);
+    s.execute("timeline.select", json!({"clips": [clips[1]]})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"frames": 30})).unwrap();
+    assert_eq!(spans(&s), one_at_a_time);
+    let t = &s.active_sequence().unwrap().video_tracks[0];
+    assert!(t.transitions.windows(2).all(|w| w[0].end() <= w[1].start), "none cross");
+}
+
+/// A clip that already has a fade at one end: the one ⌘D adds at the other is sized as when it is added alone.
+#[test]
+fn a_transition_added_from_the_selection_beside_a_fade_is_sized_as_one_added_alone() {
+    let with_fade = || {
+        let (mut s, clips) = short_clips(1, 40);
+        s.execute("sequence.applyVideoTransition", json!({"clip": clips[0], "edge": "in", "frames": 30})).unwrap();
+        (s, clips)
+    };
+    let (mut s, clips) = with_fade();
+    s.execute("sequence.applyVideoTransition", json!({"clip": clips[0], "edge": "out", "frames": 30})).unwrap();
+    let alone = spans(&s);
+    let (mut s, clips) = with_fade();
+    s.execute("timeline.select", json!({"clips": clips})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"frames": 30})).unwrap();
+    assert_eq!(spans(&s), alone);
+}

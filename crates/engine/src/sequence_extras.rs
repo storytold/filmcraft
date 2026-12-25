@@ -203,7 +203,7 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
         let mut args = settings.as_object().cloned().unwrap_or_default();
         args.insert("clip".into(), json!(clip.0));
         args.insert("edge".into(), json!(edge));
-        match crate::commands::preview_transition(s, &Value::Object(args), kind) {
+        match crate::commands::plan_transition(s, &Value::Object(args), kind) {
             Ok(plan) => planned.push(plan),
             Err(e) => errors.push(e.to_string()),
         }
@@ -214,6 +214,8 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
     let ids = s.edit_sequence(label, |q, ctx, _| {
         let mut ids = Vec::new();
         for (track, tr) in planned {
+            // beside the ones added before it, so two on a short clip share it
+            let tr = crate::commands::fit_transition(q, track, tr);
             match edit::add_transition(q, track, tr, ctx) {
                 Ok(id) => ids.push(json!(id.0)),
                 Err(e) => errors.push(e.to_string()),
