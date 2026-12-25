@@ -1,6 +1,7 @@
 //! The command registry. Ids follow Premiere's menu structure; every menu item, panel button,
 //! shortcut and timeline gesture maps to exactly one of these.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use filmcraft_edit as edit;
@@ -102,7 +103,6 @@ pub fn command_specs() -> &'static [CommandSpec] {
 }
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
-    use std::collections::HashMap;
     // The input hook and the menu bar ask about every command on every pass.
     // Index only the immutable definitions. Enablement still reads the live session.
     static BY_ID: OnceLock<HashMap<&'static str, &'static CommandSpec>> = OnceLock::new();
@@ -533,6 +533,23 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
     }
     Ok(Some(ids.into_iter().map(ClipId).collect()))
 }
+
+/// The clips the list parameter `k` of `cmd` names, `None` when it is absent. A list that is present must be readable: a
+/// wrong type (`null` too), an element that is no integer or the id of no clip in the active sequence is an error (bad
+/// parameters of `cmd`), so that a clip the caller named is never left out unsaid. An empty list is allowed.
+fn clip_list_p(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<Option<Vec<ClipId>>> {
+    let Some(list) = p.get(k) else { return Ok(None) };
+    let list = list.as_array().ok_or_else(|| bad(cmd, format!("`{k}` must be an array of clip ids")))?;
+    let ids: Vec<ClipId> =
+        list.iter().map(|v| v.as_u64().map(ClipId).ok_or_else(|| bad(cmd, format!("`{k}` elements must be integer clip ids")))).collect::<Result<_>>()?;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let there: HashSet<ClipId> = seq.all_tracks().flat_map(|t| &t.items).map(|i| i.id).collect();
+    if let Some(missing) = ids.iter().find(|id| !there.contains(id)) {
+        return Err(bad(cmd, format!("`{k}` names no clip {} in the active sequence", missing.0)));
+    }
+    Ok(Some(ids))
+}
+
 /// The project items a destructive command was explicitly told to act on, as [`target_clips_p`]
 /// reads clips: `Ok(None)` only when neither `item` nor `items` is present (the caller then falls
 /// back to the selection, or to every item it acts on). A key that is present must be readable:
@@ -929,10 +946,11 @@ pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     }
     let Some(seq) = s.active_sequence() else { return out };
     if s.state.linked_selection {
-        let links: Vec<u64> = out.iter().filter_map(|c| seq.find_item(*c).and_then(|(_, i)| i.link)).collect();
+        let mut joined: HashSet<ClipId> = out.iter().copied().collect();
+        let links: HashSet<u64> = seq.all_tracks().flat_map(|t| &t.items).filter(|i| joined.contains(&i.id)).filter_map(|i| i.link).collect();
         for t in seq.all_tracks() {
             for i in &t.items {
-                if i.link.is_some_and(|l| links.contains(&l)) && !out.contains(&i.id) {
+                if i.link.is_some_and(|l| links.contains(&l)) && joined.insert(i.id) {
                     out.push(i.id);
                 }
             }
@@ -980,7 +998,8 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
 }
 
 /// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
-/// clamped by each one's media and neighbours.
+/// clamped by each one's media and neighbours. A clip shorter than a frame would have to grow where the others get
+/// shorter: it has nothing to give, so none of them moves.
 fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
     let mut d = delta;
     let mut any = false;
@@ -990,9 +1009,7 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
             Err(e) => return Err(e.into()),
             Ok(x) => {
                 any = true;
-                if x.abs() < d.abs() {
-                    d = x;
-                }
+                d = edit::common_delta(d, x);
             }
         }
     }
@@ -1019,6 +1036,28 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
     let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
     clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
+}
+
+/// The sequence as `timeline.trim` with `overwrite` leaves it, without editing anything, and the delta of `lead`: the
+/// Timeline's edge drag shows the clips beside giving way, as on release. `keep` names clips that never give way.
+pub fn overwrite_trim_preview(
+    s: &Session,
+    clips: &[ClipId],
+    keep: &[ClipId],
+    lead: ClipId,
+    edge: Edge,
+    delta: Tick,
+) -> Result<(Tick, filmcraft_project::Sequence)> {
+    let mut q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut next = s.project.next_id;
+    let min_duration = q.settings.frame_rate.frame_duration();
+    let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
+    let d = edit::over_trim(&mut q, clips, keep, lead, edge, delta, &ctx)?;
+    // an edit drops the transitions of clips it moved apart (`Session::edit`), as a shorter clip leaves its cut
+    q.all_tracks_mut().for_each(edit::remove_orphan_transitions);
+    Ok((d, q))
 }
 
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
@@ -3582,19 +3621,38 @@ fn build() -> Vec<CommandSpec> {
             "Trim Edit",
             [],
             None,
-            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?}"#,
+            r#"{"clip":id,"edge":"in|out","mode":"regular|ripple","delta":ticks|"deltaFrames":i64,"linked":bool?,"overwrite":bool?,"clips":[id]?,"keep":[id]?}"#,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.trim", "need `clip`"))?;
                 let edge = if str_p(p, "edge") == Some("in") { Edge::In } else { Edge::Out };
-                let mode = if str_p(p, "mode") == Some("ripple") { TrimMode::Ripple } else { TrimMode::Regular };
+                // a regular trim asked to overwrite goes over the clip beside it (an edge drag in the Timeline)
+                let mode = match (str_p(p, "mode"), p.get("overwrite").and_then(Value::as_bool)) {
+                    (Some("ripple"), _) => TrimMode::Ripple,
+                    (_, Some(true)) => TrimMode::Overwrite,
+                    _ => TrimMode::Regular,
+                };
                 let d = p
                     .get("delta")
                     .and_then(Value::as_i64)
                     .map(Tick)
                     .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
                     .unwrap_or_default();
-                let clips = with_links_p(s, p, c);
+                let overwrite = mode == TrimMode::Overwrite;
+                let list = |k: &str| if overwrite { clip_list_p(s, p, k, "timeline.trim") } else { Ok(None) };
+                // `clips` names a set trimmed together (a selection), its linked partners already in it or left out on purpose
+                let mut clips = list("clips")?.unwrap_or_else(|| with_links_p(s, p, c));
+                if !clips.contains(&c) {
+                    clips.push(c);
+                }
+                // clips an overwrite trim stops at instead of going over them
+                let keep = list("keep")?.unwrap_or_default();
+                if keep.contains(&c) {
+                    return Err(bad("timeline.trim", "`keep` names `clip`, the clip to trim"));
+                }
+                // a clip named twice is trimmed once, and one of `keep` not at all
+                let mut seen: HashSet<ClipId> = keep.iter().copied().collect();
+                clips.retain(|id| seen.insert(*id));
                 // a ripple trim's step records the ripple id, whichever command runs it
                 let outer = s.command_origin.clone();
                 if mode == TrimMode::Ripple {
@@ -3626,7 +3684,9 @@ fn build() -> Vec<CommandSpec> {
                             };
                             crate::sequence_tools::ripple_markers(&mut q.markers, from, shift);
                         }
-                    } else {
+                    } else if mode == TrimMode::Overwrite {
+                        dd = edit::over_trim(q, &clips, &keep, c, edge, d, ctx)?;
+                    } else if dd != Tick::ZERO {
                         for c in &clips {
                             match edit::trim(q, *c, edge, mode, dd, ctx) {
                                 Err(edit::EditError::Locked) => continue,

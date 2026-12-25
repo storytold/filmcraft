@@ -301,8 +301,14 @@ impl<'a> SequenceModel<'a> {
     }
 
     fn transition_info(&self, tr: &Track, trn: &Transition, span: TimeRange) -> TransitionInfo {
-        let end_of = |id: Option<ClipId>| id.and_then(|c| tr.item(c));
-        let cut = end_of(trn.from).map(|c| c.end()).or_else(|| end_of(trn.to).map(|c| c.start)).unwrap_or(span.start);
+        let preview = &self.app.tl.preview;
+        // a transition the drag carries is drawn with its cut where the drag puts its clips
+        let carried = !preview.copying() && preview.transition(trn.id).is_some();
+        let range_of = |id: Option<ClipId>| {
+            let it = tr.item(id?)?;
+            Some(preview.span(it.id).filter(|_| carried).map_or(it.range(), |(start, duration, _)| TimeRange::new(start, duration)))
+        };
+        let cut = range_of(trn.from).map(|r| r.end()).or_else(|| range_of(trn.to).map(|r| r.start)).unwrap_or(span.start);
         let frame = self.seq.settings.frame_rate.frame_duration();
         let drag = |edge| filmcraft_edit::transitions::drag_span(tr, trn, Some(edge), if matches!(edge, filmcraft_edit::Edge::In) { -FAR } else { FAR }, frame);
         let reach = match (drag(filmcraft_edit::Edge::In), drag(filmcraft_edit::Edge::Out)) {
@@ -569,6 +575,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let mut out = Vec::new();
         for tr in self.seq.all_tracks().filter(|t| t.id == pid || running) {
             for trn in &tr.transitions {
+                // an edge drag that goes over a clip takes its transition away while the drag holds
+                if !copying && preview.transition(trn.id).is_some_and(|(s, e, _)| e <= s) {
+                    continue;
+                }
                 // a plain move draws a carried transition where the drop leaves it; a copy keeps it at home and
                 // adds the ghost of its copy where the copy lands
                 let carried = preview.transition(trn.id).map(|(s, e, d)| (TimeRange::from_bounds(s, e), d));
@@ -623,7 +633,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
 /// The whole media (`media` long) under `it`, on the timeline, when it is shown at `start`. The media before the clip's
 /// first frame is its head: the media before `source_in`, or for a reversed clip, which plays from its source out
 /// down to its source in, the media after `source_out`.
-fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
+pub(super) fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
     let speed = it.speed.abs();
     if !(speed.is_finite() && speed > 0.0) {
         return None;
@@ -736,6 +746,76 @@ mod tests {
         let edited = Storage::new(&app, seq);
         assert!(!Arc::ptr_eq(&storage.index, &edited.index));
         assert!(SequenceModel::new(&app, seq, &edited).clip_line(last).is_none());
+    }
+
+    /// An edge drag over the clip beside it moves the cut the two share: the transition across it is drawn with its cut
+    /// line on the new cut, not where the cut is stored.
+    #[test]
+    fn a_transition_carried_by_an_edge_drag_has_its_cut_where_the_drag_puts_it() {
+        use craft::behavior::{EditEvent, GestureId};
+        use ct::TimelineModel as _;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
+        let seq = app.session.active_sequence().unwrap().clone();
+        let (track, id, from) = seq
+            .all_tracks()
+            .flat_map(|t| t.transitions.iter().map(move |n| (t.id, n)))
+            .find_map(|(t, n)| n.to.and(n.from).map(|from| (t, n.id, from)))
+            .unwrap();
+        let stored = seq.find_item(from).unwrap().1.end();
+        app.session.state.selection = vec![from];
+        let edit = ClipEdit::Trim {
+            clip: ct::ClipId(from.0),
+            edge: ct::ClipEdge::Out,
+            kind: ct::TrimKind::Trim,
+            delta: seq.settings.frame_rate.tick_of(12),
+            linked: false,
+        };
+        app.tl.preview = app.tl.preview.next(&app, &[ct::ui::TimelineEdit::Clip(EditEvent::update(GestureId::new(1), edit))]);
+        let (start, dur, _) = app.tl.preview.span(from).unwrap();
+        assert!(start + dur > stored, "premise: the drag moves the cut");
+        let storage = Storage::new(&app, &seq);
+        let shown = SequenceModel::new(&app, &seq, &storage).transitions(ct::TrackId(track.0), TimeRange::new(Tick::ZERO, seq.duration()));
+        assert_eq!(shown.iter().find(|t| t.id == id.0).unwrap().cut, start + dur);
+    }
+
+    /// The same for a transition that keeps its span because the clips it has to stay within still begin and end there.
+    #[test]
+    fn a_transition_that_keeps_its_span_has_its_cut_where_an_edge_drag_puts_it() {
+        use craft::behavior::{EditEvent, GestureId};
+        use ct::TimelineModel as _;
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Start at cut", "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        for n in 0..2 {
+            let at = json!({"item": item.0, "frame": 10 * n, "sourceIn": rate.tick_of(10).0, "duration": rate.tick_of(10).0, "audio": false});
+            s.execute("timeline.place", at).unwrap();
+        }
+        let items = &s.active_sequence().unwrap().video_tracks[0].items;
+        let (first, second) = (items[0].id, items[1].id);
+        s.execute("effects.apply", json!({"effect": "cross_dissolve", "clip": second.0, "edge": "in"})).unwrap();
+        // the transition lies over the whole second clip, frames 10 to 20
+        let id = s.state.active_sequence.unwrap();
+        let q = Arc::make_mut(&mut s.project).sequence_mut(id).unwrap();
+        let track = ct::TrackId(q.video_tracks[0].id.0);
+        let trn = &mut q.video_tracks[0].transitions[0];
+        (trn.start, trn.duration, trn.align) = (rate.tick_of(10), rate.tick_of(10), filmcraft_project::TransitionAlign::StartAtCut);
+        let stored = trn.range();
+        s.state.selection = vec![first];
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
+        // so near that four frames are more than the pull that holds the edge at the cut
+        app.ui.timeline.time.points_per_second = 1000.0;
+        let edit = ClipEdit::Trim { clip: ct::ClipId(first.0), edge: ct::ClipEdge::Out, kind: ct::TrimKind::Trim, delta: rate.tick_of(4), linked: false };
+        app.tl.preview = app.tl.preview.next(&app, &[ct::ui::TimelineEdit::Clip(EditEvent::update(GestureId::new(1), edit))]);
+        assert_eq!(app.tl.preview.span(second).map(|(start, ..)| start), Some(rate.tick_of(14)), "premise: the drag moves the cut");
+        let seq = app.session.active_sequence().unwrap();
+        let storage = Storage::new(&app, seq);
+        let shown = SequenceModel::new(&app, seq, &storage).transitions(track, TimeRange::new(Tick::ZERO, seq.duration()));
+        assert_eq!(shown.iter().map(|t| (t.span, t.cut)).collect::<Vec<_>>(), [(stored, rate.tick_of(14))]);
     }
 
     /// #5686: the Timeline says how far the cut under each transition in view may roll, on every pass. A pass reads the

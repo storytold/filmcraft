@@ -1802,3 +1802,54 @@ fn ripple_delete_of_an_unknown_clip_changes_nothing() {
     assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
     assert_eq!(fx.seq, before);
 }
+
+/// An overwrite that would leave less than a frame of the clip beside it takes that clip whole: a remnant shorter than
+/// a frame could not be trimmed again.
+#[test]
+fn an_overwrite_trim_leaves_no_clip_shorter_than_a_frame() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 0, 10, 40);
+    let b = fx.put(v1, 10, 10, 40);
+    let mut n = fx.next;
+    let half = Tick(f(1).0 / 2);
+    let d = trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -(f(10) - half), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -(f(10) - half));
+    assert!(fx.seq.find_item(a).is_none(), "half a frame of the clip before is no clip");
+    let mut n = fx.next;
+    trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -half, &mut Fx::ctx(&mut n)).unwrap();
+    fx.seq.check().unwrap();
+    // the same on the other side
+    let c = fx.put(v1, 20, 10, 40);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, b, Edge::Out, TrimMode::Overwrite, f(10) - half, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(10) - half);
+    assert!(fx.seq.find_item(c).is_none(), "half a frame of the clip after is no clip");
+    fx.seq.check().unwrap();
+}
+
+/// Trim with Overwrite (an edge drag in the Timeline): the edge goes past the clip beside it and takes its place, on either
+/// side; a clip covered whole is removed; the media's end and the start of the sequence still stop it.
+#[test]
+fn an_overwrite_trim_goes_over_the_clips_beside_it() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 0, 10, 40);
+    let b = fx.put(v1, 10, 10, 40);
+    let c = fx.put(v1, 20, 10, 40);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, b, Edge::Out, TrimMode::Overwrite, f(4), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, f(4));
+    assert_eq!(fx.spans(v1), vec![(0, 10), (10, 14), (24, 6)], "the next clip gives up what the edge covers");
+    assert_eq!(fx.seq.find_item(b).unwrap().1.source_in, f(40), "the trimmed clip keeps its place in its media");
+    let next = fx.seq.find_item(c).expect("the next clip is still the same clip").1;
+    assert_eq!((next.start, next.source_in), (f(24), f(44)), "it starts later in its media too");
+    let d = trim(&mut fx.seq, b, Edge::In, TrimMode::Overwrite, -f(15), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(10), "not before the start of the sequence");
+    assert!(fx.seq.find_item(a).is_none(), "a clip covered whole is removed");
+    assert_eq!(fx.spans(v1), vec![(0, 24), (24, 6)]);
+    let d = trim(&mut fx.seq, b, Edge::Out, TrimMode::Overwrite, -f(4), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(4));
+    assert_eq!(fx.spans(v1), vec![(0, 20), (24, 6)], "shorter: a gap, the others stay where they are");
+    fx.seq.check().unwrap();
+}

@@ -553,3 +553,490 @@ fn trim_delta_stops_at_the_end_of_the_media() {
     let back = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, -small).unwrap();
     assert_eq!(back, -small, "a trim within the media is not clamped");
 }
+
+/// An overwrite trim of a selection answers with the delta it gave the clip that was dragged: here that clip stops where
+/// the next selected clip begins, so the reply is its room, not the delta asked for.
+#[test]
+fn an_overwrite_trim_of_a_selection_answers_with_the_lead_clips_delta() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Overwrite reply"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = |f: i64| s.sequence_rate().tick_of(f).0;
+    let (second, two, one) = (frame(25), frame(50), frame(25));
+    for at in [0, second, two] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": one})).unwrap();
+    }
+    let ids: Vec<u64> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id.0).collect();
+    let (a, c) = (ids[0], ids[2]);
+    let r = s.execute("timeline.trim", json!({"clip": a, "edge": "out", "mode": "regular", "overwrite": true, "deltaFrames": 40, "clips": [a, c]})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let end_a = q.find_item(filmcraft_project::ClipId(a)).unwrap().1.end();
+    assert_eq!(end_a.0, two, "the dragged clip stops where the other selected clip begins");
+    assert_eq!(r["delta"], json!(second), "and the reply is the delta it got, not the 40 frames asked for");
+}
+
+/// An overwrite trim never changes one clip of the set to make room for another: a clip shorter than a frame that ends
+/// where the next selected clip begins is not grown over it to reach a whole frame.
+#[test]
+fn an_overwrite_trim_never_cuts_one_clip_of_the_set_for_another() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Set boundary"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let (a, b) = {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+        let items = &mut q.video_tracks[0].items;
+        // the first clip: less than a frame long, ending where the second begins
+        items[0].start = filmcraft_time::Tick(frame * 10 - frame / 2);
+        items[0].duration = filmcraft_time::Tick(frame / 2);
+        (items[0].id, items[1].id)
+    };
+    let before = s.active_sequence().unwrap().find_item(b).unwrap().1.clone();
+    let (_, q) = commands::overwrite_trim_preview(&s, &[a, b], &[], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+    let after = q.find_item(b).unwrap().1;
+    assert_eq!((after.start, after.source_in), (before.start, before.source_in), "the second clip of the set keeps its head: only its own Out edge moves");
+}
+
+/// A link is trimmed as one: where the picture's growth to a frame would cut another clip of the set, its sound is left
+/// as it is too.
+#[test]
+fn an_overwrite_trim_keeps_a_link_together_when_one_side_may_not_grow() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Linked boundary"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let (a, sound, b) = {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+        let items = &mut q.video_tracks[0].items;
+        // the picture: less than a frame long, ending where the second picture of the set begins
+        items[0].start = filmcraft_time::Tick(frame * 10 - frame / 2);
+        items[0].duration = filmcraft_time::Tick(frame / 2);
+        items[0].link = Some(7);
+        let mut sound = items[0].clone();
+        let (a, b) = (items[0].id, items[1].id);
+        // its sound, as long and with room after it
+        sound.id = ClipId(9_000_001);
+        q.audio_tracks[0].items.push(sound.clone());
+        (a, sound, b)
+    };
+    let (_, q) = commands::overwrite_trim_preview(&s, &[a, sound.id, b], &[], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+    let after = q.find_item(sound.id).unwrap().1;
+    assert_eq!((after.start, after.duration), (sound.start, sound.duration), "the sound stays with its picture");
+    assert_eq!(q.find_item(a).unwrap().1.duration, filmcraft_time::Tick(frame / 2), "and the picture is left as it was");
+}
+
+/// The delta given back is the one the trim made: a clip shorter than a frame, in a trim that lengthens, grows to a whole
+/// frame where that fits, and the answer is that growth.
+#[test]
+fn an_overwrite_trim_answers_with_the_growth_it_made() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Delta"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let (a, b) = {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+        let items = &mut q.video_tracks[0].items;
+        // half a frame long, with half a frame of room before the second clip of the set
+        items[0].start = filmcraft_time::Tick(frame * 9);
+        items[0].duration = filmcraft_time::Tick(frame / 2);
+        (items[0].id, items[1].id)
+    };
+    let (d, q) = commands::overwrite_trim_preview(&s, &[a, b], &[], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+    let grown = q.find_item(a).unwrap().1.duration - filmcraft_time::Tick(frame / 2);
+    assert!(grown > filmcraft_time::Tick::ZERO, "premise: the clip grew");
+    assert_eq!(d, grown, "the answer is the growth made");
+}
+
+/// A session with two ten-frame pictures on V1 that share a cut at frame 10, the first cut down to its last half frame
+/// (as a change of frame rate can leave it), and the second as long as `second` ticks: the ids and one frame.
+fn half_frame_before_a_cut(second: impl Fn(i64) -> i64) -> (Session, ClipId, ClipId, i64) {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Half a frame"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 10, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16})).unwrap();
+    let item = s.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id.0).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    for at in [0, frame * 10] {
+        s.execute("timeline.place", json!({"item": item, "track": "V1", "time": at, "sourceIn": 0, "duration": frame * 10})).unwrap();
+    }
+    let seq_id = s.state.active_sequence.unwrap();
+    let items = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[0].items;
+    items[0].start = filmcraft_time::Tick(frame * 10 - frame / 2);
+    items[0].duration = filmcraft_time::Tick(frame / 2);
+    items[1].duration = filmcraft_time::Tick(second(frame));
+    let (a, b) = (items[0].id, items[1].id);
+    (s, a, b, frame)
+}
+
+/// Linked partners move by the same amount or not at all: a picture that alone would grow to a whole frame, into room
+/// that is free, does not leave its sound behind. A pull that takes both sides as far moves both.
+#[test]
+fn an_overwrite_trim_leaves_a_link_whose_sides_would_move_apart() {
+    let (mut s, a, b, frame) = half_frame_before_a_cut(|frame| frame * 10);
+    let seq_id = s.state.active_sequence.unwrap();
+    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+    // half a frame of room after the picture; its sound is a whole number of frames long and has room for more
+    let picture = &mut q.video_tracks[0].items[0];
+    picture.start = filmcraft_time::Tick(frame * 9);
+    picture.link = Some(7);
+    let mut sound = picture.clone();
+    sound.id = ClipId(9_000_001);
+    sound.start = filmcraft_time::Tick(frame * 5);
+    sound.duration = filmcraft_time::Tick(frame * 4 + frame / 2);
+    q.audio_tracks[0].items.push(sound.clone());
+    let before = s.active_sequence().unwrap().clone();
+    // by a quarter of a frame the picture alone would grow by half a frame, to a whole one; by three frames both sides
+    // grow by the half frame there is up to the second clip
+    for (pull, by) in [(frame / 4, 0), (frame * 3, frame / 2)] {
+        let (d, q) = commands::overwrite_trim_preview(&s, &[a, sound.id, b], &[], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(pull)).unwrap();
+        let moved = |id: ClipId| q.find_item(id).unwrap().1.end() - before.find_item(id).unwrap().1.end();
+        let by = filmcraft_time::Tick(by);
+        assert_eq!((moved(a), moved(sound.id)), (by, by), "pulled by {pull}: both sides alike");
+        assert_eq!(d, by, "pulled by {pull}: the reply is what the picture did");
+    }
+}
+
+/// Two clips of one link on the same track: neither is cut or removed to make room for the other.
+#[test]
+fn an_overwrite_trim_never_cuts_one_clip_of_a_link_for_another() {
+    // the second clip long, and so short that the first one's growth to a frame would take it whole
+    for second in [10.0, 0.5] {
+        let (mut s, a, b, frame) = half_frame_before_a_cut(|frame| (frame as f64 * second) as i64);
+        let seq_id = s.state.active_sequence.unwrap();
+        for i in &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[0].items {
+            i.link = Some(7);
+        }
+        let before = s.active_sequence().unwrap().clone();
+        for lead in [a, b] {
+            let set = [lead, if lead == a { b } else { a }];
+            let (d, q) = commands::overwrite_trim_preview(&s, &set, &[], lead, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 3)).unwrap();
+            let span = |q: &filmcraft_project::Sequence, id: ClipId| q.find_item(id).map(|(_, i)| (i.start, i.duration, i.source_in));
+            assert_eq!((span(&q, a), span(&q, b)), (span(&before, a), span(&before, b)), "{second} frames, lead {lead:?}: the link stays as it was");
+            assert_eq!(d, filmcraft_time::Tick::ZERO, "{second} frames, lead {lead:?}");
+        }
+    }
+}
+
+/// A clip named in `keep` is neither trimmed nor gone over: the edge stops where it begins, and a clip that would have to
+/// grow over it to reach a whole frame stays as it is.
+#[test]
+fn an_overwrite_trim_never_goes_over_a_kept_clip() {
+    let (mut s, a, b, frame) = half_frame_before_a_cut(|frame| frame * 10);
+    let span = |q: &filmcraft_project::Sequence, id: ClipId| q.find_item(id).map(|(_, i)| (i.start, i.duration, i.source_in));
+    let before = s.active_sequence().unwrap().clone();
+    let trim = |keep: &[u64]| json!({"clip": a.0, "edge": "out", "overwrite": true, "deltaFrames": 3, "clips": [a.0], "keep": keep});
+    let r = s.execute("timeline.trim", trim(&[b.0])).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!((span(q, a), span(q, b)), (span(&before, a), span(&before, b)), "no room for a whole frame");
+    assert_eq!(r["delta"], json!(0));
+    // two frames of room
+    let seq_id = s.state.active_sequence.unwrap();
+    let items = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[0].items;
+    items[0].start = filmcraft_time::Tick(frame * 7);
+    items[0].duration = filmcraft_time::Tick(frame);
+    let r = s.execute("timeline.trim", trim(&[b.0])).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!((q.find_item(a).unwrap().1.end().0, span(q, b)), (frame * 10, span(&before, b)), "the edge stops where the kept clip begins");
+    assert_eq!(r["delta"], json!(frame * 2));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("timeline.trim", trim(&[])).unwrap();
+    assert_eq!(s.active_sequence().unwrap().find_item(b).unwrap().1.start.0, frame * 11, "without `keep` it goes over the clip");
+}
+
+/// A shorter clip leaves the cut it shared, so the edit takes the transition across it away: the preview has to say so
+/// before the release does it.
+#[test]
+fn an_overwrite_trim_preview_has_the_transitions_the_edit_leaves() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let ids = |q: &filmcraft_project::Sequence| q.all_tracks().flat_map(|t| &t.transitions).map(|t| (t.id, t.start, t.end())).collect::<Vec<_>>();
+    let before = s.active_sequence().unwrap().clone();
+    let (across, clip) =
+        before.all_tracks().flat_map(|t| &t.transitions).find_map(|t| t.to.and(t.from).map(|from| (t.id, from))).expect("a transition across a cut");
+    let shorter = -s.sequence_rate().tick_of(5);
+    let (_, shown) = commands::overwrite_trim_preview(&s, &[clip], &[], clip, filmcraft_edit::Edge::Out, shorter).unwrap();
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "delta": shorter.0, "overwrite": true, "clips": [clip.0]})).unwrap();
+    let after = ids(s.active_sequence().unwrap());
+    assert!(!after.iter().any(|t| t.0 == across), "premise: the edit takes the transition away");
+    assert_eq!(ids(&shown), after);
+}
+
+/// The active sequence, to change in place before a trim.
+fn sequence_mut(s: &mut Session) -> &mut filmcraft_project::Sequence {
+    let seq_id = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap()
+}
+
+/// Two pictures on V1, `first` and `second` as (start, length) in half frames, each starting ten frames into its media,
+/// and a third clip like the first on A1, linked to nothing.
+fn two_pictures_and_a_sound(first: (i64, i64), second: (i64, i64)) -> (Session, ClipId, ClipId, ClipId, i64) {
+    let (mut s, a, b, frame) = half_frame_before_a_cut(|frame| frame * 10);
+    let q = sequence_mut(&mut s);
+    for (item, (start, length)) in q.video_tracks[0].items.iter_mut().zip([first, second]) {
+        item.start = filmcraft_time::Tick(start * frame / 2);
+        item.duration = filmcraft_time::Tick(length * frame / 2);
+        item.source_in = filmcraft_time::Tick(frame * 10);
+    }
+    let mut sound = q.video_tracks[0].items[0].clone();
+    sound.id = ClipId(9_000_001);
+    q.audio_tracks[0].items.push(sound.clone());
+    (s, a, b, sound.id, frame)
+}
+
+/// A clip shorter than a frame has nothing to give: with one in the set, a trim that shortens moves no clip. It never
+/// turns round and grows the others over the clips beside them.
+#[test]
+fn a_clip_shorter_than_a_frame_never_turns_a_trim_round() {
+    for (edge, name, by) in [(filmcraft_edit::Edge::Out, "out", -5), (filmcraft_edit::Edge::In, "in", 5)] {
+        let (mut s, a, b, sound, frame) = two_pictures_and_a_sound((0, 20), (20, 20));
+        let short = &mut sequence_mut(&mut s).audio_tracks[0].items[0];
+        short.duration = filmcraft_time::Tick(frame / 2);
+        short.source_in = filmcraft_time::Tick::ZERO;
+        let before = s.active_sequence().unwrap().clone();
+        let picture = if name == "out" { a } else { b };
+        let (d, shown) = commands::overwrite_trim_preview(&s, &[picture, sound], &[], picture, edge, filmcraft_time::Tick(by * frame)).unwrap();
+        assert_eq!(d, filmcraft_time::Tick::ZERO, "{name}");
+        assert_eq!(shown, before, "{name}: no clip of the set or beside it changes");
+        for params in [
+            json!({"clip": picture.0, "edge": name, "deltaFrames": by, "overwrite": true, "clips": [picture.0, sound.0]}),
+            json!({"clip": sound.0, "edge": name, "deltaFrames": by}),
+        ] {
+            let r = s.execute("timeline.trim", params.clone()).unwrap();
+            assert_eq!(r["delta"], json!(0), "{params}");
+            assert_eq!(s.active_sequence().unwrap(), &before, "{params}");
+        }
+    }
+}
+
+/// Either edge stops at a clip of the set, or at one of `keep`, on its side of the track.
+#[test]
+fn an_overwrite_trim_stops_at_a_selected_or_kept_clip_on_both_sides() {
+    use filmcraft_edit::Edge;
+    for edge in [Edge::Out, Edge::In] {
+        for kept in [false, true] {
+            // two frames between the pictures
+            let (s, a, b, _, frame) = two_pictures_and_a_sound((10, 16), (30, 20));
+            let (lead, other, by) = if edge == Edge::Out { (a, b, 1) } else { (b, a, -1) };
+            let before = s.active_sequence().unwrap().find_item(other).unwrap().1.clone();
+            let (clips, keep) = if kept { (vec![lead], vec![other]) } else { (vec![lead, other], vec![]) };
+            let (d, q) = commands::overwrite_trim_preview(&s, &clips, &keep, lead, edge, filmcraft_time::Tick(by * 5 * frame)).unwrap();
+            assert_eq!(d.0, by * 2 * frame, "{edge:?}, kept {kept}");
+            let after = q.find_item(other).unwrap().1;
+            if kept {
+                assert_eq!(after, &before, "{edge:?}");
+            } else if edge == Edge::Out {
+                assert_eq!((after.start, after.source_in), (before.start, before.source_in), "its head stays");
+            } else {
+                assert_eq!(after.end(), before.end(), "its tail stays");
+            }
+        }
+    }
+}
+
+/// A clip on a locked track stays, and takes no room from its linked partner: the picture of a locked sound moves by the
+/// whole delta even where the sound touches another clip of the set.
+#[test]
+fn a_locked_partner_takes_no_room_from_an_overwrite_trim() {
+    let (mut s, a, _, sound, frame) = two_pictures_and_a_sound((0, 20), (20, 20));
+    let q = sequence_mut(&mut s);
+    q.video_tracks[0].items[0].link = Some(7);
+    let track = &mut q.audio_tracks[0];
+    track.items[0].link = Some(7);
+    let mut next = track.items[0].clone();
+    next.id = ClipId(9_000_002);
+    next.link = None;
+    next.start = track.items[0].end();
+    track.items.push(next.clone());
+    track.locked = true;
+    let before = s.active_sequence().unwrap().clone();
+    let three = filmcraft_time::Tick(frame * 3);
+    let (d, q) = commands::overwrite_trim_preview(&s, &[a, sound, next.id], &[], a, filmcraft_edit::Edge::Out, three).unwrap();
+    assert_eq!(d, three);
+    assert_eq!(q.find_item(a).unwrap().1.end(), before.find_item(a).unwrap().1.end() + three);
+    assert_eq!(q.audio_tracks, before.audio_tracks, "nothing on the locked track changes");
+}
+
+/// A picture that stops at another clip of the set stops on a frame, also where that clip begins between two frames.
+#[test]
+fn an_overwrite_trim_stops_a_picture_on_a_whole_frame() {
+    // two and a half frames between the pictures
+    let (s, a, b, _, frame) = two_pictures_and_a_sound((0, 20), (25, 20));
+    let (d, _) = commands::overwrite_trim_preview(&s, &[a, b], &[], a, filmcraft_edit::Edge::Out, filmcraft_time::Tick(frame * 5)).unwrap();
+    assert_eq!(d.0, frame * 2);
+}
+
+/// An edge that lies between two frames goes all the way up to a kept clip, and pulling it further never moves it back.
+#[test]
+fn an_overwrite_trim_takes_an_edge_between_two_frames_up_to_a_kept_clip() {
+    use filmcraft_edit::Edge;
+    use filmcraft_time::Tick;
+    // the grabbed edge at a half frame, the kept clip a frame and a half away on a whole frame, or two frames away at a
+    // half frame: `room` quarters of a frame
+    let cases = [(Edge::Out, (0, 21), (24, 20), 6), (Edge::In, (0, 20), (23, 20), 6), (Edge::Out, (0, 21), (25, 20), 8), (Edge::In, (0, 21), (25, 20), 8)];
+    for (edge, first, second, room) in cases {
+        let (s, a, b, _, frame) = two_pictures_and_a_sound(first, second);
+        let (lead, kept, sign) = if edge == Edge::Out { (a, b, 1) } else { (b, a, -1) };
+        // the pull and the move, in quarters of a frame
+        for pull in [4, 5, 6, 7, 8, 9, 10, 40] {
+            let moved = room.min(pull);
+            let quarters = |n: i64| Tick(sign * n * frame / 4);
+            let (d, q) = commands::overwrite_trim_preview(&s, &[lead], &[kept], lead, edge, quarters(pull)).unwrap();
+            assert_eq!(d, quarters(moved), "{edge:?}, room {room}, pulled by {pull}");
+            assert_eq!(q.find_item(kept).unwrap().1, s.active_sequence().unwrap().find_item(kept).unwrap().1, "{edge:?}, pulled by {pull}");
+        }
+    }
+}
+
+/// The result of a trim of a set does not depend on the order its clips are named in: a link held by another clip of the set
+/// goes as far as it may, also where a clip named after it runs out of media and shortens the trim.
+#[test]
+fn an_overwrite_trim_of_a_set_does_not_depend_on_its_order() {
+    use filmcraft_edit::Edge;
+    use filmcraft_time::Tick;
+    for (edge, first, second) in [(Edge::Out, (0, 20), (25, 20)), (Edge::In, (15, 20), (40, 20))] {
+        // two and a half frames between the pictures
+        let (mut s, a, b, sound, frame) = two_pictures_and_a_sound(first, second);
+        let quarters = |n: i64| Tick(n * frame / 4);
+        let (held, lead, sign) = if edge == Edge::Out { (a, b, 1) } else { (b, a, -1) };
+        // ten seconds of media at 25 frames a second, `left` of it past the edge
+        let source_in = |length: Tick, left: Tick| if edge == Edge::Out { Tick(frame * 250) - length - left } else { left };
+        let q = sequence_mut(&mut s);
+        for (id, left) in [(held, 9), (lead, 10)] {
+            let item = q.video_tracks[0].items.iter_mut().find(|i| i.id == id).unwrap();
+            item.source_in = source_in(item.duration, quarters(left));
+        }
+        let picture = q.video_tracks[0].items.iter_mut().find(|i| i.id == held).unwrap();
+        picture.link = Some(7);
+        let mut partner = picture.clone();
+        partner.id = sound;
+        partner.source_in = source_in(partner.duration, quarters(80));
+        q.audio_tracks[0].items = vec![partner];
+        let before = s.active_sequence().unwrap().clone();
+        for set in [[held, sound, lead], [lead, held, sound], [sound, lead, held]] {
+            let (d, q) = commands::overwrite_trim_preview(&s, &set, &[], lead, edge, quarters(20 * sign)).unwrap();
+            assert_eq!(d, quarters(10 * sign), "{edge:?}, {set:?}");
+            for (id, by) in [(held, 8), (sound, 8), (lead, 10)] {
+                let mut want = before.find_item(id).unwrap().1.clone();
+                filmcraft_edit::move_edge(&mut want, edge, quarters(by * sign), true);
+                assert_eq!(q.find_item(id).unwrap().1, &want, "{edge:?}, {set:?}, {id:?}");
+            }
+        }
+    }
+}
+
+/// A `clips` or `keep` that cannot be read, or that names a clip the sequence does not have, refuses the trim: it never
+/// goes over a clip the caller meant to protect.
+#[test]
+fn an_overwrite_trim_refuses_a_set_it_cannot_read() {
+    let (mut s, a, b, _, _) = two_pictures_and_a_sound((0, 20), (20, 20));
+    let before = s.active_sequence().unwrap().clone();
+    let no_clip = 987_654_321;
+    for (name, value) in [
+        ("keep", json!(b.0)),
+        ("keep", json!([b.0.to_string()])),
+        ("keep", json!([b.0, no_clip])),
+        ("keep", json!([a.0])),
+        ("clips", json!(a.0)),
+        ("clips", json!([a.0, b.0.to_string()])),
+        ("clips", json!([a.0, no_clip])),
+    ] {
+        let mut params = json!({"clip": a.0, "edge": "out", "overwrite": true, "deltaFrames": 3});
+        params[name] = value;
+        assert!(s.execute("timeline.trim", params.clone()).is_err(), "{params}");
+        assert_eq!(s.active_sequence().unwrap(), &before, "{params}");
+    }
+}
+
+/// A clip named in `keep` is not trimmed, even as the linked partner of the clip that is.
+#[test]
+fn an_overwrite_trim_leaves_a_kept_partner_as_it_is() {
+    let (mut s, a, _, sound, frame) = two_pictures_and_a_sound((0, 20), (20, 20));
+    let q = sequence_mut(&mut s);
+    q.video_tracks[0].items[0].link = Some(7);
+    q.audio_tracks[0].items[0].link = Some(7);
+    let before = s.active_sequence().unwrap().find_item(sound).unwrap().1.clone();
+    for clips in [None, Some(json!([a.0, sound.0]))] {
+        let mut params = json!({"clip": a.0, "edge": "out", "overwrite": true, "deltaFrames": -3, "keep": [sound.0]});
+        if let Some(clips) = clips {
+            params["clips"] = clips;
+        }
+        let r = s.execute("timeline.trim", params.clone()).unwrap();
+        assert_eq!(r["delta"], json!(-3 * frame), "{params}");
+        assert_eq!(s.active_sequence().unwrap().find_item(sound).unwrap().1, &before, "{params}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
+/// A clip that another of the set holds in place does not stop the others at the end of its own media, which it does not
+/// reach. One with room left does: all stop with it.
+#[test]
+fn an_overwrite_trim_counts_only_the_media_a_clip_can_reach() {
+    use filmcraft_edit::Edge;
+    use filmcraft_time::Tick;
+    // quarters of a frame: between the two clips, the media the held one has left (less than none: it plays past the
+    // end of its media), and how far each of them goes when the other is pulled by five frames
+    let cases = [(0, 0, 0, 20), (0, 8, 0, 20), (0, -8, 0, 20), (8, 8, 8, 20), (10, 9, 8, 20), (12, 8, 8, 8)];
+    for (edge, name) in [(Edge::Out, "out"), (Edge::In, "in")] {
+        for linked in [false, true] {
+            for (gap, left, held_by, lead_by) in cases {
+                let (mut s, a, b, sound, frame) = two_pictures_and_a_sound((40, 20), (60, 20));
+                let quarters = |n: i64| Tick(n * frame / 4);
+                let (held, lead, sign) = if edge == Edge::Out { (a, b, 1) } else { (b, a, -1) };
+                let q = sequence_mut(&mut s);
+                // the grabbed edges stay on a frame
+                match edge {
+                    Edge::Out => q.video_tracks[0].items[1].start += quarters(gap),
+                    Edge::In => q.video_tracks[0].items[0].start -= quarters(gap),
+                }
+                let item = q.video_tracks[0].items.iter_mut().find(|i| i.id == held).unwrap();
+                // ten seconds of media at 25 frames a second
+                item.source_in = if edge == Edge::Out { Tick(frame * 250) - item.duration - quarters(left) } else { quarters(left) };
+                let mut set = vec![lead, held];
+                if linked {
+                    item.link = Some(7);
+                    // its sound has no clip of the set beside it
+                    let mut partner = item.clone();
+                    partner.id = sound;
+                    q.audio_tracks[0].items = vec![partner];
+                    set.push(sound);
+                } else {
+                    q.audio_tracks[0].items.clear();
+                }
+                let before = s.active_sequence().unwrap().clone();
+                let case = format!("{name}, linked {linked}, {gap} between, {left} left");
+                let by = quarters(20 * sign);
+                let (d, shown) = commands::overwrite_trim_preview(&s, &set, &[], lead, edge, by).unwrap();
+                let ids: Vec<u64> = set.iter().map(|c| c.0).collect();
+                let r = s.execute("timeline.trim", json!({"clip": lead.0, "edge": name, "delta": by.0, "overwrite": true, "clips": ids})).unwrap();
+                assert_eq!((d, &r["delta"]), (quarters(lead_by * sign), &json!(d.0)), "{case}");
+                for q in [&shown, s.active_sequence().unwrap()] {
+                    for (n, id) in set.iter().enumerate() {
+                        let mut want = before.find_item(*id).unwrap().1.clone();
+                        filmcraft_edit::move_edge(&mut want, edge, quarters(sign * if n == 0 { lead_by } else { held_by }), true);
+                        assert_eq!(q.find_item(*id).unwrap().1, &want, "{case}, clip {n}");
+                    }
+                }
+            }
+        }
+    }
+}
