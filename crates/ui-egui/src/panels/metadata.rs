@@ -81,9 +81,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         // A field is known by its id (#2535): a custom metadata field keeps the exact name it
                         // was given, untranslated, and its edits and automation key follow the id.
                         let label = if filmcraft_project::find::metadata_key(&f.id).is_some() { f.name.clone() } else { crate::i18n::t(&f.name).to_owned() };
+                        // Only generated, read-only fields have localized values. Preserve user metadata verbatim.
+                        let shown = match f.id.as_str() {
+                            "Media Type" => crate::i18n::t(&f.value).to_owned(),
+                            "Frame Rate" | "Audio Info" => crate::i18n::I18N.message(crate::i18n::lang(), &f.value),
+                            _ => f.value.clone(),
+                        };
                         let mut row = Field::new(label.clone());
                         if !f.editable || f.id == "Label" {
-                            row = row.automation_key(field_id(&f.id)).value(f.value.clone());
+                            row = row.automation_key(field_id(&f.id)).value(shown.clone());
                         }
                         row.show(ui, |ui, _| {
                             if f.id == "Label" {
@@ -110,7 +116,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                                     }
                                 }
                             } else {
-                                SelectableText::new(label.clone(), &f.value).elide(Elide::End).field_inset().show(ui);
+                                SelectableText::new(label.clone(), &shown).elide(Elide::End).field_inset().show(ui);
                             }
                         });
                     }

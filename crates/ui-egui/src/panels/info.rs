@@ -53,8 +53,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     ui,
                                     tl!("Video"),
                                     format!(
-                                        "{} fps, {} x {} ({:.4})",
+                                        "{} {}, {} x {} ({:.4})",
                                         video.frame_rate.label(),
+                                        tl!("fps"),
                                         video.width,
                                         video.height,
                                         video.par.0 as f32 / video.par.1 as f32
@@ -68,7 +69,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             }
                             if let Some(audio) = media.info.audio() {
                                 has_audio = true;
-                                line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
+                                line(
+                                    ui,
+                                    tl!("Audio"),
+                                    tlf!("{rate} Hz - {channels} ch - {codec}", rate = audio.sample_rate, channels = audio.channels, codec = audio.codec),
+                                );
                             }
                         }
                         // counted as the media counts its timecode, drop-frame when it does, as the Metadata panel's Media Duration
@@ -86,11 +91,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             ui,
                             tl!("Settings"),
                             format!(
-                                "{}x{} · {} fps · {} Hz",
+                                "{}x{} · {} {} · {} {}",
                                 seq.settings.width,
                                 seq.settings.height,
                                 seq.settings.frame_rate.label(),
-                                seq.settings.sample_rate
+                                tl!("fps"),
+                                seq.settings.sample_rate,
+                                tl!("Hz")
                             ),
                         );
                         let at = app.session.playhead();

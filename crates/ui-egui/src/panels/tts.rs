@@ -266,7 +266,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .footer(|ui, _| {
             Row::new().fill_width().show(ui, |ui, _| {
                 // While a narration is synthesized the button says so, its glyph kept and dimmed, as production's.
-                if Button::new(if busy { tl!("Synthesizing…") } else { tl!("Preview") }).icon(IconId::new("play_filled"))
+                if Button::new(if busy { tl!("Synthesizing…") } else { crate::i18n::tr_ctx("tts", "Preview") }).icon(IconId::new("play_filled"))
                     .enabled(can_say).sizing(Sizing::FillWidth).automation_key("tts.preview").show(ui).clicked() {
                     footer_action.set(Some(false));
                 }
@@ -298,7 +298,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 let natural = filmcraft_tts::catalog::find(&d.voice).is_some();
                 if natural && offer_natural_download(available, installed) {
                     if let Some((frac, status)) = &download {
-                        let shown = Notice::new(Tone::Neutral, status.clone()).layout(NoticeLayout::Inline)
+                        let shown = Notice::new(Tone::Neutral, crate::i18n::message(status)).layout(NoticeLayout::Inline)
                             .content(Progress::new(*frac), |_| {})
                             .action(NoticeAction::new(tl!("Cancel")).part("cancel")).automation_key("tts.download").show(ui);
                         if shown.action == Some(0) { actions.push(Action::CancelDownload); }

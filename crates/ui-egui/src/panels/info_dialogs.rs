@@ -94,7 +94,7 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
             }
         };
         line("path", string(&file["path"]), |value| tlf!("File Path: {value}", value));
-        line("type", format!("{} ({})", string(&file["type"]), string(&file["container"])), |value| tlf!("Type: {value}", value));
+        line("type", format!("{} ({})", crate::i18n::t(&string(&file["type"])), string(&file["container"])), |value| tlf!("Type: {value}", value));
         line("size", file["fileSize"].as_u64().map(|b| format!("{:.2} MB", b as f64 / 1e6)).unwrap_or_default(), |value| tlf!("File Size: {value}", value));
         line("duration", string(&file["duration"]["timecode"]), |value| tlf!("Total Duration: {value}", value));
         line("rate", file["dataRateKbps"].as_f64().map(|k| format!("{k} kbit/s")).unwrap_or_default(), |value| tlf!("Average Data Rate: {value}", value));
@@ -103,12 +103,13 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
             line(
                 "video",
                 format!(
-                    "{} · {} x {} ({}) · {} fps · {}",
+                    "{} · {} x {} ({}) · {} {} · {}",
                     string(&video["codec"]),
                     video["width"],
                     video["height"],
                     string(&video["pixelAspectRatio"]),
                     string(&video["frameRateLabel"]),
+                    tl!("fps"),
                     string(&video["pixelFormat"])
                 ),
                 |value| tlf!("Video: {value}", value),
@@ -142,7 +143,7 @@ pub(crate) fn open_source_settings(app: &mut FilmcraftApp, ctx: &egui::Context) 
             ctx,
             "clip.sourceSettings",
             vec![Param::content_line("codec", tlf!("Codec: {codec}", codec = string(&info["codec"]))).full_width(), {
-                let message = string(&info["message"]);
+                let message = crate::i18n::I18N.message(crate::i18n::lang(), &string(&info["message"]));
                 Param::custom("message", "", move |ui, _, _| Text::new(message.clone()).shade(Shade::Muted).show(ui)).full_width()
             }],
         ),
@@ -159,7 +160,9 @@ pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut rows = vec![Param::content_line("app", name).full_width()];
     for (index, check) in report["checks"].as_array().into_iter().flatten().enumerate() {
         let ok = check["ok"].as_bool().unwrap_or(false);
-        let line = format!("{}: {}", string(&check["name"]), string(&check["detail"]));
+        let detail = string(&check["detail"]);
+        let detail = if check["name"] == "CPU" { crate::i18n::I18N.message(crate::i18n::lang(), &detail) } else { detail };
+        let line = format!("{}: {detail}", crate::i18n::t(&string(&check["name"])));
         rows.push(
             Param::custom(format!("check.{index}"), "", move |ui, _, _| {
                 // The mark says the outcome in words too, so the glyph is not the only signal.

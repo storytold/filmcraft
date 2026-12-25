@@ -774,6 +774,8 @@ fn language_commands_switch_and_persist_without_a_document() {
     ] {
         switch_and_check(&mut app, &ctx, name, code, own, earlier);
     }
+    switch_and_check(&mut app, &ctx, "mongolian", "mn", "Монгол", Some(("app.language.bosnian", "Bosanski")));
+    assert_labels(&app, &[("file.open", "Төсөл нээх…")]);
     switch(&mut app, &ctx, "app.language.english");
     assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
 }
@@ -798,6 +800,7 @@ fn system_language_preference_uses_the_host_languages() {
         "pt-br" => "pt-BR",
         "sv" => "sv-FI",
         "tr" => "tr_TR.UTF-8",
+        "mn" => "mn-MN",
         "ru" => "ru-RU",
         "uk" => "uk-UA",
         "hi" => "hi_IN.UTF-8",
@@ -980,13 +983,14 @@ fn japanese_needs_an_installed_font() {
 /// Every letter of each Latin and Cyrillic language FilmCraft offers, with its quotation marks,
 /// even ones no catalog row uses yet. CJK languages need an installed face
 /// (`japanese_needs_an_installed_font`, `chinese_switches_and_persists_or_is_refused_without_a_font`).
-const ALPHABETS: [(&str, &str); 12] = [
+const ALPHABETS: [(&str, &str); 13] = [
     ("bs", "ČĆĐŠŽčćđšž„“”"),
     ("cs", "ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž„“‚‘’"),
     ("de", "ÄÖÜäöüß„“‚‘"),
     ("fr", "ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸàâæçéèêëîïôœùûüÿ«»’"),
     ("id", ""),
     ("it", "ÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú"),
+    ("mn", "АБВГДЕЁЖЗИЙКЛМНОӨПРСТУҮФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмноөпрстуүфхцчшщъыьэюя«»"),
     ("pl", "ĄĆĘŁŃÓŚŹŻąćęłńóśźż„”"),
     ("pt-br", "ÁÂÃÀÇÉÊÍÓÔÕÚÜáâãàçéêíóôõúü"),
     ("ru", "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя«»"),
@@ -1216,4 +1220,21 @@ fn display_guard_catches_retired_marks_without_banning_descriptive_terms() {
     ] {
         assert_eq!(retired_feature_label(label), None, "{label}");
     }
+}
+
+#[test]
+fn mongolian_messages_preserve_names_and_translate_nested_errors() {
+    let _turn = English::hold();
+    set_lang(&egui::Context::default(), code_lang("mn").unwrap());
+    assert_eq!(message("Exported frame to Saved"), "Кадрыг Saved руу экспортоллоо.");
+    assert_eq!(message("Exported frame to /tmp/Өглөө 1.png"), "Кадрыг /tmp/Өглөө 1.png руу экспортоллоо.");
+    assert_eq!(
+        message("command `edit.undo` is not available right now: nothing to undo"),
+        "`edit.undo` командыг одоо ажиллуулах боломжгүй. Буцаах үйлдэл алга."
+    );
+    for (n, noun) in [(1, "file"), (12, "files")] {
+        assert_eq!(message(&format!("Deleted {n} render {noun}")), format!("Боловсруулсан {n} файлыг устгалаа."));
+    }
+    assert_eq!(message("Rendering segment 2 of 5"), "Нийт 5 хэсгээс 2 дахь хэсгийг боловсруулж байна");
+    assert_eq!(message("FFmpeg: E1234"), "FFmpeg: E1234");
 }

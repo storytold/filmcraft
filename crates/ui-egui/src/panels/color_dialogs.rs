@@ -94,7 +94,7 @@ pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Valu
 pub fn open_sequence(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let c = app.session.active_sequence().map(|q| q.settings.color).unwrap_or(filmcraft_color::ColorPipeline::REC709);
     let options = WorkingSpace::ALL.iter().map(|w| (w.id().to_owned(), w.label().into())).collect();
-    let hlg_options = HlgSdr::ALL.iter().map(|h| (h.id().to_owned(), h.label().into())).collect();
+    let hlg_options = HlgSdr::ALL.iter().map(|h| (h.id().to_owned(), crate::i18n::t(h.label()).into())).collect();
     let rows = vec![
         Param::new("working", tl!("Working Color Space"), ParamKind::radio(options, Some(c.working.id().into()))),
         Param::new("wideGamut", tl!("Wide gamut color (composite in BT.2020)"), ParamKind::bool(c.wide_gamut)),

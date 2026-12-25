@@ -19,7 +19,8 @@ pub fn events(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         .entries
         .iter()
         .map(|entry| {
-            LogEvent::new(entry.id, super::panel_state::list_level(entry.level), entry.source.clone(), entry.message.clone(), entry.time_ms).count(entry.count)
+            LogEvent::new(entry.id, super::panel_state::list_level(entry.level), entry.source.clone(), crate::i18n::message(&entry.message), entry.time_ms)
+                .count(entry.count)
         })
         .collect();
     let mut state = EventLogState::default();

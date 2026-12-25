@@ -7,8 +7,10 @@
 
 use craft::behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
 use craft::ui::dialog::{DialogResult, dialog_id};
-use craft::ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, WorkspaceRemoval};
-use craft::ui::patterns::form_dialogs::ListManagerLayout;
+use craft::ui::patterns::dock::{HostedNewWorkspace, NewWorkspace};
+use craft::ui::patterns::form_dialogs::{
+    ActionEnabled, HostedListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout, ListManagerWords,
+};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -189,14 +191,37 @@ fn replaces_unseen(app: &FilmcraftApp, ctx: &egui::Context, name: &str) -> bool 
     app.workspaces.check_name(name).ok().and_then(|(_, replaced)| replaced).is_some_and(|id| !seen.iter().any(|s| s == id))
 }
 
-/// Open Edit Workspaces on the window's dialog host.
+const SAVED: u32 = 1;
+const OVERRIDDEN: u32 = 2;
+
+fn edit_entries(app: &FilmcraftApp) -> Vec<ListManagerEntry> {
+    app.workspaces
+        .listed()
+        .into_iter()
+        .map(|w| {
+            let row = ListManagerEntry::new(w.id.clone(), w.title().to_owned());
+            if app.workspaces.saved.iter().any(|saved| saved.id == w.id) {
+                row.kind(SAVED)
+            } else if app.workspaces.overrides.contains_key(&w.id) {
+                row.kind(OVERRIDDEN)
+            } else {
+                row
+            }
+        })
+        .collect()
+}
+
+/// Use the same list manager as HostedEditWorkspaces, which fixes its labels to English.
 fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
-    let dialog = HostedEditWorkspaces::new(&app.workspaces)
+    let words = crate::i18n::dialog_words::<ListManagerWords>();
+    let rename = ListManagerAction::rename(&words).kind(SAVED);
+    let delete = ListManagerAction::delete(&words).kind(SAVED);
+    let restore = ListManagerAction::new("restoreOriginal", tl!("Restore Original"), ActionEnabled::on_entry_of_kind(OVERRIDDEN)).keeps_open();
+    let dialog = HostedListManager::new(EDIT_KEY, tl!("Edit Workspaces"), tl!("Name"), vec![rename, delete.or(restore)])
         .automation_key("workspaces.edit")
-        // Production listed the workspaces first, then the name with Rename, with Delete and Close in the foot.
+        .cancel_label(tl!("Close"))
         .layout(ListManagerLayout::Stacked)
-        // Its one Delete button read Restore Original on a changed built-in workspace.
-        .removal(WorkspaceRemoval::Switching);
+        .entries(edit_entries(app));
     let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
 }
@@ -230,8 +255,8 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let edit_id = dialog_id(EDIT_KEY);
     let (named, taken, closed) = host.with(|h| {
         let named = h.take::<HostedNewWorkspace<PanelKind>>();
-        let taken = h.get_dyn_mut(edit_id).and_then(|d| d.downcast_mut::<HostedEditWorkspaces<PanelKind>>()).and_then(|d| d.take_action());
-        let closed = h.take::<HostedEditWorkspaces<PanelKind>>().and_then(DialogResult::ok);
+        let taken = h.get_mut_by_id::<HostedListManager>(edit_id).and_then(HostedListManager::take_choice);
+        let closed = h.take_by_id::<HostedListManager>(edit_id).and_then(DialogResult::ok);
         (named, taken, closed)
     });
     if let Some(DialogResult::Ok(value)) = named {
@@ -244,14 +269,14 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
             app.ui.status = e;
         }
     }
-    let actions: Vec<EditWorkspacesAction> = taken.into_iter().chain(closed).collect();
-    if actions.is_empty() {
+    if taken.is_none() && closed.is_none() {
         return;
     }
-    for action in actions {
-        let done = match action {
-            EditWorkspacesAction::Rename { id, name, .. } => rename(app, &id, &name),
-            EditWorkspacesAction::Delete(id) | EditWorkspacesAction::RestoreOriginal(id) => remove(app, &id),
+    for choice in taken.into_iter().chain(closed) {
+        let Some(id) = choice.entry else { continue };
+        let done = match choice.action.as_str() {
+            ListManagerChoice::RENAME => rename(app, &id, &choice.name),
+            "delete" | "restoreOriginal" => remove(app, &id),
             _ => Err(crate::i18n::t("Unsupported workspace action").to_string()),
         };
         if let Err(e) = done {
@@ -259,8 +284,8 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     host.with(|h| {
-        if let Some(dialog) = h.get_dyn_mut(edit_id).and_then(|d| d.downcast_mut::<HostedEditWorkspaces<PanelKind>>()) {
-            dialog.refresh(&app.workspaces);
+        if let Some(dialog) = h.get_mut_by_id::<HostedListManager>(edit_id) {
+            dialog.set_entries(edit_entries(app));
         }
     });
 }

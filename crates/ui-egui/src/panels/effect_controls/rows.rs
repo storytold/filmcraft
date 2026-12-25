@@ -124,7 +124,7 @@ fn group_key(clip: ClipId, idx: usize, group: &str) -> String {
 
 /// Keep the visible property name first, including when the group heading has scrolled away.
 pub(super) fn param_label(pd: &filmcraft_project::ParamDef) -> String {
-    let label = crate::i18n::t(pd.label);
+    let label = crate::i18n::tr_ctx("effectParameter", pd.label);
     match pd.group {
         Some(group) => format!("{label} ({})", crate::i18n::t(group)),
         None => label.to_owned(),

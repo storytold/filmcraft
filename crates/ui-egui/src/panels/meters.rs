@@ -117,8 +117,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         |l| (l.momentary, l.short_term, l.integrated, l.true_peak),
     );
     let readout = LoudnessReadout { momentary, short_term, integrated, true_peak, true_peak_danger: -1.0 };
-    Panel::new("Audio Meters").sizing(craft::ui::contract::Sizing::Fill).show(ui, |ui, _| {
-        MeterBridge::new("Audio Meters", &channels)
+    Panel::new(tl!("Audio Meters")).sizing(craft::ui::contract::Sizing::Fill).show(ui, |ui, _| {
+        MeterBridge::new(tl!("Audio Meters"), &channels)
             .automation_key("audioMeters")
             .names(names.clone())
             .scale(MeterScale { range: -57.0..=0.0, steps: &[3.0, 6.0, 12.0, 24.0], side: ScaleSide::End })

@@ -358,7 +358,7 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             Param::new(
                 "sampleRate",
                 tl!("Sample Rate"),
-                ParamKind::choice(samples.iter().map(|hz| (hz.to_string(), format!("{hz} Hz").into())).collect(), Some(build_cur.sample_rate.to_string())),
+                ParamKind::choice(samples.iter().map(|hz| (hz.to_string(), tlf!("{r} Hz", r = hz).into())).collect(), Some(build_cur.sample_rate.to_string())),
             ),
             fixed("audioDisplay", tl!("Display Format"), if audio_samples { tl!("Audio Samples") } else { tl!("Milliseconds") }.into()),
             Param::framed(tl!("Video Previews")),

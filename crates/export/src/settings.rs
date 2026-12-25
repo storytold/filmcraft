@@ -825,51 +825,69 @@ pub struct Summary {
 impl ExportSettings {
     /// Summary lines for a sequence of `seq_w`×`seq_h` at `seq_rate` / `seq_sr` exporting `duration`.
     pub fn summary(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, duration: Tick) -> Summary {
+        self.summary_with_labels(seq_w, seq_h, seq_rate, seq_sr, duration, |label| label)
+    }
+
+    /// The same resolved settings with translated display labels. Keep the CLI and saved metadata
+    /// in English. Codec names and numbers stay separate from the labels the interface translates.
+    pub fn summary_with_labels(
+        &self,
+        seq_w: u32,
+        seq_h: u32,
+        seq_rate: FrameRate,
+        seq_sr: u32,
+        duration: Tick,
+        tr: impl Fn(&'static str) -> &'static str,
+    ) -> Summary {
         let r = self.resolve(seq_w, seq_h, seq_rate, seq_sr);
-        let mbps = |k: u32| format!("{:.2} Mbps", k as f64 / 1000.0);
+        let mbps = |k: u32| format!("{:.2} {}", k as f64 / 1000.0, tr("Mbps"));
+        let keyframes = || tr("keyframe every {n} frames").replace("{n}", &r.keyint.to_string());
+        let bit = tr("-bit");
+        let kbps_unit = tr("kbps");
+        let hz = tr("Hz");
         let video = if !self.has_video() {
-            "No video".to_string()
+            tr("No video").to_string()
         } else {
             let par = self.pixel_aspect.map(|(n, d)| format!("{:.2}", n.max(1) as f64 / d.max(1) as f64)).unwrap_or_else(|| "1.0".into());
-            let mut v = format!("{}x{} ({par}), {} fps, {}", r.width, r.height, r.rate.label(), self.field_order.label());
+            let mut v = format!("{}x{} ({par}), {} {}, {}", r.width, r.height, r.rate.label(), tr("fps"), tr(self.field_order.label()));
             match self.video_format() {
                 Format::H264 => {
                     v += &format!(
-                        ", {}{} ({}-bit) {}, {}",
-                        self.h264_profile.label(),
+                        ", {}{} ({}{bit}) {}, {}",
+                        tr(self.h264_profile.label()),
                         if self.h264_intra_only { " Intra" } else { "" },
                         self.h264_profile.bit_depth(),
-                        self.h264_level.map(|l| format!("L{}.{}", l / 10, l % 10)).unwrap_or_else(|| "auto level".into()),
-                        self.bitrate_mode.label()
+                        self.h264_level.map(|l| format!("L{}.{}", l / 10, l % 10)).unwrap_or_else(|| tr("auto level").into()),
+                        tr(self.bitrate_mode.label())
                     );
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
                         BitrateMode::Crf => format!(" {}", self.crf),
                         BitrateMode::Cqp => format!(", QP {}", self.qp.unwrap_or(23)),
-                        _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
+                        _ => format!(", {} {}, {} {}", tr("Target"), mbps(r.target_kbps), tr("Max"), mbps(r.max_kbps)),
                     };
-                    v += &if self.h264_intra_only { ", every frame a keyframe".to_string() } else { format!(", keyframe every {} frames", r.keyint) };
+                    v += &if self.h264_intra_only { format!(", {}", tr("every frame a keyframe")) } else { format!(", {}", keyframes()) };
                 }
                 Format::Hevc => {
                     // Main 10 only where a registered encoder writes HDR (NVENC); VideoToolbox is 8-bit
                     let profile = if crate::hdr_available(Format::Hevc) { "HEVC Main / Main 10 for HDR" } else { "HEVC Main" };
-                    v += &format!(", {profile} (hardware encoder), {}", self.bitrate_mode.label());
+                    v += &format!(", {profile} ({}), {}", tr("hardware encoder"), tr(self.bitrate_mode.label()));
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
                         BitrateMode::Cqp => format!(", QP {}", self.qp.unwrap_or(23)),
-                        _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
+                        _ => format!(", {} {}, {} {}", tr("Target"), mbps(r.target_kbps), tr("Max"), mbps(r.max_kbps)),
                     };
-                    v += &format!(", keyframe every {} frames", r.keyint);
+                    v += &format!(", {}", keyframes());
                 }
                 Format::Av1 => {
                     let profile = if crate::hdr_available(Format::Av1) { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
-                    v += &format!(", {profile} (hardware encoder), {}", self.bitrate_mode.label());
+                    v += &format!(", {profile} ({}), {}", tr("hardware encoder"), tr(self.bitrate_mode.label()));
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
                         BitrateMode::Cqp => format!(", QP {}", self.qp.unwrap_or(23)),
-                        _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
+                        _ => format!(", {} {}, {} {}", tr("Target"), mbps(r.target_kbps), tr("Max"), mbps(r.max_kbps)),
                     };
-                    v += &format!(", keyframe every {} frames", r.keyint);
+                    v += &format!(", {}", keyframes());
                 }
                 Format::ProRes => {
                     use craft_video::prores::Profile;
@@ -884,14 +902,14 @@ impl ExportSettings {
                 }
                 Format::DnxHr => v += &format!(", DNxHR {}", if self.dnx_profile.is_empty() { "HQ".into() } else { self.dnx_profile.to_ascii_uppercase() }),
                 Format::Apv => v += &format!(", {}", crate::apv_profile(&self.apv_profile).name()),
-                Format::Mjpeg | Format::JpegSequence => v += &format!(", quality {}", self.quality),
+                Format::Mjpeg | Format::JpegSequence => v += &format!(", {} {}", tr("quality"), self.quality),
                 Format::Uncompressed => v += &format!(", {}", self.uncompressed_pixel_format.label()),
-                Format::DpxSequence => v += ", 10-bit RGB",
+                Format::DpxSequence => v += &format!(", 10{bit} RGB"),
                 Format::ExrSequence => {
-                    v += ", 16-bit half float, linear";
+                    v += &format!(", {}", tr("16-bit half float, linear"));
                     match self.exr_compression {
-                        ExrCompression::None => v += ", uncompressed",
-                        c => v += &format!(", {} compression", c.label()),
+                        ExrCompression::None => v += &format!(", {}", tr("uncompressed")),
+                        c => v += &format!(", {} {}", c.label(), tr("compression")),
                     }
                 }
                 _ => {}
@@ -899,27 +917,34 @@ impl ExportSettings {
             v
         };
         let audio = if self.has_audio() || self.format.is_audio_only() {
-            let ch = match r.channels {
+            let ch = tr(match r.channels {
                 1 => "Mono",
                 6 => "5.1",
                 _ => "Stereo",
-            };
+            });
             match self.audio_codec() {
-                AudioCodec::Aac => format!("AAC, {} kbps, {} Hz, {ch}", self.audio.bitrate_kbps, r.sample_rate),
+                AudioCodec::Aac => format!("AAC, {} {kbps_unit}, {} {hz}, {ch}", self.audio.bitrate_kbps, r.sample_rate),
                 AudioCodec::Mp3 => {
                     let (rate, channels, kbps) = self.mp3_stream(seq_sr);
-                    format!("MP3, {kbps} kbps, {rate} Hz, {}", if channels == 1 { "Mono" } else { "Stereo" })
+                    format!("MP3, {kbps} {kbps_unit}, {rate} {hz}, {}", tr(if channels == 1 { "Mono" } else { "Stereo" }))
                 }
                 AudioCodec::Flac => {
-                    format!("FLAC (lossless) {}-bit, level {}, {} Hz, {ch}", self.audio.sample_format().bits(), self.audio.flac_level.min(8), r.sample_rate)
+                    format!(
+                        "FLAC ({}) {}{bit}, {} {}, {} {hz}, {ch}",
+                        tr("lossless"),
+                        self.audio.sample_format().bits(),
+                        tr("level"),
+                        self.audio.flac_level.min(8),
+                        r.sample_rate
+                    )
                 }
                 _ => {
                     let f = self.audio.sample_format();
-                    format!("Uncompressed {}-bit{} PCM, {} Hz, {ch}", f.bits(), if f.is_float() { " float" } else { "" }, r.sample_rate)
+                    format!("{} {}{bit}{} PCM, {} {hz}, {ch}", tr("Uncompressed"), f.bits(), if f.is_float() { " float" } else { "" }, r.sample_rate)
                 }
             }
         } else {
-            "No audio".to_string()
+            tr("No audio").to_string()
         };
         let container = match self.format {
             _ if self.effective_multiplexer() == Multiplexer::Mkv => "Matroska",
@@ -927,10 +952,10 @@ impl ExportSettings {
             Format::H264 | Format::Hevc | Format::Av1 => "MP4",
             Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Uncompressed => "QuickTime",
             Format::MxfOp1a | Format::MxfOpAtom => self.mxf_video_codec.label(),
-            f if f.is_image_sequence() => "Image sequence",
+            f if f.is_image_sequence() => tr("Image sequence"),
             _ => "",
         };
-        let format = if container.is_empty() { self.format.label().to_string() } else { format!("{} ({container})", self.format.label()) };
+        let format = if container.is_empty() { tr(self.format.label()).to_string() } else { format!("{} ({container})", tr(self.format.label())) };
         let estimated_bytes = self.estimate_bytes(seq_w, seq_h, seq_rate, seq_sr, duration);
         Summary { format, video, audio, estimated_bytes, estimated_size: format_bytes(estimated_bytes) }
     }

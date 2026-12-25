@@ -196,7 +196,7 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             }
             (values, info)
         }
-        "clip.updateMetadata" => (json!({}), json!({"count": s.state.project_selection.len().max(s.state.selection.len())})),
+        "clip.updateMetadata" => (json!({}), json!({"count": filmcraft_engine::project_tools::metadata_target_count(s)})),
         "clip.automateToSequence" => (
             json!({"ordering":"sort", "placement":"sequentially", "method":"insert", "overlapFrames":30, "stillFrames":150, "videoTransition":true, "audioTransition":true, "ignoreAudio":false, "ignoreVideo":false}),
             json!({"sequence":s.state.active_sequence.and_then(|q| s.project.item(q)).map(|i| i.name.clone()).unwrap_or_default()}),
@@ -333,8 +333,8 @@ fn integer(key: &str, label: &str, min: i64, max: i64, unit: UnitKind) -> Param 
 
 fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
     let custom = info["columns"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    let columns: Vec<(&str, &str)> = COLUMNS.iter().copied().chain(custom).map(|c| (c, c)).collect();
-    let operators: Vec<(&str, &str)> = FindOp::ALL.iter().map(|o| (o.name(), o.label())).collect();
+    let columns: Vec<(&str, &str)> = COLUMNS.iter().copied().map(|c| (c, crate::i18n::t(c))).chain(custom.map(|c| (c, c))).collect();
+    let operators: Vec<(&str, &str)> = FindOp::ALL.iter().map(|o| (o.name(), crate::i18n::t(o.label()))).collect();
     match cmd {
         "edit.find" => {
             let mut rows = vec![
@@ -422,8 +422,8 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             choice("ordering", tl!("Ordering"), &[("sort", tl!("Sort Order")), ("selection", tl!("Selection Order"))], true),
             choice("placement", tl!("Placement"), &[("sequentially", tl!("Sequentially")), ("unnumberedMarkers", tl!("At Unnumbered Markers"))], true),
             choice("method", tl!("Method"), &[("insert", tl!("Insert Edit")), ("overwrite", tl!("Overwrite Edit"))], true),
-            integer("overlapFrames", tl!("Clip Overlap"), 0, 600, UnitKind::Frames),
-            integer("stillFrames", tl!("Frames per Still"), 1, 100_000, UnitKind::Frames),
+            integer("overlapFrames", tl!("Clip Overlap"), 0, 600, UnitKind::Frames).unit_label(tl!("fr")),
+            integer("stillFrames", tl!("Frames per Still"), 1, 100_000, UnitKind::Frames).unit_label(tl!("fr")),
             Param::section(tl!("Transitions")),
             check("audioTransition", tl!("Apply Default Audio Transition")),
             check("videoTransition", tl!("Apply Default Video Transition")),
@@ -455,7 +455,7 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         ],
         "sequence.transcribe" => {
             let languages = ["auto", "en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "nl", "ru"];
-            let languages: Vec<_> = languages.iter().map(|s| (*s, *s)).collect();
+            let languages: Vec<_> = languages.iter().map(|s| (*s, crate::i18n::tr_ctx("transcription", s))).collect();
             let mut tracks = vec![("mix".to_owned(), tl!("Mix").to_owned())];
             tracks.extend(info["tracks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|t| (t.to_owned(), tlf!("Audio on track {t}", t))));
             let tracks: Vec<_> = tracks.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();

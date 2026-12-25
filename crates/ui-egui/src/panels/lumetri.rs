@@ -105,7 +105,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             param_slider(ui, app, (&e, mt), "temperature", tl!("Temperature"), Some(Ramp::Temp), (clip, idx));
             param_slider(ui, app, (&e, mt), "tint", tl!("Tint"), Some(Ramp::Tint), (clip, idx));
             param_slider(ui, app, (&e, mt), "saturation", tl!("Saturation"), None, (clip, idx));
-            subheading(ui, tl!("Light"));
+            subheading(ui, crate::i18n::tr_ctx("color", "Light"));
             for (id, label) in [
                 ("exposure", tl!("Exposure")),
                 ("contrast", tl!("Contrast")),

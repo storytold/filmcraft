@@ -410,10 +410,16 @@ fn preview_details(
             }
         });
     }
-    let sum = ex.settings.summary(q.settings.width, q.settings.height, rate, q.settings.sample_rate, end - start);
+    let sum = ex
+        .settings
+        .summary_with_labels(q.settings.width, q.settings.height, rate, q.settings.sample_rate, end - start, |label| crate::i18n::tr_ctx("export", label));
     let source =
         tlf!("Sequence, {w}x{h}, {fps} fps, {rate} Hz", w = q.settings.width, h = q.settings.height, fps = rate.label(), rate = q.settings.sample_rate);
-    let range = format!("{} ({:.2} s)", crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")), (end - start).seconds());
+    let range = format!(
+        "{} ({})",
+        crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")),
+        tlf!("{seconds} s", seconds = format!("{:.2}", (end - start).seconds()))
+    );
     // A dark well with its title inside, as production's summary was (the field fill, no outline).
     Stack::new().label(tl!("Summary")).surface(SurfaceKind::Well).pad(Pad::Regular).fill_width().automation_key("export.summary").show(ui, |ui, _| {
         Text::new(tl!("Summary")).show(ui);

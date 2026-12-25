@@ -405,10 +405,12 @@ fn edit_original_update_metadata_and_clip_items() {
     s.execute("project.select", json!({"items": [items[0].0]})).unwrap();
     let r = s.execute("edit.editOriginal", json!({})).unwrap();
     assert_eq!(r["paths"], json!([path.to_string_lossy()]));
+    assert_eq!(crate::project_tools::metadata_target_count(&s), 1);
     // generator media has no original file
     let mut d = demo();
     let ocean = item_named(&d, "Ocean_Sunset.mp4");
     d.execute("project.select", json!({"items": [ocean.0]})).unwrap();
+    assert_eq!(crate::project_tools::metadata_target_count(&d), 0);
     assert!(!d.is_enabled("edit.editOriginal"));
     assert!(d.is_enabled("clip.sourceSettings"));
     let ss = d.execute("clip.sourceSettings", json!({})).unwrap();

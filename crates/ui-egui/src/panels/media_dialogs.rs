@@ -97,7 +97,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let items: Vec<u64> = app.session.state.project_selection.iter().map(|i| i.0).collect();
             let count = items.len();
             let form = HostedParamDialog::command(ctx, "proxies", DialogFields::new(), move |fields| {
-                let presets = filmcraft_engine::proxies::PRESETS.iter().filter(|p| p.proxy).map(|p| (p.id.to_string(), p.label.into())).collect();
+                let presets =
+                    filmcraft_engine::proxies::PRESETS.iter().filter(|p| p.proxy).map(|p| (p.id.to_string(), crate::i18n::t(p.label).into())).collect();
                 ParamDialog::command(
                     "proxies",
                     tl!("Create Proxies"),
@@ -202,7 +203,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let form = HostedParamDialog::command(ctx, "pm", DialogFields::new(), move |fields| {
                 let mut rows = vec![Param::section(tl!("Sequences"))];
                 rows.extend(sequences.iter().map(|(id, name)| Param::new(format!("seq.{id}"), name.clone(), ParamKind::bool(Some(*id) == active))));
-                let presets = filmcraft_engine::proxies::PRESETS.iter().filter(|p| !p.proxy).map(|p| (p.id.to_string(), p.label.into())).collect();
+                let presets =
+                    filmcraft_engine::proxies::PRESETS.iter().filter(|p| !p.proxy).map(|p| (p.id.to_string(), crate::i18n::t(p.label).into())).collect();
                 rows.extend([
                     Param::separator("resultRule"),
                     Param::section(tl!("Resulting Project")),
@@ -410,7 +412,7 @@ impl ThumbDecoder for FramePreview {
 
 /// FilmCraft's words for the dialog: its message counts the clips left.
 fn link_words(rows: usize) -> RelinkWords {
-    let mut words = RelinkWords::default();
+    let mut words = crate::i18n::dialog_words::<RelinkWords>();
     words.message = Label::from(tlf!("{n} clip(s) can't find their media. Locate them, search a folder, or leave them offline.", n = rows));
     words.match_heading = Label::from(tl!("Match file properties:"));
     words.no_candidates = Label::from(tl!("No candidates yet — Search a folder or Locate the file."));

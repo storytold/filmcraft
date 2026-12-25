@@ -39,6 +39,22 @@ pub struct JobView {
     pub phase: JobPhase,
 }
 
+/// Prefer a translated label for a fixed job, then match labels with counts or filenames.
+pub(crate) fn label(job: &Job) -> String {
+    let fixed = crate::i18n::t(&job.label);
+    if fixed != job.label {
+        return fixed.to_owned();
+    }
+    let translated = crate::i18n::message(&job.label);
+    // Locales with only the verb still show the clip name in the status bar.
+    if translated == job.label
+        && let Some(clip) = job.label.strip_prefix("Stabilizing ")
+    {
+        return format!("{} {clip}", tl!("Stabilizing"));
+    }
+    translated
+}
+
 /// Every `session.jobs` entry as a view. It reads `progress.eta()` every frame and samples the
 /// text once a second per job.
 pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
@@ -57,11 +73,12 @@ pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
                 None => JobPhase::Running,
                 Some(Ok(_)) => JobPhase::Done,
                 Some(Err(e)) if e == CANCELLED && progress.cancel.load(Relaxed) => JobPhase::Cancelled,
-                Some(Err(e)) => JobPhase::Failed(e.clone()),
+                Some(Err(e)) => JobPhase::Failed(crate::i18n::message(e)),
             };
             let detail = match &phase {
                 JobPhase::Running => {
                     let status = progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let status = crate::i18n::message(&status);
                     // from the counts read above, so the share and the counts are one reading
                     let pct = if total == 0 { 0.0 } else { done as f64 / total as f64 * 100.0 };
                     let left = eta.map(crate::panels::left_text).unwrap_or_default();
@@ -72,7 +89,7 @@ pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
                 JobPhase::Cancelled => tl!("Cancelled").to_string(),
                 JobPhase::Failed(e) => tlf!("Failed: {e}", e),
             };
-            JobView { id: job.id, label: crate::i18n::t(&job.label).to_owned(), fraction, detail, phase }
+            JobView { id: job.id, label: label(job), fraction, detail, phase }
         })
         .collect()
 }

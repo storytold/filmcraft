@@ -388,12 +388,18 @@ fn file_path(m: &filmcraft_project::MediaClip) -> Option<&str> {
 fn has_media_selection(s: &Session) -> std::result::Result<(), String> {
     if targets(s, &Value::Null).iter().any(|i| media_of(&s.project, *i).is_some()) { Ok(()) } else { Err("select a clip".into()) }
 }
+fn selected_file_items(s: &Session) -> impl Iterator<Item = ItemId> + '_ {
+    targets(s, &Value::Null).into_iter().filter(|i| media_of(&s.project, *i).is_some_and(|(_, m)| file_path(m).is_some()))
+}
+
+/// Clips eligible for the Update Metadata confirmation. A project selection takes precedence
+/// over the timeline, where linked video and audio can refer to the same item.
+pub fn metadata_target_count(s: &Session) -> usize {
+    selected_file_items(s).count()
+}
+
 fn has_file_selection(s: &Session) -> std::result::Result<(), String> {
-    if targets(s, &Value::Null).iter().any(|i| media_of(&s.project, *i).is_some_and(|(_, m)| file_path(m).is_some())) {
-        Ok(())
-    } else {
-        Err("select a clip with a media file".into())
-    }
+    if selected_file_items(s).next().is_some() { Ok(()) } else { Err("select a clip with a media file".into()) }
 }
 fn has_original(s: &Session) -> std::result::Result<(), String> {
     has_file_selection(s)

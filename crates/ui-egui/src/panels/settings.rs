@@ -333,7 +333,7 @@ impl<'a> SettingsModel<'a> {
         let cur = get(values, f.key);
         let enabled = !f.unavailable && f.enabled_by.is_none_or(|k| get(values, k).as_bool().unwrap_or(true));
         let label = t(f.label);
-        let with_unit = |kind: RowKind<'s>, unit: &'static str| if unit.is_empty() { kind } else { kind.unit_text(t(unit)) };
+        let with_unit = |kind: RowKind<'s>, unit: &'static str| if unit.is_empty() { kind } else { kind.unit_text(crate::i18n::tr_ctx("unit", unit)) };
         let kind = match f.kind {
             Kind::Bool => RowKind::Bool(cur.as_bool().unwrap_or(false)),
             Kind::Int { min, max, unit } => with_unit(RowKind::int(cur.as_i64().unwrap_or(min as i64), (min as i64)..=(max as i64)), unit),

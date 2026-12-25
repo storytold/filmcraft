@@ -19,6 +19,8 @@
 //! draw the requested language. Native builds offer Traditional Chinese (Taiwan), using the shared
 //! font stack's regional glyph preference.
 
+pub(crate) mod compact;
+
 use std::sync::{Arc, LazyLock};
 
 use craft::i18n::{Embedded, I18n, Lang};
@@ -41,6 +43,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("pt-br", "Português (Brasil)"),
     ("sv", "Svenska"),
     ("tr", "Türkçe"),
+    ("mn", "Монгол"),
     ("ru", "Русский"),
     ("uk", "Українська"),
     ("hi", "हिन्दी"),
@@ -64,6 +67,7 @@ pub static EMBEDDED: &Embedded = &[
     ("it", "", include_str!("i18n/it.tsv")),
     ("ja", "", include_str!("i18n/ja.tsv")),
     ("ko", "", include_str!("i18n/ko.tsv")),
+    ("mn", "", include_str!("i18n/mn.tsv")),
     ("pl", "", include_str!("i18n/pl.tsv")),
     ("pt-br", "", include_str!("i18n/pt-br.tsv")),
     ("ru", "", include_str!("i18n/ru.tsv")),
@@ -131,6 +135,17 @@ pub fn in_english<R>(f: impl FnOnce() -> R) -> R {
 // Kept for readers not yet migrated: i18n::t; remove when they move to `I18N.t(lang(), ..)`
 pub fn t(text: &str) -> &str {
     I18N.t(lang(), text)
+}
+
+/// Translate messages for display only. Translate nested diagnostics, never a file, track,
+/// workspace or other captured value that happens to read like an English message.
+pub(crate) fn message(text: &str) -> String {
+    I18N.message_with(lang(), text, &|_, key, value| (!matches!(key, "error" | "reason")).then(|| value.to_owned()))
+}
+
+/// Resolve the labels of hosted dialogs constructed outside a UI pass.
+pub(crate) fn dialog_words<W: craft::i18n::WordSet>() -> W {
+    W::english().localized_in(&craft::i18n::Words::from_i18n(Arc::clone(&I18N), lang()))
 }
 
 /// Like [`t`], for an English string that needs a disambiguating `context`.

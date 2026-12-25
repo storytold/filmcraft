@@ -40,9 +40,17 @@ pub(crate) fn fixed_overrides() -> Overrides {
     overrides
 }
 
+/// The host survives language changes, so resolve shortcut labels in the current UI language.
+struct CommandLabels;
+
+impl craft::host::Commands for CommandLabels {
+    fn label(&self, id: &str, english: &str) -> String {
+        crate::i18n::I18N.tid(crate::i18n::lang(), id, english).to_owned()
+    }
+}
+
 /// Installs the app's host (its name and version for the runtime's dialogs and the dock's words, and `files`) on
-/// `ctx` unless the context has one. FilmCraft's own catalogs are not craft-i18n's, so the host carries none and the
-/// framework's words are English.
+/// `ctx` unless the context has one. Shared controls use the same catalogs as the app's own labels.
 fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
     // Register before the runtime splits wheel input among scroll panes.
     ctx.plugin_or_default::<crate::panels::timeline::HeaderWheel>();
@@ -50,6 +58,9 @@ fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
         // The 128 px app icon: the update dialogs show it beside the name, as production did.
         Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") })
             .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png"))
+            .i18n(Arc::clone(&crate::i18n::I18N))
+            .commands(Arc::new(CommandLabels))
+            .lang(crate::i18n::lang())
             .files(files)
             .install(ctx);
     }
@@ -460,6 +471,29 @@ pub fn app_style(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_dialog_buttons_and_commands_follow_the_interface_language() {
+        let ctx = Context::default();
+        install_host(&ctx, HostServices::headless().files);
+        let original = crate::i18n::lang();
+        let cancel = craft::i18n::Word::keyed("common.cancel", "Cancel");
+        let translated = |lang| {
+            crate::i18n::set_lang(&ctx, lang);
+            Host::try_of_ctx(&ctx).unwrap().words().get(cancel)
+        };
+        let mn = crate::i18n::code_lang("mn").unwrap();
+        let label = translated(mn);
+        let command = Host::try_of_ctx(&ctx).unwrap().commands().label("file.open", "Open Project…");
+        let english = translated(craft::i18n::Lang::EN);
+        let original_command = Host::try_of_ctx(&ctx).unwrap().commands().label("file.open", "Open Project…");
+        crate::i18n::set_lang(&ctx, original);
+        assert_ne!(label, english);
+        assert_eq!(command, crate::i18n::I18N.t(mn, "Open Project…"));
+        assert_eq!(original_command, "Open Project…");
+        assert_eq!(label, crate::i18n::I18N.t(mn, cancel.english));
+        assert_eq!(english, cancel.english);
+    }
 
     /// The Font pickers list the craft-fonts families (AutoCraft review of #5581: `start_font_catalog` added only the
     /// bundled faces, so a family titles draw with was missing from every picker), each once, and titles draw them.
