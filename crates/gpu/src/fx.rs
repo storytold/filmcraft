@@ -189,8 +189,10 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             boxes(ry, true, *repeat, &mut out);
         }
         FxOp::DirectionalBlur { dx, dy, steps } => {
-            if *steps >= 2 {
-                out.push(step(OP_DIRECTIONAL, [*steps, 0, 0, 0], &[*dx, *dy]));
+            for (px, py, n) in filmcraft_render::gpufx::directional_blur_passes(*dx, *dy, *steps).iter() {
+                if n >= 2 {
+                    out.push(step(OP_DIRECTIONAL, [n, 0, 0, 0], &[px, py]));
+                }
             }
         }
         FxOp::Bokeh { levels, boost, threshold, sides, rot, rr, rings } => {
