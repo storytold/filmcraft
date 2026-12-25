@@ -1695,3 +1695,37 @@ fn bench_4k_multi_clip_scrub_across_ram_tiers() {
         drop(c);
     }
 }
+
+/// Jobs whose files are on a drive that does not answer hold their opens for minutes, one per job:
+/// other files are opened and decoded meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn opens_that_wait_for_a_drive_hold_up_nothing_else() {
+    let limit = std::time::Duration::from_secs(20);
+    let (answer, drive) = std::sync::mpsc::channel::<()>();
+    let drive = Mutex::new(drive);
+    let (began, begun) = std::sync::mpsc::channel();
+    let (opened, decoded) = std::thread::scope(|scope| {
+        // at least as many jobs as there are decode threads
+        let jobs = decode_pool().unwrap().current_num_threads().max(8);
+        for _ in 0..jobs {
+            let (began, drive) = (began.clone(), &drive);
+            scope.spawn(move || {
+                on_opening_threads(|| {
+                    let _ = began.send(());
+                    let _ = drive.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                });
+            });
+        }
+        let _ = (0..jobs).try_for_each(|_| begun.recv_timeout(limit));
+        let (open, opened) = std::sync::mpsc::channel();
+        scope.spawn(move || open.send(on_opening_threads(|| 5)));
+        let (decode, decoded) = std::sync::mpsc::channel();
+        scope.spawn(move || decode.send(isolated(|| Ok(7)).unwrap()));
+        let done = (opened.recv_timeout(limit), decoded.recv_timeout(limit));
+        drop(answer);
+        done
+    });
+    assert_eq!(opened, Ok(5), "another file waits for the opens");
+    assert_eq!(decoded, Ok(7), "decoding waits for the opens");
+}
