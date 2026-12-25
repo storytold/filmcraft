@@ -749,12 +749,17 @@ impl MediaPool {
 
     /// Open `input`, the file `path` as the host gives it.
     pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
+        self.open_input_as(&file_name(path), input)
+    }
+
+    /// Open `input` as the media `name`.
+    pub(crate) fn open_input_as(&self, name: &str, input: Input) -> Result<SharedSource, MediaError> {
         match input.bytes {
             Bytes::Reader(r) => {
                 let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-                filmcraft_media::reader::open_reader(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers)
+                filmcraft_media::reader::open_reader(name, r, &filmcraft_codecs::reader_openers(), &openers)
             }
-            Bytes::Whole(bytes) => self.open_bytes(&file_name(path), bytes),
+            Bytes::Whole(bytes) => self.open_bytes(name, bytes),
         }
     }
 
