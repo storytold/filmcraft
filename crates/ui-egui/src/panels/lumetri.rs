@@ -41,6 +41,9 @@ pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
     vec![PanelRow::keyed("exportCube", PanelRow::Command(CommandRef::with_params("lumetri.exportCube", params)))]
 }
 
+/// The Lumetri Color panel for the selected clip's Lumetri instance: one collapsible section per
+/// Lumetri section (Basic Correction, Creative, Curves, Color Wheels, HSL Secondary, Vignette),
+/// each slider registered as `lumetri.param.<id>` where agents drive it.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     use craft::ui::contract::{Pad, ShowContainer as _};
     use craft::ui::layout_components::Stack;
@@ -229,6 +232,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             subheading(ui, tl!("Correction"));
             param_slider(ui, app, (&e, mt), "hsl_temp", tl!("Temperature"), Some(Ramp::Temp), (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_tint", tl!("Tint"), Some(Ramp::Tint), (clip, idx));
+            param_slider(ui, app, (&e, mt), "hsl_contrast", tl!("Contrast"), None, (clip, idx));
+            param_slider(ui, app, (&e, mt), "hsl_sharpen", tl!("Sharpen"), None, (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_sat", tl!("Saturation"), None, (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_hue_shift", tl!("Hue Shift"), Some(Ramp::Hue), (clip, idx));
         });
