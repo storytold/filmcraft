@@ -127,6 +127,9 @@ impl FilmcraftApp {
         // a frame maximized across the width hides only the panels beside it
         if self.ui.keys.maximized_width && self.ui.keys.maximized.is_some_and(|wide| self.ui.dock.panels_beside(wide).contains(&p)) {
             self.ui.keys.unmaximize();
+            // the panels move, as on a restore by command: the focus stays with the panel asked for
+            let ctx = self.egui_ctx.clone();
+            self.note_layout_moved(&ctx);
         }
     }
 

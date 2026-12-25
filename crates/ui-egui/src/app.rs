@@ -121,6 +121,7 @@ impl FilmcraftApp {
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,
+            egui_ctx: ctx.clone(),
             dock_layout_moved: None,
             dock_focus_pass: None,
             dock_raise: None,

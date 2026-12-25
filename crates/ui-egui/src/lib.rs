@@ -362,6 +362,8 @@ pub struct FilmcraftApp {
     /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
     /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
+    /// The context the app runs in, for a layout change made where none is passed.
+    pub(crate) egui_ctx: egui::Context,
     /// After a maximize or restore moved the panels: the last frame in which key focus the dock area reports for the control
     /// that had it then is not a move, and that control.
     pub(crate) dock_layout_moved: Option<(u64, Option<egui::Id>)>,

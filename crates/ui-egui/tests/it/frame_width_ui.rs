@@ -515,3 +515,44 @@ fn a_source_cue_beside_a_widened_frame_leaves_it_widened() {
     d.frames(3);
     assert_eq!(d.state(), json!(["Program", "Program", true]));
 }
+
+/// Asked for by a key or a command while a Timeline clip has the key focus, a panel that stepped aside comes back and
+/// keeps the focused panel: the next key acts on it, not on the Timeline the clip is in.
+#[test]
+fn a_panel_asked_for_with_a_clip_in_focus_keeps_the_focus() {
+    let reveal_key = |d: &mut Driver| {
+        d.ok("ui.key", json!({"key": "Cmd+Shift+F"}));
+    };
+    let show = |d: &mut Driver| {
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+        let ctx = d.harness.ctx.clone();
+        filmcraft_ui_egui::menus::invoke(d.app(), &ctx, "window.panel.Project", json!({})).unwrap();
+    };
+    for (way, ask) in [("the Reveal in Project key", &reveal_key as &dyn Fn(&mut Driver)), ("the Window menu row", &show)] {
+        let mut d = Driver::demo();
+        let first = d.first_clip();
+        d.click(&format!("timeline.clip.{first}"));
+        d.frames(3);
+        d.toggle(COMMAND);
+        ask(&mut d);
+        d.frames(4);
+        assert_eq!(d.state(), json!(["Project", null, false]), "{way}");
+        d.press_backtick(egui::Modifiers::SHIFT);
+        assert_eq!(d.state(), json!(["Project", "Project", false]), "{way}: Maximize Frame takes the panel asked for");
+    }
+}
+
+/// Open in New Tab from a floating bin window, with the Project panel aside, shows the tab: the width maximize ends.
+#[test]
+fn a_bin_opened_in_a_tab_beside_a_widened_frame_shows_it() {
+    let mut d = Driver::demo();
+    let bin = d.exec("file.newBin", json!({"name": "Takes"}))["bin"].as_u64().expect("the new bin's id");
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.toggle(COMMAND);
+    assert_eq!(d.tab("Project"), None, "the Project panel steps aside");
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newTab"}}));
+    d.frames(3);
+    assert_eq!(d.ok("ui.docking", json!({}))["maximizedWidth"], false);
+    assert!(d.tab("Project").is_some(), "the Project panel shows its new tab");
+}
