@@ -6,7 +6,7 @@
 //! `WorkspaceSet`; its two dialogs run on the window's dialog host.
 
 use craft::behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
-use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::patterns::dock::{HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{
     ActionEnabled, HostedListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout, ListManagerWords,
@@ -194,21 +194,63 @@ fn replaces_unseen(app: &FilmcraftApp, ctx: &egui::Context, name: &str) -> bool 
 const SAVED: u32 = 1;
 const OVERRIDDEN: u32 = 2;
 
-fn edit_entries(app: &FilmcraftApp) -> Vec<ListManagerEntry> {
-    app.workspaces
-        .listed()
-        .into_iter()
-        .map(|w| {
-            let row = ListManagerEntry::new(w.id.clone(), w.title().to_owned());
-            if app.workspaces.saved.iter().any(|saved| saved.id == w.id) {
-                row.kind(SAVED)
-            } else if app.workspaces.overrides.contains_key(&w.id) {
-                row.kind(OVERRIDDEN)
-            } else {
-                row
-            }
-        })
-        .collect()
+/// The generic list manager matches the text in its name box. Automation may also
+/// address a row by its persistent ID or by the unlocalized workspace name.
+struct EditWorkspaces {
+    list: HostedListManager,
+    titles: std::collections::HashMap<String, String>,
+}
+
+impl EditWorkspaces {
+    fn refresh(&mut self, app: &FilmcraftApp) {
+        self.titles.clear();
+        let entries = app
+            .workspaces
+            .listed()
+            .into_iter()
+            .map(|w| {
+                for key in [&w.name, w.title()] {
+                    self.titles.entry(key.to_owned()).or_insert_with(|| w.title().to_owned());
+                }
+                self.titles.insert(w.id.clone(), w.title().to_owned());
+                let row = ListManagerEntry::new(w.id.clone(), w.title().to_owned());
+                if app.workspaces.saved.iter().any(|saved| saved.id == w.id) {
+                    row.kind(SAVED)
+                } else if app.workspaces.overrides.contains_key(&w.id) {
+                    row.kind(OVERRIDDEN)
+                } else {
+                    row
+                }
+            })
+            .collect();
+        self.list.set_entries(entries);
+    }
+}
+
+impl StackDialog for EditWorkspaces {
+    type Result = ListManagerChoice;
+    fn id(&self) -> DialogId {
+        self.list.id()
+    }
+    fn key(&self) -> Option<&str> {
+        self.list.key()
+    }
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        self.list.show(ui, stack)
+    }
+    fn json_fields(&self) -> Option<Value> {
+        self.list.json_fields()
+    }
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        if field == "name"
+            && let Some(name) = value.as_str()
+        {
+            let title = self.titles.get(name).ok_or_else(|| format!("unknown workspace `{name}`"))?;
+            self.list.set_name(title.clone());
+            return Ok(());
+        }
+        self.list.set_json_field(ctx, field, value)
+    }
 }
 
 /// Use the same list manager as HostedEditWorkspaces, which fixes its labels to English.
@@ -217,11 +259,12 @@ fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, Strin
     let rename = ListManagerAction::rename(&words).kind(SAVED);
     let delete = ListManagerAction::delete(&words).kind(SAVED);
     let restore = ListManagerAction::new("restoreOriginal", tl!("Restore Original"), ActionEnabled::on_entry_of_kind(OVERRIDDEN)).keeps_open();
-    let dialog = HostedListManager::new(EDIT_KEY, tl!("Edit Workspaces"), tl!("Name"), vec![rename, delete.or(restore)])
+    let list = HostedListManager::new(EDIT_KEY, tl!("Edit Workspaces"), tl!("Name"), vec![rename, delete.or(restore)])
         .automation_key("workspaces.edit")
         .cancel_label(tl!("Close"))
-        .layout(ListManagerLayout::Stacked)
-        .entries(edit_entries(app));
+        .layout(ListManagerLayout::Stacked);
+    let mut dialog = EditWorkspaces { list, titles: Default::default() };
+    dialog.refresh(app);
     let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
 }
@@ -255,8 +298,8 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let edit_id = dialog_id(EDIT_KEY);
     let (named, taken, closed) = host.with(|h| {
         let named = h.take::<HostedNewWorkspace<PanelKind>>();
-        let taken = h.get_mut_by_id::<HostedListManager>(edit_id).and_then(HostedListManager::take_choice);
-        let closed = h.take_by_id::<HostedListManager>(edit_id).and_then(DialogResult::ok);
+        let taken = h.get_mut_by_id::<EditWorkspaces>(edit_id).and_then(|dialog| dialog.list.take_choice());
+        let closed = h.take_by_id::<EditWorkspaces>(edit_id).and_then(DialogResult::ok);
         (named, taken, closed)
     });
     if let Some(DialogResult::Ok(value)) = named {
@@ -284,8 +327,8 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     host.with(|h| {
-        if let Some(dialog) = h.get_mut_by_id::<HostedListManager>(edit_id) {
-            dialog.set_entries(edit_entries(app));
+        if let Some(dialog) = h.get_mut_by_id::<EditWorkspaces>(edit_id) {
+            dialog.refresh(app);
         }
     });
 }

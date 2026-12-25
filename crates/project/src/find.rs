@@ -53,13 +53,13 @@ impl FindOp {
         let k = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
         FindOp::ALL.into_iter().find(|o| o.name().to_ascii_lowercase() == k || o.label().to_ascii_lowercase().replace(' ', "") == k)
     }
-    fn test(self, hay: &str, needle: &str) -> bool {
+    // Negate DoesNotContain once, after checking all columns and spellings.
+    fn positive_match(self, hay: &str, needle: &str) -> bool {
         match self {
-            FindOp::Contains => hay.contains(needle),
+            FindOp::Contains | FindOp::DoesNotContain => hay.contains(needle),
             FindOp::Matches => hay == needle,
             FindOp::BeginsWith => hay.starts_with(needle),
             FindOp::EndsWith => hay.ends_with(needle),
-            FindOp::DoesNotContain => !hay.contains(needle),
         }
     }
 }
@@ -126,6 +126,15 @@ pub fn metadata_id(key: &str) -> String {
     format!("metadata:{key}")
 }
 
+/// A frontend can supply a second spelling of a generated column, without
+/// changing the stored query or interpreting the user's own metadata.
+pub type ColumnAlias = fn(&str, &str) -> Option<String>;
+
+/// The Metadata panel shows the codec on a separate row.
+pub fn audio_info(a: &filmcraft_media::AudioStreamInfo) -> String {
+    format!("{} Hz - {} ch", a.sample_rate, a.channels)
+}
+
 /// The text of one column of an item (empty when the item has no such value).
 pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
     if let Some(key) = metadata_key(column) {
@@ -154,7 +163,7 @@ pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
             .and_then(|m| m.info.video.as_ref())
             .map(|v| format!("{} x {} ({:.4}) {}", v.width, v.height, v.par.0 as f64 / v.par.1.max(1) as f64, v.codec))
             .unwrap_or_default(),
-        "audio info" => media.and_then(|m| m.info.audio()).map(|a| format!("{} Hz - {} ch {}", a.sample_rate, a.channels, a.codec)).unwrap_or_default(),
+        "audio info" => media.and_then(|m| m.info.audio()).map(|a| format!("{} {}", audio_info(a), a.codec)).unwrap_or_default(),
         "file path" | "path" => match media.map(|m| &m.media) {
             Some(MediaRef::File { path }) => path.clone(),
             _ => String::new(),
@@ -177,37 +186,62 @@ impl FindQuery {
         self.active_rows().next().is_none()
     }
 
-    /// Does `s` satisfy the row's operator?
-    fn row_matches_text(&self, r: &FindRow, s: &str) -> bool {
-        if self.case_sensitive { r.op.test(s, &r.text) } else { r.op.test(&s.to_lowercase(), &r.text.to_lowercase()) }
-    }
-
-    fn row_matches(&self, p: &Project, it: &ProjectItem, r: &FindRow) -> bool {
-        if r.column.is_empty() || r.column.eq_ignore_ascii_case("all") {
-            let mut texts: Vec<String> = COLUMNS[1..].iter().map(|c| column_text(p, it, c)).collect();
-            texts.extend(it.metadata.values().cloned());
-            // "does not contain": no column contains the text; otherwise one column is enough
-            return if r.op == FindOp::DoesNotContain {
-                texts.iter().all(|t| self.row_matches_text(r, t))
+    fn row_matches(&self, p: &Project, it: &ProjectItem, r: &FindRow, alias: Option<ColumnAlias>) -> bool {
+        let hits = |text: &str| {
+            if self.case_sensitive { r.op.positive_match(text, &r.text) } else { r.op.positive_match(&text.to_lowercase(), &r.text.to_lowercase()) }
+        };
+        let column_hits = |column: &str| {
+            let original = column_text(p, it, column);
+            if hits(&original) {
+                return true;
+            }
+            let Some(alias) = alias else { return false };
+            let other = if column.eq_ignore_ascii_case("Audio Info") {
+                // Find also indexes the codec. The panel displays just the rate and channels.
+                let Some(audio) = p.resolve_media(it.id).and_then(|(_, m, _)| m.info.audio()) else { return false };
+                let summary = audio_info(audio);
+                if hits(&summary) {
+                    return true;
+                }
+                alias("Audio Info", &summary)
+            } else if column.eq_ignore_ascii_case("Media Type") || column.eq_ignore_ascii_case("type") {
+                alias("Media Type", &original)
+            } else if column.eq_ignore_ascii_case("Frame Rate") && !original.is_empty() {
+                alias("Frame Rate", &original)
             } else {
-                texts.iter().any(|t| self.row_matches_text(r, t))
+                None
             };
-        }
-        self.row_matches_text(r, &column_text(p, it, &r.column))
+            other.as_deref().is_some_and(hits)
+        };
+        let found = if r.column.is_empty() || r.column.eq_ignore_ascii_case("all") {
+            COLUMNS[1..].iter().any(|c| column_hits(c)) || it.metadata.values().any(|t| hits(t))
+        } else {
+            column_hits(&r.column)
+        };
+        if r.op == FindOp::DoesNotContain { !found } else { found }
     }
 
     /// Does the item match? Graphic sources (not shown in the Project panel) never match.
     pub fn matches(&self, p: &Project, it: &ProjectItem) -> bool {
+        self.matches_with(p, it, None)
+    }
+
+    fn matches_with(&self, p: &Project, it: &ProjectItem, alias: Option<ColumnAlias>) -> bool {
         if matches!(it.kind, ItemKind::Graphic { .. }) || self.is_empty() {
             return false;
         }
         let mut rows = self.active_rows();
-        if self.match_all { rows.all(|r| self.row_matches(p, it, r)) } else { rows.any(|r| self.row_matches(p, it, r)) }
+        if self.match_all { rows.all(|r| self.row_matches(p, it, r, alias)) } else { rows.any(|r| self.row_matches(p, it, r, alias)) }
     }
 
     /// Matching items in Project panel order (bins depth-first, then items not in any bin).
     pub fn find(&self, p: &Project) -> Vec<ItemId> {
-        panel_order(p).into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches(p, it))).collect()
+        self.find_with(p, None)
+    }
+
+    /// Find against the original column text and its optional display value.
+    pub fn find_with(&self, p: &Project, alias: Option<ColumnAlias>) -> Vec<ItemId> {
+        panel_order(p).into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches_with(p, it, alias))).collect()
     }
 }
 

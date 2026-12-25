@@ -828,3 +828,36 @@ fn project_subset_drops_source_graphics_of_items_left_behind() {
     assert!(sub.source_graphics.contains_key(&kept));
     assert!(!sub.source_graphics.contains_key(&dropped));
 }
+
+#[test]
+fn metadata_count_matches_linked_timeline_targets_and_project_precedence() {
+    let dir = tmp_dir("metadata-selection");
+    let a = dir.join("timeline.mp4");
+    let b = dir.join("project.mp4");
+    make_movie(&a, DemoScene::Aurora, 64, 36, 8);
+    std::fs::copy(&a, &b).unwrap();
+    let (mut s, items, seq) = session_with(&[&a, &b]);
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    let link = p.alloc_id();
+    let q = p.sequence_mut(seq).unwrap();
+    let video = &mut q.video_tracks[0].items[0];
+    let audio = &mut q.audio_tracks[0].items[0];
+    video.link = Some(link);
+    audio.link = Some(link);
+    s.state.selection = vec![video.id, audio.id];
+    s.state.project_selection.clear();
+
+    let check = |s: &mut Session, expected: ItemId| {
+        let count = crate::project_tools::metadata_target_count(s);
+        let result = s.execute("clip.updateMetadata", json!({})).unwrap();
+        let written = result["written"].as_array().unwrap();
+        assert_eq!(count, written.len() + result["skipped"].as_array().unwrap().len());
+        assert_eq!(count, 1);
+        assert_eq!(written[0]["item"], expected.0);
+    };
+    check(&mut s, items[0]);
+    s.state.project_selection = vec![items[1]];
+    check(&mut s, items[1]);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}

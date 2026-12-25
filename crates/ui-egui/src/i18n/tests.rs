@@ -1238,3 +1238,52 @@ fn mongolian_messages_preserve_names_and_translate_nested_errors() {
     assert_eq!(message("Rendering segment 2 of 5"), "Нийт 5 хэсгээс 2 дахь хэсгийг боловсруулж байна");
     assert_eq!(message("FFmpeg: E1234"), "FFmpeg: E1234");
 }
+
+#[test]
+fn mongolian_find_matches_display_and_original_values() {
+    use serde_json::json;
+    let _turn = English::hold();
+    let ctx = egui::Context::default();
+    let mut s = english_session();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let mut app = App::new(s, &ctx);
+    set_lang(&ctx, code_lang("mn").unwrap());
+    let s = &mut app.session;
+    for (column, original, shown) in
+        [("Frame Rate", "23.976 fps", "23.976 кадр/с"), ("Audio Info", "48000 Hz - 2 ch", "48000 Гц · 2 суваг"), ("Media Type", "Sequence", "Эвлүүлэг")]
+    {
+        let find = |text: &str| json!({"column":column,"text":text});
+        let en = s.execute("edit.find", find(original)).unwrap();
+        let mn = s.execute("edit.find", find(shown)).unwrap();
+        assert_eq!(mn["items"], en["items"]);
+        assert_eq!(s.execute("edit.findNext", json!({})).unwrap()["items"], en["items"]);
+        let exact = s.execute("edit.find", json!({"column":column,"operator":"matches","text":shown})).unwrap();
+        assert_eq!(exact["items"], en["items"]);
+        let exact_en = s.execute("edit.find", json!({"column":column,"operator":"matches","text":original})).unwrap();
+        assert_eq!(exact_en["items"], en["items"]);
+    }
+    let both = json!({"matchAll":true,"rows":[{"column":"All","text":"Гц · 2 суваг"},{"column":"Frame Rate","text":"fps"}]});
+    let found = s.execute("edit.find", both.clone()).unwrap();
+    let bin = s.execute("file.newSearchBin", both).unwrap();
+    assert_eq!(bin["items"], found["items"]);
+    let excluded = s.execute("edit.find", json!({"column":"All","operator":"doesNotContain","text":"Гц · 2 суваг"})).unwrap();
+    assert!(found["items"].as_array().unwrap().iter().all(|id| !excluded["items"].as_array().unwrap().contains(id)));
+    assert!(s.execute("edit.find", json!({"column":"Frame Rate","text":"КАДР/С","caseSensitive":true})).is_err());
+    assert!(s.execute("edit.find", json!({"column":"Name","text":"кадр/с"})).is_err());
+    set_lang(&ctx, Lang::EN);
+    let reopened = s.execute("project.searchBinItems", json!({"bin":bin["bin"]})).unwrap();
+    assert_eq!(reopened["items"], found["items"]);
+}
+
+#[test]
+fn autosave_path_with_colons_is_preserved() {
+    let _turn = English::hold();
+    let path = "/tmp/edit: take: 2";
+    let error = "permission denied: read only";
+    let english = format!("auto-save to {path}: {error}");
+    let failure = filmcraft_engine::autosave::AutoSaveFailure { path: path.into(), error: error.into() };
+    assert_eq!(auto_save_error(&failure), english);
+    set_lang(&egui::Context::default(), code_lang("mn").unwrap());
+    let shown = auto_save_error(&failure);
+    assert!(shown.starts_with(path) && shown.ends_with(error), "{shown}");
+}

@@ -201,6 +201,12 @@ impl FilmcraftApp {
                 }
             }
         }
+        if let Some(failure) = &self.status_auto_save {
+            if failure.to_string() == self.ui.status {
+                return crate::i18n::auto_save_error(failure);
+            }
+            self.status_auto_save = None;
+        }
         if self.ui.status.is_empty() { self.hint_text() } else { crate::i18n::message(&self.ui.status) }
     }
 

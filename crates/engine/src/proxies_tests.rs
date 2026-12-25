@@ -2955,7 +2955,7 @@ fn a_settled_wait_lets_the_transcodes_copy_of_the_file_the_read_couldnt_reach_ap
     crate::proxies::poll(&mut t);
     assert_eq!(media_file(&t, twin), out.to_string_lossy(), "the transcode is applied: no read of the file can still land");
     assert!(
-        !t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains("not applied"))),
+        !t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true, .. } if message.contains("not applied"))),
         "nothing says the copy was refused"
     );
 }
@@ -2986,7 +2986,7 @@ fn a_read_left_on_its_way_by_the_project_before_holds_back_no_transcode() {
     crate::proxies::poll(&mut t);
     assert_eq!(media_file(&t, again), out.to_string_lossy(), "the new project's transcode is linked");
     assert!(
-        !t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains("not applied"))),
+        !t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true, .. } if message.contains("not applied"))),
         "nothing says the copy was refused"
     );
     release.send(()).unwrap();
@@ -3200,7 +3200,7 @@ fn a_transcodes_copy_never_stands_in_for_an_awaited_read() {
     t.drain_events();
     crate::proxies::poll(&mut t);
     assert_eq!(media_file(&t, item), a.to_string_lossy(), "the clip keeps its file");
-    let refused = t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains("not applied")));
+    let refused = t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true, .. } if message.contains("not applied")));
     assert!(refused, "the job says its copy was not applied");
     assert!(!t.pending_reads.is_empty(), "the open's read is still on its way");
     assert_eq!(recorded(&t), stat, "the transcode's copy doesn't land: the item still records the stat");
@@ -3246,7 +3246,7 @@ fn a_transcode_is_refused_while_its_path_awaits_a_read_though_another_items_copy
     crate::proxies::poll(&mut t);
     assert_eq!(media_file(&t, twin), a.to_string_lossy(), "the transcode kept the clip its own file: its path still awaited its read");
     assert!(
-        t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains("not applied"))),
+        t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true, .. } if message.contains("not applied"))),
         "the job says its copy was not applied"
     );
     assert!(!t.pending_reads.is_empty(), "the open's read is still on its way");

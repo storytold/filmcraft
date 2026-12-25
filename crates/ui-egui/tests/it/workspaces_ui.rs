@@ -656,3 +656,26 @@ fn new_workspace_does_not_replace_a_workspace_saved_after_it_opened() {
     assert_ne!(saved_file(&data)["saved"], before, "OK in the dialog that knows of it replaces it");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+#[test]
+fn workspace_dialog_accepts_a_saved_id_after_rename() {
+    let data = data_dir("edit-by-id");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.saveAs", json!({"name":"Cutting"}));
+    d.menu("window.workspace.rename", json!({"from":"Cutting","to":"Fine Cut"}));
+    d.menu("window.workspace.edit", json!({}));
+    d.frames(3);
+    let set = |value: &str| json!({"dialog":"top","field":"name","value":value});
+    d.ok("ui.dialog.set", set("cutting"));
+    d.frames(3);
+    assert_eq!(d.find_element("workspaces.edit.name").unwrap()["value"], "Fine Cut");
+    for id in ["workspaces.edit.rename", "workspaces.edit.delete"] {
+        assert_eq!(d.find_element(id).unwrap()["enabled"], true);
+    }
+    assert_eq!(d.call("ui.dialog.set", set("not a workspace"))["ok"], false);
+    d.ok("ui.dialog.set", set("Fine Cut"));
+    d.frames(2);
+    assert_eq!(d.find_element("workspaces.edit.delete").unwrap()["enabled"], true);
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}

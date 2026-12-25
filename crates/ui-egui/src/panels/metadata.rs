@@ -21,6 +21,7 @@ use serde_json::json;
 use super::{labels, panel_state::InspectorSource};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
+use crate::i18n::{I18N, code_lang, lang};
 
 /// Remember the selection source even when both item inspectors are hidden.
 pub(crate) fn follow_selection(app: &mut FilmcraftApp, _ctx: &egui::Context) {
@@ -48,6 +49,23 @@ pub fn target(app: &FilmcraftApp) -> Option<ItemId> {
 
 pub fn field_id(name: &str) -> String {
     if filmcraft_project::find::metadata_key(name).is_some() { format!("metadata.field.{name}") } else { format!("metadata.field.{}", name.replace(' ', "")) }
+}
+
+/// The panel and Find share the displayed spelling of generated fields.
+fn display_value(language: craft::i18n::Lang, column: &str, original: &str) -> Option<String> {
+    match column {
+        "Media Type" => Some(I18N.t(language, original).to_owned()),
+        "Frame Rate" | "Audio Info" => Some(I18N.message(language, original)),
+        _ => None,
+    }
+}
+
+/// The original English value is always indexed. Keep Mongolian searches and
+/// saved bins working when the editor switches back to English.
+pub(crate) fn search_alias(column: &str, original: &str) -> Option<String> {
+    let language = lang();
+    let alternate = if language == craft::i18n::Lang::EN { code_lang("mn")? } else { language };
+    display_value(alternate, column, original)
 }
 
 /// Shows the selected item's metadata and commits edits as commands.
@@ -82,11 +100,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         // was given, untranslated, and its edits and automation key follow the id.
                         let label = if filmcraft_project::find::metadata_key(&f.id).is_some() { f.name.clone() } else { crate::i18n::t(&f.name).to_owned() };
                         // Only generated, read-only fields have localized values. Preserve user metadata verbatim.
-                        let shown = match f.id.as_str() {
-                            "Media Type" => crate::i18n::t(&f.value).to_owned(),
-                            "Frame Rate" | "Audio Info" => crate::i18n::I18N.message(crate::i18n::lang(), &f.value),
-                            _ => f.value.clone(),
-                        };
+                        let shown = display_value(lang(), &f.id, &f.value).unwrap_or_else(|| f.value.clone());
                         let mut row = Field::new(label.clone());
                         if !f.editable || f.id == "Label" {
                             row = row.automation_key(field_id(&f.id)).value(shown.clone());

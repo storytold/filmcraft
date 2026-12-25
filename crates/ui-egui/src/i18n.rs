@@ -137,6 +137,15 @@ pub fn t(text: &str) -> &str {
     I18N.t(lang(), text)
 }
 
+/// Both the destination and the diagnostic can contain ": ". Use the original
+/// arguments rather than splitting a formatted command response.
+pub(crate) fn auto_save_error(failure: &filmcraft_engine::autosave::AutoSaveFailure) -> String {
+    let Some(template) = I18N.get(lang(), "@msg", "auto-save to {path}: {error}") else {
+        return failure.to_string();
+    };
+    fmt(template, &[("path", &failure.path.to_string_lossy()), ("error", &message(&failure.error))])
+}
+
 /// Translate messages for display only. Translate nested diagnostics, never a file, track,
 /// workspace or other captured value that happens to read like an English message.
 pub(crate) fn message(text: &str) -> String {

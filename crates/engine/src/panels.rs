@@ -58,6 +58,9 @@ pub struct LogEntry {
     /// Command id, `job`, `autosave` or `app`.
     pub source: String,
     pub message: String,
+    /// Structured display values for the Events panel, outside the control protocol.
+    #[serde(skip)]
+    pub auto_save: Option<std::sync::Arc<crate::autosave::AutoSaveFailure>>,
     pub count: u32,
     /// Wall-clock time of the last occurrence (ms since the Unix epoch).
     pub time_ms: u64,
@@ -80,19 +83,25 @@ impl EventLog {
     pub const LIMIT: usize = 1000;
 
     pub fn push(&mut self, level: Level, source: &str, message: impl Into<String>) {
-        let message = message.into();
+        self.push_entry(level, source, message.into(), None);
+    }
+    pub(crate) fn auto_save_error(&mut self, source: &str, failure: std::sync::Arc<crate::autosave::AutoSaveFailure>) {
+        self.push_entry(Level::Error, source, failure.to_string(), Some(failure));
+    }
+    fn push_entry(&mut self, level: Level, source: &str, message: String, auto_save: Option<std::sync::Arc<crate::autosave::AutoSaveFailure>>) {
         let t = now_ms();
         if let Some(last) = self.entries.back_mut()
             && last.level == level
             && last.source == source
             && last.message == message
+            && last.auto_save == auto_save
         {
             last.count += 1;
             last.time_ms = t;
             return;
         }
         self.next += 1;
-        self.entries.push_back(LogEntry { id: self.next, level, source: source.to_string(), message, count: 1, time_ms: t });
+        self.entries.push_back(LogEntry { id: self.next, level, source: source.to_string(), message, auto_save, count: 1, time_ms: t });
         while self.entries.len() > Self::LIMIT {
             self.entries.pop_front();
         }
@@ -243,7 +252,7 @@ pub fn metadata_fields(p: &Project, id: ItemId, translate: impl Fn(&'static str)
         add("Clip", "Color Space", cs.label().to_string(), false);
     }
     if let Some(a) = media.and_then(|m| m.info.audio()) {
-        add("Clip", "Audio Info", format!("{} Hz - {} ch", a.sample_rate, a.channels), false);
+        add("Clip", "Audio Info", filmcraft_project::find::audio_info(a), false);
         add("Clip", "Audio Codec", a.codec.clone(), false);
     }
     if let ItemKind::Sequence(q) = &it.kind {
