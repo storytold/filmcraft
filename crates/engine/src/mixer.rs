@@ -1220,7 +1220,10 @@ pub(crate) fn clip_peaks(s: &Session, clips: &[filmcraft_project::ClipId]) -> Ve
             while pos < s0 + len {
                 let n = (s0 + len - pos).min(sr as i64) as usize;
                 if let Ok(b) = src.audio_stream(it.audio_stream, pos, n, sr) {
-                    peak = b.peaks().into_iter().fold(peak, f32::max);
+                    // not a louder channel that the clip leaves out
+                    let peaks = b.peaks();
+                    let played = filmcraft_render::audio::played_channels(it, peaks.len(), filmcraft_render::mixer::width_of(t.channels));
+                    peak = played.iter().filter_map(|&c| peaks.get(c)).fold(peak, |m, p| m.max(*p));
                 }
                 pos += n as i64;
             }
