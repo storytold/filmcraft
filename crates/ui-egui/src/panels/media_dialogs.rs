@@ -261,8 +261,14 @@ struct MakeOfflineForm {
 impl super::command_forms::FormOwner for MakeOfflineForm {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
         let params = json!({"items": self.items, "deleteFiles": result.fields.text("deleteFiles") == Some("delete")});
-        if let Err(error) = app.session.execute("media.makeOffline", params) {
-            app.ui.status = error.to_string();
+        match app.session.execute("media.makeOffline", params) {
+            Ok(result) => {
+                let kept: Vec<&str> = result["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                if !kept.is_empty() {
+                    app.ui.status = kept.join("; ");
+                }
+            }
+            Err(error) => app.ui.status = error.to_string(),
         }
         super::command_forms::Accepted::Close
     }
