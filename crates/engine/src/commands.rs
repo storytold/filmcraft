@@ -5884,14 +5884,9 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     let written = (|| -> Result<()> {
-        if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
-            let b = schema_backup_path(path, s.loaded_schema);
-            if s.services.read_file(&b).is_err()
-                && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
-            {
-                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
-                backup = Some(b);
-            }
+        // the open project's own file, whichever way it is saved over and its path is written
+        if s.loaded_schema < filmcraft_format::SCHEMA_VERSION && s.path.as_deref().is_some_and(|open| s.services.same_file(open, path)) {
+            backup = keep_older_original(&*s.services, path, s.loaded_schema)?;
         }
         s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     })();
@@ -5980,9 +5975,44 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot, "path": path}))
 }
 
-fn schema_backup_path(path: &str, schema: u32) -> String {
+/// Keep the project file at `path` as `<name> (schema vN backup).fcproj` before a save in the
+/// current schema replaces it, and return the backup's path. A name another project's backup has
+/// is left alone: the copy gets the next number. The backup is as private as the original. `None` when there is nothing to keep: no file, or
+/// one that is in the current schema already. An error means the original is not safe yet, so the
+/// caller must not replace it. `loaded` is the schema a file that no longer says its own had.
+pub(crate) fn keep_older_original(services: &dyn crate::Services, path: &str, loaded: u32) -> Result<Option<String>> {
+    let original = match services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(EngineError::Other(format!("{path}: not saved, because the original can't be read to keep a backup of it: {e}"))),
+    };
+    let schema = serde_json::from_slice(&original).ok().and_then(|doc| filmcraft_format::detect_version(&doc).ok()).unwrap_or(loaded);
+    if schema >= filmcraft_format::SCHEMA_VERSION {
+        return Ok(None);
+    }
+    for n in 1..=MAX_SCHEMA_BACKUPS {
+        let backup = schema_backup_path(path, schema, n);
+        // this very file, kept by a save that failed after it; a link to the project is no copy
+        if services.read_file_bounded(&backup, filmcraft_format::MAX_PROJECT_BYTES).is_ok_and(|kept| kept == original) && !services.same_file(&backup, path) {
+            return Ok(Some(backup));
+        }
+        match services.write_file_copy(&backup, &original, path) {
+            Ok(()) => return Ok(Some(backup)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(EngineError::Other(format!("{backup}: {e}"))),
+        }
+    }
+    Err(EngineError::Other(format!("{path}: not saved, because {MAX_SCHEMA_BACKUPS} backups of older projects with this name are already there")))
+}
+
+/// How many backups of different older projects may share one name.
+const MAX_SCHEMA_BACKUPS: u32 = 100;
+
+/// The `n`th name for a backup of `path`: ` (schema v1 backup)`, then ` (schema v1 backup 2)`.
+fn schema_backup_path(path: &str, schema: u32, n: u32) -> String {
     let stem = path.strip_suffix(".fcproj").unwrap_or(path);
-    format!("{stem} (schema v{schema} backup).fcproj")
+    let number = if n > 1 { format!(" {n}") } else { String::new() };
+    format!("{stem} (schema v{schema} backup{number}).fcproj")
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
@@ -6091,6 +6121,9 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    // The recovery copy is in the current schema, the project's own file may still be older: the
+    // first save over it looks.
+    s.loaded_schema = filmcraft_format::OLDEST_SCHEMA;
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
