@@ -84,7 +84,16 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         // Gain is the notch depth: the wet/dry amount that leaves 10^(gain/20) of the hum.
         "dehummer" => Mapping {
             dsp: "dehum",
-            preroll: |_, _| 0.2,
+            // a notch at f with quality Q rings in as e^(−t/τ), τ = Q / (π·f) (the fundamental is the
+            // slowest): run it until the transient is below the requested depth plus 10 dB, so a
+            // render that starts mid-clip removes the hum as fully as one that has played from the start
+            preroll: |e, t| {
+                let hz = if e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) >= 1.0 { 60.0 } else { 50.0 };
+                let tau = f(e, "q", t) as f64 / (std::f64::consts::PI * hz);
+                let depth_db = f64::from(f(e, "gain", t).min(0.0));
+                // at least the start-up (hold plus glide, 0.45 s) so the pre-roll covers it too
+                (tau * std::f64::consts::LN_10 * (10.0 - depth_db) / 20.0).clamp(0.5, 10.0)
+            },
             apply: |d, e, t| {
                 d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);
                 d.set_param("amount", (1.0 - 10f32.powf(f(e, "gain", t).min(0.0) / 20.0)) * 100.0);
@@ -470,6 +479,45 @@ mod tests {
     use filmcraft_project::{EffectKind, ParamKind, effect_defs};
 
     #[test]
+    fn dehummer_partial_render_matches_the_full_render_at_a_deep_notch() {
+        use filmcraft_project::ParamValue::{Choice, Float};
+        let sr = 48_000_u32;
+        let mut inst = filmcraft_project::find_effect("dehummer").unwrap().instance();
+        inst.param_mut("freq").unwrap().value = Choice(0);
+        inst.param_mut("q").unwrap().value = Float(100.0);
+        inst.param_mut("harmonics").unwrap().value = Float(8.0);
+        inst.param_mut("gain").unwrap().value = Float(-60.0);
+        let mut item: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 6466, "item": 2, "name": "hum", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(30.0).0,
+            "source_in": 0, "speed": 1.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        item.effects.push(inst);
+        let read = |x0: i64, len: usize| {
+            let ch: Vec<f32> = (x0..x0 + len as i64).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * i as f64 / sr as f64).sin()) as f32).collect();
+            vec![ch.clone(), ch]
+        };
+        // 50 Hz amplitude (dB re full scale) left in the 100 ms starting at `a0`; 5 whole periods
+        let residual = |out: &[f32]| {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (k, v) in out.iter().enumerate() {
+                let ph = std::f64::consts::TAU * 50.0 * k as f64 / sr as f64;
+                re += f64::from(*v) * ph.cos();
+                im += f64::from(*v) * ph.sin();
+            }
+            20.0 * (2.0 * re.hypot(im) / out.len() as f64).max(1e-12).log10()
+        };
+        let slice = sr as usize / 10;
+        let start = 9 * sr as i64;
+        let full = process(&item, 0, start as usize + slice + 4800, sr, &read);
+        let full_db = residual(&full[0][start as usize..start as usize + slice]);
+        let partial = process(&item, start, slice, sr, &read);
+        let partial_db = residual(&partial[0]);
+        eprintln!("full {full_db:.2} dB, partial {partial_db:.2} dB");
+        assert!((partial_db - full_db).abs() < 3.0, "partial {partial_db:.2} dB vs full {full_db:.2} dB");
+    }
+
+    #[test]
     fn every_audio_effect_has_dsp() {
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Audio && !d.intrinsic) {
             let m = mapping(d.id).unwrap_or_else(|| panic!("{} has no DSP mapping", d.id));
@@ -492,6 +540,7 @@ mod tests {
         assert!(new.param(filmcraft_project::effect::REFERENCE_STEREO).is_some(), "a new instance has no flag");
         let mut saved = new.clone();
         saved.params.remove(filmcraft_project::effect::REFERENCE_STEREO);
+        saved.params.remove("mix");
         let left: Vec<f32> = (0..24_000).map(|i| if i < 2_000 { ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.5 } else { 0.0 }).collect();
         let run = |e: &EffectInstance| {
             let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
@@ -768,6 +817,43 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    /// #6466: a Distortion, Convolution Reverb, DeHummer or Studio Reverb saved before the defaults
+    /// moved, without those fields, renders like one carrying the old values explicitly.
+    #[test]
+    fn saved_distortion_reverbs_and_dehummer_keep_the_old_defaults() {
+        use filmcraft_project::{Param, ParamValue::Float};
+        let old: [(&str, Vec<(&str, f64)>); 4] = [
+            ("distortion", vec![("mix", 100.0)]),
+            ("convolution_reverb", vec![("mix", 30.0)]),
+            ("dehummer", vec![("gain", -40.0), ("harmonics", 5.0), ("q", 30.0)]),
+            ("studio_reverb", vec![("dry", 90.0), ("wet", 35.0)]),
+        ];
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..48000)
+                .map(|i| {
+                    0.3 * (std::f32::consts::TAU * 60.0 * i as f32 / 48000.0).sin()
+                        + if i % 12000 < 200 { 0.5 } else { 0.05 * (((i * 7919) % 1000) as f32 / 1000.0 - 0.5) }
+                })
+                .collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        for (id, fields) in old {
+            let new = filmcraft_project::find_effect(id).unwrap().instance();
+            let mut saved = new.clone();
+            let mut explicit = new.clone();
+            for (k, v) in fields {
+                saved.params.remove(k);
+                explicit.params.insert(k.into(), Param::new(Float(v)));
+            }
+            let kept = render(&saved);
+            assert_eq!(kept, render(&explicit), "{id}: a saved instance renders like main's old defaults");
+            assert_ne!(kept, render(&new), "{id}: a new instance uses the new defaults");
+        }
     }
 
     /// #6411: a Scientific Filter, Chorus/Flanger, Flanger or Phaser saved before the defaults moved,
