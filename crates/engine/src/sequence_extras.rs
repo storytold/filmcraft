@@ -20,7 +20,7 @@ use filmcraft_project::{ClipId, ItemKind, Label, Marker, MarkerId, MarkerKind, S
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, bad, bool_p, f64_p, has_seq, marker_color_p, sequence_time_p, str_p, u64_p};
+use crate::commands::{CommandSpec, bad, bool_p, edge_p, f64_p, has_seq, marker_color_p, sequence_time_p, str_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -156,8 +156,8 @@ pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) ->
         clip_edges(q, &clips)
     };
     // an explicit `edge` keeps only that side of each selected clip
-    let edges: Vec<_> = match p.get("edge").and_then(Value::as_str) {
-        Some(only) => edges.into_iter().filter(|e| e.2 == only).collect(),
+    let edges: Vec<_> = match edge_p(p, "transition")? {
+        Some(only) => edges.into_iter().filter(|e| (e.2 == "in") == (only == edit::Edge::In)).collect(),
         None => edges,
     };
     if clips.is_empty() && edges.is_empty() {
