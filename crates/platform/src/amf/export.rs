@@ -13,7 +13,7 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
     // AMF opens its device on the default adapter. Where an NVIDIA GPU with NVENC is present, it
     // takes H.264 and H.265 (an AMD iGPU as the default adapter must not get them).
     // The NVENC probe is cached, and warmed when the platform registers.
-    if matches!(format, Format::H264 | Format::Hevc) && crate::nvenc::hevc_available() {
+    if matches!(format, Format::H264 | Format::Hevc) && crate::media_foundation::selected_vendor() != 0x1002 && crate::nvenc::hevc_available() {
         return None;
     }
     factory_with(format, w, h, rate, s, Session::open)
@@ -95,8 +95,24 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     if s.bitrate_mode == BitrateMode::Crf {
         return Err("CRF (constant quality)".into());
     }
+    if s.bitrate_mode == BitrateMode::Cqp {
+        return Err("CQP (constant quantizer)".into());
+    }
     if codec == Codec::H264 && s.h264_intra_only {
         return Err("all-intra H.264".into());
+    }
+    // the session has no rate-control or level controls, so an export that asks for them goes to NVENC or the software encoder
+    if s.multipass {
+        return Err("multipass rate control".into());
+    }
+    if s.spatial_aq {
+        return Err("spatial adaptive quantization".into());
+    }
+    if s.lookahead.is_some() {
+        return Err("rate-control lookahead".into());
+    }
+    if codec == Codec::H264 && s.h264_level.is_some() {
+        return Err("a fixed H.264 level".into());
     }
     // the session writes no aspect ratio, for any codec
     if s.pixel_aspect.is_some_and(|(n, d)| n != d) {
@@ -210,6 +226,28 @@ impl AmfEncoder {
 }
 
 impl VideoEncoder for AmfEncoder {
+    fn accepts_yuv420(&self, layout: filmcraft_export::Yuv420Layout) -> bool {
+        (matches!(layout, filmcraft_export::Yuv420Layout::I420) || self.session.has_device_input())
+            && !self.session.is_ten_bit()
+            && self.signal == ColorSignal::default()
+    }
+    fn encode_yuv420(&mut self, index: u64, frame: &filmcraft_export::Yuv420Frame) -> Result<Vec<EncodedPacket>> {
+        if self.session.is_ten_bit() || self.signal != ColorSignal::default() {
+            return Err(ExportError::Encode("AMF NV12/I420 input requires 8-bit SDR".into()));
+        }
+        let pts = i64::try_from(index).ok().and_then(|n| n.checked_mul(self.rate.den)).ok_or_else(|| ExportError::Encode("Invalid frame timestamp".into()))?;
+        let packets = if let filmcraft_export::Yuv420Frame::DeviceNv12 { image, .. } = frame {
+            self.session.encode_device(image.as_ref(), pts, self.rate.den)
+        } else if let Some(input) = frame.nv12(self.w as usize, self.h as usize) {
+            self.session.encode_nv12(input, pts, self.rate.den)
+        } else if let Some((y, u, v)) = frame.i420(self.w as usize, self.h as usize) {
+            self.session.encode_8bit(y, u, v, pts, self.rate.den)
+        } else {
+            return Err(ExportError::Encode("Invalid AMF picture".into()));
+        }
+        .map_err(|e| ExportError::Encode(format!("AMD AMF encode failed: {e}")))?;
+        self.process_raw_packets(packets)
+    }
     fn sample_entry(&self) -> SampleEntry {
         let (w, h) = (u16::try_from(self.w).unwrap_or(u16::MAX), u16::try_from(self.h).unwrap_or(u16::MAX));
         match self.session.codec() {
@@ -480,13 +518,19 @@ mod factory_tests {
         for (what, format, s) in [
             ("H.264 CRF", Format::H264, ExportSettings { bitrate_mode: BitrateMode::Crf, ..auto() }),
             ("H.265 CRF", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Crf, ..auto() }),
+            ("H.264 CQP", Format::H264, ExportSettings { bitrate_mode: BitrateMode::Cqp, qp: Some(19), ..auto() }),
+            ("H.265 CQP", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Cqp, qp: Some(17), ..auto() }),
             ("all-intra H.264", Format::H264, ExportSettings { h264_intra_only: true, ..auto() }),
+            ("multipass", Format::Hevc, ExportSettings { multipass: true, ..auto() }),
+            ("spatial AQ", Format::H264, ExportSettings { spatial_aq: true, ..auto() }),
+            ("lookahead", Format::Hevc, ExportSettings { lookahead: Some(16), ..auto() }),
+            ("fixed H.264 level", Format::H264, ExportSettings { h264_level: Some(41), ..auto() }),
             ("two-pass VBR", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Vbr2Pass, ..auto() }),
             ("non-square pixels, H.265", Format::Hevc, ExportSettings { pixel_aspect: Some((4, 3)), ..auto() }),
             ("interlaced", Format::Hevc, ExportSettings { field_order: FieldOrder::UpperFirst, ..auto() }),
             ("BT.601 SDR", Format::Hevc, ExportSettings { signal: ColorSignal { primaries: 6, transfer: 6, matrix: 6 }, ..auto() }),
             ("PQ with BT.709 primaries", Format::Hevc, ExportSettings { signal: ColorSignal { primaries: 1, transfer: 16, matrix: 1 }, ..auto() }),
-            ("H.264 with Hardware encoding off", Format::H264, ExportSettings::default()),
+            ("H.264 with Hardware encoding off", Format::H264, ExportSettings { hardware_encoding: HardwareEncoding::Off, ..ExportSettings::default() }),
             ("AV1 deferred to follow-up", Format::Av1, auto()),
         ] {
             assert!(!opens(format, 1920, 1080, &s), "{what}: declined");
@@ -502,6 +546,7 @@ mod factory_tests {
         assert!(opens(Format::H264, 1920, 1080, &auto()));
         assert!(opens(Format::H264, 1920, 1080, &ExportSettings { bitrate_mode: BitrateMode::Cbr, pixel_aspect: Some((1, 1)), ..auto() }));
         assert!(opens(Format::Hevc, 1920, 1080, &ExportSettings::default()), "H.265 needs no opt-in");
+        assert!(opens(Format::Hevc, 1920, 1080, &ExportSettings { h264_level: Some(41), ..auto() }), "the H.264 level means nothing for H.265");
         assert!(opens(Format::Hevc, 3840, 2160, &ExportSettings { signal: ColorSignal::PQ, ..auto() }));
         let cfg = config(Format::Hevc, 3840, 2160, RATE, &ExportSettings { signal: ColorSignal::PQ, ..auto() }).unwrap().unwrap();
         assert_eq!((cfg.profile, cfg.signal), (Profile::HevcMain10, ColorSignal::PQ), "Main 10 with the export's colour");

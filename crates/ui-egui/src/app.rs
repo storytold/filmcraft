@@ -5,6 +5,8 @@ use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
 pub(crate) mod control;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod docked;
 mod files;
 mod frame;
 mod gpu;
@@ -12,6 +14,8 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) mod presentation;
 mod textures;
 mod window;
 
@@ -58,6 +62,7 @@ impl FilmcraftApp {
             pending_relink: None,
             relink_pick: None,
             pending_import: Vec::new(),
+            composition_picks: Default::default(),
             no_project: None,
             offer_recovery,
             control: None,
@@ -69,6 +74,8 @@ impl FilmcraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
             menu_bar: Default::default(),
+            menu_inputs: None,
+            command_inputs: None,
             native_menu: None,
             intake: None,
             os_requests: None,
@@ -109,6 +116,7 @@ impl FilmcraftApp {
             native_dialog: None,
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
+            retired_tiles: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: Default::default(),
             control_notice: None,
@@ -140,6 +148,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            monitor_stats: Default::default(),
             ui_error: None,
             graphics_notice: None,
             notice: None,
@@ -156,6 +165,10 @@ impl FilmcraftApp {
             timeline_setup: None,
             timeline_setup_unsaved: false,
             fps: 60.0,
+            #[cfg(any(windows, target_os = "linux"))]
+            presentation: presentation::Presentation::from_env(),
+            #[cfg(not(target_arch = "wasm32"))]
+            docked: docked::Docked::new(),
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
@@ -323,15 +336,26 @@ impl FilmcraftApp {
     /// Rebuild the frame server if the session's media pool was replaced (e.g. project opened).
     fn sync_pool(&mut self) {
         if !Arc::ptr_eq(&self.frames.pool, &self.session.media) || !Arc::ptr_eq(&self.frames.previews, &self.session.previews) {
-            self.frames = Arc::new(FrameServer::new(
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(gpu) = &mut self.gpu {
+                gpu.worker = None;
+                gpu.last_key = None;
+            }
+            let old = &self.frames;
+            let replacement = Arc::new(FrameServer::new(
                 self.session.media.clone(),
                 self.session.services.clone(),
                 self.session.previews.clone(),
                 FrameServer::default_workers(),
             ));
+            replacement.inherit_budget(old);
+            self.frames = replacement;
             // a new server starts with raw 16-bit planes off: keep what the live compositor takes
             self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
+            self.clear_native_tiles();
+            self.frames.set_thumbnail_device(self.gpu.as_ref());
             self.textures.clear();
+            self.monitor_stats = Default::default();
             self.thumb_used.clear();
             self.tl.reset_media_caches();
             // the new frame server needs the Memory settings
@@ -371,7 +395,14 @@ impl FilmcraftApp {
         }
         self.last_time = now;
         if self.playback.playing && ctx.input(|i| i.viewport().visible()) == Some(false) {
-            // Nothing is shown while the window is hidden: not a dropped frame.
+            // A hidden window still runs logic without painting the monitor.
+            // Retire its predictions before a worker deadline can extend them.
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.playback.hidden
+                && let Some(worker) = self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref())
+            {
+                worker.reset();
+            }
             self.playback.hidden = true;
         }
         (now, dt)
@@ -439,6 +470,11 @@ impl FilmcraftApp {
     /// logic subsystems (meters and voice-over, the control channel, the commands the framework
     /// fired), advance playback and poll jobs. Safe on hidden logic-only callbacks.
     pub fn logic_inner(&mut self, ctx: &egui::Context) {
+        if let Some(error) = self.session.media.composition_issues.take() {
+            let message = tlf!("EffectCraft composition failed: {error}", error = error);
+            self.status(message.clone());
+            craft::ui::runtime::access::announce(ctx, message, craft::ui::contract::Politeness::Polite);
+        }
         // Remember the pass's clock before anything reads `now()`. A hidden logic-only tick keeps
         // the last UI time (which is stale there), so `now()` never runs behind the host clock.
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
@@ -496,6 +532,8 @@ impl FilmcraftApp {
             self.synthetic_pass = self.control_input_only || craft::ui::runtime::windows::WindowHost::of(&ctx).injected_pass();
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
+            #[cfg(any(windows, target_os = "linux"))]
+            let setup = self.presentation.benchmark.start(self.playback.playing);
             self.apply_prefs(&ctx);
             self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
@@ -503,12 +541,41 @@ impl FilmcraftApp {
             self.ui.project_panel.sync_project(&self.session.project_instance);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
+            #[cfg(any(windows, target_os = "linux"))]
+            let menu = self.presentation.benchmark.start(self.playback.playing);
             menu_model::sync(self, &ctx);
+            #[cfg(any(windows, target_os = "linux"))]
+            self.presentation.benchmark.end("menu", menu);
+            #[cfg(any(windows, target_os = "linux"))]
+            self.presentation.benchmark.end("setup", setup);
             self.scrub_audio(&ctx);
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))) {
+        #[cfg(any(windows, target_os = "linux"))]
+        let workspace = self.presentation.benchmark.start(self.playback.playing);
+        let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.editor_or_picture(ui)
+            }
+            #[cfg(target_arch = "wasm32")]
+            self.frame(ui);
+        }));
+        self.monitor_stats.program.finish_pass(draw.is_err(), ctx.will_discard());
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.presentation.benchmark.enabled() {
+            let replay = draw.as_ref().ok().copied().filter(|_| !ctx.will_discard());
+            self.presentation.benchmark.workspace(workspace, replay, self.playback.meter.no_refresh);
+        }
+        self.monitor_stats.source.finish_pass(draw.is_err(), ctx.will_discard());
+        // Docked, detached and fullscreen monitors all request their pictures
+        // inside frame(). A closed tab has no monitor call to cancel its work.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(worker) = self.gpu.as_mut().and_then(|gpu| gpu.worker.as_mut()) {
+            worker.finish_pass(draw.is_err(), ctx.will_discard());
+        }
+        if let Err(payload) = draw {
             // the hook's record of a panic, else the payload of an unwind that did not panic (`injected_fault`)
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
@@ -553,18 +620,33 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(any(windows, target_os = "linux"))]
+        let input = self.presentation.benchmark.start(self.playback.playing);
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            self.presentation.before_input(&self.frames, self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()));
+            self.presentation.pace(raw_input);
+        }
         crate::framework::before_input(ctx, self);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.docked.input(raw_input);
         self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
+        #[cfg(any(windows, target_os = "linux"))]
+        self.presentation.benchmark.end("input", input);
     }
 
     /// Eframe's hidden logic callback: run the logic pass. The root window's close path runs last.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(any(windows, target_os = "linux"))]
+        let logic = self.presentation.benchmark.start(self.playback.playing);
         self.logic_inner(ctx);
         crate::framework::close_path(ctx, self);
+        #[cfg(any(windows, target_os = "linux"))]
+        self.presentation.benchmark.end("logic", logic);
     }
 
     /// Shut the session down so its recovery journal is flushed or removed, and start an
@@ -576,6 +658,13 @@ impl eframe::App for FilmcraftApp {
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.
         self.session.shutdown();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(worker) = self.gpu.as_mut().and_then(|gpu| gpu.worker.take()) {
+                worker.shutdown();
+            }
+            self.frames.shutdown();
+        }
         // An update waiting for the exit starts its install helper now.
         crate::updates_ui::exiting(self);
         // The one path macOS has: its quit ends the process after this, before `run_native`
@@ -586,10 +675,51 @@ impl eframe::App for FilmcraftApp {
     /// Eframe's UI entry: hand the runtime the root's native window, draw `ui_inner`, then show the file panels the
     /// pass asked for.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // The previous root paint has been submitted or discarded. A later
+        // panel may have disabled compositing after the timeline painted.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.retired_tiles.is_empty() {
+            self.docked.invalidate();
+        }
+        for (state, id) in self.retired_tiles.drain(..) {
+            state.renderer.write().free_texture(&id);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
+        #[cfg(any(windows, target_os = "linux"))]
+        let ui_pass = self.presentation.benchmark.start(self.playback.playing);
         self.ui_inner(ui, frame);
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            // eframe shares one presentation mode across all native windows.
+            let eligible = self.playback.playing
+                && self.playback.preroll.is_none()
+                && self.ui.mode != state::Mode::Export
+                && ui.ctx().input(|i| i.raw.viewports.len() == 1);
+            // Isolated refresh gaps on an otherwise smooth timeline do not justify
+            // running the whole UI faster. Keep the decision through this play,
+            // since a successful switch itself increases the measured UI rate.
+            let needs_more = eligible
+                && (self.presentation.active()
+                    || self.presentation.benchmark.enabled()
+                    || f64::from(self.fps) * self.session.sequence_rate().frame_duration().seconds() < self.playback.speed.abs());
+            self.presentation.update(
+                frame,
+                needs_more,
+                self.playback.meter.no_refresh,
+                &self.frames,
+                self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()),
+                ui.ctx(),
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);
+        #[cfg(any(windows, target_os = "linux"))]
+        if ui_pass.is_some() {
+            self.presentation.benchmark.end("ui", ui_pass);
+            if ui.ctx().current_pass_index() == 0 {
+                self.presentation.benchmark.previous_frame(frame.info().cpu_usage);
+            }
+        }
     }
 }

@@ -115,26 +115,78 @@ struct Ahead {
     frames: Vec<Frame>,
 }
 
+type RenderedBatch = Result<Option<Vec<Frame>>>;
+
+fn missing_composition() -> ExportError {
+    ExportError::Encode("Linked composition unavailable for this frame or encoder".into())
+}
+
+/// Select one input route per batch. A linked composition needs a verified
+/// 4:2:0 result even when the encoder also accepts a resident RGBA picture.
+#[derive(Clone, Copy)]
+enum EncoderInput {
+    Pixels,
+    ResidentRgba8,
+    Yuv420(crate::Yuv420Layout),
+}
+
 /// Render frames `f..end` in parallel. `None` when a source was not ready for one of them (the
 /// pending flag, taken after every frame because it is per thread): the batch is incomplete and
 /// must be rendered again.
-/// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame that is
-/// host pixels, numbered from `f0` like [`EncoderFrame::index`]; a frame that stays resident on
-/// the GPU skips it.
+/// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on host pixels, numbered
+/// from `f0` like [`EncoderFrame::index`].
 fn render_batch(
     pipe: &Pipeline,
-    f: i64,
-    end: i64,
+    range: std::ops::Range<i64>,
     sources: &dyn SourceProvider,
     prepare: Option<&PrepareAhead>,
     f0: i64,
-    accepts_gpu: bool,
-) -> Option<Vec<Frame>> {
+    input: EncoderInput,
+    linked_cancel: Option<&Arc<AtomicBool>>,
+) -> RenderedBatch {
+    let missing = AtomicBool::new(false);
     let pending = AtomicBool::new(false);
-    let frames: Vec<Frame> = (f..end)
+    let cancelled = || linked_cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    let frames: Option<Vec<Frame>> = range
         .into_par_iter()
         .map(|fi| {
-            let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
+            if cancelled() || missing.load(Ordering::Relaxed) {
+                return None;
+            }
+            // Install the job's flag on the actual Rayon worker, including
+            // batches rendered concurrently with the preceding encode.
+            let render = || match input {
+                EncoderInput::Yuv420(layout) => pipe.try_yuv420(layout, fi, sources),
+                _ => None,
+            };
+            let data = match linked_cancel {
+                Some(flag) => filmcraft_media::cancel::with_cancel(flag, render),
+                None => render(),
+            };
+            if cancelled() {
+                // A cancelled link must not start a replacement CPU render.
+                let _ = filmcraft_media::pending::take();
+                return None;
+            }
+            if linked_cancel.is_some() && !data.as_ref().is_some_and(crate::Yuv420Frame::linked) {
+                // A plain CPU frame cannot contain the required composition.
+                // Keep a pending source retryable and drain the worker flag.
+                if filmcraft_media::pending::take() {
+                    pending.store(true, Ordering::Relaxed);
+                } else {
+                    missing.store(true, Ordering::Relaxed);
+                }
+                return None;
+            }
+            let frame = if let Some(data) = data {
+                Frame::Yuv420(data)
+            } else if matches!(input, EncoderInput::Yuv420(_)) {
+                // A failed direct draw must not re-enter the GPU planner.
+                let (rgba, hdr) = pipe.cpu_frame(fi, sources);
+                Frame::Pixels(rgba, hdr)
+            } else {
+                pipe.frame_for_encoder(fi, sources, matches!(input, EncoderInput::ResidentRgba8))
+            };
             if filmcraft_media::pending::take() {
                 pending.store(true, Ordering::Relaxed);
             }
@@ -142,10 +194,16 @@ fn render_batch(
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
                 prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
             }
-            frame
+            Some(frame)
         })
         .collect();
-    (!pending.load(Ordering::Relaxed)).then_some(frames)
+    if cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    if missing.load(Ordering::Relaxed) {
+        return Err(missing_composition());
+    }
+    Ok(frames.filter(|_| !pending.load(Ordering::Relaxed)))
 }
 
 /// What encoding a batch came to.
@@ -299,11 +357,55 @@ fn pick_encoder(
     rate: FrameRate,
     settings: &ExportSettings,
 ) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
+    pick_for_output(factories, format, w, h, rate, settings, settings.requires_linked_composition())
+}
+
+fn permits_gpu_yuv420(settings: &ExportSettings) -> bool {
+    settings.gpu_rendering == crate::GpuRendering::Auto && settings.signal == ColorSignal::default() && !settings.keeps_alpha()
+}
+
+fn requested_layout(nv12: Option<&std::ffi::OsStr>, i420: bool, linked: bool, native_nv12: bool) -> Option<crate::Yuv420Layout> {
+    use crate::Yuv420Layout::{I420, Nv12};
+    match nv12 {
+        Some(value) if value == "1" => Some(Nv12),
+        _ if i420 => Some(I420),
+        None if native_nv12 || linked => Some(Nv12),
+        // A linked foreground needs a planar output even with NV12 disabled.
+        _ if linked => Some(I420),
+        _ => None,
+    }
+}
+
+fn output_layout(enc: &dyn VideoEncoder, layout: crate::Yuv420Layout) -> Option<crate::Yuv420Layout> {
+    if enc.accepts_yuv420(layout) {
+        Some(layout)
+    } else if layout == crate::Yuv420Layout::Nv12 && enc.accepts_yuv420(crate::Yuv420Layout::I420) {
+        Some(crate::Yuv420Layout::I420)
+    } else {
+        None
+    }
+}
+
+fn pick_for_output(
+    factories: &[EncoderFactory],
+    format: Format,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+    settings: &ExportSettings,
+    linked: bool,
+) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
     let mut walk = HwEncodeWalk::begin();
     let mut first_failure: Option<ExportError> = None;
     for fac in factories {
         match fac(format, w, h, rate, settings) {
             Some(Ok(enc)) => {
+                // A required composition exists only in the direct YUV output.
+                // Keep walking if this encoder could only take the plain sequence.
+                if linked && settings.gpu_yuv420.is_some_and(|layout| output_layout(enc.as_ref(), layout).is_none()) {
+                    first_failure.get_or_insert_with(missing_composition);
+                    continue;
+                }
                 if enc.hardware().is_some() {
                     // A hardware encoder earlier in the walk declined, but this one took the
                     // export: that was not a request that ended in software.
@@ -360,6 +462,15 @@ impl Exporter {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             progress.set_status(format!("Exporting {} frames ({})", nframes, settings.format.label()));
         }
+        // Windows hands NV12 to NVENC or AMF. Linux NVENC already accepts
+        // resident RGBA and would have to download a planar frame.
+        let requested = requested_layout(
+            std::env::var_os("FILMCRAFT_GPU_NV12").as_deref(),
+            std::env::var("FILMCRAFT_GPU_I420").as_deref() == Ok("1"),
+            settings.requires_linked_composition(),
+            cfg!(windows),
+        );
+        settings.gpu_yuv420 = requested.filter(|_| permits_gpu_yuv420(&settings) && pipe.supports_yuv420(f0));
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
         let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
@@ -578,7 +689,7 @@ impl Exporter {
             // opened with what is known now, and its sample entry is replaced after the flush.
             self.mux_entry_pending = true;
         }
-        let file = Out::create(&self.settings)?;
+        let file = Out::create_video(&self.settings, self.settings.requires_linked_composition())?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
@@ -659,6 +770,9 @@ impl Exporter {
         }
         let finishing = web_time::Instant::now();
         let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
+        if progress.cancel.load(Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
@@ -703,15 +817,15 @@ impl Exporter {
             }
         }
         let (bytes, extra_files) = match self.mkv.take() {
-            Some(m) => m.finish(&self.settings)?,
+            Some(m) => m.finish(&self.settings, progress)?,
             None => match self.mxf.take() {
-                Some(m) => m.finish(&self.settings)?,
+                Some(m) => m.finish(&self.settings, progress)?,
                 None => {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
                     // The muxer relocates data in bounded chunks and adjusts every sample offset.
                     let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                    (w.finish(&self.settings)?, Vec::new())
+                    (w.finish_video(&self.settings, progress)?, Vec::new())
                 }
             },
         };
@@ -719,7 +833,9 @@ impl Exporter {
         let secs = self.t0.elapsed().as_secs_f64();
         let nframes = self.frames();
         if !self.settings.part_of_batch {
-            progress.finished.store(true, Ordering::Relaxed);
+            if !self.settings.defer_finished {
+                progress.finished.store(true, Ordering::Relaxed);
+            }
             // The status says which encoder wrote the file: a hardware encoder that declined leaves the
             // software encoder to write it, and the reason belongs in the line the user reads.
             let encoder = format!("{} {}", self.venc.hardware().unwrap_or("software"), self.settings.video_format().label());
@@ -744,19 +860,36 @@ impl Exporter {
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
     fn step_batch(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         let prepare = self.venc.prepare_ahead();
-        let accepts_gpu = self.venc.accepts_gpu_rgba8();
+        let linked = self.settings.requires_linked_composition();
+        let linked_cancel = linked.then_some(&progress.cancel);
+        let yuv420 = self.settings.gpu_yuv420.and_then(|layout| output_layout(self.venc.as_ref(), layout));
+        let input = match yuv420 {
+            Some(layout) => EncoderInput::Yuv420(layout),
+            None if linked => return Err(if progress.cancel.load(Ordering::Relaxed) { ExportError::Cancelled } else { missing_composition() }),
+            None if self.venc.accepts_gpu_rgba8() => EncoderInput::ResidentRgba8,
+            None => EncoderInput::Pixels,
+        };
         let f0 = self.f0;
         let (f, frames) = match self.ahead.take() {
             Some(a) if a.first == self.next => (a.first, a.frames),
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0, accepts_gpu)) {
+                match timed(Stage::Render, || render_batch(pipe, f..end, sources, prepare.as_ref(), f0, input, linked_cancel))? {
                     Some(frames) => (f, frames),
+                    None if progress.cancel.load(Ordering::Relaxed) => return Err(ExportError::Cancelled),
                     None => return Ok(Step::Pending),
                 }
             }
         };
+        // An explicitly requested external composition must never silently
+        // disappear on a CPU fallback, a worker error or an unsupported codec.
+        if (linked || self.settings.stage_compositions) && progress.cancel.load(Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
+        if linked && frames.iter().any(|frame| !matches!(frame, Frame::Yuv420(data) if data.linked())) {
+            return Err(missing_composition());
+        }
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
         if end <= f {
             return Err(ExportError::Encode("internal: an empty batch was rendered".into()));
@@ -775,11 +908,13 @@ impl Exporter {
             };
         };
         let pipe = self.pipe.clone();
-        let mut slot: Option<std::thread::Result<Option<Vec<Frame>>>> = None;
+        let mut slot: Option<std::thread::Result<RenderedBatch>> = None;
         let mut encode_done: Option<web_time::Instant> = None;
         let encoded = rayon::in_place_scope(|s| {
             s.spawn(|_| {
-                slot = Some(catch_unwind(AssertUnwindSafe(|| timed(Stage::Render, || render_batch(&pipe, a, b, sources, prepare.as_ref(), f0, accepts_gpu)))));
+                slot = Some(catch_unwind(AssertUnwindSafe(|| {
+                    timed(Stage::Render, || render_batch(&pipe, a..b, sources, prepare.as_ref(), f0, input, linked_cancel))
+                })));
             });
             let r = self.encode_batch(f, frames, sources);
             encode_done = Some(web_time::Instant::now());
@@ -789,6 +924,9 @@ impl Exporter {
         if let Some(t) = encode_done {
             note_stage(Stage::Wait, t.elapsed());
         }
+        if (linked || self.settings.stage_compositions) && progress.cancel.load(Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
         match encoded? {
             Encoded::Pending => Ok(Step::Pending),
             Encoded::Done => {
@@ -796,9 +934,10 @@ impl Exporter {
                 progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
                 self.next = end;
                 match slot {
-                    Some(Ok(Some(frames))) => self.ahead = Some(Ahead { first: a, frames }),
+                    Some(Ok(Err(e))) => return Err(e),
+                    Some(Ok(Ok(Some(frames)))) => self.ahead = Some(Ahead { first: a, frames }),
                     // a source was not ready: the next step renders this batch again
-                    Some(Ok(None)) | None => {}
+                    Some(Ok(Ok(None))) | None => {}
                     Some(Err(_)) => return Err(ExportError::Encode("internal error while rendering a frame (the panic was logged by the panic hook)".into())),
                 }
                 Ok(Step::Progress)
@@ -856,6 +995,11 @@ impl Exporter {
     fn encode(&mut self, frame: Frame, f: i64, sources: &dyn SourceProvider) -> Result<Vec<EncodedPacket>> {
         let index = (f - self.f0) as u64;
         let (rgba, hdr) = match frame {
+            Frame::Yuv420(frame) => {
+                // Only the encoder knows whether a device image actually
+                // reached hardware or needed a late host fallback.
+                return self.venc.encode_yuv420(index, &frame);
+            }
             Frame::Pixels(rgba, hdr) => (rgba, hdr),
             Frame::Resident(frame) => {
                 if let Some(result) = self.venc.encode_gpu_rgba8(frame.encoder_input(), index) {
@@ -889,6 +1033,34 @@ pub(crate) use tests::{a_frame_the_renderer_already_drew_on_the_cpu_is_not_rende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_input_defaults_to_nv12_and_respects_overrides() {
+        use crate::Yuv420Layout::{I420, Nv12};
+        assert_eq!(requested_layout(None, false, false, true), Some(Nv12));
+        assert_eq!(requested_layout(None, false, false, false), None);
+        assert_eq!(requested_layout(None, true, false, true), Some(I420));
+        assert_eq!(requested_layout(Some("0".as_ref()), false, false, true), None);
+        assert_eq!(requested_layout(Some("0".as_ref()), false, true, true), Some(I420));
+        assert_eq!(requested_layout(Some("1".as_ref()), true, false, true), Some(Nv12));
+        let mut settings = ExportSettings::default();
+        assert!(permits_gpu_yuv420(&settings));
+        settings.gpu_rendering = crate::GpuRendering::Off;
+        assert!(!permits_gpu_yuv420(&settings));
+        settings.gpu_rendering = crate::GpuRendering::Auto;
+        settings.signal = ColorSignal::PQ;
+        assert!(!permits_gpu_yuv420(&settings));
+    }
+
+    #[test]
+    fn yuv_negotiation_uses_output_alpha_instead_of_a_retained_setting() {
+        let mut settings =
+            ExportSettings { format: Format::H264, gpu_rendering: crate::GpuRendering::Auto, alpha: true, prores_profile: "4444".into(), ..Default::default() };
+        assert!(permits_gpu_yuv420(&settings));
+        settings.format = Format::ProRes;
+        assert!(settings.keeps_alpha());
+        assert!(!permits_gpu_yuv420(&settings));
+    }
 
     pub(crate) fn a_resident_picture_reads_back_only_when_the_encoder_declines_it() {
         use std::sync::atomic::AtomicUsize;
@@ -1043,6 +1215,7 @@ mod tests {
                 assert_eq!(rgba, PIXEL.repeat(320 * 180), "the renderer's picture is the one encoded");
                 assert!(hdr.is_empty());
             }
+            Frame::Yuv420(_) => panic!("expected an RGBA picture"),
             Frame::Resident(_) => panic!("a CPU picture is not resident"),
         }
         assert_eq!(HANDED_OVER.load(Ordering::Relaxed), 1);
@@ -1111,6 +1284,10 @@ mod tests {
     struct Dummy(Option<&'static str>);
 
     impl VideoEncoder for Dummy {
+        fn accepts_yuv420(&self, layout: crate::Yuv420Layout) -> bool {
+            self.0.is_none() && matches!(layout, crate::Yuv420Layout::I420)
+        }
+
         fn sample_entry(&self) -> SampleEntry {
             SampleEntry::avc(filmcraft_isobmff::AvcConfig::default(), 0, 0)
         }
@@ -1148,6 +1325,16 @@ mod tests {
     /// A factory that *fails* must not stop the walk: the next factory may be the one that can
     /// take the export. For H.264 that is FilmCraft's own encoder, and for H.265 it is a second
     /// hardware encoder, because there is no software H.265 encoder at all.
+    #[test]
+    fn required_composition_skips_an_encoder_that_would_drop_the_link() {
+        let s = ExportSettings { format: Format::H264, gpu_yuv420: Some(crate::Yuv420Layout::Nv12), ..Default::default() };
+        let factories = [factory(takes_in_hardware), factory(takes)];
+        let choose = |list: &[EncoderFactory], linked| pick_for_output(list, s.format, 64, 64, FrameRate::FPS_24, &s, linked);
+        assert!(taken(choose(&factories, false)).0.hardware().is_some());
+        assert!(taken(choose(&factories, true)).0.hardware().is_none());
+        assert!(choose(&factories[..1], true).is_err());
+    }
+
     #[test]
     fn a_failing_factory_does_not_stop_the_walk() {
         let s = ExportSettings { format: Format::Hevc, ..Default::default() };
@@ -1196,9 +1383,9 @@ mod tests {
         let (venc, declined) = taken(pick_encoder(&[factory(takes_in_hardware), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
         assert_eq!(venc.hardware(), Some("NVENC"));
         assert_eq!(software_fallback(&auto, venc.as_ref(), declined), None);
-        // Hardware encoding Off (the default), or Auto on a format no hardware encoder takes
+        // Hardware encoding Off, or Auto on a format no hardware encoder takes
         let (venc, _) = taken(pick_encoder(&[factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
-        let off = ExportSettings { format: Format::H264, ..Default::default() };
+        let off = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Off, ..Default::default() };
         let prores = ExportSettings { format: Format::ProRes, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
         assert_eq!(software_fallback(&off, venc.as_ref(), None), None);
         assert_eq!(software_fallback(&prores, venc.as_ref(), None), None);

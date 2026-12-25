@@ -11,6 +11,7 @@ pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;
 pub(crate) mod command_forms;
+pub(crate) mod compositions;
 pub mod dialogs;
 pub mod effect_controls;
 pub mod effects;
@@ -176,6 +177,8 @@ pub fn left_text(d: std::time::Duration) -> String {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui::Rect) {
+    #[cfg(any(windows, target_os = "linux"))]
+    let panel = app.presentation.benchmark.start(app.playback.playing);
     match p {
         PanelKind::Program if slip_monitor::active(app) => slip_monitor::show(app, ui, rect),
         PanelKind::Program if !app.session.state.edit_points.is_empty() => trim_monitor::show(app, ui, rect),
@@ -220,6 +223,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
             use craft::ui::contract::Show as _;
             empty_state(text).show(ui);
         }
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    if panel.is_some() {
+        app.presentation.benchmark.end(p.title(), panel);
     }
 }
 

@@ -80,6 +80,8 @@ pub struct Gpu {
     /// Serialises our use of the immediate context (the device is also multithread protected,
     /// which covers the decoder MFTs' own use of it).
     gate: Mutex<()>,
+    memory: Mutex<budget::Monitor>,
+    split_shader: std::sync::OnceLock<windows::core::Result<windows::Win32::Graphics::Direct3D11::ID3D11ComputeShader>>,
 }
 
 // SAFETY: the device and its immediate context are used from several threads on purpose: the
@@ -90,6 +92,44 @@ unsafe impl Send for Gpu {}
 unsafe impl Sync for Gpu {}
 
 static SHARED: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
+static SELECTED: Mutex<Option<IDXGIAdapter>> = Mutex::new(None);
+
+/// Select the same hardware as the linked Vulkan window. Already issued
+/// pictures retain their owning device even if graphics startup retries.
+pub fn select_video_adapter(luid: [u8; 8]) -> Result<(), String> {
+    use windows::Win32::Foundation::LUID;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4};
+    let id = i64::from_le_bytes(luid);
+    // SAFETY: resolve the physical device identifier supplied by Vulkan.
+    // The returned COM reference is owned by this process.
+    let adapter = unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1().map_err(|e| e.to_string())?;
+        factory.EnumAdapterByLuid::<IDXGIAdapter>(LUID { LowPart: id as u32, HighPart: (id >> 32) as i32 }).map_err(|e| e.to_string())?
+    };
+    // SAFETY: DXGI fills a local description of this live adapter.
+    let vendor = unsafe { adapter.GetDesc() }.map_err(|e| e.to_string())?.VendorId;
+    let mut slot = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    *SELECTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(adapter);
+    crate::transfers::VIDEO_VENDOR.store(u64::from(vendor), Ordering::Release);
+    *slot = None;
+    Ok(())
+}
+
+/// Undo a provisional desktop choice when the window rejected its surface.
+/// Already issued pictures retain their owning device.
+pub fn clear_video_adapter() {
+    let mut slot = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    *SELECTED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    crate::transfers::VIDEO_VENDOR.store(0, Ordering::Release);
+    *slot = None;
+}
+
+pub(crate) fn selected_vendor() -> u64 {
+    crate::transfers::VIDEO_VENDOR.load(Ordering::Acquire)
+}
+pub(super) fn encoder_device(api: &MfApi) -> Result<ID3D11Device, String> {
+    Ok(Gpu::shared(api)?.device.clone())
+}
 
 impl Gpu {
     /// The process-wide device (created on first use, replaced after a device loss).
@@ -108,12 +148,14 @@ impl Gpu {
     fn create(api: &MfApi) -> Result<Gpu, String> {
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let (mut device, mut context) = (None, None);
-        // SAFETY: the out-pointers refer to live locals; no adapter is passed (the default one),
-        // and the feature level slice outlives the call.
+        let selected = SELECTED.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let driver = if selected.is_some() { windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+        // SAFETY: out-pointers and the feature list live through the call.
+        // An explicit adapter requires UNKNOWN and is retained for this call.
         unsafe {
             D3D11CreateDevice(
-                None::<&IDXGIAdapter>,
-                D3D_DRIVER_TYPE_HARDWARE,
+                selected.as_ref(),
+                driver,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 Some(&levels),
@@ -131,8 +173,18 @@ impl Gpu {
         let _ = unsafe { mt.SetMultithreadProtected(true) };
         let video: ID3D11VideoDevice = device.cast().map_err(|e| format!("the device has no video decoding: {e}"))?;
         let manager = api.create_device_manager(&device)?;
-        let name = adapter_name(&device).unwrap_or_else(|| "an unknown adapter".into());
-        Ok(Gpu { device, context, video, manager, name, lost: AtomicBool::new(false), gate: Mutex::new(()) })
+        let (name, luid) = adapter_description(&device).map_or_else(|| ("an unknown adapter".into(), None), |(name, luid)| (name, Some(luid)));
+        Ok(Gpu {
+            device,
+            context,
+            video,
+            manager,
+            name,
+            lost: AtomicBool::new(false),
+            gate: Mutex::new(()),
+            memory: Mutex::new(budget::Monitor::for_adapter(luid)),
+            split_shader: Default::default(),
+        })
     }
 
     fn usable(&self) -> bool {
@@ -187,12 +239,15 @@ impl Gpu {
     }
 }
 
-fn adapter_name(device: &ID3D11Device) -> Option<String> {
+fn adapter_description(device: &ID3D11Device) -> Option<(String, [u8; 8])> {
     let dxgi: IDXGIDevice = device.cast().ok()?;
     // SAFETY: plain COM calls on live interfaces; the description is a plain struct filled by DXGI.
     let desc = unsafe { dxgi.GetAdapter().ok()?.GetDesc().ok()? };
     let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-    Some(String::from_utf16_lossy(desc.Description.get(..len)?))
+    let mut luid = [0; 8];
+    luid[..4].copy_from_slice(&desc.AdapterLuid.LowPart.to_le_bytes());
+    luid[4..].copy_from_slice(&desc.AdapterLuid.HighPart.to_le_bytes());
+    Some((String::from_utf16_lossy(desc.Description.get(..len)?), luid))
 }
 
 /// Reads decoded surfaces back into system memory through a staging texture it keeps between
@@ -220,36 +275,31 @@ impl Readback {
     }
 
     fn read_inner<R>(&mut self, gpu: &Gpu, sample: &IMFSample, format: SurfaceFormat, f: impl FnOnce(&Biplanar) -> Result<R, String>) -> Result<R, String> {
-        // SAFETY: plain COM calls on live interfaces; `GetResource` writes one interface pointer
-        // (a new reference) into `tex`, which `Option<ID3D11Texture2D>` owns and releases.
-        let (tex, index) = unsafe {
-            let buffer = sample.GetBufferByIndex(0).map_err(|e| format!("decoder output has no buffer: {e}"))?;
-            let dxgi: IMFDXGIBuffer = buffer.cast().map_err(|_| "decoder output is in system memory: the decoder is not using the GPU".to_string())?;
-            let mut tex: Option<ID3D11Texture2D> = None;
-            dxgi.GetResource(&ID3D11Texture2D::IID, &mut tex as *mut Option<ID3D11Texture2D> as *mut *mut c_void)
-                .map_err(|e| format!("decoder output is not a 2D texture: {e}"))?;
-            (tex.ok_or("decoder output has no texture")?, dxgi.GetSubresourceIndex().map_err(|e| format!("no subresource index: {e}"))?)
-        };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: a plain COM call writing a descriptor struct.
-        unsafe { tex.GetDesc(&mut desc) };
-        if desc.Format != format.dxgi() {
-            return Err(format!("decoded surface has DXGI format {} instead of {format:?}", desc.Format.0));
-        }
-        if desc.Width == 0 || desc.Height == 0 || desc.Width > 16384 || desc.Height > 16384 {
-            return Err(format!("decoded surface is {}x{}", desc.Width, desc.Height));
-        }
-        let staging = self.staging_for(gpu, &desc)?;
+        let (tex, index, desc) = sample_texture(sample, format)?;
+        self.read_texture(gpu, &tex, index, &desc, f)
+    }
+
+    fn read_texture<R>(
+        &mut self,
+        gpu: &Gpu,
+        tex: &ID3D11Texture2D,
+        index: u32,
+        desc: &D3D11_TEXTURE2D_DESC,
+        f: impl FnOnce(&Biplanar) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let staging = self.staging_for(gpu, desc)?;
         let _gate = gpu.gate.lock().unwrap_or_else(PoisonError::into_inner);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let started = std::time::Instant::now();
         // SAFETY: both textures belong to this device; the copy and the mapping happen under the
         // context gate. After a successful `Map` the memory at `pData` holds `RowPitch` bytes per
         // row for `Height` luma rows followed by `Height / 2` chroma rows (the NV12 / P010 staging
         // layout), valid until `Unmap`, which runs before this block ends.
         unsafe {
-            gpu.context.CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, index, None);
+            gpu.context.CopySubresourceRegion(staging, 0, 0, 0, 0, tex, index, None);
             gpu.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("cannot map the decoded surface: {e}"))?;
         }
+        crate::transfers::decoded(desc.Width, desc.Height, mapped.RowPitch, if desc.Format == DXGI_FORMAT_NV12 { 8 } else { 10 }, started.elapsed());
         let result = (|| {
             let stride = mapped.RowPitch as usize;
             let rows = desc.Height as usize;
@@ -290,4 +340,40 @@ impl Readback {
         }
         self.staging.as_ref().map(|(t, _)| t).ok_or_else(|| "no readback texture".to_string())
     }
+}
+
+mod deferred;
+pub(super) use deferred::DeferredCache;
+mod budget;
+pub(crate) use budget::window_sample;
+mod resident;
+pub(super) use resident::try_resident;
+pub(crate) use resident::vulkan_enabled;
+pub use resident::{install_dx12, install_vulkan, open_vulkan};
+
+fn sample_texture(sample: &IMFSample, format: SurfaceFormat) -> Result<(ID3D11Texture2D, u32, D3D11_TEXTURE2D_DESC), String> {
+    // SAFETY: plain COM calls on live interfaces; `GetResource` writes one interface pointer
+    // (a new reference) into `tex`, which `Option<ID3D11Texture2D>` owns and releases.
+    let (tex, index) = unsafe {
+        let buffer = sample.GetBufferByIndex(0).map_err(|e| format!("decoder output has no buffer: {e}"))?;
+        let dxgi: IMFDXGIBuffer = buffer.cast().map_err(|_| "decoder output is in system memory: the decoder is not using the GPU".to_string())?;
+        let mut tex: Option<ID3D11Texture2D> = None;
+        dxgi.GetResource(&ID3D11Texture2D::IID, &mut tex as *mut Option<ID3D11Texture2D> as *mut *mut c_void)
+            .map_err(|e| format!("decoder output is not a 2D texture: {e}"))?;
+        (tex.ok_or("decoder output has no texture")?, dxgi.GetSubresourceIndex().map_err(|e| format!("no subresource index: {e}"))?)
+    };
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: a plain COM call writing a descriptor struct.
+    unsafe { tex.GetDesc(&mut desc) };
+    if desc.Format != format.dxgi() {
+        return Err(format!("decoded surface has DXGI format {} instead of {format:?}", desc.Format.0));
+    }
+    if desc.Width == 0 || desc.Height == 0 || desc.Width > 16384 || desc.Height > 16384 {
+        return Err(format!("decoded surface is {}x{}", desc.Width, desc.Height));
+    }
+
+    if desc.MipLevels != 1 || index >= desc.ArraySize || desc.SampleDesc.Count != 1 {
+        return Err("unsupported decoder subresource".into());
+    }
+    Ok((tex, index, desc))
 }

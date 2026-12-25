@@ -288,7 +288,7 @@ fn format_for(path: &str) -> Option<&'static str> {
 /// The GPU export frame renderer (filmcraft-gpu's off-screen compositor behind filmcraft-export's
 /// frame-renderer hook): exports with GPU rendering Auto composite on the GPU and fall back to the
 /// CPU reference renderer wherever it cannot.
-struct GpuFrameRenderer(filmcraft_gpu::ExportRenderer);
+struct GpuFrameRenderer(filmcraft_gpu::ExportRenderer, #[cfg(windows)] filmcraft_platform::nvenc::DevicePool);
 
 impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
     fn render(
@@ -300,6 +300,10 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
         sources: &dyn filmcraft_render::SourceProvider,
     ) -> Option<filmcraft_render::Image> {
         self.0.render(project, seq, t, opts, sources)
+    }
+
+    fn supports_rgba8_placement(&self) -> bool {
+        true
     }
 
     fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
@@ -315,6 +319,46 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
         sources: &dyn filmcraft_render::SourceProvider,
     ) -> Option<(usize, usize, Vec<u8>)> {
         self.0.render_rgba8(project, seq, t, opts, sources)
+    }
+
+    fn supports_yuv420(&self) -> bool {
+        true
+    }
+
+    fn render_yuv420(
+        &mut self,
+        layout: filmcraft_export::Yuv420Layout,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<(usize, usize, filmcraft_export::Yuv420Frame)> {
+        #[cfg(windows)]
+        if layout == filmcraft_export::Yuv420Layout::Nv12
+            && filmcraft_platform::amf::device_input_enabled()
+            && let Some(device) = self.0.render_nv12_or_mapped(project, seq, t, opts, sources, filmcraft_platform::amf::handoff())
+        {
+            return Some(device);
+        }
+        #[cfg(windows)]
+        if layout == filmcraft_export::Yuv420Layout::Nv12 && !filmcraft_platform::amf::selected() && self.1.enabled() {
+            use filmcraft_gpu::export_renderer::{Nv12Handoff, Nv12Pass};
+            let handoff = Nv12Handoff {
+                device: |pass: Nv12Pass<'_>| self.1.frame(pass),
+                mapped: |_, stride, bytes| filmcraft_export::Yuv420Frame::Nv12 { stride, bytes },
+            };
+            return self.0.render_nv12_or_mapped(project, seq, t, opts, sources, handoff);
+        }
+        match layout {
+            filmcraft_export::Yuv420Layout::I420 => {
+                self.0.render_i420(project, seq, t, opts, sources).map(|(w, h, data)| (w, h, filmcraft_export::Yuv420Frame::I420(data)))
+            }
+            filmcraft_export::Yuv420Layout::Nv12 => self
+                .0
+                .render_nv12_mapped(project, seq, t, opts, sources)
+                .map(|(w, h, stride, bytes)| (w, h, filmcraft_export::Yuv420Frame::Nv12 { stride, bytes: Box::new(bytes) })),
+        }
     }
 
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -354,12 +398,20 @@ impl filmcraft_export::GpuRgba8Frame for NvencFrame {
 }
 
 fn register_gpu_frame_renderer() {
+    filmcraft_engine::perf::register_export_gpu_counters(filmcraft_gpu::export_renderer::timing::counters);
     filmcraft_export::register_frame_renderer(|| {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
-        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-        let renderer = filmcraft_gpu::ExportRenderer::new()?;
-        Some(Box::new(GpuFrameRenderer(renderer)))
+        let renderer = GpuFrameRenderer(filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?);
+        #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+        let renderer = GpuFrameRenderer(filmcraft_gpu::ExportRenderer::new()?);
+        #[cfg(windows)]
+        let renderer = {
+            use filmcraft_platform::media_foundation::{install_dx12, install_vulkan, open_video_device};
+            let mut renderer = filmcraft_gpu::ExportRenderer::with_device_opener(open_video_device)?;
+            renderer.attach_decoder(|device, queue| install_vulkan(device, queue).or_else(|| install_dx12(device)));
+            GpuFrameRenderer(renderer, Default::default())
+        };
+        Some(Box::new(renderer) as Box<dyn filmcraft_export::FrameRenderer>)
     });
 }
 
@@ -408,7 +460,11 @@ async fn cli() {
         return;
     }
     register_hardware_decoders();
-    register_gpu_frame_renderer();
+    if std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none() {
+        register_gpu_frame_renderer();
+    }
+    filmcraft_engine::perf::register_video_counters(filmcraft_platform::transfers::counters);
+    let _trace = filmcraft_engine::perf::trace_from_env();
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
     match cmd {
         "help" | "-h" => out!("{HELP}"),

@@ -14,6 +14,9 @@ use super::ffi::{
 };
 use filmcraft_export::ColorSignal;
 
+mod device;
+pub use device::{device_frame, select_export_adapter, vulkan_luid};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     H264,
@@ -70,6 +73,7 @@ pub struct Packet {
 pub struct Session {
     context: *mut AmfContext,
     component: *mut AmfComponent,
+    dx11: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
     codec: Codec,
     ten_bit: bool,
     width: u32,
@@ -81,8 +85,28 @@ pub struct Session {
 // threads use them at once; AMF objects are not tied to the thread that created them.
 unsafe impl Send for Session {}
 
+// A renderer device is optional. Only try it for requested direct input, and
+// give the host encoder a fresh context if adapter setup fails.
+fn open_input<D, S>(direct: bool, device: impl FnOnce() -> Result<D, String>, open: impl Fn(Option<D>) -> Result<S, String>) -> Result<S, String> {
+    if direct {
+        match device().and_then(|d| open(Some(d))) {
+            Ok(session) => return Ok(session),
+            Err(error) => log::info!("AMF device input unavailable, trying host input: {error}"),
+        }
+    }
+    open(None)
+}
+
 impl Session {
     pub fn open(cfg: &Config) -> Result<Self, String> {
+        open_input(super::device_input_enabled() && !cfg.profile.is_ten_bit(), crate::media_foundation::encoder_device, |device| Self::open_on(cfg, device))
+    }
+
+    pub(super) fn has_device_input(&self) -> bool {
+        self.dx11.is_some() && super::device_input_enabled()
+    }
+
+    fn open_on(cfg: &Config, selected: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>) -> Result<Self, String> {
         // the plane copies below rely on a nonzero even size; AMF takes it as `amf_int32`
         if cfg.width == 0 || cfg.height == 0 || !cfg.width.is_multiple_of(2) || !cfg.height.is_multiple_of(2) {
             return Err(format!("AMF needs a nonzero even picture size, not {}x{}", cfg.width, cfg.height));
@@ -104,9 +128,10 @@ impl Session {
             return Err(format!("AMF CreateContext failed ({res})"));
         }
 
-        // SAFETY: `context` was just created and checked non-null. A null device asks AMF to create its
-        // own D3D11 device on the default adapter; no pointer of ours is retained.
-        let res = unsafe { ((*(*context).vtbl).init_dx11)(context, std::ptr::null_mut(), AMF_DX11_1) };
+        let device = selected.as_ref().map_or(std::ptr::null_mut(), windows::core::Interface::as_raw);
+        // SAFETY: context is live, and the optional D3D11 device stays alive for
+        // initialization. AMF retains its own COM reference on success.
+        let res = unsafe { ((*(*context).vtbl).init_dx11)(context, device, AMF_DX11_1) };
         if res != AMF_OK {
             // SAFETY: our one reference to the context, released once; it is not used afterwards.
             unsafe { ((*(*context).vtbl).release)(context) };
@@ -292,7 +317,7 @@ impl Session {
             return Err(format!("AMF Component Init failed ({res})"));
         }
 
-        Ok(Session { context, component, codec, ten_bit, width: cfg.width, height: cfg.height })
+        Ok(Session { context, component, dx11: selected, codec, ten_bit, width: cfg.width, height: cfg.height })
     }
 
     pub fn codec(&self) -> Codec {
@@ -372,10 +397,14 @@ impl Session {
     /// A host-memory surface of the session's size, holding one reference, which
     /// [`Session::submit_filled`] releases.
     fn alloc_surface(&mut self, format: u32) -> Result<*mut AmfSurface, String> {
+        self.alloc_surface_in(AMF_MEMORY_HOST, format)
+    }
+
+    fn alloc_surface_in(&mut self, memory: u32, format: u32) -> Result<*mut AmfSurface, String> {
         let (w, h) = (self.width as i32, self.height as i32);
         let mut surface: *mut AmfSurface = std::ptr::null_mut();
         // SAFETY: `self.context` is the live context `open` initialised; the out-pointer is a local.
-        let res = unsafe { ((*(*self.context).vtbl).alloc_surface)(self.context, AMF_MEMORY_HOST, format, w, h, &mut surface) };
+        let res = unsafe { ((*(*self.context).vtbl).alloc_surface)(self.context, memory, format, w, h, &mut surface) };
         if res != AMF_OK || surface.is_null() {
             return Err(format!("AMF AllocSurface failed ({res})"));
         }
@@ -734,6 +763,15 @@ fn av1_is_keyframe(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_encoder_does_not_depend_on_the_renderer_device() {
+        let host = |d: Option<()>| if d.is_some() { Err("device context refused".to_owned()) } else { Ok("host") };
+        assert_eq!(open_input(false, || panic!("device input disabled"), host).unwrap(), "host");
+        assert_eq!(open_input(true, || Err("no device".into()), host).unwrap(), "host");
+        assert_eq!(open_input(true, || Ok(()), host).unwrap(), "host");
+        assert_eq!(open_input(true, || Ok(7), |d| d.ok_or("unexpected host retry".into())).unwrap(), 7);
+    }
 
     #[test]
     fn drain_loop_fails_on_timeout_without_eof() {

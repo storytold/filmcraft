@@ -9,7 +9,12 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A standalone headless build cannot rely on eframe to select its GPU backends.
+native-export = ["wgpu/dx12", "wgpu/vulkan", "wgpu/metal"]
+
 [dependencies]
+craft-gpu-yuv = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-geom = { workspace = true }

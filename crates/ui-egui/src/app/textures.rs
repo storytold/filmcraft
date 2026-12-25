@@ -57,11 +57,17 @@ impl FilmcraftApp {
     }
 
     pub fn texture_existing(&self, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        if let Some((_, id, size)) = self.gpu.as_ref().and_then(|gpu| gpu.tiles.get(name)) {
+            return Some((*id, *size));
+        }
         self.textures.get(name).map(|(_, t)| (t.id(), t.size_vec2()))
     }
 
     /// The frame a named texture shows.
     pub fn texture_key(&self, name: &str) -> Option<FrameKey> {
+        if let Some((key, ..)) = self.gpu.as_ref().and_then(|gpu| gpu.tiles.get(name)) {
+            return Some(*key);
+        }
         self.textures.get(name).map(|(k, _)| *k)
     }
 
@@ -102,7 +108,12 @@ impl FilmcraftApp {
         };
         let rate = pi.frame_rate();
         let frame = rate.frame_at(t);
-        let key = FrameKey { target: Target::Item(item), frame, size: width, revision: rev, draft: false };
+        // Keep native-only results out of the Source monitor and ColorImage caches.
+        let native = self.gpu.as_ref().is_some_and(|gpu| {
+            !gpu.broken.load(std::sync::atomic::Ordering::Relaxed) && gpu.resident_nv12.as_ref().is_some_and(|on| on.load(std::sync::atomic::Ordering::Acquire))
+        });
+        let target = if native { Target::TimelineTile(item) } else { Target::Item(item) };
+        let key = FrameKey { target, frame, size: width, revision: rev, draft: false };
         let name = format!("thumb-{}-{}-{}", item.0, frame, width);
         // The texture may outlive the decoded image. Reusing the exact upload
         // avoids scheduling another decode after eviction from the frame cache.
@@ -118,7 +129,29 @@ impl FilmcraftApp {
         {
             return self.thumbnail_stale(ctx, &name);
         }
+        if native
+            && let Some(tile) = self.frames.take_tile(&key)
+            && let Some(gpu) = &mut self.gpu
+        {
+            let rs = &gpu.render_state;
+            let size = egui::vec2(tile.size.0 as f32, tile.size.1 as f32);
+            let id = {
+                let mut renderer = rs.renderer.write();
+                let filter = eframe::wgpu::FilterMode::Linear;
+                if let Some((_, id, _)) = gpu.tiles.get(&name) {
+                    renderer.update_egui_texture_from_wgpu_texture(&rs.device, &tile.view, filter, *id);
+                    *id
+                } else {
+                    renderer.register_native_texture(&rs.device, &tile.view, filter)
+                }
+            };
+            gpu.tiles.insert(name.clone(), (key, id, size));
+            self.textures.remove(&name);
+            self.thumb_touched(ctx, &name);
+            return Some((id, size));
+        }
         if let Some(img) = self.frames.get(&key) {
+            self.free_native_tile(&name);
             let id = self.texture_for(ctx, &name, key, &img);
             self.thumb_touched(ctx, &name);
             return Some((id, egui::vec2(img.w as f32, img.h as f32)));
@@ -160,12 +193,31 @@ impl FilmcraftApp {
         for (_, n) in old.into_iter().take(excess) {
             self.thumb_used.remove(&n);
             self.textures.remove(&n);
+            self.free_native_tile(&n);
+        }
+    }
+
+    fn free_native_tile(&mut self, name: &str) {
+        if let Some(gpu) = &mut self.gpu
+            && let Some((_, id, _)) = gpu.tiles.remove(name)
+        {
+            self.retired_tiles.push((gpu.render_state.clone(), id));
+        }
+    }
+
+    pub(super) fn clear_native_tiles(&mut self) {
+        if let Some(gpu) = &mut self.gpu
+            && !gpu.tiles.is_empty()
+        {
+            for (_, (_, id, _)) in gpu.tiles.drain() {
+                self.retired_tiles.push((gpu.render_state.clone(), id));
+            }
         }
     }
 
     /// The number of thumbnail textures held (tests, diagnostics).
     pub fn thumbnail_textures(&self) -> usize {
-        self.textures.keys().filter(|n| n.starts_with("thumb-")).count()
+        self.textures.keys().filter(|n| n.starts_with("thumb-")).count() + self.gpu.as_ref().map_or(0, |gpu| gpu.tiles.len())
     }
 }
 

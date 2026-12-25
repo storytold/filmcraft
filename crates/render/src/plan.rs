@@ -3,7 +3,7 @@
 //! [`plan_frame`] resolves what is visible at a time into a list of layers the GPU can draw
 //! directly: a decoded source frame (YUV planes or RGBA), the matrix from source pixels to output
 //! pixels, an opacity and a blend mode (all 27 of [`Blend`] are composited by the GPU). A media
-//! clip whose enabled standard effects all have a GPU implementation ([`crate::gpufx`]) carries
+//! clip or tightly cropped graphic whose effects can run on the GPU ([`crate::gpufx`]) carries
 //! them as a [`LayerFx`]: their parameters evaluated at the frame's time, run by the GPU on the
 //! clip's working image before Motion places it, in the CPU's order (effects → Motion → Opacity /
 //! blend). Anything the shaders don't cover yet — other standard effects, masks, adjustment
@@ -116,8 +116,7 @@ pub enum PlanStep {
 /// own; a cache of plans keys them by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeviceCaps {
-    /// Largest output side whose adjustment layers ([`PlanStep::Adjust`]) the device runs: its
-    /// texture limit with an effect stage, 0 without one.
+    /// Texture limit for adjustment layers and graphic clip effects, 0 without an effect stage.
     pub adjust_side: u32,
     pub resident_nv12: bool,
 }
@@ -128,7 +127,7 @@ impl DeviceCaps {
     /// A device that runs every step ([`execute_cpu`] does).
     pub const ALL: Self = Self { adjust_side: u32::MAX, resident_nv12: false };
 
-    /// Whether the device runs the adjustment layers of a `w`×`h` frame.
+    /// Whether a `w`×`h` adjustment or graphic fits the device effect stage.
     pub fn adjusts(self, w: usize, h: usize) -> bool {
         w.max(h) <= self.adjust_side as usize
     }
@@ -255,12 +254,10 @@ pub fn gpu_transition(id: &str) -> bool {
     matches!(id, "push" | "halftone_wipe")
 }
 
-/// The standard effects of a media clip if the GPU can draw it (any blend mode, no opacity masks,
-/// every enabled standard effect unmasked and with a GPU implementation; empty without effects or
-/// with effects off). None: the clip is rendered on the CPU.
-fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) -> Option<Vec<&'a filmcraft_project::EffectInstance>> {
-    let is_media = project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }));
-    if !is_media || item.has_opacity_masks() {
+/// Unmasked GPU effects in clip order. A graphic also needs every operation to support
+/// a tight crop. Return None if any enabled effect needs the CPU.
+fn gpu_chain(item: &TrackItem, opts: RenderOptions) -> Option<Vec<&filmcraft_project::EffectInstance>> {
+    if item.has_opacity_masks() {
         return None;
     }
     if !opts.effects {
@@ -288,7 +285,10 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
     let mut layers = PlanStack::default();
-    push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0 }, &mut layers);
+    // A caller already batching views (interactive playback) owns those waits.
+    let pending = (caps.resident_nv12 && !filmcraft_media::cancel::draft() && !filmcraft_frame::deferring_nv12_views() && rayon::current_num_threads() > 1)
+        .then(PendingView::default);
+    push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0, pending: pending.as_ref() }, &mut layers);
     if layers.exhausted || layers.cpu_only {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
@@ -304,6 +304,9 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     }
     if layers.exhausted {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+    }
+    if let Some(view) = pending.and_then(|pending| pending.0.take()) {
+        PendingView::resolve(view);
     }
     layers.finish(w, h)
 }
@@ -405,16 +408,64 @@ fn push_adjustment(sc: Scene, item: &TrackItem, out: &mut PlanStack) {
     }
 }
 
-/// Push the layers of every video track of the scene's sequence at its time, bottom track first
+/// Only discard the background for a decoded, fully covering picture.
+/// Exact power-of-two reductions also cover the CPU reference's bilinear
+/// edges. Keep the background on fractional placement or a failed import.
+fn hides_background(layer: &PlanLayer, w: usize, h: usize, caps: DeviceCaps) -> bool {
+    let (fw, fh) = (layer.frame.width as usize, layer.frame.height as usize);
+    let factor = fw / w;
+    if layer.fx.is_some()
+        || layer.blend != Blend::Normal
+        || layer.opacity != 1.0
+        || !factor.is_power_of_two()
+        || w.checked_mul(factor) != Some(fw)
+        || h.checked_mul(factor) != Some(fh)
+    {
+        return false;
+    }
+    let scale = 1.0 / factor as f64;
+    if layer.matrix != Affine::scale(scale, scale) {
+        return false;
+    }
+    match &layer.frame.data {
+        filmcraft_frame::PixelData::Nv12(surface) => caps.resident_nv12 && filmcraft_frame::with_resident_nv12(true, || surface.has_gpu_views()),
+        _ => crate::complete_opaque_yuv(&layer.frame),
+    }
+}
+
+/// Push the visible tracks of the scene's sequence at its time, bottom track first
 /// (the sequence must be [`layered_at`] that time).
 fn push_tracks(sc: Scene, layers: &mut PlanStack) {
     let Scene { project, seq, t, opts, .. } = sc;
     let (w, h) = output_size(seq, opts.scale);
-    for tr in &seq.video_tracks {
+    // Resolve possible covers from the top. Keep each result (including
+    // missing frames) for its normal draw position so a probe never causes a
+    // second fetch. Nested scenes have their own cutoff and keep the global
+    // plan budget. Transitions and adjustments are still evaluated in order.
+    let mut resolved = Vec::new();
+    let mut first = 0;
+    for (index, item) in crate::cover_candidates(project, seq, t, opts).take(MAX_PLAN_LAYERS.saturating_sub(layers.layer_count())) {
+        let mt = item.effect_time_at(t);
+        // The coverage decision needs confirmed views before it can skip any tracks.
+        let layer = plan_leaf(Scene { pending: None, ..sc }, item, mt, 1.0, Blend::Normal, 1.0);
+        let covers = layer.as_ref().is_some_and(|layer| hides_background(layer, w, h, sc.caps));
+        resolved.push((index, layer));
+        if covers {
+            first = index;
+            break;
+        }
+    }
+    for (index, tr) in seq.video_tracks.iter().enumerate().skip(first) {
         if layers.exhausted {
             return;
         }
         if !tr.enabled {
+            continue;
+        }
+        if resolved.last().is_some_and(|(i, _)| *i == index) {
+            if let Some((_, Some(layer))) = resolved.pop() {
+                layers.push(layer);
+            }
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
@@ -508,6 +559,32 @@ fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick,
         })
 }
 
+/// One visible input can wait for its producer while the next is decoded.
+/// The helper only sees the previous surface, after the source released its
+/// decoder lock. It never requests a frame or takes another renderer.
+#[derive(Default)]
+struct PendingView(std::cell::Cell<Option<Arc<dyn filmcraft_frame::Nv12Surface>>>);
+
+impl PendingView {
+    fn resolve(view: Arc<dyn filmcraft_frame::Nv12Surface>) {
+        if !filmcraft_media::cancel::cancelled() {
+            filmcraft_frame::with_resident_nv12(true, || {
+                let _ = view.textures();
+            });
+        }
+    }
+
+    fn decode<T>(&self, read: impl FnOnce() -> T) -> T {
+        let decode = || filmcraft_frame::with_deferred_nv12_views(read);
+        let Some(previous) = self.0.take() else { return decode() };
+        let context = filmcraft_media::cancel::Context::current();
+        rayon::in_place_scope(|scope| {
+            scope.spawn(move |_| context.run(|| Self::resolve(previous)));
+            decode()
+        })
+    }
+}
+
 /// What a layer is pushed against: the sequence at time `t`, how it is rendered, what the
 /// compositing device runs and how many nests were followed to reach it.
 #[derive(Clone, Copy)]
@@ -519,13 +596,14 @@ struct Scene<'a> {
     caps: DeviceCaps,
     sources: &'a dyn SourceProvider,
     nest: u32,
+    pending: Option<&'a PendingView>,
 }
 
 /// Push the layer(s) of `item` and report whether it has a clip image. A wholly transparent
 /// Graphic or nested sequence can have an image without contributing any planned layers.
 /// `blend` overrides the clip's mode when drawing it in isolation for a transition.
 fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blend>, out: &mut PlanStack) -> bool {
-    let Scene { project, seq, t, opts, caps, sources, nest } = sc;
+    let Scene { project, seq, t, opts, caps, nest, .. } = sc;
     if out.exhausted {
         return false;
     }
@@ -595,28 +673,154 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         }
         return true;
     }
-    if let Some(chain) = gpu_chain(project, item, opts) {
-        let Some(src) = sources.source(item.item) else { return false };
-        let Some(size) = crate::source_size(project, item.item) else { return false };
+    let Some(layer) = plan_leaf(sc, item, mt, op, bl, extra_opacity) else { return false };
+    if let Some(pending) = sc.pending
+        && let filmcraft_frame::PixelData::Nv12(surface) = &layer.frame.data
+    {
+        pending.0.set(Some(surface.clone()));
+    }
+    out.push(layer);
+    true
+}
+
+fn layer_ops(
+    sc: Scene,
+    item: &TrackItem,
+    mt: Tick,
+    chain: &[&filmcraft_project::EffectInstance],
+    (lw, lh): (usize, usize),
+    px_scale: f32,
+) -> Option<Vec<FxOp>> {
+    let Scene { project, seq, t, .. } = sc;
+    let cx = crate::effects::FxCtx {
+        t: mt,
+        // as the CPU path: effect sizes are capped, mask outlines use the true ratio
+        px_scale: px_scale.min(crate::MAX_EFFECT_PX_SCALE),
+        mask_scale: px_scale,
+        seconds: (t - item.start).seconds(),
+        timecode: "",
+        clip_name: &item.name,
+        project: Some(project),
+        env: None,
+        frame_rate: seq.settings.frame_rate.as_f64(),
+        working: seq.settings.color.working,
+    };
+    chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect()
+}
+
+/// The crop must leave transparent pixels transparent. Only accept point operations that
+/// preserve alpha and finite box passes. Keep a clear texel beyond their combined support
+/// for bilinear sampling. The actual canvas boundary still uses the effect's edge mode.
+fn graphic_padding(ops: &[FxOp]) -> Option<(i32, i32)> {
+    let mut pad = (1i32, 1i32);
+    for op in ops {
+        match op {
+            FxOp::BrightnessContrast { .. }
+            | FxOp::ProcAmp { .. }
+            | FxOp::Tint { .. }
+            | FxOp::BlackWhite
+            | FxOp::ColorBalance { .. }
+            | FxOp::ThreeWay { .. }
+            | FxOp::LeaveColor { .. }
+            | FxOp::ChangeToColor { .. }
+            | FxOp::ColorPass { .. }
+            | FxOp::Gamma { .. }
+            | FxOp::Levels { .. }
+            | FxOp::Posterize { .. } => {}
+            FxOp::Gaussian { rx, ry, .. } => {
+                for &r in rx {
+                    pad.0 = pad.0.checked_add_unsigned(r)?;
+                }
+                for &r in ry {
+                    pad.1 = pad.1.checked_add_unsigned(r)?;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(pad)
+}
+
+fn graphic_effect_layer(sc: Scene, item: &TrackItem, mt: Tick, opacity: f32, blend: Blend) -> Option<PlanLayer> {
+    let Scene { project, seq, opts, caps, .. } = sc;
+    let chain = gpu_chain(item, opts)?;
+    if chain.is_empty() || caps.adjust_side == 0 {
+        return None;
+    }
+    let size = crate::source_size(project, item.item)?;
+    let motion = motion_matrix(seq, item, size, None, mt);
+    let want = crate::source_scale(&motion, opts.scale);
+    let (w, h) = crate::graphic_raster_size(size, want);
+    if w.checked_mul(h)? > crate::Image::MAX_PIXELS {
+        return None;
+    }
+    // Effect sizes and placement use the full raster width even when only a small rectangle
+    // of that raster is uploaded. Evaluate animated parameters before choosing the crop.
+    let px_scale = w as f32 / size.0.max(1) as f32;
+    let ops = layer_ops(sc, item, mt, &chain, (w, h), px_scale)?;
+    let pad = graphic_padding(&ops)?;
+    let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
+    // Strong minification enables a different sampling filter on the compositor.
+    if ![m.a, m.b, m.c, m.d, m.e, m.f].into_iter().all(f64::is_finite) || m.a.hypot(m.b).min(m.c.hypot(m.d)) < 0.8 {
+        return None;
+    }
+    let raster = Affine::scale(want as f64, want as f64);
+    let (img, x, y) = crate::graphic_clip::render_graphic_padded(item, mt, size, &raster, (w, h), pad)?;
+    if img.w == 0 || img.h == 0 || !caps.adjusts(img.w, img.h) {
+        return None;
+    }
+    // At a real source edge the GPU clamps texels while the CPU samples transparent
+    // outside. Only a pixel-aligned translation is unambiguous when such an edge is hit.
+    let at_edge = x == 0 || y == 0 || x as usize + img.w == w || y as usize + img.h == h;
+    if at_edge && !near_identity(&Affine { e: m.e - m.e.round(), f: m.f - m.f.round(), ..m }) {
+        return None;
+    }
+    let matrix = m.then_apply(&Affine::translate(x as f64, y as f64));
+    let fx = LayerFx { size: (img.w as u32, img.h as u32), decimation: 1, turns: 0, ops };
+    Some(PlanLayer { fx: Some(Arc::new(fx)), ..PlanLayer::new(cpu_frame(img), matrix, opacity, blend) })
+}
+
+fn plan_leaf(sc: Scene, item: &TrackItem, mt: Tick, op: f32, bl: Blend, extra_opacity: f32) -> Option<PlanLayer> {
+    let Scene { project, seq, t, opts, caps, sources, .. } = sc;
+    let kind = &project.item(item.item)?.kind;
+    if matches!(kind, ItemKind::Graphic { .. })
+        && let Some(layer) = graphic_effect_layer(sc, item, mt, op * extra_opacity, bl)
+    {
+        return Some(layer);
+    }
+    if matches!(kind, ItemKind::Media(_) | ItemKind::Subclip { .. })
+        && let Some(chain) = gpu_chain(item, opts)
+    {
+        let src = sources.source(item.item)?;
+        // Blending and optical flow need both CPU pictures. Avoid importing
+        // a resident first picture only to discard it and request it again.
+        if crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_some() {
+            return cpu_leaf(sc, item, bl, extra_opacity);
+        }
+        let size = crate::source_size(project, item.item)?;
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
-        let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
-        let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
+        let want = crate::source_scale(&motion, opts.scale);
         let time = crate::video_source_time(item, t, src.info().frame_rate());
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
         let request = FrameRequest { time, scale: want };
-        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)) else { return false };
+        let read = || filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request));
+        let (frame, turns) = match sc.pending {
+            Some(_) if filmcraft_media::cancel::cancelled() => return None,
+            Some(pending) => pending.decode(read),
+            None => read(),
+        }
+        .ok()?;
         let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
         // HDR and wide-gamut media on a Rec. 709 sequence is converted on the GPU too (#965); log
-        // media and other pipelines are converted on the CPU (below), and so are blended
-        // in-between frames (Frame Blending / Optical Flow on speed-changed or rate-conformed clips)
+        // media and other pipelines are converted on the CPU (below).
         let pipe = &seq.settings.color;
-        let input = if crate::colorman::needs_management(pipe, cs, &frame) { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
-        let plain = (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame))
-            && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
+        let managed = crate::colorman::needs_management(pipe, cs, &frame);
+        let input = if managed { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
+        let plain = input.is_some() || !managed;
         if plain && !chain.is_empty() {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the
             // effects evaluated for it, placed as `item_layer` places it
@@ -624,28 +828,12 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             let n = crate::decimation(fw as f32, size.0 as f32 * want);
             let (lw, lh) = ((fw as usize / n).max(1), (fh as usize / n).max(1));
             let px_scale = lw as f32 / size.0.max(1) as f32;
-            let tc = "";
-            let cx = crate::effects::FxCtx {
-                t: mt,
-                // as the CPU path: effect sizes are capped, mask outlines use the true ratio
-                px_scale: px_scale.min(crate::MAX_EFFECT_PX_SCALE),
-                mask_scale: px_scale,
-                seconds: (t - item.start).seconds(),
-                timecode: tc,
-                clip_name: &item.name,
-                project: Some(project),
-                env: None,
-                frame_rate: seq.settings.frame_rate.as_f64(),
-                working: seq.settings.color.working,
-            };
-            let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
-            if let Some(ops) = ops {
+            if let Some(ops) = layer_ops(sc, item, mt, &chain, (lw, lh), px_scale) {
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                     .then_apply(&motion)
                     .then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
                 let fx = LayerFx { size: (lw as u32, lh as u32), decimation: n as u32, turns, ops };
-                out.push(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
-                return true;
+                return Some(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
             }
         } else if plain {
             // Draft playback at reduced resolution: hand over planes box-filtered to the size
@@ -662,18 +850,18 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 .then_apply(&motion)
                 .then_apply(&Affine::scale(1.0 / px_scale, 1.0 / px_scale))
                 .then_apply(&quarter_turns(turns, frame.width as f64, frame.height as f64));
-            out.push(PlanLayer { input, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
-            return true;
+            return Some(PlanLayer { input, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
         }
     }
-    // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image.
+    cpu_leaf(sc, item, bl, extra_opacity)
+}
+
+/// Draw the CPU-rendered canvas as a single layer on the GPU.
+fn cpu_leaf(sc: Scene, item: &TrackItem, bl: Blend, extra_opacity: f32) -> Option<PlanLayer> {
+    let Scene { project, seq, t, opts, sources, .. } = sc;
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
-    if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
-        out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
-        true
-    } else {
-        false
-    }
+    let (img, opacity, _) = crate::item_layer(project, seq, item, t, opts, sources, &tc)?;
+    Some(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, opacity * extra_opacity, bl))
 }
 
 /// `frame`, a device-resident picture that a CPU consumer (effects or colour management the GPU
@@ -816,6 +1004,50 @@ fn execute_layers(canvas: &mut crate::Image, layers: &[PlanLayer]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphic_clip_blur_chain_keeps_its_halo_and_falls_back_as_a_unit() {
+        use filmcraft_geom::Vec2;
+        use filmcraft_project::{Label, Mask, MaskPath, ParamValue, SequenceSettings, TrackKind, find_effect, graphic::new_shape_layer};
+        use filmcraft_time::{FrameRate, TimeRange};
+
+        let mut p = Project::new("Graphic");
+        let rate = FrameRate::FPS_30;
+        let (width, height) = (320, 180);
+        let seq = p.new_sequence("Test", SequenceSettings { width, height, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let g = p.add_item("Shape", Label::Rose, ItemKind::Graphic { width, height, rate }, None);
+        let mut clip = p.make_track_item(g, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(30)), rate).unwrap();
+        clip.effects.push(new_shape_layer(0, Vec2::new(192.0, 86.0), Vec2::new(48.0, 32.0), vec![]));
+        clip.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(154.5, 91.25));
+        for (id, key, value) in [("gaussian_blur", "blurriness", 10.0), ("brightness_contrast", "brightness", 25.0), ("gaussian_blur", "blurriness", 14.0)] {
+            let mut effect = find_effect(id).unwrap().instance();
+            effect.param_mut(key).unwrap().value = ParamValue::Float(value);
+            clip.effects.push(effect);
+        }
+        let opts = RenderOptions { scale: 0.5, ..Default::default() };
+        let check = |p: &Project, caps: DeviceCaps, gpu: bool| {
+            let plan = plan_frame(p, seq, Tick::ZERO, opts, caps, &|_| None);
+            let FramePlan::Layers { layers, .. } = &plan else { panic!("expected a layer plan") };
+            let [layer] = layers.as_slice() else { panic!("expected one graphic") };
+            assert_eq!(layer.fx.is_some(), gpu);
+            let reference = crate::render_sequence(p, seq, Tick::ZERO, opts, &|_| None);
+            let got = execute_cpu(&plan);
+            assert_eq!((got.w, got.h), (reference.w, reference.h));
+            assert!(reference.px.as_chunks::<4>().0.iter().any(|p| p[3] > 0.1));
+            assert!(got.px.iter().zip(&reference.px).all(|(a, b)| (a - b).abs() < 0.0001), "changed a pixel when planning the effect chain");
+        };
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+        check(&p, DeviceCaps::ALL, true);
+        check(&p, DeviceCaps::NONE, false);
+        check(&p, DeviceCaps { adjust_side: 16, ..DeviceCaps::ALL }, false);
+        // A vignette needs the original frame coordinates. Never run just the eligible prefix.
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(find_effect("vignette").unwrap().instance());
+        check(&p, DeviceCaps::ALL, false);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.pop();
+        let mask = Mask::new("left", MaskPath::rect(0.0, 0.0, 192.0, 180.0));
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effect_mut("brightness_contrast").unwrap().masks.push(mask);
+        check(&p, DeviceCaps::ALL, false);
+    }
 
     #[test]
     fn quarter_turns_place_a_frame_as_rotated_turns_it() {

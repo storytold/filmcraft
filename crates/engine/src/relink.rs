@@ -94,10 +94,12 @@ pub struct OfflineState {
 #[serde(rename_all = "camelCase")]
 pub struct Missing {
     pub item: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composition: Option<u64>,
     pub name: String,
     pub file_name: String,
     pub path: String,
-    /// `missing` (file not found), `offline` (made offline), `proxyMissing` (only the proxy) or
+    /// `missing` (file or selected composition not found), `offline` (made offline), `proxyMissing` (only the proxy) or
     /// `proxyStale` (the proxy was made from another file than the one the item reads now).
     pub status: &'static str,
     pub duration: i64,
@@ -124,13 +126,14 @@ pub fn scan(p: &Project, pool: &MediaPool, services: &dyn Services) -> Vec<Missi
 
 pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_project::ProjectItem>, pool: &MediaPool, services: &dyn Services) -> Vec<Missing> {
     let exists = |path: &str| pool.follow(path).is_ok_and(|file| services.file_size(&file).is_ok());
+    let mut catalogs = BTreeMap::new();
     let mut out = Vec::new();
     for it in items {
         let ItemKind::Media(m) = &it.kind else { continue };
         let MediaRef::File { path } = &m.media else { continue };
         let status = if m.offline {
             "offline"
-        } else if !exists(path) {
+        } else if !exists(path) || m.interpret.composition.is_some_and(|id| !has_composition(pool, services, path, id, &mut catalogs)) {
             "missing"
         } else if let Some(MediaRef::File { path: pp }) = &m.proxy
             && !exists(pp)
@@ -143,6 +146,7 @@ pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_proje
         };
         out.push(Missing {
             item: it.id.0,
+            composition: m.interpret.composition,
             name: it.name.clone(),
             file_name: file_name(path).to_string(),
             path: path.clone(),
@@ -152,6 +156,17 @@ pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_proje
         });
     }
     out
+}
+
+// A project may remain on disk after one of its compositions was removed.
+// Check every stable ID against one catalog per file for this scan.
+fn has_composition(pool: &MediaPool, services: &dyn Services, path: &str, id: u64, catalogs: &mut BTreeMap<String, BTreeSet<u64>>) -> bool {
+    catalogs
+        .entry(path.to_owned())
+        .or_insert_with(|| {
+            pool.follow(path).ok().and_then(|file| crate::compositions::list(Path::new(&file), services).ok()).into_iter().flatten().map(|e| e.id).collect()
+        })
+        .contains(&id)
 }
 
 /// Rescan and remember the result. Returns the list.
@@ -211,6 +226,8 @@ thread_local! {
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composition: Option<u64>,
     /// Passes every enabled check.
     pub ok: bool,
     /// The fingerprint matched the one recorded at import (None = nothing recorded / not read).
@@ -246,7 +263,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         MediaRef::File { path } => path.clone(),
         MediaRef::Generator(_) => return Err(bad("media.relink", "generated media has no file to link")),
     };
-    let mut c = Candidate { path: path.to_string(), ..Default::default() };
+    let mut c = Candidate { path: path.to_string(), composition: m.interpret.composition, ..Default::default() };
     let (on, oe) = split_ext(file_name(&old));
     let (nn, ne) = split_ext(file_name(path));
     let name_ok = on.eq_ignore_ascii_case(nn);
@@ -282,7 +299,17 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
+        let opened = if let Some(id) = c.composition {
+            crate::compositions::open_recorded(path, id, &*s.services, s.media.composition_issues.clone()).and_then(|(src, record)| {
+                if Some(&record) != c.record.as_ref() {
+                    return Err(filmcraft_media::MediaError::Io("composition changed during relink".into()));
+                }
+                Ok(src)
+            })
+        } else {
+            s.media.open_input(path, input)
+        };
+        match opened.and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -371,7 +398,7 @@ struct Plan {
 /// every clip that shows `item` (through subclips too). An "auto" (NaN) anchor stays auto.
 /// Position (sequence pixels) and Scale (relative to the source) do not depend on the source size
 /// and are left as they are.
-fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
+pub(crate) fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
     if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
         return;
     }
@@ -432,7 +459,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         .iter()
         .map(|plan| {
             let sources = script_users(s, plan.item);
-            (sources, plan.cand.identity())
+            // Two compositions can have the same project fingerprint but
+            // different pictures. Script marks need independent confirmation.
+            let previous = s.project.item(plan.item).and_then(|it| it.as_media()).and_then(|m| m.interpret.composition);
+            (sources, if previous == plan.cand.composition { plan.cand.identity() } else { None })
         })
         .collect();
     if plans.iter().zip(&script_sources).any(|(plan, (sources, identity))| {
@@ -459,6 +489,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
+            if m.interpret.composition != p.cand.composition {
+                m.detach_proxy();
+                m.interpret.composition = p.cand.composition;
+            }
             m.media = MediaRef::File { path: p.cand.path.clone() };
             m.offline = false;
             if let Some(record) = &p.cand.record {
@@ -528,8 +562,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     }
     s.note_reads(&plans.iter().map(|p| p.item).collect::<Vec<_>>());
     for (item, path, src) in sources {
-        let raw = s.project.item(item).and_then(|it| it.as_media()).and_then(|clip| clip.interpret.raw);
-        s.media.insert_reopened_file(item, &path, src, raw);
+        if let Some(m) = s.project.item(item).and_then(|it| it.as_media()) {
+            s.media.insert_reopened_file(item, &path, src, m);
+        }
     }
     let gone: Vec<ItemId> = plans.iter().map(|p| p.item).collect();
     s.offline.missing.retain(|i| !gone.contains(i));
@@ -573,6 +608,31 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
     out
 }
 
+fn replace_composition(s: &mut Session, p: &Value, composition: &Value) -> Result<Value> {
+    const CMD: &str = "media.replaceFootage";
+    let id = composition.as_u64().ok_or_else(|| bad(CMD, "need a composition ID"))?;
+    let item = p.get("item").and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad(CMD, "need an item ID"))?;
+    let path = str_p(p, "path").ok_or_else(|| bad(CMD, "need a project path"))?;
+    let m = s.project.item(item).and_then(|it| it.as_media()).ok_or_else(|| bad(CMD, "select a linked media item"))?;
+    let MediaRef::File { path: old } = &m.media else { return Err(bad(CMD, "generated media has no link")) };
+    if m.interpret.composition.is_none() && !Path::new(old).extension().is_some_and(|e| e.eq_ignore_ascii_case("ecproj")) {
+        return Err(bad(CMD, "select a linked composition"));
+    }
+    let (src, record) = crate::compositions::open_recorded(path, id, &*s.services, s.media.composition_issues.clone())?;
+    let cand = Candidate {
+        path: path.into(),
+        composition: Some(id),
+        ok: true,
+        info: Some(src.info().clone()),
+        source: Some(src),
+        record: Some(record),
+        ..Default::default()
+    };
+    let confirmed = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
+    let rows = apply(s, vec![Plan { item, cand }], false, confirmed, "Replace Footage")?;
+    Ok(json!({"relinked": rows, "needsReview": [], "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
 pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.relink", "need `item`"))?;
@@ -592,9 +652,12 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         // and let the item take the new file's own info instead of keeping the old file's, and
         // what that open read as its record. A file FilmCraft can't show is refused as the check
         // refuses it, saying why.
-        let (src, record) = s
-            .media
-            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+        let opened = if let Some(id) = c.composition {
+            crate::compositions::open_recorded(&path, id, &*s.services, s.media.composition_issues.clone())
+        } else {
+            s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+        };
+        let (src, record) = opened
             .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
             .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
         c.info = Some(src.info().clone());
@@ -746,6 +809,10 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
 /// or a project from an older build) has no evidence it was ever linked to this file, so it goes
 /// offline and its file is left alone; relinking it records an identity.
 fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
+    // Removing footage never grants permission to delete the whole project.
+    if s.project.item(id).and_then(|it| it.as_media()).is_some_and(|m| m.interpret.composition.is_some()) {
+        return false;
+    }
     let p = Path::new(path);
     if !filmcraft_media::is_importable(p) || !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
         return false;
@@ -809,7 +876,7 @@ fn mark_offline(s: &mut Session, label: &str, items: &[ItemId]) -> Result<()> {
     Ok(())
 }
 
-fn status_json(s: &Session, id: ItemId) -> Option<Value> {
+fn status_json(s: &Session, id: ItemId, catalogs: &mut BTreeMap<String, BTreeSet<u64>>) -> Option<Value> {
     let it = s.project.item(id)?;
     let m = it.as_media()?;
     let path = match &m.media {
@@ -820,6 +887,7 @@ fn status_json(s: &Session, id: ItemId) -> Option<Value> {
         None => "generated",
         Some(_) if m.offline => "offline",
         Some(p) if s.media.follow(p).ok().is_none_or(|file| s.services.file_size(&file).is_err()) => "missing",
+        Some(p) if m.interpret.composition.is_some_and(|id| !has_composition(&s.media, &*s.services, p, id, catalogs)) => "missing",
         Some(_) => match s.media.offline_status(id) {
             Some(o) if o.reason == filmcraft_render::offline::OfflineReason::Unreadable => "unreadable",
             _ => "online",
@@ -838,6 +906,7 @@ fn status_json(s: &Session, id: ItemId) -> Option<Value> {
         "name": it.name,
         "path": path,
         "status": status,
+        "composition": m.interpret.composition,
         "identity": m.identity,
         "proxy": proxy,
     }))
@@ -871,7 +940,8 @@ pub fn commands() -> Vec<CommandSpec> {
                     Some(i) => vec![ItemId(i)],
                     None => s.project.items.values().filter(|i| i.as_media().is_some()).map(|i| i.id).collect(),
                 };
-                Ok(Value::Array(ids.into_iter().filter_map(|i| status_json(s, i)).collect()))
+                let mut catalogs = BTreeMap::new();
+                Ok(Value::Array(ids.into_iter().filter_map(|i| status_json(s, i, &mut catalogs)).collect()))
             },
             journal: false,
             named: crate::commands::NamedKeys::NONE,
@@ -918,9 +988,12 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Replace Footage…",
             menu: &[],
             shortcut: None,
-            params: r#"{"item":id,"path":str}"#,
+            params: r#"{"item":id,"path":str,"composition":id?}"#,
             enabled: always,
             run: |s, p| {
+                if let Some(composition) = p.get("composition") {
+                    return replace_composition(s, p, composition);
+                }
                 let mut q = p.clone();
                 q["force"] = json!(true);
                 q["relinkOthers"] = json!(false);

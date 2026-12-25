@@ -60,12 +60,17 @@ const OP_THREE_WAY: u32 = 36;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
-pub(crate) struct FxStage {
+#[derive(Clone)]
+pub(crate) struct FxPrograms {
     px: wgpu::ComputePipeline,
     run: wgpu::ComputePipeline,
     bgl: wgpu::BindGroupLayout,
     /// Draws a layer's source into a working texture (`composite.wgsl` `fs`, no blending).
     source: wgpu::RenderPipeline,
+}
+
+pub(crate) struct FxStage {
+    pub(super) programs: FxPrograms,
     pool: HashMap<(u32, u32), Vec<Target>>,
     used: HashSet<(u32, u32)>,
     /// Open [`begin_frame`](Self::begin_frame)s.
@@ -325,7 +330,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
     out
 }
 
-impl FxStage {
+impl FxPrograms {
     /// Whether `device` can run the stage: compute shaders with 16×16 workgroups and a storage
     /// texture (WebGL2-class devices can't; they render effects on the CPU).
     pub(crate) fn supported(device: &wgpu::Device) -> bool {
@@ -404,7 +409,22 @@ impl FxStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
+        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source }
+    }
+}
+
+impl FxStage {
+    pub(crate) fn new(programs: FxPrograms) -> Self {
+        Self { programs, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
+    }
+
+    pub(super) fn release_targets(&mut self) {
+        self.pool.clear();
+        self.used.clear();
+    }
+
+    pub(super) fn retain_targets(&mut self, keep: impl Fn((u32, u32)) -> bool) {
+        self.pool.retain(|&size, _| keep(size));
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
@@ -514,7 +534,7 @@ impl FxStage {
             queue.write_buffer(&buf, 0, &bytes);
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fx"),
-                layout: &self.bgl,
+                layout: &self.programs.bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(cur)?) },
@@ -559,7 +579,7 @@ impl FxStage {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.source);
+            pass.set_pipeline(&self.programs.source);
             pass.set_bind_group(0, &job.source_bg, &[]);
             pass.draw(0..6, 0..1);
         }
@@ -568,7 +588,7 @@ impl FxStage {
         }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fx"), timestamp_writes: None });
         for d in &job.dispatches {
-            pass.set_pipeline(if d.run { &self.run } else { &self.px });
+            pass.set_pipeline(if d.run { &self.programs.run } else { &self.programs.px });
             pass.set_bind_group(0, &d.bg, &[]);
             pass.dispatch_workgroups(d.groups.0, d.groups.1, 1);
         }

@@ -34,6 +34,57 @@ impl Drop for Scratch {
     }
 }
 
+// The linked desktop host sets a process-wide, irreversible requirement. Isolate
+// it from ordinary exports in the rest of the test binary.
+#[test]
+fn required_link_rejects_unverified_pictures_but_preserves_audio() {
+    const CHILD: &str = "FILMCRAFT_TEST_REQUIRED_LINK";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "settings_tests::required_link_rejects_unverified_pictures_but_preserves_audio", "--nocapture"])
+            .env_remove("FILMCRAFT_LINK_EXPORT")
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let dir = Scratch::new("required-link");
+    let (project, seq, sources) = matte([1., 0., 0., 1.], 32, 32, Some(-6.));
+    let run = |format, name| {
+        let settings = ExportSettings { format, path: dir.path(name), ..Default::default() };
+        export(&project, seq, &settings, &sources, &Progress::default())
+    };
+    run(Format::Wav, "reference.wav").unwrap();
+    let reference = std::fs::read(dir.path("reference.wav")).unwrap();
+    std::fs::remove_file(dir.path("reference.wav")).unwrap();
+    require_linked_composition();
+    for (format, name) in [(Format::Gif, "movie.gif"), (Format::PngSequence, "frame.png")] {
+        let result = run(format, name);
+        assert!(dir.0.read_dir().unwrap().next().is_none(), "{format:?} published an unverified picture");
+        assert!(matches!(result, Err(ExportError::Unsupported(reason)) if reason.contains("linked composition")));
+    }
+    // A source transcode may request ordinary GPU rendering. Its internal
+    // exemption must never follow a saved preset into a Program export.
+    register_linked_renderer_pool(|_| panic!("source transcode acquired Program renderers"));
+    let source =
+        ExportSettings { format: Format::Gif, path: dir.path("source.gif"), source_only: true, gpu_rendering: GpuRendering::Auto, ..Default::default() };
+    export(&project, seq, &source, &sources, &Progress::default()).unwrap();
+    let mut preset = serde_json::to_value(&source).unwrap();
+    preset["sourceOnly"] = true.into();
+    preset["path"] = dir.path("program.gif").into();
+    let program = serde_json::from_value(preset).unwrap();
+    let result = export(&project, seq, &program, &sources, &Progress::default());
+    assert!(matches!(result, Err(ExportError::Unsupported(reason)) if reason.contains("linked composition")));
+    assert!(!Path::new(&dir.path("program.gif")).exists());
+
+    let report = run(Format::Wav, "audio.wav").unwrap();
+    let audio = std::fs::read(dir.path("audio.wav")).unwrap();
+    assert_eq!(report.bytes, audio.len() as u64);
+    assert!(audio.starts_with(b"RIFF") && audio == reference, "linking changed the audio-only export");
+}
+
 /// A `w`×`h` 24 fps sequence: a colour matte (1 s) and optionally a 440 Hz tone at `tone_db`.
 fn matte(color: [f32; 4], w: u32, h: u32, tone_db: Option<f32>) -> (Arc<Project>, ItemId, SourceMap) {
     let mut p = Project::new("m");
@@ -1559,11 +1610,14 @@ fn tiff_size_estimate_tracks_alpha_and_real_output() {
 }
 
 #[test]
-fn gpu_rendering_is_off_by_default() {
-    assert_eq!(ExportSettings::default().gpu_rendering, crate::GpuRendering::Off);
+fn gpu_rendering_defaults_to_auto_and_keeps_saved_choices() {
+    assert_eq!(ExportSettings::default().gpu_rendering, crate::GpuRendering::Auto);
     // settings saved before the field existed get the default too
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "h264"})).unwrap();
-    assert_eq!(s.gpu_rendering, crate::GpuRendering::Off);
+    assert_eq!(s.gpu_rendering, crate::GpuRendering::Auto);
+    let off: ExportSettings = serde_json::from_value(serde_json::json!({"gpuRendering": "off", "hardwareEncoding": "off"})).unwrap();
+    assert_eq!(off.gpu_rendering, crate::GpuRendering::Off);
+    assert_eq!(off.hardware_encoding, HardwareEncoding::Off);
     let auto: ExportSettings = serde_json::from_value(serde_json::json!({"format": "h264", "gpuRendering": "auto"})).unwrap();
     assert_eq!(auto.gpu_rendering, crate::GpuRendering::Auto);
 }

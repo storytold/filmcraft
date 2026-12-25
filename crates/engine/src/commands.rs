@@ -1343,7 +1343,7 @@ fn import_paths(
 
 /// The optional `bin` of a `file.new…` command: the bin the new item lands in (the project's root
 /// when absent or null). A bin that does not exist is an error, not a silent fall back to the root.
-fn bin_p(s: &Session, p: &Value, cmd: &str) -> Result<Option<filmcraft_project::BinId>> {
+pub(crate) fn bin_p(s: &Session, p: &Value, cmd: &str) -> Result<Option<filmcraft_project::BinId>> {
     let Some(v) = p.get("bin").filter(|v| !v.is_null()) else { return Ok(None) };
     let id = v.as_u64().map(filmcraft_project::BinId).ok_or_else(|| bad(cmd, "`bin` must be a bin id"))?;
     if s.project.root.find_bin(id).is_none() {
@@ -4545,6 +4545,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::graphic_templates::commands());
     v.extend(crate::shortcuts::commands());
     v.extend(crate::relink::commands());
+    v.extend(crate::compositions::commands());
     v.extend(crate::proxies::commands());
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());

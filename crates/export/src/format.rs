@@ -273,6 +273,15 @@ pub enum H264Pass {
     Second(craft_video::h264::PassStats),
 }
 
+/// Byte layout of an opaque, limited-range BT.709 8-bit 4:2:0 frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Yuv420Layout {
+    /// Y, Cb and Cr planes.
+    I420,
+    /// Y, then one interleaved CbCr plane.
+    Nv12,
+}
+
 /// Every Export-mode setting. Serialized in camelCase; every field is optional on input.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -367,12 +376,12 @@ pub struct ExportSettings {
     #[serde(default)]
     pub spatial_aq: bool,
     /// May H.264 be encoded by the system's hardware encoder (VideoToolbox on macOS, NVENC on
-    /// Windows)? Off unless asked for: hardware output depends on the machine, so it is not
+    /// Windows)? Auto by default: hardware output depends on the machine, so it is not
     /// byte-reproducible like the built-in encoder's (`determinism_tests`).
     #[serde(default)]
     pub hardware_encoding: HardwareEncoding,
     /// Composite the exported frames on the GPU instead of the CPU reference renderer (Export ▸
-    /// GPU rendering: Auto / Off, Off by default). Off = the CPU reference renderer exactly.
+    /// GPU rendering: Auto / Off, Auto by default). Off = the CPU reference renderer exactly.
     #[serde(default)]
     pub gpu_rendering: GpuRendering,
     /// VBR maximum bitrate (None = 1.5 × target).
@@ -409,6 +418,10 @@ pub struct ExportSettings {
     /// Colour signalling chosen by [`export`](crate::export) for the encoders (not set by callers).
     #[serde(skip)]
     pub signal: ColorSignal,
+    /// Negotiated after the GPU pool, output geometry and first frame are
+    /// known. Never read a renderer capability from a saved export preset.
+    #[serde(skip)]
+    pub gpu_yuv420: Option<Yuv420Layout>,
     /// Encode into memory and hand each finished file (path, bytes) to this sink instead of
     /// writing `path` (hosts without a filesystem: the web app offers the file as a download).
     #[serde(skip)]
@@ -421,6 +434,19 @@ pub struct ExportSettings {
     /// Generated names must claim each file at creation, including numbered stills and MXF audio.
     #[serde(skip)]
     pub exclusive_output: bool,
+    /// Internal transcodes of a single source bypass the Program foreground.
+    /// Presets and automation cannot opt Program exports out of a required composition.
+    #[serde(skip)]
+    pub source_only: bool,
+    /// Only publish a movie or sound mix after all composition sources succeeded.
+    /// Set from the actual sequence by the engine, never from a saved preset.
+    #[serde(skip)]
+    pub stage_compositions: bool,
+    /// The caller still has work to do after the media is written (a caption sidecar to
+    /// publish): the export keeps its own progress and final status but leaves
+    /// `progress.finished` to the caller. Unlike `part_of_batch`, nothing else changes.
+    #[serde(skip)]
+    pub defer_finished: bool,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -509,7 +535,7 @@ impl Default for ExportSettings {
             multipass: false,
             spatial_aq: false,
             hardware_encoding: HardwareEncoding::default(),
-            gpu_rendering: GpuRendering::Off,
+            gpu_rendering: GpuRendering::default(),
             max_bitrate_kbps: None,
             adaptive_bitrate: None,
             keyframe_distance: None,
@@ -525,9 +551,13 @@ impl Default for ExportSettings {
             reel_name: String::new(),
             h264_pass: H264Pass::Single,
             signal: ColorSignal::default(),
+            gpu_yuv420: None,
             sink: None,
             output_file: None,
             exclusive_output: false,
+            source_only: false,
+            stage_compositions: false,
+            defer_finished: false,
         }
     }
 }
@@ -544,6 +574,10 @@ fn default_qp() -> Option<u32> {
 }
 
 impl ExportSettings {
+    pub(crate) fn requires_linked_composition(&self) -> bool {
+        !self.source_only && crate::linked_composition_required()
+    }
+
     fn validate_audio_settings(&self) -> Result<()> {
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
             return Err(ExportError::Unsupported("output sample rate must be between 1 and 384000 Hz".into()));
@@ -620,6 +654,11 @@ impl ExportSettings {
 
     /// Reject settings the encoders cannot honour.
     pub fn validate(&self) -> Result<()> {
+        // Only the stepped exporter verifies the composition on every picture.
+        // Reject unverified writers before the command reserves any output files.
+        if self.has_video() && !crate::stepped(self.format) && self.requires_linked_composition() {
+            return Err(ExportError::Unsupported(format!("{} cannot include the required linked composition", self.format.label())));
+        }
         if let Some(range) = self.range {
             validate_range(range)?;
         }

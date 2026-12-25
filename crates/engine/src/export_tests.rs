@@ -905,6 +905,42 @@ fn queue(s: &mut Session) -> Vec<Value> {
 }
 
 #[test]
+fn required_link_keeps_bin_clips_and_subclips_separate_from_sequences() {
+    // The host's Program requirement lasts until process exit.
+    const CHILD: &str = "FILMCRAFT_TEST_LINKED_BIN";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "export_tests::required_link_keeps_bin_clips_and_subclips_separate_from_sequences", "--nocapture"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    filmcraft_export::require_linked_composition();
+    let dir = Scratch(crate::media_test_util::tmp_dir("linked-bin"));
+    let mut s = Session::default();
+    let source =
+        s.execute("file.newColorMatte", json!({"name": "Shot", "color": "#ff0000", "width": 64, "height": 36, "seconds": 0.2})).unwrap()["item"].clone();
+    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [source]})).unwrap();
+    let subclip = s.execute("clip.makeSubclip", json!({"clip": sequence["clips"][0], "endFrame": 1})).unwrap()["item"].clone();
+    let sequence = &sequence["sequence"];
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [source, subclip, sequence], "name": "Shots"})).unwrap()["bin"].clone();
+
+    // PNG can export the original media but cannot verify the Program foreground.
+    let batch = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "png", "start": true, "wait": true})).unwrap();
+    let skipped = batch["skipped"].as_array().unwrap().iter().find(|job| job["item"] == *sequence).unwrap();
+    assert!(skipped["reason"].as_str().unwrap().contains("required linked composition"), "{batch}");
+    for id in [source, subclip] {
+        let item = batch["items"].as_array().unwrap().iter().find(|job| job["sourceItem"] == id).unwrap();
+        assert_eq!(item["status"], "done", "{item}");
+        let image = image::open(item["result"]["path"].as_str().unwrap()).unwrap().to_rgb8();
+        let [red, green, blue] = image.get_pixel(32, 18).0;
+        assert!(red > green && red > blue, "expected the source matte");
+    }
+}
+
+#[test]
 fn timeline_subclips_in_a_bin_export_their_own_audio_ranges() {
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-audio"));
     let input = dir.path("Shot.wav");
@@ -1082,6 +1118,50 @@ fn bin_destination_lists_existing_outputs_at_the_exact_virtual_path() {
     s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36})).unwrap();
     let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": "/exports/new/../renders", "format": "wav"})).unwrap();
     assert_eq!(queued["items"][0]["path"], "/exports/new/../renders/Shot_2.wav");
+}
+
+#[test]
+fn required_link_preserves_caption_sidecars_on_failure() {
+    // The host's requirement lasts until process exit.
+    const CHILD: &str = "FILMCRAFT_TEST_LINKED_SIDECAR";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "export_tests::required_link_preserves_caption_sidecars_on_failure", "--nocapture"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = Scratch::new("linked-sidecar");
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.125, "text": "New captions"})).unwrap();
+    filmcraft_export::require_linked_composition();
+    let export = |s: &mut Session, name: &str| {
+        s.execute(
+            "file.exportMedia",
+            json!({
+                "format": "h264", "path": dir.path(&format!("{name}.mp4")), "captionSidecar": "srt",
+                "width": 64, "height": 64, "range": "custom", "startFrame": 0, "endFrame": 1, "wait": true
+            }),
+        )
+        .unwrap_err()
+    };
+
+    // Occupied paths are rejected before the renderer runs, even if only one file exists.
+    for (name, ext) in [("captions", "srt"), ("movie", "mp4")] {
+        let existing = dir.path(&format!("{name}.{ext}"));
+        std::fs::write(&existing, b"previous export").unwrap();
+        let err = export(&mut s, name);
+        assert!(err.to_string().contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(existing).unwrap(), b"previous export");
+    }
+    // A real export job starts, but no linked compositor is installed to supply the frame.
+    let before = s.jobs.len();
+    let err = export(&mut s, "fresh");
+    assert!(s.jobs.len() > before, "{err}");
+    assert!(!Path::new(&dir.path("fresh.srt")).exists());
+    assert!(!Path::new(&dir.path("fresh.mp4")).exists());
 }
 
 #[test]
@@ -1559,11 +1639,12 @@ fn a_waiting_queue_never_returns_with_an_encode_unsettled() {
 }
 
 #[test]
-fn hardware_encoding_is_off_unless_asked_for() {
+fn hardware_encoding_defaults_to_auto_and_respects_overrides() {
     use filmcraft_export::HardwareEncoding::{Auto, Off};
     let s = demo();
     let setting = |p: Value| crate::export_tools::settings_from_params(&s, &p, "file.exportMedia").map(|(_, st)| st.hardware_encoding);
-    assert_eq!(setting(json!({"path": "x.mp4"})).unwrap(), Off);
+    assert_eq!(setting(json!({"path": "x.mp4"})).unwrap(), Auto);
+    assert_eq!(setting(json!({"path": "x.mp4", "settings": {"hardwareEncoding": "off"}})).unwrap(), Off);
     assert_eq!(setting(json!({"path": "x.mp4", "hardwareEncoding": "auto"})).unwrap(), Auto);
     assert_eq!(setting(json!({"path": "x.mp4", "hardwareEncoding": "off"})).unwrap(), Off);
     // a boolean is understood too: true is auto
@@ -1575,7 +1656,7 @@ fn hardware_encoding_is_off_unless_asked_for() {
     // and it travels in the settings object, with the default filling in when it is missing
     assert_eq!(setting(json!({"path": "x.mp4", "settings": {"hardwareEncoding": "auto"}})).unwrap(), Auto);
     let old: filmcraft_export::ExportSettings = serde_json::from_value(json!({"format": "h264"})).unwrap();
-    assert_eq!(old.hardware_encoding, Off);
+    assert_eq!(old.hardware_encoding, Auto);
 }
 
 /// A `bitrateKbps` in `settings` is the bitrate, as the flat `bitrateKbps` is, also over a preset

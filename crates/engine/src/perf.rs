@@ -64,6 +64,36 @@ pub fn decode_json() -> Value {
     })
 }
 
+type GpuCounters = fn() -> Vec<(&'static str, u64)>;
+static EXPORT_GPU: std::sync::OnceLock<GpuCounters> = std::sync::OnceLock::new();
+
+/// The app installs the GPU provider alongside its export renderer. A headless
+/// engine with no renderer reports null instead of misleading zeroes.
+pub fn register_export_gpu_counters(read: GpuCounters) {
+    let _ = EXPORT_GPU.set(read);
+}
+
+static VIDEO: std::sync::OnceLock<GpuCounters> = std::sync::OnceLock::new();
+
+/// Decoder and encoder boundaries also include work outside export.
+pub fn register_video_counters(read: GpuCounters) {
+    let _ = VIDEO.set(read);
+}
+
+fn video_json() -> Option<serde_json::Map<String, Value>> {
+    Some(VIDEO.get()?().into_iter().map(|(name, n)| (name.to_owned(), json!(n))).collect())
+}
+
+fn gpu_json() -> Option<Value> {
+    let read = EXPORT_GPU.get()?;
+    let mut gpu: serde_json::Map<String, Value> = read().into_iter().map(|(name, n)| (name.to_owned(), json!(n))).collect();
+    let stats = filmcraft_export::gpu_render_stats();
+    gpu.insert("rendererFrames".into(), json!(stats.frames));
+    gpu.insert("fallbacks".into(), json!(stats.fallbacks));
+    gpu.insert("lockWaitNs".into(), json!(filmcraft_export::export_lock_wait().as_nanos()));
+    Some(Value::Object(gpu))
+}
+
 /// Export counters: pictures encoded by hardware encoders, sessions, declined requests; and the wall
 /// time of each export stage in milliseconds (`stages`: setup, loudness, render, encode with its
 /// `convert` part, audio, mux, finish, wait), summed over the exports of this process (diff two readings).
@@ -73,7 +103,64 @@ pub fn export_json() -> Value {
     let hw = filmcraft_export::hw_encode_stats();
     let stages: serde_json::Map<String, Value> =
         filmcraft_export::stage_times().into_iter().map(|(s, ns)| (format!("{}Ms", s.name()), json!(ns as f64 / 1e6))).collect();
-    json!({"hardware": {"frames": hw.frames, "residentFrames": hw.resident_frames, "sessions": hw.sessions, "declined": hw.declined}, "stages": stages})
+    json!({"hardware": {"frames": hw.frames, "residentFrames": hw.resident_frames, "sessions": hw.sessions, "declined": hw.declined}, "stages": stages, "gpu": gpu_json()})
+}
+
+/// Optional counter stream for synchronous exports where another command cannot
+/// run until completion. Only the sampler writes to stderr. No media or paths.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Trace {
+    stop: std::sync::mpsc::Sender<()>,
+    finished: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Trace {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        // A pipe reader can stop draining stderr at any time. Give the sampler
+        // a chance to write the last sample, but never join a blocked writer.
+        let _ = self.finished.recv_timeout(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn trace_from_env() -> Option<Trace> {
+    let period = std::env::var("CRAFT_GPU_TRACE_MS").ok()?.parse::<u64>().ok()?.clamp(50, 60_000);
+    start_trace(period, std::io::stderr())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_trace(period: u64, mut output: impl std::io::Write + Send + 'static) -> Option<Trace> {
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let (tx, rx) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    let start = Instant::now();
+    std::thread::Builder::new()
+        .name("gpu-counters".into())
+        .spawn(move || {
+            // Disconnect on every return path, including a failed write.
+            let _done = done;
+            let mut last = false;
+            loop {
+                let hw = filmcraft_codecs::hw::hw_stats();
+                let sample = json!({
+                    "app": "filmcraft", "elapsedNs": start.elapsed().as_nanos(), "final": last,
+                    "export": export_json(), "videoTransfers": video_json(),
+                    "decodeHardware": {"frames": hw.frames, "fallbacks": hw.fallbacks, "declined": hw.declined},
+                });
+                if writeln!(output, "CRAFT_GPU {sample}").is_err() || last {
+                    return;
+                }
+                last = !matches!(rx.recv_timeout(Duration::from_millis(period)), Err(mpsc::RecvTimeoutError::Timeout));
+            }
+        })
+        .map_err(|e| log::warn!("GPU diagnostics unavailable: {e}"))
+        .ok()?;
+    Some(Trace { stop: tx, finished })
 }
 
 /// The engine's `perf.stats`.
@@ -81,6 +168,7 @@ pub fn stats(s: &Session) -> Value {
     let running = s.jobs.iter().filter(|j| j.result.lock().map(|r| r.is_none()).unwrap_or(false)).count();
     json!({
         "decode": decode_json(),
+        "videoTransfers": video_json(),
         "export": export_json(),
         "media": {"openSources": s.media.open_sources()},
         "jobs": {"total": s.jobs.len(), "running": running},
@@ -92,6 +180,37 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn trace_can_shut_down_while_the_sink_is_blocked() {
+        use std::{io, sync::mpsc, time::Duration};
+
+        struct Blocked(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl io::Write for Blocked {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.0.send(()).unwrap();
+                let _ = self.1.recv();
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (entered, writing) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let trace = super::start_trace(1000, Blocked(entered, blocked)).unwrap();
+        writing.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (done, stopped) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(trace);
+            let _ = done.send(());
+        });
+        // The owner must return before we let the sink make progress.
+        stopped.recv_timeout(Duration::from_secs(10)).unwrap();
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn perf_stats_query_reports_decode_counters() {

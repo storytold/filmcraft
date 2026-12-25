@@ -69,7 +69,7 @@ and `filmcraft-cli`.
 | `engine` | L4 | `Session`, command registry, undo history, media pool, jobs, interchange glue |
 | `ui-egui` | L5 | the egui frontend: docking, panels, timeline, monitors, playback, control-channel handlers |
 | `automation` | L5 | MCP server (`rmcp`, stdio), headless or bridged to the running app |
-| `platform` | L5 | OS media FFI only: hardware video decoding (VideoToolbox H.264 / HEVC / VP9 / AV1 on macOS; Media Foundation / Direct3D 11 H.264 / HEVC / VP8 / VP9 / AV1 on Windows; VA-API H.264 / HEVC / VP8 / VP9 / AV1 and NVDEC H.264 / HEVC / VP8 on Linux, with our own parsers and DPBs driving the stateless hardware; a no-op elsewhere) behind `codecs::VideoDecoder`, with transparent fallback to our decoders, and hardware H.264 encoding (VideoToolbox, opt-in) and H.265 encoding (VideoToolbox, the only H.265 encoder; the format exists only where a hardware encoder does) and NVIDIA NVENC H.264 (Windows and 64-bit Linux, opt-in), H.265 (Windows and 64-bit Linux, FilmCraft's only H.265 encoder there), and AV1 Main 8-bit / Main 10 HDR encoding (Windows only) behind `export::VideoEncoder`; H.264 declines to the built-in encoder for what the hardware does not take; AV1 and H.265 have no software fallback; lowers the priority of background job threads (macOS: default QoS at relative priority −15, [ADR 0002](adr/0002-background-thread-priority.md)). The one crate allowed `unsafe` ([ADR 0001](adr/0001-platform-ffi.md), [README](../crates/platform/README.md)) |
+| `platform` | L5 | OS media FFI only: hardware video decoding (VideoToolbox H.264 / HEVC / VP9 / AV1 on macOS; Media Foundation / Direct3D 11 H.264 / HEVC / VP8 / VP9 / AV1 on Windows; VA-API H.264 / HEVC / VP8 / VP9 / AV1 and NVDEC H.264 / HEVC / VP8 on Linux, with our own parsers and DPBs driving the stateless hardware; a no-op elsewhere) behind `codecs::VideoDecoder`, with transparent fallback to our decoders, and hardware H.264 encoding (VideoToolbox, Auto by default) and H.265 encoding (VideoToolbox, the only H.265 encoder; the format exists only where a hardware encoder does) and NVIDIA NVENC H.264 (Windows and 64-bit Linux, Auto by default), H.265 (Windows and 64-bit Linux, FilmCraft's only H.265 encoder there), and AV1 Main 8-bit / Main 10 HDR encoding (Windows only) behind `export::VideoEncoder`; H.264 declines to the built-in encoder for what the hardware does not take; AV1 and H.265 have no software fallback; lowers the priority of background job threads (macOS: default QoS at relative priority −15, [ADR 0002](adr/0002-background-thread-priority.md)). The one crate allowed `unsafe` ([ADR 0001](adr/0001-platform-ffi.md), [README](../crates/platform/README.md)) |
 | `filmcraft` | L6 | desktop binary: eframe/wgpu window, cpal audio output, file dialogs, native macOS menu, TCP control server |
 | `filmcraft-cli` | L6 | headless CLI: `exec`, `run`, `inspect`, `describe`, `commands`, `import`, `export`, `render`, `probe`, `mcp`; `--bridge` targets the running app |
 | `filmcraft-web` | L6 | the browser app (wasm32): eframe web runner on WebGPU/WebGL2, Blob-backed services, OPFS recovery, WebAudio, WebCodecs, `window.filmcraft` API ([web.md](web.md)) |
@@ -316,10 +316,12 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
 - **Hardware encoding.** On Windows and 64-bit Linux, `platform::nvenc::export::factory` is registered with
   `filmcraft_export::register_encoder` (`register()` does this once), in front of the software H.264
   encoder. It takes an export only when Export ▸ Hardware encoding (`ExportSettings.hardwareEncoding`,
-  `HardwareEncoding::Auto`) is Auto, which is off by default: hardware streams differ from ours, and
-  exports are otherwise byte-identical from run to run. NVENC (`platform::nvenc`, the driver's
-  `nvEncodeAPI64.dll` / `libnvidia-encode.so.1` loaded at run time) then takes RGBA frames (from host memory; on 64-bit Linux an SDR frame the GPU renderer finished on the same NVIDIA GPU is copied from GPU memory instead, `FILMCRAFT_NVENC_GPU_INPUT=off` turns that off), converted to 4:2:0 by the software
-  encoder's own conversion, and produces the H.264 samples and `avcC` of an MP4 / MOV. It declines
+  `HardwareEncoding::Auto`) is Auto, the default. Choose Off for both hardware encoding and GPU
+  rendering to reproduce software output across machines. NVENC (`platform::nvenc`, the driver's
+  `nvEncodeAPI64.dll` / `libnvidia-encode.so.1` loaded at run time) takes GPU NV12 frames on
+  compatible Windows devices and GPU RGBA frames on matching 64-bit Linux devices
+  (`FILMCRAFT_NVENC_GPU_INPUT=off` disables the Linux path). Host input remains available when
+  sharing fails before submission. The encoder produces the H.264 samples and `avcC` of an MP4 / MOV. It declines
   (the software encoder runs, counted in `export.hardware.declined`, and the export's `Report` names
   the encoder in `encoder` and says why in `warnings`) two-pass VBR, HDR, MXF,
   interlaced output, sizes outside NVENC's limits, and systems without an NVIDIA GPU or driver.
@@ -333,7 +335,7 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   `filmcraft_export::register_format_probe`, so the H.265 format exists where an HEVC encoder does,
   and choosing it is the opt-in (the Hardware encoding toggle governs H.264 only). With no software
   H.265 encoder, what NVENC declines is counted and ends the export with an error that says why.
-  On macOS, `platform::hardware_encode` (VideoToolbox H.264, opt-in the same way, and H.265) is
+  On macOS, `platform::hardware_encode` (VideoToolbox H.264, Auto by default, and H.265) is
   registered likewise. It too takes the RGBA pictures as they are (`32BGRA` buffers tagged BT.709)
   and VideoToolbox converts them to 4:2:0, so the encode thread only copies: converting on the CPU
   there competed with the render of the next frames for the thread pool and cost more than the
@@ -413,6 +415,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   thread only copies them. Where the adapter has 16-bit normalized textures (Vulkan, Metal,
   DX12; `filmcraft_gpu::optional_features`), 10- and 12-bit planes are left as their codes
   (`prepare_with`) and upload as `R16Unorm`; elsewhere (WebGPU) they are converted to half floats.
+- **Program GPU scheduling.** At 1x forward playback, the desktop worker submits cached
+  resident video plans ahead of the monitor. When the same frame has been due for two frame
+  intervals, it can extend the queue by one picture per interval, up to one additional
+  prediction window. The previous tail must be ready. A missing plan leaves the worker
+  asleep until a plan or monitor update arrives. This never starts a decode or changes the
+  playhead. Memory admission and the playback range still apply to every submission.
+  In `perf.stats.gpu.playbackWorker`, `extendedReady` counts pictures published beyond
+  the normal window and `extendedDisplayed` counts those taken by the monitor at their
+  exact position. Both are subsets of the existing totals. They do not measure scanout.
 - **Audio clock.** The desktop app passes a cpal output (`apps/filmcraft/src/audio.rs`) to the UI as
   `AudioOut`. While playing, the samples played by the sound card drive the playhead and video follows.
   Without an audio device, playback falls back to the wall clock. `PlaybackMeter` counts timeline

@@ -105,6 +105,7 @@ craft-captions = { version = "0.1.0", git = "https://github.com/storytold/craft-
 craft-color = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
 # The HLG → SDR conversion (the BT.2100 OOTF at an SDR display's system gamma) and its reference values.
 craft-color-transform = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
+craft-gpu-yuv = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "52b9746cbc2f5e2952f63bedda247643cd0614fa" }
 
 # ui
 # Shared frontend components; keep this dependency above the engine boundary.
@@ -163,6 +164,18 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The desktop renderer uses FilmCraft's media libraries. Keep the same
+# types and codec registry in both engines, including device-backed frames.
+[patch."https://github.com/storytold/filmcraft"]
+filmcraft-codecs = { path = "crates/codecs" }
+filmcraft-color = { path = "crates/color" }
+filmcraft-frame = { path = "crates/frame" }
+filmcraft-geom = { path = "crates/geom" }
+filmcraft-interchange = { path = "crates/interchange" }
+filmcraft-media = { path = "crates/media" }
+filmcraft-project = { path = "crates/project" }
+filmcraft-time = { path = "crates/time" }
 
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]

@@ -443,8 +443,9 @@ fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs_full(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = clamp(textureLoad(accum, vec2<i32>(pos.xy), 0).rgb, vec3(0.0), vec3(1.0));
+    let pixel = textureLoad(accum, vec2<i32>(pos.xy), 0);
+    let c = clamp(pixel.rgb, vec3(0.0), vec3(1.0));
     let lo = c * 12.92;
     let hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
-    return vec4(select(hi, lo, c <= vec3(0.0031308)), 1.0);
+    return vec4(select(hi, lo, c <= vec3(0.0031308)), pixel.a);
 }

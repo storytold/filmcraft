@@ -124,6 +124,8 @@ fn program_monitor_keeps_its_frame_when_the_display_format_changes() {
     let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
     d.exec("playhead.set", json!({"seconds": 1.0}));
     let warm = d.settled();
+    let monitor = |d: &Driver| filmcraft_ui_egui::perf::stats(d.harness.state())["monitor"].clone();
+    let before = monitor(&d);
     let revision = d.harness.state().session.revision;
     for (command, params) in [("sequence.settings", json!({"videoDisplay": "frames"})), ("edit.undo", json!({})), ("edit.redo", json!({}))] {
         d.exec(command, params);
@@ -136,9 +138,18 @@ fn program_monitor_keeps_its_frame_when_the_display_format_changes() {
         assert!(d.harness.state().frames.is_ready(&d.due(warm)), "{command}: the frame due is cached");
     }
     assert!(d.harness.state().session.revision > revision, "the project did change");
+    let stable = monitor(&d);
+    assert_eq!(stable["cpuTextures"]["program"], before["cpuTextures"]["program"], "repaint reuses the texture");
+    assert_eq!(stable["program"]["requests"], before["program"]["requests"], "repaint does not request another picture");
+    assert!(stable["program"]["pendingNs"].is_null());
+    assert_eq!(stable["program"]["matched"], before["program"]["matched"], "repaint is not a new request");
     d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
     assert_ne!(d.due(warm), warm, "a change of the picture asks for a new frame");
     assert_ne!(d.settled(), warm);
+    let after = monitor(&d);
+    assert!(after["cpuTextures"]["program"]["bytes"].as_u64().unwrap() > before["cpuTextures"]["program"]["bytes"].as_u64().unwrap());
+    assert!(after["program"]["matched"].as_u64().unwrap() > before["program"]["matched"].as_u64().unwrap());
+    assert!(after["program"]["pendingNs"].is_null());
 }
 
 /// The same for a scrub, backwards: every pass asks for an earlier frame, and no cached frame

@@ -9,6 +9,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+linked-preview = []
+
 [dependencies]
 craft-preview-policy = { workspace = true }
 # The framework, through its one facade at the workspace's one rev: each feature is a framework

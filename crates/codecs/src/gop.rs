@@ -987,6 +987,14 @@ impl GopCache {
         let r = self.frame_late_locked(s, target, late_before).and_then(|t| {
             let wants_gpu = filmcraft_frame::wants_resident_nv12();
             if self.crop.is_none() && wants_gpu {
+                // A background consumer may already have populated this GOP
+                // with device-only pre-roll. Resolve its views outside the
+                // decoder cache lock unless the caller batches plan inputs.
+                if !filmcraft_frame::deferring_nv12_views()
+                    && let filmcraft_frame::PixelData::Nv12(surface) = &t.frame.data
+                {
+                    let _ = surface.textures();
+                }
                 return Ok((t.frame, if t.raw { self.rotation } else { 0 }));
             }
             if !t.raw || self.crop.is_some() {

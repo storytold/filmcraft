@@ -46,10 +46,10 @@ impl Sink {
         Ok(())
     }
 
-    fn finish(self, settings: &ExportSettings) -> Result<u64> {
+    fn finish(self, settings: &ExportSettings, progress: &Progress) -> Result<u64> {
         match self {
-            Sink::Mp4 { mux, .. } => mux.finish().map_err(|e| ExportError::Io(e.to_string()))?.finish(settings),
-            Sink::Adts { out, .. } => out.finish(settings),
+            Sink::Mp4 { mux, .. } => mux.finish().map_err(|e| ExportError::Io(e.to_string()))?.finish_video(settings, progress),
+            Sink::Adts { out, .. } => out.finish_video(settings, progress),
         }
     }
 }
@@ -104,11 +104,11 @@ pub(crate) fn export(
         let CodecConfig::Aac(cfg) = &entry.codec else {
             return Err(ExportError::Encode("AAC: the encoder's sample entry is not AAC".into()));
         };
-        Sink::Adts { header: AdtsHeader::from_asc(&cfg.asc)?, out: Out::create(settings)? }
+        Sink::Adts { header: AdtsHeader::from_asc(&cfg.asc)?, out: Out::create_video(settings, false)? }
     } else {
         let mut opts = WriterOptions::new(Brand::Mp4);
         opts.metadata = settings.metadata.udta();
-        let mut mux = Mp4Writer::new(Out::create(settings)?, opts).map_err(|e| ExportError::Io(e.to_string()))?;
+        let mut mux = Mp4Writer::new(Out::create_video(settings, false)?, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut track = TrackConfig::new(entry, a.sr);
         track.media_start = Some(i64::from(enc.priming()));
         let track = mux.add_track(track).map_err(|e| ExportError::Io(e.to_string()))?;
@@ -124,7 +124,7 @@ pub(crate) fn export(
         }
     }
     sink.write(enc.flush()?)?;
-    let n = sink.finish(settings)?;
+    let n = sink.finish(settings, progress)?;
     if settings.part_of_batch {
         progress.done.store(1, Ordering::Relaxed);
     }

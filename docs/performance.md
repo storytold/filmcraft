@@ -4,6 +4,112 @@
 and `.md` (options and sections: [testing.md](testing.md) §5). Agents read live counters with
 `perf.stats` ([control-protocol.md](control-protocol.md)).
 
+## Comparing Program playback through a natural stop
+
+Read `perf.stats.playback.excludingEndFrames` after playback stops. Use
+`shown / (shown + dropped)` for all measured positions minus measured endpoints.
+After a loop, this includes interior positions from a partially played next pass.
+For whole-pass comparisons, stop at a natural endpoint before the next pass starts.
+Report an empty sample if the denominator is zero. The same rule applies whether
+the monitor displayed the endpoint during playback or only painted it after stopping.
+At a stepped rate the boundary may fall between scheduled frames. In that case
+there is no measured endpoint to exclude for this pass. If no earlier pass
+measured an endpoint, `excludingEndFrames` is null. The last scheduled frame
+still counts, even when it was missed.
+A gap spanning several positions still counts every earlier miss. The two drop counters
+separate intervals without a refresh from refreshed intervals without an exact picture.
+
+The field is null until a measured endpoint exists. A manual pause supplies no endpoint.
+Keep the original `playback` totals for diagnostics. Older captures without this field
+cannot establish which position was missed from totals alone. The counters track Program
+monitor updates. Physical display timing and exported frame counts are separate measurements.
+
+## Windows and Linux Program presentation benchmarks
+
+Set `FILMCRAFT_PLAYBACK_BENCH=240` or `FILMCRAFT_PLAYBACK_BENCH=unlimited`
+before launching the desktop application. The first targets 240 UI updates per second.
+The second removes the application's presentation rate cap. Neither changes the
+project frame rate, the audio clock or the physical monitor refresh rate. Use a
+high-frame-rate sequence to avoid counting the same due image more than once.
+Unset the variable for normal playback. Other values preserve the normal policy.
+
+Linux uses the host presentation policy unless a benchmark is requested.
+On NVIDIA Linux hosts, verify resident layers in `perf.stats`. Set
+`FILMCRAFT_NVDEC_VULKAN=0` for a comparison without decoder sharing. Check the actual window
+system because Wayland and X11 can advertise different presentation modes.
+
+The override requests Mailbox only on supported single-window Vulkan playback.
+Check `perf.stats.ui.presentationBenchmark.mailboxActive` **during** the run.
+If false, do not report the run as uncapped. The previous mode is restored on stop.
+The request and measurements remain readable while the benchmark is enabled.
+
+Read `ui.presentationBenchmark.stages` before and after the same playback window.
+Each entry accumulates elapsed milliseconds and call count. Divide the change in
+`ms` by the change in `count` for the mean per call. Stage times overlap. The UI
+pass includes setup and the workspace. Setup includes menu synchronization.
+Workspace includes the named panels. The eframe estimate samples the preceding
+frame excluding measured presentation waits. These are host observations, not GPU
+execution time. Use the same binary and timeline for comparisons.
+
+### Interpreting fast Program playback
+
+For throughput tests, use `unlimited`. Keep the audio device active and compare
+the same timeline and layout. The application still follows the timeline clock.
+A UI pass may repeat a picture or advance by several source frames. Compare
+`playback.excludingEndFrames.shown` and the two drop counters over identical
+ranges. A worker submission is a prediction, not a confirmed presentation.
+
+On desktop, ordinary forward GPU playback can interpolate picture time inside
+the most recent confirmed audio block when it spans more than one picture.
+The interpolation window is at most 10 ms before frame snapping. The audio
+clock still determines transport, recording and end-of-range decisions.
+
+When updates repeatedly jump beyond the usual prediction window, the frame
+server and GPU worker target a small band around the median advance. The
+current exact frame remains eligible. Check changes in
+`gpu.playbackWorker.sparseWindows`, `submitted`, `displayed` and `discarded`.
+A lower draw count is useful only if exact pictures still reach the monitor.
+
+Unchanged command tables and menu layouts can be reused between editor passes.
+The docked Program monitor still shares a rendering surface with the editor.
+Full Screen Program provides a useful separate measurement of layout costs.
+
+### Docked Program refresh
+
+See the [docked playback measurements and composition checks](gpu-playback-validation.md).
+
+During forward GPU playback above 60 fps or after missed refreshes, the native editor can
+reuse its last draw commands, widget rectangles and accessibility nodes
+between full workspace updates. The Program monitor still requests the due
+picture on every pass and updates the same texture binding. The renderer
+still submits the window as a whole. Timeline and meter layout can follow
+at a lower cadence for up to one 30 Hz interval. Input, viewport changes,
+export, inactive monitors and interactive clip overlays require a fresh pass.
+
+For a comparison, set `FILMCRAFT_PLAYBACK_BENCH=unlimited` and
+play the same high-rate sequence in the Editing workspace twice. Set
+`FILMCRAFT_FULL_EDITOR_PLAYBACK=1` for the control launch and remove that
+variable for the other launch. In `perf.stats`, compare
+`ui.presentationBenchmark.stages.dockedPicture.count` with the workspace
+pass count. The stage is absent when no pass reused the editor. Count
+matching Program frames separately. Rebinding the same picture twice
+cannot increase the number of matching timeline positions.
+
+Compare `fullWorkspace` and `dockedPicture` for completed workspace passes.
+Both use the same timing boundaries and include editor capture or replay.
+The total `workspace` also includes discarded and failed passes.
+`ui.presentationBenchmark.missedRefreshes` attributes newly observed gaps
+to the preceding completed pass. Paused, discarded and failed passes break
+the sample chain. This excludes gaps at stop and across interruptions.
+Use `gpu.playbackWorker.submitted` and `discarded` for overall GPU work.
+
+The worker can also narrow speculative NV12 draws during sustained gaps
+between audio callbacks. It measures the callback period separately from
+the 10 ms interpolation limit, so a 512-sample block at 48 kHz keeps its
+10.67 ms cadence. The current picture stays eligible. A refresh
+inside a confirmed block restores the dense window. Decoder prefetch and
+composition plans retain their normal scheduling.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and
@@ -249,9 +355,8 @@ Every Auto row rendered all its frames on the GPU, without fallbacks.
 
 On a plain clip the export is decoding- and encoding-bound and both take the same time; with
 layers and effects the GPU is 2.4× (1080p) to 3.2× (4K) faster, with a third to a quarter of the
-CPU. GPU rendering is nevertheless **Off by default** (opt-in per export) until it has been
-measured on Windows and macOS: the GPU result matches the CPU within the compositor's parity
-tolerance, not bit for bit, and Off keeps exports byte-reproducible on every machine. (The 4K row used the same scene with the sequence, clip and positions scaled to 4K.)
+CPU. GPU rendering and H.264 hardware encoding default to **Auto**. GPU results may vary
+within the compositor's parity tolerance. Choose Off for both to reproduce CPU output across machines. (The 4K row used the same scene with the sequence, clip and positions scaled to 4K.)
 
 ### On a laptop with integrated and discrete graphics
 
@@ -382,7 +487,7 @@ next step (issue #30).
 ## Results (HW2: VideoToolbox hardware H.264 encoding, built-in → hardware)
 
 Apple M1 (8 cores, 16 GB), 2026-10-06, single runs on an otherwise idle machine, release build.
-Hardware encoding is opt-in per export (`hardware_encoding: auto`); the built-in encoder is unchanged.
+Hardware encoding defaults to Auto (`hardwareEncoding: auto`); the built-in encoder is unchanged.
 
 ### The encoder alone (100 frames of 1920×1080 25 fps camera footage, High, one-pass VBR, keyframe every 50)
 
@@ -562,7 +667,7 @@ use per-code tables built from the same expressions.
 
 Apple M1 (8 cores, 16 GB), 2026-10-07, single runs on an otherwise idle machine, release build. Both
 encoders are the M1's media engine. H.265 is `Format::Hevc` (Main, 8-bit 4:2:0, one-pass VBR, no
-B-frames); H.264 is the opt-in hardware encoder of HW2 (High).
+B-frames); H.264 uses the hardware encoder of HW2 (High).
 
 ### Speed
 

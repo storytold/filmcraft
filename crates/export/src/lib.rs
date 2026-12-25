@@ -62,16 +62,16 @@ pub(crate) use encoders::FlacAudio;
 #[cfg(test)]
 use encoders::{aac_factory, h264_factory};
 pub use encoders::{apv_profile, dnx_profile, prores_profile};
-pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
+pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass, Yuv420Layout};
 use output::Out;
 pub use output::{OutputSink, path_is_file};
 #[cfg(test)]
 pub(crate) use registry::reset_frame_renderers_for_tests;
 pub use registry::{
     AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, GpuRgba8Frame, GpuRgba8Render,
-    PrepareAhead, VideoEncoder, available, cqp_available, encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count,
+    PrepareAhead, VideoEncoder, Yuv420Frame, available, cqp_available, encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count,
     register_audio_encoder, register_background_thread_start, register_cqp_probe, register_encoder, register_format_probe, register_frame_renderer,
-    register_hdr_probe, release_idle_renderers,
+    register_hdr_probe, register_linked_renderer_pool, release_idle_renderers,
 };
 use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
@@ -83,7 +83,7 @@ pub use run::{export, export_range, frame_span, on_own_threads, validate_range};
 pub(crate) use stats::take_hw_encode_decline;
 pub use stats::{
     GpuRenderStats, HwEncodeStats, Stage, export_lock_wait, gpu_render_stats, hw_encode_stats, note_gpu_fallback, note_gpu_frame, note_hw_encode_declined,
-    note_hw_encode_declined_by, note_hw_encode_frame, note_hw_encode_session, note_stage, reset_export_lock_wait, stage_times, timed,
+    note_hw_encode_declined_by, note_hw_encode_frame, note_hw_encode_session, note_hw_resident_frame, note_stage, reset_export_lock_wait, stage_times, timed,
 };
 pub(crate) use stats::{HwEncodeWalk, note_lock_wait};
 pub use still_encode::{encode_png, encode_still, encode_still_with, encode_still_with_quality};
@@ -104,12 +104,31 @@ pub enum ExportError {
 
 pub type Result<T> = std::result::Result<T, ExportError>;
 
+// A desktop host can require a saved composition for its entire lifetime.
+// Set before registering the frame renderer. Losing the device must not
+// silently turn the next export into a video without its foreground.
+static REQUIRED_COMPOSITION: OnceLock<()> = OnceLock::new();
+
+/// Require a completed linked frame for each frame of encoded Program video.
+pub fn require_linked_composition() {
+    let _ = REQUIRED_COMPOSITION.set(());
+}
+
+/// Also honor existing automation profiles that explicitly request the link.
+pub fn linked_composition_required() -> bool {
+    REQUIRED_COMPOSITION.get().is_some() || std::env::var("FILMCRAFT_LINK_EXPORT").as_deref() == Ok("1")
+}
+
+/// Whether the linked render currently running on this worker was cancelled.
+pub use filmcraft_media::cancel::cancelled as render_cancelled;
+
 /// Shared progress/cancel state of an export job.
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
-    pub cancel: AtomicBool,
+    /// Render workers share the live flag while a linked frame is in flight.
+    pub cancel: Arc<AtomicBool>,
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,

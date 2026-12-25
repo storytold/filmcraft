@@ -207,6 +207,69 @@ fn op_atom_writes_one_file_per_essence() {
     }
 }
 
+/// Drop an unfinished linked export, as when a later frame fails verification.
+/// Isolate the process-wide linked export requirement from the other tests.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn linked_containers_keep_previous_files_and_preflight_the_whole_atom_set() {
+    use crate::mxf_out::{MxfMux, MxfSetup};
+    use std::fs;
+
+    const CHILD: &str = "FILMCRAFT_TEST_LINKED_CONTAINERS";
+    if std::env::var_os(CHILD).is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "mxf_tests::linked_containers_keep_previous_files_and_preflight_the_whole_atom_set"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    require_linked_composition();
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let rate = FrameRate::FPS_24;
+    let mkv = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mkv, path: path("test.mkv"), ..Default::default() };
+    fs::write(&mkv.path, b"previous").unwrap();
+    let entry = SampleEntry::avc(filmcraft_isobmff::AvcConfig::default(), 320, 180);
+    let mux = crate::mkv_out::MkvMux::new(&mkv, "test", 320, 180, rate, &entry, None, None, 0).unwrap();
+    drop(mux);
+    assert_eq!(fs::read(&mkv.path).unwrap(), b"previous");
+
+    let open =
+        |settings| MxfMux::new(MxfSetup { settings, name: "test".into(), width: 320, height: 180, rate, audio: Some((48_000, 2)), timecode: (0, false) });
+    let op1a = settings(Format::MxfOp1a, MxfVideoCodec::Dnxhr, &path("op1a.mxf"));
+    fs::write(&op1a.path, b"previous").unwrap();
+    drop(open(&op1a).unwrap());
+    assert_eq!(fs::read(&op1a.path).unwrap(), b"previous");
+
+    let atom = settings(Format::MxfOpAtom, MxfVideoCodec::Dnxhr, &path("atom.mxf"));
+    let first = path("atom_A1.mxf");
+    let second = path("atom_A2.mxf");
+    let write = || {
+        let mut mux = open(&atom).unwrap();
+        mux.write_video(vec![EncodedPacket { data: vec![1; 16], key: true, duration: 1, composition_offset: 0 }]).unwrap();
+        mux.write_audio(&[vec![0.0; 2000], vec![0.0; 2000]]).unwrap();
+        mux
+    };
+    let mux = write();
+    assert!(!Path::new(&atom.path).exists() && !Path::new(&first).exists() && !Path::new(&second).exists());
+    fs::write(&second, b"another writer").unwrap();
+    assert!(mux.finish(&atom, &Progress::default()).is_err());
+    assert!(open(&atom).is_err());
+    assert_eq!(fs::read(&second).unwrap(), b"another writer");
+    assert!(!Path::new(&atom.path).exists() && !Path::new(&first).exists());
+    fs::remove_file(&second).unwrap();
+    fs::write(&atom.path, b"existing picture").unwrap();
+    assert!(open(&atom).is_err());
+    assert_eq!(fs::read(&atom.path).unwrap(), b"existing picture");
+    assert!(!Path::new(&first).exists() && !Path::new(&second).exists());
+    fs::remove_file(&atom.path).unwrap();
+    let (bytes, extra) = write().finish(&atom, &Progress::default()).unwrap();
+    assert_eq!(extra, [first, second]);
+    assert_eq!(bytes, std::iter::once(&atom.path).chain(&extra).map(|p| fs::metadata(p).unwrap().len()).sum::<u64>());
+}
+
 #[test]
 fn exclusive_op_atom_removes_its_audio_files_when_the_picture_file_is_taken() {
     let (p, seq, m) = project();

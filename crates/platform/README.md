@@ -80,7 +80,7 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   the encode thread, where it competed with the render of the next frames for the thread pool and
   held NVENC back. The encoder runs preset P5 with high-quality tuning, CABAC (CAVLC
   for Baseline), one B-frame when the profile and GPU allow it, and an IDR at every keyframe
-  distance; the parameter sets go into `avcC`. Export ▸ Hardware encoding (off by default) selects it.
+  distance; the parameter sets go into `avcC`. Export ▸ Hardware encoding (Auto by default) selects it.
   It declines two-pass VBR, HDR, MXF, interlaced output, sizes outside NVENC's limits and systems
   without an NVIDIA GPU or driver. On Windows the export then asks [Intel Quick Sync](#hardware-h264--h265--av1-encoding-windows-intel-quick-sync);
   where no hardware encoder takes it, the software encoder runs instead. A failure during an export
@@ -163,8 +163,8 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
 
 ### Linux NVIDIA Program Monitor
 
-Start FilmCraft with `FILMCRAFT_NVDEC_VULKAN=1` to enable resident 8-bit H.264
-preview on a matching NVIDIA Vulkan device. NVDEC fills a shared GPU buffer and
+FilmCraft enables resident 8-bit H.264 preview on a matching NVIDIA Vulkan
+device by default. Set `FILMCRAFT_NVDEC_VULKAN=0` to disable it. NVDEC fills a shared GPU buffer and
 wgpu copies its luma and chroma to textures for the Program Monitor. The
 decoder reuses its transfer buffer while the frame cache owns the finished
 textures. The GPU driver and FilmCraft must expose the same physical device UUID
@@ -185,8 +185,8 @@ adapters and media, and draft decode, use the conventional CPU-backed frames.
 *required*; `hardware_encode.rs` (safe code) is the `VideoEncoder` adapter and the factory that
 `register()` puts in front of the built-in encoders (`filmcraft_export::register_encoder`).
 
-- **Opt-in per export:** `ExportSettings::hardware_encoding` (`Off` | `Auto`; Export ▸ Video ▸
-  Hardware Encoding, `"hardwareEncoding": "off|auto"` in `file.exportMedia`), off by default. The built-in encoder's
+- **Per export:** `ExportSettings::hardware_encoding` (`Off` | `Auto`; Export ▸ Video ▸
+  Hardware Encoding, `"hardwareEncoding": "off|auto"` in `file.exportMedia`), Auto by default. The built-in encoder's
   output is byte-identical on every machine; a hardware encoder's depends on the machine.
 - **What it takes:** H.264 in MP4 / MOV, 8-bit SDR, even picture sizes up to 8192, Baseline / Main /
   High (the level is chosen by the OS), constant or one-pass variable bitrate with the settings'

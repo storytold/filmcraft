@@ -1,7 +1,7 @@
 #[cfg(test)]
 use super::Ordering;
 use super::encoders::{aac_factory, apv_factory, dnx_factory, h264_factory, mjpeg_factory, prores_factory, uncompressed_factory};
-use super::format::{ExportSettings, Format};
+use super::format::{ExportSettings, Format, Yuv420Layout};
 #[cfg(test)]
 use super::stats::{GPU_FALLBACKS, GPU_FRAMES};
 use super::{FrameRate, ItemId, Mutex, OnceLock, PoisonError, Project, Result, RwLock, SampleEntry, SourceProvider, Tick};
@@ -26,6 +26,68 @@ pub struct EncoderFrame<'a> {
     pub rgba: &'a [u8],
     pub hdr: Option<&'a [f32]>,
     pub index: u64,
+}
+
+/// Owned output of a renderer. The export can queue a mapped NV12 buffer
+/// across threads without importing a graphics API or copying the picture.
+/// The last user releases storage on success, cancellation or a pending batch.
+pub enum Yuv420Frame {
+    /// Packed Y, U and V planes.
+    I420(Vec<u8>),
+    /// Returned only after successful processing by the external compositor.
+    LinkedI420(Vec<u8>),
+    /// Platform-owned input. The encoder also checks the concrete type and allocation dimensions.
+    DeviceNv12 { linked: bool, width: usize, height: usize, image: Box<dyn std::any::Any + Send + Sync> },
+    /// Y followed by interleaved CbCr, including the final padding of each row.
+    Nv12 { stride: usize, bytes: Box<dyn AsRef<[u8]> + Send + Sync> },
+    /// Mapped NV12 from a completed external composition, including a device handoff fallback.
+    LinkedNv12 { stride: usize, bytes: Box<dyn AsRef<[u8]> + Send + Sync> },
+}
+
+impl Yuv420Frame {
+    pub fn i420(&self, w: usize, h: usize) -> Option<(&[u8], &[u8], &[u8])> {
+        let (Self::I420(bytes) | Self::LinkedI420(bytes)) = self else { return None };
+        if w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2) {
+            return None;
+        }
+        let size = w.checked_mul(h)?;
+        if bytes.len() != size.checked_add(size / 2)? {
+            return None;
+        }
+        let (y, c) = bytes.split_at(size);
+        let (u, v) = c.split_at(size / 4);
+        Some((y, u, v))
+    }
+    pub(crate) fn linked(&self) -> bool {
+        matches!(self, Self::LinkedI420(_) | Self::LinkedNv12 { .. } | Self::DeviceNv12 { linked: true, .. })
+    }
+
+    /// Both NV12 planes use the same stride. Bound padded frames by the RGBA8
+    /// budget used for scheduling, even when a renderer supplies bad metadata.
+    pub fn nv12(&self, w: usize, h: usize) -> Option<craft_video::h264::Nv12Frame<'_>> {
+        let (Self::Nv12 { stride, bytes } | Self::LinkedNv12 { stride, bytes }) = self else { return None };
+        let row = *stride;
+        if w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2) || row < w {
+            return None;
+        }
+        let y_size = row.checked_mul(h)?;
+        let data = bytes.as_ref().as_ref();
+        if data.len() != y_size.checked_add(y_size / 2)? || data.len() > w.checked_mul(h)?.checked_mul(4)? {
+            return None;
+        }
+        let (y, uv) = data.split_at(y_size);
+        Some(craft_video::h264::Nv12Frame { y, uv, y_stride: row, uv_stride: row })
+    }
+
+    pub(crate) fn matches(&self, layout: Yuv420Layout, w: usize, h: usize) -> bool {
+        match (layout, self) {
+            (Yuv420Layout::I420, _) => self.i420(w, h).is_some(),
+            (Yuv420Layout::Nv12, Self::DeviceNv12 { width, height, .. }) => {
+                w != 0 && h != 0 && w.is_multiple_of(2) && h.is_multiple_of(2) && (*width, *height) == (w, h)
+            }
+            (Yuv420Layout::Nv12, _) => self.nv12(w, h).is_some(),
+        }
+    }
 }
 
 /// Per-picture work an encoder hands to the export's render threads, see
@@ -65,6 +127,18 @@ pub trait VideoEncoder: Send {
     }
     fn timescale(&self) -> u32;
     fn encode(&mut self, frame: &EncoderFrame) -> Result<Vec<EncodedPacket>>;
+
+    /// Also accepts 8-bit limited-range BT.709 4:2:0 at
+    /// output resolution. Regular RGBA remains available on a per-frame miss.
+    fn accepts_yuv420(&self, _layout: Yuv420Layout) -> bool {
+        false
+    }
+
+    /// The matching encode operation. Only called for encoders opting in above.
+    fn encode_yuv420(&mut self, _index: u64, _frame: &Yuv420Frame) -> Result<Vec<EncodedPacket>> {
+        Err(crate::ExportError::Unsupported("encoder does not take 4:2:0".into()))
+    }
+
     fn accepts_gpu_rgba8(&self) -> bool {
         false
     }
@@ -174,11 +248,37 @@ pub trait FrameRenderer: Send {
     /// on the export's own thread instead of on the CPU inside the renderer.
     fn caps(&self) -> filmcraft_render::plan::DeviceCaps;
 
+    /// Can an encoder request packed I420 and NV12 from this renderer?
+    fn supports_yuv420(&self) -> bool {
+        false
+    }
+
+    /// Optional opaque SDR picture in the requested layout (BT.709, limited range).
+    /// Declining a frame uses the CPU reference without a second GPU draw.
+    fn render_yuv420(
+        &mut self,
+        _layout: Yuv420Layout,
+        _project: &Project,
+        _seq: ItemId,
+        _t: Tick,
+        _opts: filmcraft_render::RenderOptions,
+        _sources: &dyn SourceProvider,
+    ) -> Option<(usize, usize, Yuv420Frame)> {
+        None
+    }
+
+    /// Can the export also ask for RGBA8 when it will crop or pad the picture?
+    /// The renderer must return the full render size, including any pixels outside
+    /// the export rectangle. Existing renderers keep their float placement path.
+    fn supports_rgba8_placement(&self) -> bool {
+        false
+    }
+
     /// The frame as [`render`](Self::render) followed by
     /// [`over_black_rgba8`](filmcraft_render::Image::over_black_rgba8) would give it: opaque 8-bit
     /// sRGB RGBA at the render size, `(width, height, pixels)`. The export asks for this instead
-    /// when it needs nothing else done to the picture (SDR, no alpha, no resampling or placement,
-    /// no overlay), so a renderer can hand over the final bytes without making the float frame.
+    /// for opaque SDR without resampling or overlays. Cropping or padding also
+    /// requires the renderer to opt in to RGBA8 placement.
     /// `None` to let the CPU render this frame.
     fn render_rgba8(
         &mut self,
@@ -210,6 +310,20 @@ pub trait FrameRenderer: Send {
     ) -> Option<GpuRgba8Render> {
         None
     }
+}
+
+/// Allocate a whole group at once so concurrent export pipelines never
+/// share a cancellation boundary. These renderers do not enter the idle pool.
+type LinkedPoolFactory = fn(usize) -> Vec<Box<dyn FrameRenderer>>;
+static LINKED_POOL: OnceLock<LinkedPoolFactory> = OnceLock::new();
+
+pub fn register_linked_renderer_pool(factory: LinkedPoolFactory) {
+    let _ = LINKED_POOL.set(factory);
+}
+
+/// A required Program foreground cannot use the ordinary source renderer as a fallback.
+pub(crate) fn linked_renderers(count: usize) -> Vec<Box<dyn FrameRenderer>> {
+    LINKED_POOL.get().map_or_else(Vec::new, |create| create(count))
 }
 
 /// Builds the frame renderer for one export, or `None` when this host cannot (no adapter).

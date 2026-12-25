@@ -116,6 +116,7 @@ impl FilmcraftApp {
             let _ = crate::menus::invoke(self, ctx, "file.open", json!({"path": project}));
             return Vec::new();
         }
+        let paths = panels::compositions::queue_imports(self, paths, Some(bin.0));
         if paths.is_empty() {
             return Vec::new();
         }

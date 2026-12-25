@@ -16,6 +16,28 @@ use std::sync::{Once, OnceLock};
 use filmcraft_export::ColorSignal;
 
 pub use session::{Codec, Config, Packet, Profile, Session};
+pub use session::{select_export_adapter, vulkan_luid};
+
+pub fn handoff() -> filmcraft_gpu::export_renderer::Nv12Handoff<filmcraft_export::Yuv420Frame> {
+    use filmcraft_export::Yuv420Frame;
+    filmcraft_gpu::export_renderer::Nv12Handoff {
+        device: session::device_frame,
+        mapped: |linked, stride, bytes| if linked { Yuv420Frame::LinkedNv12 { stride, bytes } } else { Yuv420Frame::Nv12 { stride, bytes } },
+    }
+}
+
+/// AMF and the renderer must agree on an explicitly selected Radeon.
+pub fn selected() -> bool {
+    crate::media_foundation::selected_vendor() == 0x1002
+}
+
+pub fn device_input_enabled() -> bool {
+    selected() && device_input_requested()
+}
+
+fn device_input_requested() -> bool {
+    filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_AMF_VULKAN") && filmcraft_gpu::adapter::video_interop_enabled("FILMCRAFT_GPU_NV12")
+}
 
 static HEVC_AVAILABLE: OnceLock<bool> = OnceLock::new();
 static HEVC_HDR_AVAILABLE: OnceLock<bool> = OnceLock::new();

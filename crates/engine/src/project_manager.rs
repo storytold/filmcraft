@@ -261,10 +261,33 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     std::fs::create_dir_all(&dest_dir).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
 
     // ---- the job
-    let sources: BTreeMap<ItemId, filmcraft_media::SharedSource> =
-        work.iter().filter(|w| w.range.is_some()).filter_map(|w| s.media.full_res_source(&s.project, w.item, &*s.services).map(|src| (w.item, src))).collect();
+    // A composition that fails to render reports to this job, never to the monitors: its trimmed
+    // copy would leave pictures out or its sound silent, and is not kept.
+    let issues = crate::compositions::RenderIssues::default();
+    let mut sources: BTreeMap<ItemId, filmcraft_media::SharedSource> = BTreeMap::new();
+    let mut unopened = None;
+    for w in work.iter().filter(|w| w.range.is_some()) {
+        let composition = s.project.resolve_media(w.item).is_some_and(|(_, m, _)| m.interpret.composition.is_some());
+        if !composition {
+            if let Some(src) = s.media.full_res_source(&s.project, w.item, &*s.services) {
+                sources.insert(w.item, src);
+            }
+            continue;
+        }
+        match s.media.open_copy_reporting(&s.project, w.item, &*s.services, s.media.last_change(), &issues) {
+            Ok((src, _)) => {
+                sources.insert(w.item, src);
+            }
+            Err(e) => {
+                unopened.get_or_insert_with(|| format!("{}: {e}", w.src_path));
+            }
+        }
+    }
     if let Some(w) = work.iter().find(|w| w.range.is_some() && s.media.offline_status(w.item).is_some()) {
         return Err(EngineError::Other(format!("{} is offline; link it before consolidating", w.src_path)));
+    }
+    if let Some(why) = unopened {
+        return Err(EngineError::Other(why));
     }
     let total: u64 = work
         .iter()
@@ -285,7 +308,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             work,
             sources,
             previews.map(|d| (d, prev_dst)),
-            JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services, media: &media },
+            JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services, media: &media, issues: &issues },
         );
         let secs = t0.elapsed().as_secs_f64();
         let r = r.map(|(bytes, warnings)| filmcraft_export::Report {
@@ -326,6 +349,8 @@ struct JobEnv<'a> {
     prog: &'a filmcraft_export::Progress,
     services: &'a dyn crate::Services,
     media: &'a crate::MediaPool,
+    /// Where the compositions this job transcodes report their render failures.
+    issues: &'a crate::compositions::RenderIssues,
 }
 
 #[cfg(test)]
@@ -342,7 +367,7 @@ fn execute(
     previews: Option<(PathBuf, PathBuf)>,
     env: JobEnv<'_>,
 ) -> std::result::Result<(u64, Vec<String>), String> {
-    let JobEnv { project_path, pr, prog, services, media } = env;
+    let JobEnv { project_path, pr, prog, services, media, issues } = env;
     let mut bytes = 0;
     // how many proxies stayed behind, by why
     let mut behind: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -370,7 +395,14 @@ fn execute(
             Some(r) => {
                 let source = proj.item(w.item).filter(|i| i.as_media().is_some()).cloned().ok_or("item vanished")?;
                 let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{}: no source", source.name))?;
-                let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
+                let made = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog);
+                // a composition that failed to render made an incomplete copy: the project is not
+                // pointed at it, and it is not left behind
+                if let Some(e) = issues.take() {
+                    let _ = std::fs::remove_file(&w.out);
+                    return Err(format!("{}: EffectCraft composition failed: {e}", source.name));
+                }
+                let rep = made?;
                 bytes += rep.bytes;
                 notes.extend(rep.warnings);
                 // the clip now starts at the range start: shift its uses, take the new file's info

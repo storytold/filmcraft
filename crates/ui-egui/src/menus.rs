@@ -550,34 +550,59 @@ fn multicam_enabled(session: &filmcraft_engine::Session) -> bool {
     nests.peek().is_some() && nests.all(|it| it.multicam.is_some_and(|m| m.enabled))
 }
 
-/// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
-/// the Media Browser's commands.
-pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands::CommandStates {
-    use craft::keymap::CommandRef;
-    use craft::ui::runtime::commands::{CommandState, CommandStates};
-    let mut states = CommandStates::new();
-    let ids = filmcraft_engine::command_specs()
+/// Keep the current answers in registry order. Playback can change enablement
+/// at any frame, but an unchanged answer needs no new command strings or index.
+#[derive(PartialEq)]
+pub(crate) struct CommandInputs {
+    fixed: Vec<(bool, Option<bool>)>,
+    extra: craft::ui::runtime::commands::CommandStates,
+}
+
+fn command_ids() -> impl Iterator<Item = &'static str> {
+    filmcraft_engine::command_specs()
         .iter()
         .map(|c| c.id)
         .chain(UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS).map(|c| c.id))
-        .chain(["mixer.meterInputOnly"]);
-    for id in ids {
-        let (enabled, checked) = state_of(app, id);
+        .chain(["mixer.meterInputOnly"])
+}
+
+pub(crate) fn sync_command_states(app: &mut FilmcraftApp) {
+    use craft::keymap::CommandRef;
+    use craft::ui::runtime::commands::{CommandState, CommandStates};
+    let fixed = command_ids().map(|id| state_of(app, id)).collect();
+    let mut extra = CommandStates::new();
+    extra_states(app, &mut extra);
+    let inputs = CommandInputs { fixed, extra };
+    if app.command_inputs.as_ref() == Some(&inputs) {
+        return;
+    }
+    let mut states = CommandStates::new();
+    for (id, &(enabled, checked)) in command_ids().zip(&inputs.fixed) {
         let mut state = CommandState::new().enabled(enabled);
         if let Some(on) = checked {
             state = state.checked(on);
         }
         states.set(CommandRef::new(id), state);
     }
-    crate::panels::media_browser::command_states(app, &mut states);
-    crate::panels::project::command_states(app, &mut states);
+    // Panel-specific states override the registry defaults, in their original order.
+    extra_states(app, &mut states);
+    if *app.command_states != states {
+        app.command_states.edit(|held| *held = states);
+    }
+    app.command_inputs = Some(inputs);
+}
+
+fn extra_states(app: &FilmcraftApp, states: &mut craft::ui::runtime::commands::CommandStates) {
+    use craft::keymap::CommandRef;
+    use craft::ui::runtime::commands::CommandState;
+    crate::panels::media_browser::command_states(app, states);
+    crate::panels::project::command_states(app, states);
     for id in &app.session.state.source_history {
         if app.session.project.item(*id).is_some() {
             let command = CommandRef::with_params("source.open", json!({"item": id.0, "ifDifferent": true}));
             states.set(command, CommandState::new().enabled(true).checked(app.session.state.source_item == Some(*id)));
         }
     }
-    states
 }
 
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).

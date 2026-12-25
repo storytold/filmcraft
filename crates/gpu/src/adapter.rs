@@ -25,6 +25,12 @@ use std::fmt;
 
 use wgpu::{Adapter, Backend, DeviceType, PowerPreference, Surface};
 
+/// Video bridges are automatic on supported devices. An explicit value other
+/// than 1 disables that bridge, including a non-Unicode value.
+pub fn video_interop_enabled(key: &str) -> bool {
+    std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none() && std::env::var_os(key).is_none_or(|value| value == "1")
+}
+
 /// One enumerated adapter as plain data, so that [`choose`] is a pure function tests run without
 /// a GPU.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,11 +136,46 @@ pub(crate) fn native_instance() -> wgpu::Instance {
     wgpu::Instance::new(native_descriptor())
 }
 
+/// Try an explicitly requested Windows backend without starting a second driver.
+/// Retry the normal set if none is available or a legacy Intel GPU needs DX12.
+/// The normal set also excludes WGL on Windows, even for an explicit GL request.
+pub(crate) fn export_adapter(power: PowerPreference) -> Option<(wgpu::Instance, Adapter)> {
+    let named = wgpu::Backends::from_env();
+    if cfg!(windows)
+        && let Some(backends) = named
+    {
+        let enabled = wgpu::Instance::enabled_backend_features() & native_descriptor().backends;
+        let requested = enabled & backends;
+        if !requested.is_empty() && requested != enabled {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: requested, ..native_descriptor() });
+            let adapters = pollster::block_on(instance.enumerate_adapters(requested));
+            if let Ok(adapter) = pick_for(&adapters, None, power, true) {
+                return Some((instance, adapter));
+            }
+            log::warn!("No safe export adapter on {requested:?}, retrying the native backends");
+        }
+    }
+
+    let instance = native_instance();
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    if let Some(named) = named {
+        let eligible = |a: &Adapter| {
+            let c = Candidate::of(a, None);
+            named.contains(c.backend.into()) && (!cfg!(windows) || !legacy_intel_vulkan(&c))
+        };
+        if adapters.iter().any(eligible) {
+            adapters.retain(eligible);
+        }
+    }
+    let adapter = pick_for(&adapters, None, power, cfg!(windows)).ok()?;
+    Some((instance, adapter))
+}
+
 /// [`native_instance`]'s descriptor. wgpu's environment variables apply to its flags and backend
 /// options, as they do to the window's instance: `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`
 /// lists a Vulkan driver that reports no conformance version, such as Mesa's Dozen (the only one on
 /// WSL2), and `WGPU_VALIDATION`, `WGPU_DX12_COMPILER` and the others work here too. The backends stay
-/// as above: `WGPU_BACKEND` narrows the adapters chosen from them instead (`ExportRenderer::new`).
+/// as above. [`export_adapter`] may narrow the first attempt to the requested backend.
 fn native_descriptor() -> wgpu::InstanceDescriptor {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
@@ -174,14 +215,14 @@ pub fn intel_gen9_to_gen11(device: u32) -> bool {
     matches!(device >> 8, 0x19 | 0x1a | 0x31 | 0x3e | 0x45 | 0x4e | 0x59 | 0x5a | 0x87 | 0x8a | 0x9b) || device == 0x0a84
 }
 
+fn legacy_intel_vulkan(c: &Candidate) -> bool {
+    c.backend == Backend::Vulkan && c.device_type == DeviceType::IntegratedGpu && c.vendor == INTEL && intel_gen9_to_gen11(c.device)
+}
+
 /// For an Intel Gen 9 to Gen 11 integrated GPU wgpu would draw with through Vulkan, the index of
 /// the same GPU's usable DirectX 12 entry, if there is one.
 fn dx12_instead(candidates: &[Candidate], preferred: &Candidate) -> Option<usize> {
-    let crashes = preferred.backend == Backend::Vulkan
-        && preferred.device_type == DeviceType::IntegratedGpu
-        && preferred.vendor == INTEL
-        && intel_gen9_to_gen11(preferred.device);
-    if !crashes {
+    if !legacy_intel_vulkan(preferred) {
         return None;
     }
     candidates.iter().position(|c| c.usable && c.backend == Backend::Dx12 && c.vendor == INTEL && c.device == preferred.device)
@@ -191,12 +232,30 @@ fn dx12_instead(candidates: &[Candidate], preferred: &Candidate) -> Option<usize
 /// (`surface`), and for the off-screen export device (no surface). The adapters and the choice go
 /// to the log.
 pub fn pick(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference) -> Result<Adapter, String> {
-    let candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, surface)).collect();
+    pick_for(adapters, surface, power, false)
+}
+
+// First preserve the same-device DX12 substitution. If that entry is absent,
+// retry within the already selected backends and keep the original indices.
+fn windows_export_choice(candidates: &mut [Candidate], power: PowerPreference) -> Option<usize> {
+    let first = choose(candidates, power)?;
+    if !legacy_intel_vulkan(candidates.get(first)?) {
+        return Some(first);
+    }
+    for candidate in candidates.iter_mut().filter(|c| legacy_intel_vulkan(c)) {
+        candidate.usable = false;
+    }
+    choose(candidates, power)
+}
+
+fn pick_for(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference, windows_export: bool) -> Result<Adapter, String> {
+    let mut candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, surface)).collect();
     for candidate in &candidates {
         log::info!("graphics adapter available: {candidate}");
     }
+    let index = if windows_export { windows_export_choice(&mut candidates, power) } else { choose(&candidates, power) };
     let listed = || candidates.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-    let index = choose(&candidates, power).ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
+    let index = index.ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
     let (Some(chosen), Some(adapter)) = (candidates.get(index), adapters.get(index)) else {
         return Err(format!("graphics adapter {index} of {} is missing", adapters.len()));
     };
@@ -393,6 +452,19 @@ mod tests {
         laptop.insert(1, gpu("NVIDIA GeForce MX250", Vulkan, DiscreteGpu, 0x10de, 0x1d13, "0000:01:00.0", "NVIDIA", "", 70));
         assert_eq!(choose(&laptop, HighPerformance), Some(1));
         assert_eq!(choose(&laptop, LowPower), Some(2));
+    }
+
+    #[test]
+    fn export_retries_other_eligible_devices_if_legacy_vulkan_has_no_matching_dx12() {
+        let mut laptop = uhd_630();
+        laptop.truncate(2);
+        laptop.insert(1, gpu("Discrete", Dx12, DiscreteGpu, AMD, RX_6800M, "", "", "", 36));
+        assert_eq!(windows_export_choice(&mut laptop, LowPower), Some(2));
+        laptop.pop();
+        assert_eq!(windows_export_choice(&mut laptop, LowPower), Some(1));
+        let mut restricted = uhd_630();
+        restricted.truncate(1);
+        assert_eq!(windows_export_choice(&mut restricted, LowPower), None);
     }
 
     #[test]

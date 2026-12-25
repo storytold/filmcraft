@@ -166,7 +166,7 @@ pub(crate) type SeamCode = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
 #[cfg(test)]
 thread_local! {
     /// A change of the file a job's copy is about to open, run between the job following the
-    /// item's path and opening what it names ([`MediaPool::open_copy`]).
+    /// item's path and opening what it names ([`MediaPool::open_copy_reporting`]).
     pub(crate) static BEFORE_COPY_OPENS: SeamCode = SeamCode::new(None);
     /// A change of an image sequence's first frame, run between [`MediaPool::open_recorded`]
     /// reading it and opening the sequence.
@@ -253,6 +253,7 @@ struct PictureContent {
 }
 
 pub struct MediaPool {
+    pub composition_issues: crate::compositions::RenderIssues,
     /// The cached sources and their generations ([`Sources`]). The pool is the only strong owner:
     /// a wrapper cached in this table holds it back through a [`Weak`] handle
     /// ([`UnsupportedAsSlate::sources`]) — a strong one on both sides is a cycle, and a pool that
@@ -277,6 +278,7 @@ impl Default for MediaPool {
     fn default() -> Self {
         Self {
             sources: Arc::default(),
+            composition_issues: Default::default(),
             proxies: RwLock::new(HashMap::new()),
             offline: Arc::new(RwLock::new(HashMap::new())),
             use_proxies: AtomicBool::new(false),
@@ -300,6 +302,7 @@ pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 /// (or comes back with undo) is generated again.
 pub fn media_key(m: &MediaClip) -> String {
     match &m.media {
+        MediaRef::File { path } if let Some(id) = m.interpret.composition => format!("composition:{id}:{}:{path}", m.offline),
         MediaRef::File { path } if m.offline => format!("offline:{path}"),
         // camera raw settings change the pictures: a change (or its undo) opens the file again
         MediaRef::File { path } => match &m.interpret.raw {
@@ -423,19 +426,20 @@ impl MediaPool {
 
     /// Cache a source opened from `path` for an item.
     pub fn insert_file(&self, item: ItemId, path: &str, src: SharedSource) {
-        self.cache_file(item, path, src, None);
+        self.cache_file(item, path, src, None, format!("file:{path}"));
     }
 
     /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open.
-    pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, raw: Option<RawSettings>) {
-        self.cache_file(item, path, src, raw);
+    pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, m: &MediaClip) {
+        let key = if m.interpret.composition.is_some() { media_key(m) } else { format!("file:{path}") };
+        self.cache_file(item, path, src, m.interpret.raw, key);
     }
 
     fn generation(&self, item: ItemId) -> u64 {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).generation(item)
     }
 
-    /// What a job's copy of `item`'s file ([`Self::own_source`], [`Self::open_copy`]) binds its
+    /// What a job's copy of `item`'s file ([`Self::own_source`], [`Self::open_copy_reporting`]) binds its
     /// frames' record write to ([`SourceState::bound`]), read before it opens: the item's
     /// generation, so what the copy may record lasts only until the item next changes. If the item
     /// already changed since the job took its project (`as_of`), the copy may read a file the item
@@ -485,9 +489,9 @@ impl MediaPool {
         })
     }
 
-    fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
+    fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>, key: String) {
         let (source, state, offline) = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), offline, Some(&state.bound));
+        self.replace(item, Some(CachedSource { key, source, reopened_for }), offline, Some(&state.bound));
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -927,6 +931,9 @@ impl MediaPool {
                     }
                     Err(e) => {
                         log::warn!("media offline: {path}: {e}");
+                        if m.interpret.composition.is_some() {
+                            self.composition_issues.report(&e.to_string());
+                        }
                         let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
                         (
                             Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason)),
@@ -943,7 +950,9 @@ impl MediaPool {
 
     /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
     fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
-        if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+        if let Some(id) = m.interpret.composition {
+            crate::compositions::open(file, id, services, self.composition_issues.clone())
+        } else if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             open_image_sequence_with_rate(file, services, sequence_rate(m), name)
         } else {
             self.open_file(file, services)
@@ -962,6 +971,9 @@ impl MediaPool {
         services: &dyn Services,
         identify: Identify,
     ) -> Result<(SharedSource, FileRecord), MediaError> {
+        if let Some(id) = m.interpret.composition {
+            return crate::compositions::open_recorded(file, id, services, self.composition_issues.clone());
+        }
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             // the first frame is decoded from the read the record is of, so the two describe the same bytes (#5863)
             let input = Input::open(file, services)?;
@@ -982,6 +994,13 @@ impl MediaPool {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).last
     }
 
+    /// [`Self::open_copy_reporting`] with a composition's failures reported to the pool's own
+    /// collector, for tests.
+    #[cfg(test)]
+    pub(crate) fn open_copy(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Result<(SharedSource, FileRecord), MediaError> {
+        self.open_copy_reporting(p, item, services, as_of, &self.composition_issues)
+    }
+
     /// A copy of `item`'s file for a job that makes a file from it (a proxy, a transcode), and
     /// what the copy reads: the stamp and identity of the very file it opened, read through the
     /// copy's own reader ([`Input::record`]). A file put at the path before or after the open is
@@ -992,7 +1011,16 @@ impl MediaPool {
     /// read whole, as the pool reads it. Nothing the pool keeps changes: a job's copy changes what
     /// the monitors read only through the proxy it attaches. `as_of` is the [`Self::last_change`]
     /// that the job took with `p`.
-    pub(crate) fn open_copy(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Result<(SharedSource, FileRecord), MediaError> {
+    /// A composition's render failures go to `issues`: the job's own, so it can refuse what it
+    /// made, and the monitors never see them.
+    pub(crate) fn open_copy_reporting(
+        &self,
+        p: &Project,
+        item: ItemId,
+        services: &dyn Services,
+        as_of: u64,
+        issues: &crate::compositions::RenderIssues,
+    ) -> Result<(SharedSource, FileRecord), MediaError> {
         let not_file = || MediaError::Unsupported(format!("item {} is not file media", item.0));
         let (item, m, _) = p.resolve_media(item).ok_or_else(not_file)?;
         let MediaRef::File { path } = &m.media else { return Err(not_file()) };
@@ -1007,7 +1035,10 @@ impl MediaPool {
         #[cfg(test)]
         run_seam(&BEFORE_COPY_OPENS);
         let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
-        let (src, record) = self.open_recorded(m, &file, &name, services, Identify::Required)?;
+        let (src, record) = match m.interpret.composition {
+            Some(id) => crate::compositions::open_recorded(&file, id, services, issues.clone())?,
+            None => self.open_recorded(m, &file, &name, services, Identify::Required)?,
+        };
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Ok((source, record))
@@ -1020,18 +1051,22 @@ impl MediaPool {
     /// or a file that does not open or that the pool last saw offline (the pool's source renders
     /// the slate and says why, so the job shows what the monitors show). `as_of` is the
     /// [`Self::last_change`] that the job took with `p`.
-    fn own_source(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64) -> Option<OwnCopy> {
+    fn own_source(&self, p: &Project, item: ItemId, services: &dyn Services, as_of: u64, issues: &crate::compositions::RenderIssues) -> Option<OwnCopy> {
         let (item, m, _) = p.resolve_media(item)?;
         let MediaRef::File { path } = &m.media else { return None };
         if m.offline || m.info.kind == filmcraft_media::MediaKind::ImageSequence || self.offline_status(item).is_some() {
             return None;
         }
-        // read before the file opens, as [`Self::open_copy`] does
+        // read before the file opens, as [`Self::open_copy_reporting`] does
         let seen = self.generation_as_of(item, as_of);
         let file = self.follow_media(path).ok()?;
-        let reader = services.reader(&file)?.ok()?;
-        let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
+        let src = if let Some(id) = m.interpret.composition {
+            crate::compositions::open(&file, id, services, issues.clone()).inspect_err(|e| issues.report(&e.to_string())).ok()?
+        } else {
+            let reader = services.reader(&file)?.ok()?;
+            let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+            filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?
+        };
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Some(OwnCopy { source, state })
@@ -1081,12 +1116,22 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider {
+            pool: self.clone(),
+            as_of: self.last_change(),
+            project,
+            services,
+            full_res: false,
+            used: None,
+            own: None,
+            compositions_only: false,
+            composition_issues: self.composition_issues.clone(),
+        }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { full_res: true, ..self.provider(project, services) }
     }
 }
 
@@ -1103,6 +1148,7 @@ fn with_item_raw_settings(s: SharedSource, m: &MediaClip, path: &str) -> SharedS
 
 /// Implements [`filmcraft_render::SourceProvider`] over the pool for one project snapshot.
 pub struct PoolProvider {
+    pub(crate) composition_issues: crate::compositions::RenderIssues,
     pub pool: Arc<MediaPool>,
     pub project: Arc<Project>,
     /// The pool's [`MediaPool::last_change`] when this provider took the project.
@@ -1116,6 +1162,8 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// Only compositions get their own copy ([`PoolProvider::own_compositions`]).
+    compositions_only: bool,
 }
 
 impl PoolProvider {
@@ -1125,6 +1173,13 @@ impl PoolProvider {
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
         self
+    }
+
+    /// This full-resolution provider, reading its own copy of each composition only: its render
+    /// failures then report to this provider's [`Self::composition_issues`], not to the monitors'.
+    /// Other media share the source the monitors read.
+    pub(crate) fn own_compositions(self) -> Self {
+        Self { compositions_only: true, ..self.own_sources() }
     }
 
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
@@ -1146,12 +1201,22 @@ impl PoolProvider {
     /// This provider's own copy of `media`'s file, opened the first time it is asked for; None
     /// when it shares the pool's source.
     fn own_copy(&self, media: ItemId) -> Option<OwnCopy> {
+        let composition = self.project.item(media).and_then(|i| i.as_media()).is_some_and(|m| m.interpret.composition.is_some());
+        let own = self.own.as_ref()?;
+        if self.compositions_only && !composition {
+            return None;
+        }
         // opened under the lock: the job's threads open each file once
-        let mut own = self.own.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut own = own.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(copy) = own.get(&media) {
             return copy.clone();
         }
-        let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of);
+        let copy = self.pool.own_source(&self.project, media, &*self.services, self.as_of, &self.composition_issues);
+        // media made offline in this snapshot renders its slate on purpose, as any offline file does
+        if copy.is_none() && composition && self.made_offline_in(media).is_none() {
+            let error = self.pool.offline_status(media).map(|s| s.error).filter(|e| !e.is_empty());
+            self.composition_issues.report(error.as_deref().unwrap_or("EffectCraft composition unavailable"));
+        }
         // the host is still fetching the file's bytes (the browser): try again next time
         if copy.is_some() || !filmcraft_media::pending::is_set() {
             own.insert(media, copy.clone());

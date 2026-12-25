@@ -217,7 +217,14 @@ pub enum Submitted {
     NeedMoreInput,
 }
 
+#[cfg(windows)]
+mod bridge;
+#[cfg(windows)]
+pub use bridge::DevicePool;
+
 struct Slot {
+    #[cfg(windows)]
+    external: Option<bridge::Input>,
     input: *mut c_void,
     output: *mut c_void,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -279,14 +286,31 @@ impl Session {
     /// Open a session on the system's NVIDIA GPU, or say why not.
     pub fn open() -> Result<Session, String> {
         let api = api()?;
-        let device = Device::new()?;
+        #[cfg(windows)]
+        if let Some(ctx) = bridge::requested() {
+            match Self::open_on(api, Device::Cuda(ctx)) {
+                Ok(session) => return Ok(session),
+                Err(error) => log::warn!("NVENC rejected the optional CUDA session, retrying with Direct3D: {error}"),
+            }
+        }
+        Self::open_on(api, Device::new()?)
+    }
+
+    fn open_on(api: &'static Api, device: Device) -> Result<Session, String> {
         // SAFETY: a zeroed parameter block with its version and the matching device pointer; the
         // device is kept in the session for as long as the encoder lives. On failure a non-null
         // handle is the driver's and is destroyed exactly once, here, before returning.
         let enc = unsafe {
             let mut p: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS = std::mem::zeroed();
             p.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-            p.deviceType = Device::KIND;
+            #[cfg(windows)]
+            {
+                p.deviceType = device.kind();
+            }
+            #[cfg(not(windows))]
+            {
+                p.deviceType = Device::KIND;
+            }
             p.device = device.as_raw();
             p.apiVersion = NVENCAPI_VERSION;
             let open = api.list.nvEncOpenEncodeSessionEx.ok_or("the driver has no nvEncOpenEncodeSessionEx")?;
@@ -557,6 +581,8 @@ impl Session {
                 return Err(status("creating an output buffer", s, self.enc, self.api));
             }
             self.slots.push(Slot {
+                #[cfg(windows)]
+                external: None,
                 input: i.inputBuffer,
                 output: o.bitstreamBuffer,
                 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -609,7 +635,9 @@ impl Session {
             let mut l: NV_ENC_LOCK_INPUT_BUFFER = std::mem::zeroed();
             l.version = NV_ENC_LOCK_INPUT_BUFFER_VER;
             l.inputBuffer = input;
+            let started = std::time::Instant::now();
             let st = lock(self.enc, &mut l);
+            let lock_time = started.elapsed();
             if st != NV_ENC_SUCCESS || l.bufferDataPtr.is_null() || l.pitch == 0 {
                 return Err(status("locking an input buffer", st, self.enc, self.api));
             }
@@ -621,11 +649,15 @@ impl Session {
             }
             let rows = (l.pitch as usize).saturating_mul(h as usize);
             let len = if self.fmt == NV_ENC_BUFFER_FORMAT_ABGR { rows } else { rows.saturating_mul(3) / 2 };
+            let started = std::time::Instant::now();
             fill(Locked { data: std::slice::from_raw_parts_mut(l.bufferDataPtr.cast::<u8>(), len), pitch: l.pitch as usize });
+            let fill_time = started.elapsed();
             let st = unlock(self.enc, input);
             if st != NV_ENC_SUCCESS {
                 return Err(status("unlocking an input buffer", st, self.enc, self.api));
             }
+            let rows = if self.fmt == NV_ENC_BUFFER_FORMAT_ABGR { u64::from(h) } else { u64::from(h) * 3 / 2 };
+            crate::transfers::encoded(u64::from(w) * self.bytes_per_sample as u64, l.pitch, rows, lock_time, fill_time);
             l.pitch
         };
         self.submit_input(input, output, pitch, self.fmt, pts)
@@ -711,14 +743,24 @@ impl Session {
         };
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         self.unmap_gpu(slot)?;
+        #[cfg(windows)]
+        if let Some(external) = self.slots[slot].external.as_mut() {
+            external.unmap()?;
+        }
         Ok(picture)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.slots.iter().any(|s| s.external.as_ref().is_some_and(bridge::Input::mapped)) {
+            let _ = self.end_of_stream();
+        }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let allocations = self.unregister_gpu_inputs();
+        #[cfg(windows)]
+        let unresolved: Vec<_> = self.slots.iter_mut().filter_map(|s| s.external.take()).filter_map(bridge::Input::retire).collect();
         // SAFETY: every handle was created by this session and is destroyed once, buffers first.
         let destroyed = unsafe {
             for s in self.slots.drain(..) {
@@ -737,7 +779,9 @@ impl Drop for Session {
             // and NVENC no longer owns it.
             unsafe { self._device.free(address) };
         });
-        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        #[cfg(windows)]
+        bridge::finish_teardown(unresolved, destroyed);
+        #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
         let _ = destroyed;
     }
 }

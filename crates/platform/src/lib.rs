@@ -44,6 +44,7 @@ pub mod display_color;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod driver_order;
+pub mod gpu_budget;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;
@@ -59,6 +60,7 @@ pub mod qsv;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod thread_priority;
+pub mod transfers;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod vaapi;
 #[cfg(target_os = "macos")]
@@ -306,7 +308,17 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     }
     let info = media_foundation::stream_info(entry)?;
     match media_foundation::MfDecoder::new(info.clone()) {
-        Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
+        Ok(mut mf) => {
+            // Defer downloads on the active Vulkan bridge. DX12 imports directly.
+            let defer = std::env::var_os("FILMCRAFT_MF_DEFER_NV12");
+            if defer
+                .as_deref()
+                .map_or_else(media_foundation::gpu::vulkan_enabled, |value| value == "1" && std::env::var("FILMCRAFT_MF_DX12").as_deref() != Ok("1"))
+            {
+                mf.defer_nv12_readback();
+            }
+            Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info))))
+        }
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined_because("Media Foundation", entry, &why);

@@ -80,6 +80,10 @@ impl FilmcraftApp {
             && self.resizes.is_empty()
             && let Some(req) = channel.next_request()
         {
+            #[cfg(not(target_arch = "wasm32"))]
+            if req.method != "perf.stats" {
+                self.docked.invalidate();
+            }
             if req.method.starts_with("ui.") {
                 self.raise_for_control(ctx);
             }
