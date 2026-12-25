@@ -51,6 +51,10 @@ pub trait FxEnv: Sync {
     fn track(&self, index: usize) -> Option<Image>;
     /// Maps working-layer pixels to output pixels (Motion included).
     fn layer_to_output(&self) -> Affine;
+    /// Output pixels per sequence pixel: playback at ½ size = 0.5, a full render = 1.0.
+    fn render_scale(&self) -> f32 {
+        1.0
+    }
     /// Clip duration on the timeline, in seconds.
     fn clip_seconds(&self) -> f64;
     /// Seconds from the clip's start to now.
@@ -79,6 +83,14 @@ pub trait FxEnv: Sync {
     fn output_scale(&self) -> f64 {
         1.0
     }
+    /// The sphere a re-cut effect reads when its output canvas is wider than the layer the
+    /// compositor handed it. [`crate::item_layer_ex`] grows the picture to a sequence-sized
+    /// canvas for effects like Sphere Reframe so a Resolution choice can cover more than the
+    /// clip's own rectangle; this keeps the pre-growth working image (the sphere at its native
+    /// pixels) reachable for lon/lat sampling. `None` = the working image *is* the sphere.
+    fn sphere_source(&self) -> Option<&Image> {
+        None
+    }
 }
 
 /// The environment of a track item being rendered by [`crate::item_layer`].
@@ -93,6 +105,10 @@ pub(crate) struct ItemEnv<'a> {
     pub layer_size: (usize, usize),
     pub layer_to_output: Affine,
     pub tc: &'a str,
+    /// When [`crate::item_layer_ex`] has grown the clip's layer into a wider canvas, the sphere
+    /// before that growth (so re-cut effects can still sample it at native pixels). `None`
+    /// whenever the working image and the sphere are the same picture.
+    pub sphere: Option<Image>,
 }
 
 fn resize(img: Image, w: usize, h: usize) -> Image {
@@ -135,6 +151,7 @@ impl FxEnv for ItemEnv<'_> {
             env: None,
             frame_rate: self.seq.settings.frame_rate.as_f64(),
             working: self.seq.settings.color.working,
+            seq_size: Some((self.seq.settings.width, self.seq.settings.height)),
         };
         for e in &self.item.effects {
             if std::ptr::eq(e, upto) {
@@ -159,6 +176,12 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn layer_to_output(&self) -> Affine {
         self.layer_to_output
+    }
+    fn render_scale(&self) -> f32 {
+        self.opts.scale
+    }
+    fn sphere_source(&self) -> Option<&Image> {
+        self.sphere.as_ref()
     }
     fn clip_seconds(&self) -> f64 {
         self.item.duration.seconds()
@@ -251,6 +274,8 @@ pub fn analyze_stabilizer(
         layer_size: crate::output_size(seq, 1.0),
         layer_to_output: Affine::IDENTITY,
         tc: "",
+        // the analyser reads source frames directly, so there is no grown canvas to undo
+        sphere: None,
     };
     temporal::stabilizer_path_with(&env, 0.0, method, detailed, on_frame)
 }
@@ -271,6 +296,23 @@ pub(crate) fn chv(e: &EffectInstance, id: &str) -> u32 {
         Some(ParamValue::Choice(c)) => c,
         _ => 0,
     }
+}
+/// A stepped Choice read at the effect time. A keyframed choice holds between samples (see
+/// [`filmcraft_project::ParamValue::interpolates`]), so this is the value the timeline shows at
+/// `cx.t` and the static value otherwise - exactly what [`chv`] would return with no keyframes.
+/// Controls like Sphere Reframe's Projection or Resolution accept keyframes and must follow them
+/// through the frame; using [`chv`] silently ignores the whole lane.
+pub(crate) fn chv_at(e: &EffectInstance, id: &str, cx: &FxCtx) -> u32 {
+    match e.param(id).map(|p| p.value_at(cx.t)).or_else(|| def_value(e, id)) {
+        Some(ParamValue::Choice(c)) => c,
+        _ => 0,
+    }
+}
+/// Effects whose output is larger than the clip's own placement rectangle: the compositor grows
+/// their working image to an output-sized canvas (see [`crate::item_layer_ex`]) so a lower track
+/// cannot leak through the pixels their Resolution-style parameters promise to cover.
+pub fn needs_output_canvas(id: &str) -> bool {
+    matches!(id, "vr_insta360_reframe")
 }
 pub(crate) fn cv(e: &EffectInstance, id: &str, cx: &FxCtx) -> [f32; 4] {
     e.param(id).and_then(|p| p.value_at(cx.t).as_color()).or_else(|| def_value(e, id).and_then(|v| v.as_color())).unwrap_or([1.0; 4])

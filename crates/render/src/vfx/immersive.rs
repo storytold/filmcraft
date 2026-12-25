@@ -10,9 +10,23 @@ use std::f64::consts::{PI, TAU};
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use super::{FxCtx, Image, add_light, blend_simple, bv, chv, cv, fbm, fv, hash01, highlights, lerp3, lin, luma, smoothstep};
+use super::{Affine, FxCtx, Image, Vec2, add_light, blend_simple, bv, chv, chv_at, cv, fbm, fv, hash01, highlights, lerp3, lin, luma, smoothstep};
 
 type V3 = [f64; 3];
+
+/// The Sphere Reframe Resolution choices as (width, height) shapes.
+const INSTA360_SHAPES: &[Option<(u32, u32)>] = &[
+    Some((1920, 1080)),
+    Some((1080, 1920)),
+    Some((1080, 1080)),
+    Some((2538, 1080)),
+    Some((1440, 1080)),
+    Some((1080, 1440)),
+    Some((3840, 2160)),
+    Some((2160, 3840)),
+    Some((2160, 2160)),
+    Some((3840, 1634)),
+];
 
 #[inline]
 fn dir(lon: f64, lat: f64) -> V3 {
@@ -87,7 +101,12 @@ fn sample_dir(img: &Image, d: V3) -> [f32; 4] {
 }
 
 /// Run `f` on each view of the frame layout.
-fn per_view(img: &mut Image, layout: u32, f: impl Fn(&mut Image)) {
+fn per_view(img: &mut Image, layout: u32, mut f: impl FnMut(&mut Image)) {
+    per_view_at(img, layout, |v, _, _| f(v));
+}
+
+/// [`per_view`], also telling `f` where each view sits in the frame's pixels.
+fn per_view_at(img: &mut Image, layout: u32, mut f: impl FnMut(&mut Image, usize, usize)) {
     let (w, h) = (img.w, img.h);
     let views: Vec<(usize, usize, usize, usize)> = match layout {
         1 if h >= 2 => vec![(0, 0, w, h / 2), (0, h / 2, w, h - h / 2)],
@@ -95,7 +114,8 @@ fn per_view(img: &mut Image, layout: u32, f: impl Fn(&mut Image)) {
         _ => vec![(0, 0, w, h)],
     };
     if views.len() == 1 {
-        f(img);
+        let (x0, y0, _, _) = views[0];
+        f(img, x0, y0);
         return;
     }
     for (x0, y0, vw, vh) in views {
@@ -104,7 +124,7 @@ fn per_view(img: &mut Image, layout: u32, f: impl Fn(&mut Image)) {
             let s = ((y0 + y) * w + x0) * 4;
             v.px[y * vw * 4..(y + 1) * vw * 4].copy_from_slice(&img.px[s..s + vw * 4]);
         }
-        f(&mut v);
+        f(&mut v, x0, y0);
         for y in 0..vh {
             let s = ((y0 + y) * w + x0) * 4;
             img.px[s..s + vw * 4].copy_from_slice(&v.px[y * vw * 4..(y + 1) * vw * 4]);
@@ -437,6 +457,171 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 });
             });
         }
+        "vr_insta360_reframe" => {
+            // The vendor reframe cuts a view out of the stitched sphere and letterboxes it to a
+            // chosen frame shape. The Insta360 plugin takes the angle from FOV Control (which
+            // Frame Range and the Fov Preset write in the engine) and bends it with Distortion
+            // Control, in either of its Projection modes; it aims with Pan/Tilt and Roll.
+            let deg = fix(fv(e, "fov", cx) as f64, 88.0).clamp(1.0, 178.0);
+            // The three aiming controls are plain rotations, so a value of 7 turns plus 115°
+            // aims exactly where 115° does: fold to the principal turn rather than clamping,
+            // which used to draw a Tilt of 175° as a straight-up 90°.
+            let (yaw, pitch, roll) = (
+                fix(fv(e, "pan", cx) as f64, 0.0).rem_euclid(360.0),
+                fix(fv(e, "tilt", cx) as f64, 0.0).rem_euclid(360.0),
+                fix(fv(e, "roll", cx) as f64, 0.0).rem_euclid(360.0),
+            );
+            // Same convention as VR Projection: the view direction is the transpose of the
+            // rotation, so a positive Pan reveals content at negative longitude and a positive
+            // Tilt looks up (toward positive latitude), matching the plugins.
+            let r = transpose(rotation(pitch, yaw, roll));
+            // The two Projection modes are the two readings of the one pass the plug-in's engine
+            // library ships as source. One is a rectilinear window on the sphere seen from an eye
+            // pushed `distance` sphere radii back along the view axis; the other is a generalised
+            // Panini: a cylinder of unit radius standing that same distance behind the centre, with the
+            // frame's window widened to the arc that eye then covers and one focal shared by both axes.
+            // "No Distortion" picks the cylinder, whose meridians and its verticals both draw straight,
+            // and "Distortion" picks the displaced eye, which leaning a meridian as it recedes and, once
+            // the frame reaches far enough round, brings the far side of the sphere into view: the whole
+            // of the Tiny Planet look. Both start from the same window, so the two agree along the
+            // frame's axes and where the sphere's equator crosses it, and part company everywhere else.
+            let d = fix(fv(e, "distortion", cx) as f64, 0.95).clamp(0.0, 1.8);
+            // Which of the two the Projection row picks: "No Distortion" reads the sphere through the
+            // cylinder, "Distortion" through the displaced eye.
+            // Past one radius the eye stands outside the sphere, the cylinder's widened window has no
+            // solution across most of the frame, and the plug-in greys the Projection row out: the eye
+            // alone reads the frame then, whichever row the project holds. Its own reach is capped at
+            // asin(1 / distance) round the sphere, which is why winding past 1 closes the picture into
+            // a circle of view in a field of black instead of showing more of the world.
+            let displaced = chv_at(e, "projection", cx) == 1 || d > 1.0;
+            // The chosen frame shape as (width, height) pixels; None (an unknown index) fills the
+            // frame. The Resolution choices name a real size in SEQUENCE pixels, not only an
+            // aspect and not in the clip's working pixels: a 1080P choice cuts a 1920x1080 view
+            // centred in a 4K sequence whatever scale the clip's layer or its Motion transform
+            // runs at (the same view measured on the layer would shrink or stretch with it), and
+            // a shape larger than the sequence scales to the same aspect inside it rather than
+            // cropping.
+            let shape = INSTA360_SHAPES.get(chv_at(e, "resolution", cx) as usize).copied().flatten();
+            let (sw, sh) = match cx.env.map(|env| env.sequence_size()).or(cx.seq_size) {
+                Some((a, b)) => (a.max(1) as f64, b.max(1) as f64),
+                None => (img.w.max(1) as f64, img.h.max(1) as f64),
+            };
+            let (bw, bh) = match shape {
+                Some((aw, ah)) if aw > 0 && ah > 0 && (aw as f64) <= sw && (ah as f64) <= sh => (aw as f64, ah as f64),
+                Some((aw, ah)) if aw > 0 && ah > 0 => {
+                    let (af, bf) = (aw as f64, ah as f64);
+                    if af * sh >= bf * sw { (sw, sw * bf / af) } else { (sh * af / bf, sh) }
+                }
+                _ => (sw, sh),
+            };
+            let (bx, by) = ((sw - bw) / 2.0, (sh - bh) / 2.0);
+            let ar = bh / bw.max(1.0);
+            // Working-pixel → sequence-pixel mapping of one frame pixel: the clip's placement
+            // transform (layer → output, Motion and playback scale folded in) divided back by the
+            // render scale. Without a surrounding picture (isolated tests, adjustment layers) the
+            // frame is the output: identity, with sw x sh the image's own size as before.
+            let to_seq = match cx.env {
+                Some(env) => {
+                    let s = fix(env.render_scale() as f64, 1.0).max(f64::EPSILON);
+                    Affine::scale(1.0 / s, 1.0 / s).then_apply(&env.layer_to_output())
+                }
+                None => Affine::IDENTITY,
+            };
+            let half = (deg / 2.0).to_radians();
+            // With a grown canvas the working image covers the whole output rectangle, but the
+            // sphere to sample lon/lat from is the clip's own pre-growth picture; without one the
+            // working image *is* the sphere (isolated tests, adjustment layers).
+            let src: Image = cx.env.and_then(|env| env.sphere_source()).cloned().unwrap_or_else(|| img.clone());
+            per_view_at(img, layout, |v, vx, vy| {
+                let w = v.w.max(1);
+                v.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                    for x in 0..w {
+                        let q = to_seq.apply(Vec2::new((x + vx) as f64 + 0.5, (y + vy) as f64 + 0.5));
+                        let (fx, fy) = (q.x - bx, q.y - by);
+                        let o = if fx < 0.0 || fx >= bw || fy < 0.0 || fy >= bh {
+                            [0.0, 0.0, 0.0, 1.0]
+                        } else {
+                            let (ux, uy) = (fx / bw - 0.5, 0.5 - fy / bh);
+                            // Past one sphere radius of `distance` the eye stops seeing the frame whole:
+                            // a ray further off the axis than asin(1 / distance) misses the sphere, and
+                            // outside that cone the plug-in paints black rather than clamping to the
+                            // rim. The angle is read on the frame FOV Control names, not on the widened
+                            // one the cylinder below goes on to solve, so it is the control wound past 1
+                            // that closes the view into a circle about its centre.
+                            let (rx, ry) = (ux * 2.0 * half.tan(), uy * 2.0 * half.tan() * ar);
+                            // Every ray of the frame is also traced from an eye pushed `distance` sphere
+                            // radii back along the axis, and a ray that misses the sphere that way has
+                            // no source at all: it stands further off the axis than asin(1 / distance),
+                            // so the plug-in paints black there in both modes and the frame closes into
+                            // a circle about its centre whenever the control is wound past 1.
+                            let blind = d > 1.0 && rx * rx + ry * ry > 1.0 / (d * d - 1.0);
+                            let dir: Option<[f64; 3]> = if blind {
+                                None
+                            } else if displaced {
+                                // The displaced eye, which is all the "Distortion" reading is: the
+                                // frame's window is the plain rectilinear one FOV Control names, and the
+                                // sphere is read where the ray from that eye meets it. Inside one radius
+                                // the far meeting point is the one that counts, which is how winding the
+                                // control brings the far side round without the window changing at all;
+                                // outside it the ray stops reaching the sphere, and that is the cone
+                                // above. Nothing is fitted to the plug-in here but the eye's own distance.
+                                let n2 = 1.0 + rx * rx + ry * ry;
+                                let inv = 1.0 / n2.sqrt();
+                                let (ax, ay, az) = (rx * inv, ry * inv, inv);
+                                let disc = d * d * az * az - d * d + 1.0;
+                                let root = disc.max(0.0).sqrt();
+                                let far = d * az + root;
+                                let tau = if d < 1.0 || far > 0.0 { far } else { d * az - root };
+                                Some([ax * tau, ay * tau, az * tau - d])
+                            } else {
+                                // The straight-line one, as the plug-in's own pass builds it: the frame's
+                                // window is a rectilinear one widened to twice the angle below, and a
+                                // point of it stands where its ray meets a cylinder of unit radius
+                                // standing `distance` sphere radii behind the centre. Solving that
+                                // meeting gives the azimuth with no acos and so no branch across the
+                                // sphere's seam, and the pace rising towards the sides is a consequence
+                                // of the cylinder rather than a number to fit: at a zeroed control the
+                                // whole thing falls back to the plain rectilinear tangent, so the frame
+                                // then shows the angle FOV Control names and nothing more, and a world
+                                // vertical stays one column wide at any height.
+                                // The window the cylinder is read through, widened by the stand-off and
+                                // capped at a half turn of the sphere: past that the arc the eye covers
+                                // stops growing, its edge sits on the horizon behind the centre, and no
+                                // further distance buys more of the sphere in either direction.
+                                let delta = 2.0 * (half + (d * half.sin()).clamp(-1.0, 1.0).asin());
+                                // How far the cylinder's own width reaches, as a multiple of the frame's.
+                                let (sd, cd) = (delta / 2.0).sin_cos();
+                                let sh = (1.0 + d) * sd / (d + cd);
+                                let (hg, vg) = (ux * 2.0 * sh, uy * 2.0 * sh * ar);
+                                // The cylinder's own solve: k is the frame's x as a fraction of the
+                                // stand-off, cl the cosine of the azimuth it buys, and s the factor
+                                // that leaves nothing free to fit.
+                                let kk = (hg / (1.0 + d)).powi(2);
+                                let disc = kk * (1.0 - d * d) + 1.0;
+                                if disc < 0.0 {
+                                    // The line through the frame's point misses the cylinder's sphere:
+                                    // no azimuth to place it at, so black rather than a clamped rim.
+                                    None
+                                } else {
+                                    let cl = (disc.sqrt() - kk * d) / (kk + 1.0);
+                                    let s = (cl + d) / (1.0 + d);
+                                    let (lon, lat) = ((s * hg).atan2(cl), (s * vg).atan());
+                                    let ccl = lat.cos();
+                                    Some([lon.sin() * ccl, lat.sin(), lon.cos() * ccl])
+                                }
+                            };
+                            dir.map_or([0.0, 0.0, 0.0, 1.0], |dir| sample_dir(&src, mvec(&r, dir)))
+                        };
+                        row[x * 4..x * 4 + 4].copy_from_slice(&o);
+                    }
+                });
+            });
+        }
         _ => {}
     }
+}
+
+/// A parameter value that must survive NaN/inf from hostile project files.
+fn fix(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
 }

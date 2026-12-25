@@ -4132,6 +4132,10 @@ fn build() -> Vec<CommandSpec> {
                             }
                         }
                     }
+                    // Sphere Reframe: the Fov Preset and Frame Range drive FOV
+                    // Control and Distortion Control one way — editing those two
+                    // never moves Frame Range.
+                    insta360_companion_sync(e, &pid, &v);
                     Ok((keyframes, accepted_value))
                 })?;
                 // Only a committed edit may stop the running analysis: a request the edit refuses
@@ -4181,10 +4185,19 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
                     }
-                    // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
+                    // Two parameters refuse a fresh stopwatch, and both leave an animated one
+                    // alone so projects saved before either rule can still clear their keyframes:
+                    // Fill Alpha, which has no stopwatch, and a float the definition marks `fixed`
+                    // (Sphere Reframe's derived Frame Range is the case - it is rewritten on every
+                    // edit and the renderer never evaluates its keyframes, so offering the animation
+                    // would only promise motion it will not show). The `keyframe` command applies the
+                    // same test, including its exemption for the stepped Bool and Choice parameters
+                    // whose keyframes at least one renderer does honour.
                     let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+                    let pdef = e.def().and_then(|d| d.param(&pid));
+                    let animatable = pdef.is_none_or(|d| d.animatable || !matches!(d.kind, filmcraft_project::ParamKind::Float { .. }));
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
-                    if fill_alpha && !prm.is_animated() {
+                    if !prm.is_animated() && (fill_alpha || !animatable) {
                         return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
                     }
                     prm.toggle_animation(mt);
@@ -4250,6 +4263,14 @@ fn build() -> Vec<CommandSpec> {
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
                 if !reset_params(e, Some(&pid), frame, source, mt) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
+                }
+                // the companion controls follow a reset the same way they follow a
+                // drag: derive from the value the driver now actually holds at the
+                // reset time. A reset of an animated driver lands in that keyframe
+                // - the parameter's static value keeps the old setting - so the
+                // value at the reset time, not the static one, is what they derive from.
+                if let Some(v) = e.params.get(&pid).map(|x| x.value_at(mt)) {
+                    insta360_companion_sync(e, &pid, &v);
                 }
                 Ok(())
             })?;
@@ -4658,6 +4679,51 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     any
 }
 
+/// Sphere Reframe's one-way companion sync: the Fov Preset and Frame Range drive
+/// FOV Control and Distortion Control (editing those two never moves Frame Range).
+/// Called with the value the driving parameter just took - from `effects.setParam`
+/// and, after a reset, from `effects.resetParam` - so a reset cannot leave the
+/// derived controls on a stale value the driver no longer implies. Targets the
+/// user animated with their own keyframes are theirs to keep: the sync carries the
+/// derived value to the *static* control only; wiping keyframes here deleted
+/// animation the first time Frame Range or the Fov Preset moved.
+fn insta360_companion_sync(e: &mut filmcraft_project::EffectInstance, pid: &str, v: &ParamValue) {
+    if e.effect != "vr_insta360_reframe" {
+        return;
+    }
+    fn write(e: &mut filmcraft_project::EffectInstance, id: &str, value: f64) {
+        if e.params.get(id).is_some_and(|p| !p.keyframes.is_empty()) {
+            return;
+        }
+        if let Some(p) = e.param_mut(id) {
+            p.value = ParamValue::Float(value);
+        } else {
+            e.params.insert(id.to_string(), filmcraft_project::Param::new(ParamValue::Float(value)));
+        }
+    }
+    match (pid, v) {
+        ("fov_preset", ParamValue::Choice(preset)) => {
+            if let Some((range, fov, distortion, tilt)) = filmcraft_project::effect::insta360_fov_preset(*preset) {
+                write(e, "frame_range", range);
+                write(e, "fov", fov);
+                write(e, "distortion", distortion);
+                // Only the look that is a view rather than an angle moves the aim; the others
+                // leave whatever Pan/Tilt/Roll the editor set alone. An index the table has not got
+                // writes nothing at all.
+                if let Some(tilt) = tilt {
+                    write(e, "tilt", tilt);
+                }
+            }
+        }
+        ("frame_range", ParamValue::Float(range)) => {
+            let (fov, distortion) = filmcraft_project::effect::insta360_frame_range(*range);
+            write(e, "fov", fov);
+            write(e, "distortion", distortion);
+        }
+        _ => {}
+    }
+}
+
 /// The `interpolation` parameter; a missing or unknown name is linear.
 pub(crate) fn interpolation_p(p: &Value) -> filmcraft_project::Interpolation {
     str_p(p, "interpolation").map(parse_interpolation).unwrap_or_default()
@@ -4720,6 +4786,14 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             None
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        // A keyframe on a float the definition marks `fixed` (not animatable - the
+        // timeline's automation lanes use the same `Float && animatable` test) would
+        // only be motion the user cannot see or reach: Sphere Reframe's Frame Range
+        // is derived on every edit and the sync wipes its keyframes, so the diamond
+        // is refused. Stepped Bool/Choice parameters are different: a keyframe there
+        // does mean something to at least one renderer (Uniform Scale is the
+        // documented case), so the editor leaves them alone, as it always has.
+        let animatable = e.def().and_then(|d| d.param(&pid)).is_none_or(|d| d.animatable || !matches!(d.kind, filmcraft_project::ParamKind::Float { .. }));
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
@@ -4728,6 +4802,9 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
                 }
                 let added = !prm.remove_keyframe_at(mt_now);
+                if added && !animatable {
+                    return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
+                }
                 if added {
                     prm.add_keyframe(mt_now);
                     let value = p.get("value");

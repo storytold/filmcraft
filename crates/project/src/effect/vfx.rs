@@ -8,7 +8,7 @@
 
 use super::{
     ADJUST, BLUR, COLOR_CORR, DISTORT, EffectDef, EffectKind, GENERATE, IMAGE_CONTROL, KEYING, PERSPECTIVE, ParamDef, ParamKind, ParamValue, STYLIZE,
-    TRANSFORM, VIDEO, ang, b, ch, col, f, fs, grp, pt, txt, video,
+    TRANSFORM, VIDEO, ang, b, ch, col, f, fixed, fs, grp, pt, txt, video,
 };
 
 const IMMERSIVE: &[&str] = &["Video Effects", "Immersive Video"];
@@ -248,6 +248,92 @@ fn immersive() -> Vec<EffectDef> {
         vr("vr_rotate_sphere", "VR Rotate Sphere", vec![ang("tilt", "Tilt (X Axis)", 0.0), ang("pan", "Pan (Y Axis)", 0.0), ang("roll", "Roll (Z Axis)", 0.0)]),
         vr("vr_sharpen", "VR Sharpen", vec![fs("amount", "Sharpen Amount", 0.0, (0.0, 500.0), (0.0, 100.0), "", 0)]),
     ]
+}
+
+/// Our native re-creation (clean-room, mirroring the vendor plugin's Effect
+/// Controls layout): Sphere Reframe cuts a view from a stitched dual-fisheye
+/// frame, sized by FOV Control (which Frame Range and the Fov Preset write),
+/// aimed with Pan/Tilt and Roll, and letterboxes it to a resolution choice.
+pub(super) fn reframes() -> Vec<EffectDef> {
+    vec![video(
+        "vr_insta360_reframe",
+        "Sphere Reframe",
+        IMMERSIVE,
+        vec![
+            ch(
+                "resolution",
+                "Resolution",
+                &[
+                    "1080P 16:9 (1920x1080)",
+                    "1080P 9:16 (1080x1920)",
+                    "1080P 1:1 (1080x1080)",
+                    "1080P 2.35:1 (2538x1080)",
+                    "1080P 4:3 (1440x1080)",
+                    "1080P 3:4 (1080x1440)",
+                    "4K 16:9 (3840x2160)",
+                    "4K 9:16 (2160x3840)",
+                    "4K 1:1 (2160x2160)",
+                    "4K 2.35:1 (3840x1634)",
+                ],
+                0,
+            ),
+            ch("projection", "Projection", &["No Distortion", "Distortion"], 0),
+            // The vendor's four named looks, in its own order. MegaView stays the default: it is
+            // what a fresh instance of the plugin reads (76 / 88.0 / 0.95), which is also the
+            // default of the two controls the preset writes.
+            ch("fov_preset", "Fov Preset", &["TinyPlanet", "MegaView", "UltraWide", "Dewarp"], 1),
+            // Derived on every edit by the engine's companion sync (it drives `fov`
+            // and `distortion`), never read back at render time - keyframes here
+            // would be wiped by the next edit, so the parameter is not animatable.
+            fixed(fs("frame_range", "Frame Range", 76.0, (0.0, 100.0), (0.0, 100.0), "", 0)),
+            // The vendor aims its view with plain rotations: the plugin's own fields read
+            // `7x115.0°` - seven turns plus 115° - so these take any angle, held to ±36 000°
+            // (100 turns, the ceiling the Angle rows use) with the scrub range left at the
+            // single turn an editor actually drags. The renderer folds them with
+            // `rem_euclid(360)`, as every rotation is periodic.
+            fs("pan", "Pan", 0.0, (-36000.0, 36000.0), (-180.0, 180.0), "°", 1),
+            fs("tilt", "Tilt", 0.0, (-36000.0, 36000.0), (-90.0, 90.0), "°", 1),
+            fs("roll", "Roll", 0.0, (-36000.0, 36000.0), (-180.0, 180.0), "°", 1),
+            // The panel's hard stops: FOV Control runs the whole usable sphere (1° to 178°) and
+            // Distortion Control 0 to 1.8, both far past what the Frame Range slider reaches.
+            // Distortion Control is a distance, told in sphere radii: it says how far back from the
+            // sphere's centre the lens stands, and that is what lets a wound control show more of the
+            // sphere than FOV Control names on its own. Projection says through what that eye reads
+            // it - a cylinder, which keeps the world's verticals and its horizontals' converging
+            // heights straight, or the plain window, which lets both lean and (wound far enough round)
+            // brings the far side of the sphere into the frame at all: the Tiny Planet look. Stand the
+            // eye outside the sphere, past 1, and rays further off its axis than asin(1 / distance)
+            // miss the sphere clean; the view then closes into a circle of picture in a field of black.
+            fs("fov", "FOV Control", 88.0, (1.0, 178.0), (1.0, 178.0), "°", 1),
+            fs("distortion", "Distortion Control", 0.95, (0.0, 1.8), (0.0, 1.8), "", 2),
+        ],
+    )]
+}
+
+/// Parameter values written when Sphere Reframe's Fov Preset moves to one of the vendor's four
+/// named looks: (Frame Range, FOV Control, Distortion Control, and the Tilt that look aims at).
+/// Tiny Planet is a view as much as an angle - the planet is the ground under the camera, so the
+/// look aims at the nadir - while the other three frame straight ahead and leave the editor's own
+/// Tilt alone (`None`). Dragging Frame Range afterwards keeps syncing FOV Control and Distortion
+/// Control one way (through [`insta360_frame_range`]); editing those two never moves Frame Range.
+pub fn insta360_fov_preset(preset: u32) -> Option<(f64, f64, f64, Option<f64>)> {
+    match preset {
+        0 => Some((98.0, 155.0, 1.00, Some(-90.0))),
+        1 => Some((76.0, 88.0, 0.95, None)),
+        2 => Some((73.0, 79.0, 0.95, None)),
+        3 => Some((52.0, 100.0, 0.40, None)),
+        _ => None,
+    }
+}
+
+/// What Frame Range `range` (0–100) sets FOV Control and Distortion Control to, one way: the
+/// plugin maps the slider linearly from (20°, 0) at 0 to (150°, 0.95) at 100, which is what the
+/// panel reads back at 50 too (85°, 0.475). Typing into the two controls reaches past the slider's
+/// travel, which spans 20° to 150° and 0 to 0.95 of their wider run to 178° and 1.8. Editing FOV
+/// Control or Distortion Control never moves Frame Range back.
+pub fn insta360_frame_range(range: f64) -> (f64, f64) {
+    let r = range.clamp(0.0, 100.0);
+    ((20.0 + 1.3 * r).clamp(20.0, 150.0), (0.0095 * r).clamp(0.0, 1.0))
 }
 
 /// The new effect definitions (appended after the core set).
@@ -1059,6 +1145,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         ),
     ];
     v.extend(immersive());
+    v.extend(reframes());
     v
 }
 
@@ -1214,9 +1301,19 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
 mod tests {
     use super::*;
     use crate::effect::find_effect_by_name;
+
+    /// Frame Range is a control surface for `fov`/`distortion`, not a render
+    /// input: offering it as animatable invited keyframes nothing reads.
+    #[test]
+    fn insta360_reframe_frame_range_is_not_animatable() {
+        let d = find_effect_by_name("vr_insta360_reframe").expect("catalogue");
+        assert!(!d.param("frame_range").expect("param").animatable);
+        assert!(d.param("fov").expect("param").animatable, "the render-read controls stay animatable");
+    }
     use crate::{effect_defs, find_effect};
 
-    /// Premiere 26's Video Effects bin: every effect, in its folder (names are functional facts).
+    /// Premiere 26's Video Effects bin: every effect, in its folder (names are functional facts),
+    /// plus the one beyond-parity 360 re-cut, inside the Immersive Video folder.
     const CATALOGUE: &[(&str, &[&str])] = &[
         ("Adjust", &["Extract", "Levels", "Lighting Effects", "ProcAmp"]),
         (
@@ -1251,6 +1348,7 @@ mod tests {
                 "VR Projection",
                 "VR Rotate Sphere",
                 "VR Sharpen",
+                "Sphere Reframe",
             ],
         ),
         ("Keying", &["Alpha Adjust", "Color Key", "Logo Cutout", "Luma Key", "Track Matte Key", "Ultra Key"]),
@@ -1311,7 +1409,7 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 93);
+        assert_eq!(n, 94);
         assert_eq!(CATALOGUE.len(), 16);
         // Keep the 26 baseline above intact and check the additional Generate effect separately.
         let fill = find_effect_by_name("Fill").unwrap();
