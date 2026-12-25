@@ -152,6 +152,26 @@ pub enum FxOp {
         nx: f32,
         ny: f32,
     },
+    /// Spherize around (cx, cy); a radius under half a pixel leaves the image alone.
+    Spherize {
+        cx: f32,
+        cy: f32,
+        r: f32,
+    },
+    /// Wave Warp's sine displacement across the unit direction (ux, uy); `phase` is reduced into
+    /// 0..2π so it keeps its precision as an f32 at any time.
+    WaveWarp {
+        height: f32,
+        width: f32,
+        ux: f32,
+        uy: f32,
+        phase: f32,
+    },
+    /// Corner Pin's projective inverse map (destination pixel → unit square, row-major; None:
+    /// nothing moves).
+    CornerPin {
+        inv: Option<[f64; 9]>,
+    },
     /// Wrap-around shift (dx, dy already reduced into 0..w, 0..h), mixed with the original.
     Offset {
         dx: f32,
@@ -251,6 +271,9 @@ pub const GPU_EFFECTS: &[&str] = &[
     "horizontal_flip",
     "vertical_flip",
     "mirror",
+    "spherize",
+    "wave_warp",
+    "corner_pin",
     "offset",
     "asc_cdl",
     "channel_mix",
@@ -505,6 +528,23 @@ impl FxOp {
                 let ang = (f(e, "angle", cx) as f64).to_radians();
                 FxOp::Mirror { cx: c.x as f32, cy: c.y as f32, nx: ang.cos() as f32, ny: ang.sin() as f32 }
             }
+            "spherize" => {
+                let img = Image { w, h, px: Vec::new() };
+                let c = crate::vfx::pv(e, "center", cx, &img);
+                FxOp::Spherize { cx: c.x as f32, cy: c.y as f32, r: f(e, "radius", cx) * cx.px_scale }
+            }
+            "wave_warp" => {
+                let dir = (f(e, "direction", cx) as f64).to_radians();
+                let phase = (cx.seconds * f(e, "speed", cx) as f64 * std::f64::consts::TAU).rem_euclid(std::f64::consts::TAU);
+                FxOp::WaveWarp {
+                    height: f(e, "height", cx) * cx.px_scale,
+                    width: (f(e, "width", cx) * cx.px_scale).max(1.0),
+                    ux: dir.sin() as f32,
+                    uy: -dir.cos() as f32,
+                    phase: phase as f32,
+                }
+            }
+            "corner_pin" => FxOp::CornerPin { inv: crate::vfx::corner_pin_inverse(e, cx, w, h) },
             "offset" => {
                 let img = Image { w, h, px: Vec::new() };
                 let s = point(e, "shift", cx, &img);
@@ -699,6 +739,9 @@ impl FxOp {
                     && r.inv.as_ref().is_none_or(|m| [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite() && v.abs() < 1e7))
             }
             FxOp::Mirror { cx, cy, nx, ny } => fin(&[*cx, *cy, *nx, *ny]),
+            FxOp::Spherize { cx, cy, r } => fin(&[*cx, *cy, *r]),
+            FxOp::WaveWarp { height, width, ux, uy, phase } => fin(&[*height, *width, *ux, *uy, *phase]),
+            FxOp::CornerPin { inv } => inv.as_ref().is_none_or(|m| m.iter().all(|v| (*v as f32).is_finite())),
             FxOp::Offset { dx, dy, blend } => fin(&[*dx, *dy, *blend]),
             FxOp::AscCdl { slope, offset, power, sat } => fin(slope) && fin(offset) && fin(power) && sat.is_finite(),
             FxOp::ChannelMix { m } => m.iter().all(|r| fin(r)),
@@ -939,6 +982,38 @@ impl FxOp {
                             row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear(rx as f32, ry as f32));
                         }
                     }
+                });
+            }
+            FxOp::Spherize { cx, cy, r } => {
+                let (c, r) = ((*cx as f64, *cy as f64), *r as f64);
+                if r < 0.5 {
+                    return;
+                }
+                crate::effects::warp(img, |x, y| {
+                    let (dx, dy) = (x - c.0, y - c.1);
+                    let d = dx.hypot(dy);
+                    if d >= r || d < 1e-9 {
+                        return (x, y);
+                    }
+                    let n = d / r;
+                    let k = 1.0 - 0.5 * (1.0 - n * n).sqrt();
+                    (c.0 + dx * k, c.1 + dy * k)
+                });
+            }
+            FxOp::WaveWarp { height, width, ux, uy, phase } => {
+                let (hgt, wid, ux, uy, phase) = (*height as f64, *width as f64, *ux as f64, *uy as f64, *phase as f64);
+                crate::effects::warp(img, |x, y| {
+                    let along = x * ux + y * uy;
+                    let off = hgt * (along / wid * std::f64::consts::TAU - phase).sin();
+                    (x - uy * off, y + ux * off)
+                });
+            }
+            FxOp::CornerPin { inv } => {
+                let Some(m) = inv else { return };
+                let (w, h) = (img.w as f64, img.h as f64);
+                crate::effects::warp_opt(img, |x, y| {
+                    let (u, v) = crate::vfx::h_apply(m, x, y)?;
+                    (u >= -1e-3 && v >= -1e-3 && u <= 1.0 + 1e-3 && v <= 1.0 + 1e-3).then_some((u * w, v * h))
                 });
             }
             FxOp::Offset { dx, dy, blend } => {
