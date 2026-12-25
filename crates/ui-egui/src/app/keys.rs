@@ -3,7 +3,10 @@
 //! apply to `FireSource::Key` only.
 
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use serde_json::{Value, json};
+
+use crate::dock::LayoutExt as _;
 
 use super::{FilmcraftApp, PanelKind, menus};
 
@@ -57,6 +60,19 @@ impl FilmcraftApp {
         let from_toolbar = matches!(fired.source, FireSource::Pointer | FireSource::Access);
         match menus::invoke_with_paste(self, ctx, &id, params, pasted) {
             Ok(_) if from_toolbar && matches!(id.as_str(), "transcript.extract" | "transcript.lift") => self.ui.transcript_sel = None,
+            Ok(_) if fired.source == FireSource::Key && id == "window.panel.MediaBrowser" => {
+                // Opening the dock tab alone leaves focus in the old panel. The next
+                // keyboard command must use the Media Browser's own shortcut scope.
+                self.dock_focus = Some(PanelKind::MediaBrowser);
+                // DockArea brings a floating target window forward itself. A docked
+                // target also needs OS focus when a child window sent the shortcut.
+                if self.ui.dock.is_docked(PanelKind::MediaBrowser)
+                    && self.native_window_focused == Some(false)
+                    && ctx.input(|input| input.raw.viewports.iter().any(|(id, info)| *id != egui::ViewportId::ROOT && info.focused == Some(true)))
+                {
+                    WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Focus);
+                }
+            }
             Ok(_) => {}
             Err(e) => self.ui.status = e,
         }
