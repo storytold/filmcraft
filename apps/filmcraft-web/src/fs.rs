@@ -416,6 +416,19 @@ fn write_key(path: &str) -> String {
     }
 }
 
+/// Subtrees of the durable OPFS store that Browser Recovery owns. Ordinary file writes must not
+/// touch them, whichever way the path is spelled (the key collapses repeated separators).
+fn reserved_opfs(path: &str) -> Option<&'static str> {
+    let key = write_key(path);
+    if key.starts_with("/opfs/media/") {
+        Some("the recovery media folder is reserved")
+    } else if key.starts_with("/opfs/recovery/") {
+        Some("the recovery folder is reserved")
+    } else {
+        None
+    }
+}
+
 fn record_write(fs: &mut Fs, path: &str, export: Option<u64>) {
     fs.write_seq = fs.write_seq.saturating_add(1);
     fs.last_writes.insert(write_key(path), (fs.write_seq, export));
@@ -451,8 +464,8 @@ impl WebServices {
     }
 
     fn write_file_inner(&self, path: &str, data: &[u8], export: Option<u64>) -> io::Result<()> {
-        if write_key(path).starts_with("/opfs/media/") {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{path}: the recovery media folder is reserved")));
+        if let Some(reason) = reserved_opfs(path) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{path}: {reason}")));
         }
         if FS.with(|fs| matches!(fs.borrow().entries.get(path), Some(Entry::Blob { .. }))) {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{path}: an imported media file occupies this path")));
@@ -923,6 +936,18 @@ mod exclusive_write_tests {
         assert_eq!(host.read_file_bounded(path, 100).unwrap(), b"project bytes");
         assert_eq!(host.file_size(path).unwrap(), 13);
         FS.with(|fs| fs.borrow_mut().opfs_mem.remove(&write_key(path)));
+    }
+
+    #[test]
+    fn the_recovery_folder_is_reserved_in_every_spelling() {
+        let host = WebServices;
+        FS.with(|fs| fs.borrow_mut().opfs_mem.clear());
+        for path in ["/opfs/recovery/snapshot.fcproj", "/opfs//recovery//snapshot.fcproj", "/opfs/recovery/meta.json", "/opfs/media/x.wav"] {
+            assert_eq!(host.write_file(path, b"copy").unwrap_err().kind(), io::ErrorKind::PermissionDenied, "{path}");
+        }
+        assert!(FS.with(|fs| fs.borrow().opfs_mem.is_empty()));
+        assert!(reserved_opfs("/opfs/recoveryx/a").is_none());
+        assert!(reserved_opfs("/exports/recovery/a").is_none());
     }
 
     #[test]
