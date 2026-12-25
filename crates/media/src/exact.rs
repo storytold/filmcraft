@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use filmcraft_frame::{AudioBuffer, VideoFrame};
+use filmcraft_time::Tick;
 
 use crate::{AudioStreamInfo, FrameRequest, MediaInfo, MediaSource, Result, SharedSource, cancel, raw};
 
@@ -51,5 +52,8 @@ impl MediaSource for Exact {
     }
     fn reel(&self) -> Option<String> {
         self.0.reel()
+    }
+    fn rendered(&self, span: Tick) {
+        self.0.rendered(span)
     }
 }
