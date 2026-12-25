@@ -174,7 +174,9 @@ fn dragging_a_clip_to_another_track_carries_its_fade_in_the_preview() {
         d.pointer(p, None);
     }
     // mid-drag: the fade previews where the drop will put it, on the V2 row, still keeping its
-    // offset to the clip
+    // offset to the clip (a running drag's preview lands on the next frame: updates repaint
+    // instead of discarding, so multi-pass frames do not string together)
+    d.frames(1);
     let tr_mid = d.rect(&format!("timeline.transition.{}", tr0.id.0));
     let clip_mid = d.rect(&format!("timeline.clip.{}", a0.id.0));
     // a transition's band is inside the destination row, below the row's top and above its bottom
@@ -183,6 +185,11 @@ fn dragging_a_clip_to_another_track_carries_its_fade_in_the_preview() {
     let gap_mid = tr_mid.min.x - clip_mid.min.x;
     assert!((gap_mid - gap_before).abs() < 1.0, "fade lagged: gap {gap_before} -> {gap_mid}");
     d.pointer(pos2(x0 + 140.0, v2_rect.center().y), Some(false));
+    // the release pass itself draws the committed clip (Commit discards, rerunning this frame):
+    // no further move or frame is needed for the final frame to be right
+    let clip_done = d.rect(&format!("timeline.clip.{}", a0.id.0));
+    assert!(clip_done.min.y >= v2_row.min.y && clip_done.max.y <= v2_row.max.y + 1.0, "the release pass already draws the clip on V2: {clip_done:?}");
+    assert!((clip_done.min.x - a_rect.min.x - 140.0).abs() < 4.0, "the release pass already draws the clip at the drop: {clip_done:?} from {a_rect:?}");
     let q1 = d.sequence();
     assert!(q1.video_tracks[0].transitions.is_empty(), "the fade left V1");
     let v2t = q1.video_tracks.iter().find(|t| t.id == v2).unwrap();
@@ -213,4 +220,51 @@ fn a_clip_dragged_to_another_track_takes_its_volume_line_along() {
     assert!(clip_now.left() - home.left() > 10.0, "premise: the drag shows the clip later");
     let lag = (line.left() - clip_now.left()) - (line_home.left() - home.left());
     assert!(lag.abs() < 2.0, "the line {line:?} goes with its clip {clip_now:?}");
+}
+
+/// A running value-line drag previews on the frame after the last move, with no further pointer
+/// move: updates repaint into the next frame instead of discarding this one, so stopping the
+/// pointer still leaves the line drawn at its last level one frame later.
+#[test]
+fn a_volume_line_drag_previews_without_another_pointer_move() {
+    let mut d = zoomed(demo_session());
+    let clip = d.sequence().audio_tracks[0].items[0].id;
+    let key = format!("timeline.clip.{}.volume", clip.0);
+    let line = d.rect(&key);
+    let press = line.center();
+    d.pointer(press, Some(true));
+    for i in 1..=6 {
+        d.pointer(pos2(press.x, press.y - 2.0 * i as f32), None);
+    }
+    // pointer stopped, button still down: the drag update requested a repaint, and that frame shows the line at the pointer
+    assert_eq!(
+        d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+        std::time::Duration::ZERO,
+        "a running value-line drag must request a repaint"
+    );
+    d.frames(1);
+    let moved = d.rect(&key);
+    assert!(moved.min.y < line.min.y - 8.0, "the line {line:?} -> {moved:?} did not follow the last move");
+    d.pointer(pos2(press.x, press.y - 12.0), Some(false));
+}
+
+/// Escape cancels a running clip drag in the pass carrying the Escape (Cancel discards,
+/// rerunning that frame): the clip is drawn back home with no further move or frame.
+#[test]
+fn an_escaped_clip_drag_draws_back_home_in_the_cancel_pass() {
+    let mut d = harness();
+    let q0 = d.sequence();
+    let a0 = q0.video_tracks[0].items[0].clone();
+    let key = format!("timeline.clip.{}", a0.id.0);
+    let home = d.rect(&key);
+    let y = home.center().y;
+    let x0 = home.left() + 110.0;
+    d.pointer(pos2(x0, y), Some(true));
+    for i in 1..=6 {
+        d.pointer(pos2(x0 + 10.0 * i as f32, y), None);
+    }
+    assert_ne!(d.rect(&key), home, "premise: the drag moved the clip before Escape");
+    d.harness.input_mut().events.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+    d.frames(1);
+    assert_eq!(d.rect(&key), home, "the cancel pass already draws the clip back home");
 }
