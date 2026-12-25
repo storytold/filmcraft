@@ -1310,11 +1310,11 @@ fn import_paths(
                 Ok(r) => {
                     sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
                     reports.push(r);
-                    outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                    outcomes.push(import_outcome(path, None, false, false, outcome_bin));
                 }
                 Err(e) => {
                     let e = e.to_string();
-                    outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                    outcomes.push(import_outcome(path, Some(&e), deferred, false, outcome_bin));
                     errors.push(e);
                 }
             }
@@ -1322,70 +1322,70 @@ fn import_paths(
         }
         // So does a timeline document or a caption file: neither is a frame.
         let sequence = match interpretations.get(path.as_str()).copied() {
-            Some(v) => v && !crate::media_browser::is_document(&path),
-            None => (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)),
+            Some(v) => v && !crate::media_browser::is_document(path),
+            None => (as_sequence && !crate::media_browser::is_document(path)) || (detect && detect_image_sequence(s, path)),
         };
         if sequence {
-            let (imported, deferred) = crate::media_pool::deferring(|| import_image_sequence_at_rate(s, &path, bin, image_sequence_rate));
+            let (imported, deferred) = crate::media_pool::deferring(|| import_image_sequence_at_rate(s, path, bin, image_sequence_rate));
             match imported {
                 Ok((id, frames, missing)) => {
                     ids.push(id.0);
                     image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
-                    outcomes.push(import_outcome(&path, None, false, true, outcome_bin));
+                    outcomes.push(import_outcome(path, None, false, true, outcome_bin));
                 }
                 Err(e) => {
                     let e = format!("{path}: {e}");
-                    outcomes.push(import_outcome(&path, Some(&e), deferred, true, outcome_bin));
+                    outcomes.push(import_outcome(path, Some(&e), deferred, true, outcome_bin));
                     errors.push(e);
                 }
             }
             continue;
         }
         // Media files through the host's reader (no whole-file read) when it has one.
-        let streamed = filmcraft_media::is_importable(std::path::Path::new(&path)) && s.services.reader(&path).is_some();
-        let (read, read_deferred) = crate::media_pool::deferring(|| if streamed { Ok(Vec::new()) } else { s.services.read_file(&path) });
+        let streamed = filmcraft_media::is_importable(std::path::Path::new(&path)) && s.services.reader(path).is_some();
+        let (read, read_deferred) = crate::media_pool::deferring(|| if streamed { Ok(Vec::new()) } else { s.services.read_file(path) });
         match read {
             Ok(_) if streamed => {
-                let (imported, deferred) = crate::media_pool::deferring(|| import_streamed(s, &path, bin));
+                let (imported, deferred) = crate::media_pool::deferring(|| import_streamed(s, path, bin));
                 match imported {
                     Ok(id) => {
                         ids.push(id.0);
-                        outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                        outcomes.push(import_outcome(path, None, false, false, outcome_bin));
                     }
                     Err(e) => {
                         let e = format!("{path}: {e}");
-                        outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                        outcomes.push(import_outcome(path, Some(&e), deferred, false, outcome_bin));
                         errors.push(e);
                     }
                 }
             }
             Ok(b) => {
-                if let Some(fmt) = crate::captions::detect(&path, &b) {
-                    let (imported, deferred) = crate::media_pool::deferring(|| crate::captions::import(s, &path, &b, fmt, None, None));
+                if let Some(fmt) = crate::captions::detect(path, &b) {
+                    let (imported, deferred) = crate::media_pool::deferring(|| crate::captions::import(s, path, &b, fmt, None, None));
                     match imported {
                         Ok(r) => {
                             reports.push(r);
-                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                            outcomes.push(import_outcome(path, None, false, false, outcome_bin));
                         }
                         Err(e) => {
                             let e = format!("{path}: {e}");
-                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            outcomes.push(import_outcome(path, Some(&e), deferred, false, outcome_bin));
                             errors.push(e);
                         }
                     }
-                } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
-                    let (imported, deferred) = crate::media_pool::deferring(|| crate::interchange::import_with_owner(s, &path, &b, fmt, bin, owner));
+                } else if let Some(fmt) = crate::interchange::detect(path, &b) {
+                    let (imported, deferred) = crate::media_pool::deferring(|| crate::interchange::import_with_owner(s, path, &b, fmt, bin, owner));
                     match imported {
                         Ok(r) => {
                             sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
                             reports.push(r);
-                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                            outcomes.push(import_outcome(path, None, false, false, outcome_bin));
                         }
                         Err(e) => {
                             let e = e.to_string();
                             let prefix = format!("{path}: ");
                             let e = if e.starts_with(&prefix) { e } else { format!("{path}: {e}") };
-                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            outcomes.push(import_outcome(path, Some(&e), deferred, false, outcome_bin));
                             errors.push(e);
                         }
                     }
@@ -1397,27 +1397,27 @@ fn import_paths(
                                 preset_names.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
                             }
                             reports.push(r);
-                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                            outcomes.push(import_outcome(path, None, false, false, outcome_bin));
                         }
                         Err(e) => {
                             let e = format!("{path}: {e}");
-                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            outcomes.push(import_outcome(path, Some(&e), deferred, false, outcome_bin));
                             errors.push(e);
                         }
                     }
                 } else {
-                    let (imported, deferred) = crate::media_pool::deferring(|| import_bytes(s, &path, b.into(), bin));
+                    let (imported, deferred) = crate::media_pool::deferring(|| import_bytes(s, path, b.into(), bin));
                     if !deferred {
-                        s.abandon_interchange_preflight_for_document(owner.unwrap_or(&path), &path);
+                        s.abandon_interchange_preflight_for_document(owner.unwrap_or(path), path);
                     }
                     match imported {
                         Ok(id) => {
                             ids.push(id.0);
-                            outcomes.push(import_outcome(&path, None, false, false, outcome_bin));
+                            outcomes.push(import_outcome(path, None, false, false, outcome_bin));
                         }
                         Err(e) => {
                             let e = format!("{path}: {e}");
-                            outcomes.push(import_outcome(&path, Some(&e), deferred, false, outcome_bin));
+                            outcomes.push(import_outcome(path, Some(&e), deferred, false, outcome_bin));
                             errors.push(e);
                         }
                     }
@@ -1425,10 +1425,10 @@ fn import_paths(
             }
             Err(e) => {
                 if !read_deferred {
-                    s.abandon_interchange_preflight_for_document(owner.unwrap_or(&path), &path);
+                    s.abandon_interchange_preflight_for_document(owner.unwrap_or(path), path);
                 }
                 let e = format!("{path}: {e}");
-                outcomes.push(import_outcome(&path, Some(&e), read_deferred, false, outcome_bin));
+                outcomes.push(import_outcome(path, Some(&e), read_deferred, false, outcome_bin));
                 errors.push(e);
             }
         }
