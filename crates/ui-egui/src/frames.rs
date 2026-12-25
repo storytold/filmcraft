@@ -52,7 +52,7 @@ const WARM_PRIO: u32 = 60;
 
 /// At most this many warm-up jobs queued at once, so a bulk import cannot flood the queue
 /// ahead of work somebody is waiting to see.
-const MAX_WARM_QUEUED: usize = 128;
+const MAX_WARM_QUEUED: usize = 256;
 
 /// Warm-up may hold at most this much of the frame cache (see also a quarter of the budget).
 const MAX_WARM_BYTES: usize = 192 << 20;

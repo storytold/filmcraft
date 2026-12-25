@@ -396,7 +396,7 @@ impl FilmcraftApp {
         // a frame server rebuilt by sync_pool (another project opened) gets its wake-up now: no
         // poll asks for the next frame, so its finished frames would wait for the mouse (#2438 review)
         self.frames.set_context(ctx);
-        self.warm_thumbnails();
+        self.warm_thumbnails(ctx.pixels_per_point());
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_media_refresh(ctx, now);
