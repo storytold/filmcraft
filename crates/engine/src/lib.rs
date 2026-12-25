@@ -942,7 +942,14 @@ impl Session {
         export_tools::pump_queue(self, false);
         let t0 = web_time::Instant::now();
         while let Some(j) = self.stepped.first_mut() {
-            match j.exporter.step(&j.provider, &j.progress) {
+            let step = j.exporter.step(&j.provider, &j.progress);
+            // before the result: whoever sees that asks for the media the export went without
+            if !matches!(step, Ok(filmcraft_export::Step::Progress | filmcraft_export::Step::Pending))
+                && let Some(offline) = self.export_offline.get(&j.job)
+            {
+                *offline.lock().unwrap_or_else(|e| e.into_inner()) = j.provider.offline_used();
+            }
+            match step {
                 Ok(filmcraft_export::Step::Progress) => {}
                 Ok(filmcraft_export::Step::Pending) => return true,
                 Ok(filmcraft_export::Step::Done(r)) => {

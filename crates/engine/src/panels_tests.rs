@@ -218,6 +218,397 @@ fn events_show_a_finished_exports_warnings() {
     }
 }
 
+/// A message names three files, each short enough to leave room for the others, and counts the rest.
+#[test]
+fn a_message_shortens_long_names_and_counts_the_rest() {
+    let mut s = Session::default();
+    let media = |name: String, status| crate::media_pool::OfflineMedia { item: 1, name, path: String::new(), status, error: String::new() };
+    let long = format!("{}.mov", "가".repeat(200));
+    let list = vec![media(long, "missing"), media("b.mov".into(), "unreadable"), media("c.mov".into(), "missing"), media("d.mov".into(), "missing")];
+    s.export_offline.insert(7, std::sync::Arc::new(std::sync::Mutex::new(list)));
+    let text = crate::panels::unavailable_media(&s, [7]).unwrap();
+    assert!(text.ends_with(".mov (missing), b.mov (unreadable), c.mov (missing) and 1 more"), "{text}");
+    assert!(text.chars().count() < 120, "{text}");
+    assert_eq!(crate::panels::unavailable_media(&s, [8]), None);
+}
+
+/// The queue's last message names the media its exports went without: the message of the one that
+/// missed it is gone by then. The last export's own message does not take its place, and why that
+/// one failed still shows. A queue that used all its media ends as before. Quick Export says it as
+/// Export does.
+#[test]
+fn a_queue_and_a_quick_export_say_which_media_they_went_without() {
+    let dir = crate::media_test_util::tmp_dir("queue-messages");
+    let gone = dir.join("gone.wav");
+    crate::media_test_util::write_wav(&gone, 0.25);
+    let mut s = Session::default();
+    let sequence = |s: &mut Session, item: Option<u64>| {
+        let seq = s.execute("file.newSequence", json!({"width": 64, "height": 48, "fps": 24})).unwrap()["item"].as_u64();
+        let item = item.unwrap_or_else(|| s.execute("file.newColorMatte", json!({"color": "#ff6600", "seconds": 0.25})).unwrap()["item"].as_u64().unwrap());
+        s.execute("timeline.place", json!({"item": item, "time": 0})).unwrap();
+        seq
+    };
+    sequence(&mut s, None);
+    let good = s.state.active_sequence.unwrap();
+    let tone = s.execute("file.import", json!({"paths": [gone.to_string_lossy()]})).unwrap()["items"][0].as_u64();
+    sequence(&mut s, tone);
+    let bad = s.state.active_sequence.unwrap();
+    let saved = dir.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    // the messages of a queue of `order`; None can't write its file: its folder is a file
+    let run = |order: &[Option<filmcraft_project::ItemId>]| -> Vec<(String, bool)> {
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": saved})).unwrap();
+        for (i, seq) in order.iter().enumerate() {
+            s.state.active_sequence = Some(seq.unwrap_or(good));
+            let folder = if seq.is_some() { dir.clone() } else { dir.join("p.fcproj") };
+            s.execute("export.queue.add", json!({"format": "wav", "path": folder.join(format!("{}-{i}.wav", order.len())).to_string_lossy()})).unwrap();
+        }
+        s.drain_events();
+        s.execute("export.queue.start", json!({})).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while s.export_queue.is_active() && std::time::Instant::now() < until {
+            s.poll_persistence();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        s.poll_persistence();
+        s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, error } = e { Some((message, error)) } else { None }).collect()
+    };
+    let (good, bad) = (Some(good), Some(bad));
+    assert_eq!(run(&[good, good]), [("Export queue finished".to_string(), false)]);
+    let end = ("Export queue finished, without some media: gone.wav (missing)".to_string(), true);
+    for order in [[bad, good], [good, bad], [bad, bad]] {
+        let toasts = run(&order);
+        assert_eq!(toasts.last(), Some(&end), "{toasts:?}");
+        let own = toasts.iter().filter(|(m, error)| *error && m.starts_with("Queue: ") && m.ends_with("gone.wav (missing)")).count();
+        assert_eq!(own, order.iter().filter(|seq| **seq == bad).count(), "{toasts:?}");
+    }
+    // the reason of a last export that failed is in the message the window ends on, either way
+    let toasts = run(&[good, None]);
+    assert!(toasts.contains(&("Export queue finished (1 failed)".into(), true)), "{toasts:?}");
+    assert!(matches!(toasts.last(), Some((m, true)) if m.contains("2-1.wav failed: I/O")), "{toasts:?}");
+    let toasts = run(&[bad, None]);
+    let start = "Export queue finished (1 failed), without some media: gone.wav (missing); Queue: Sequence 01 → 2-1.wav failed: I/O";
+    assert!(matches!(toasts.last(), Some((m, true)) if m.starts_with(start)), "{toasts:?}");
+
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": saved})).unwrap();
+    s.state.active_sequence = bad;
+    s.drain_events();
+    let r = s.execute("export.quick", json!({"path": dir.join("quick.wav").to_string_lossy(), "preset": "Waveform Audio 48 kHz 16-bit"})).unwrap();
+    let job = s.jobs.iter().find(|j| r["job"] == j.id).unwrap().clone();
+    assert_eq!(job.kind, crate::JobKind::QuickExport);
+    while job.result.lock().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    s.poll_persistence();
+    let toasts: Vec<_> = s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).collect();
+    assert!(matches!(&toasts[..], [m] if m.starts_with("Quick Export ") && m.ends_with("gone.wav (missing)")), "{toasts:?} {:?}", job.result.lock().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session for the export queue in its own folder: a complete sequence, one whose only clip is a
+/// sound file that is gone, and a long one with that clip.
+struct QueueRuns {
+    dir: std::path::PathBuf,
+    good: filmcraft_project::ItemId,
+    bad: filmcraft_project::ItemId,
+    long: filmcraft_project::ItemId,
+    added: usize,
+}
+
+impl QueueRuns {
+    fn new(name: &str) -> (Self, Session) {
+        let dir = crate::media_test_util::tmp_dir(name);
+        let gone = dir.join("gone.wav");
+        crate::media_test_util::write_wav(&gone, 0.25);
+        let mut s = Session::default();
+        let tone = s.execute("file.import", json!({"paths": [gone.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+        let mut matte = |seconds: f64| s.execute("file.newColorMatte", json!({"color": "#ff6600", "seconds": seconds})).unwrap()["item"].as_u64().unwrap();
+        let (short, hour) = (matte(0.25), matte(3600.0));
+        let mut sequence = |items: &[u64]| {
+            s.execute("file.newSequence", json!({"width": 64, "height": 48, "fps": 24})).unwrap();
+            for item in items {
+                s.execute("timeline.place", json!({"item": item, "time": 0})).unwrap();
+            }
+            s.state.active_sequence.unwrap()
+        };
+        let (good, bad, long) = (sequence(&[short]), sequence(&[tone]), sequence(&[hour, tone]));
+        let saved = dir.join("p.fcproj");
+        s.execute("file.saveAs", json!({"path": saved.to_string_lossy()})).unwrap();
+        std::fs::remove_file(&gone).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": saved.to_string_lossy()})).unwrap();
+        (Self { dir, good, bad, long, added: 0 }, s)
+    }
+
+    /// Queues `seq`; not `writable`: its folder is a file, so its export fails.
+    fn add(&mut self, s: &mut Session, seq: filmcraft_project::ItemId, writable: bool) -> u64 {
+        self.added += 1;
+        s.state.active_sequence = Some(seq);
+        let folder = if writable { self.dir.clone() } else { self.dir.join("p.fcproj") };
+        let path = folder.join(format!("{}.wav", self.added));
+        s.execute("export.queue.add", json!({"format": "wav", "path": path.to_string_lossy()})).unwrap()["added"][0].as_u64().unwrap()
+    }
+
+    /// Queues an export that is refused as it starts, so it gets no job.
+    fn add_refused(&mut self, s: &mut Session) {
+        self.add(s, self.good, true);
+        s.export_queue.items.last_mut().unwrap().settings.caption_sidecar_every_frame = true;
+    }
+}
+
+/// Polls until no export runs or waits, `each` after every poll, and gives the last message.
+fn last_queue_message(s: &mut Session, mut each: impl FnMut(&mut Session)) -> Option<String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while s.export_queue.is_active() && std::time::Instant::now() < until {
+        s.poll_persistence();
+        each(s);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    s.poll_persistence();
+    s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).next_back()
+}
+
+/// A cancelled export leaves no file, so the queue's last message does not name what it missed.
+#[test]
+fn the_queues_last_message_leaves_out_a_cancelled_export() {
+    let (mut q, mut s) = QueueRuns::new("queue-cancelled");
+    let cancelled = q.add(&mut s, q.long, true);
+    q.add(&mut s, q.good, true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let job = s.export_queue.items[0].job.unwrap();
+    let mut asked = false;
+    let message = last_queue_message(&mut s, |s| {
+        // once it has come to its media, which is at the start
+        if !asked && s.jobs.iter().any(|j| j.id == job && j.progress.fraction() > 0.0) {
+            s.execute("export.queue.cancel", json!({"id": cancelled})).unwrap();
+            asked = true;
+        }
+    });
+    assert_eq!(s.export_queue.items[0].status, crate::export_tools::QueueStatus::Cancelled);
+    assert_eq!(s.export_offline[&job].lock().unwrap().len(), 1, "it was cancelled before it read its media: this proves nothing");
+    assert_eq!(message.as_deref(), Some("Export queue finished"));
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
+/// Cancelling the queue ends its run at once: an export added while the last one still stops is
+/// not said to have gone without the media an earlier one missed.
+#[test]
+fn a_cancelled_queue_is_not_part_of_the_next_run() {
+    let (mut q, mut s) = QueueRuns::new("queue-cancelled-run");
+    q.add(&mut s, q.bad, true);
+    q.add(&mut s, q.long, true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while s.export_queue.items[1].status != crate::export_tools::QueueStatus::Encoding && std::time::Instant::now() < until {
+        s.poll_persistence();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    s.execute("export.queue.cancel", json!({})).unwrap();
+    // nothing polled since, so the queue has not seen it stop
+    assert_eq!(s.export_queue.items[1].status, crate::export_tools::QueueStatus::Encoding);
+    q.add(&mut s, q.good, true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    assert_eq!(last_queue_message(&mut s, |_| ()).as_deref(), Some("Export queue finished"));
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
+/// The window shows the last message that comes, so the queue's also gives what another export
+/// that ended at the same time had to say.
+#[test]
+fn the_queues_last_message_keeps_that_of_another_export() {
+    let (mut q, mut s) = QueueRuns::new("queue-and-export");
+    q.add(&mut s, q.bad, true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let queued = s.export_queue.items[0].job.unwrap();
+    while !s.jobs.iter().any(|j| j.id == queued && j.result.lock().unwrap().is_some()) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let other = crate::Job::new(901, "Export one".into(), crate::JobKind::Export);
+    *other.result.lock().unwrap() = Some(Err("disk full".into()));
+    s.jobs.push(other);
+    let message = last_queue_message(&mut s, |_| ());
+    assert_eq!(message.as_deref(), Some("Export queue finished, without some media: gone.wav (missing); Export one failed: disk full"));
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
+/// An export that could not start has no job, and so no message of its own: the queue's last
+/// message says why, also of a run in one go that ends with it.
+#[test]
+fn the_queues_last_message_says_why_an_export_could_not_start() {
+    let (mut q, mut s) = QueueRuns::new("queue-refused");
+    for wait in [false, true] {
+        q.add(&mut s, q.good, true);
+        q.add_refused(&mut s);
+        s.execute("export.queue.start", json!({"wait": wait})).unwrap();
+        let message = last_queue_message(&mut s, |_| ()).unwrap_or_default();
+        assert!(message.starts_with("Export queue finished (1 failed); Queue: "), "wait {wait}: {message}");
+        assert!(message.contains(" failed: ") && message.contains("captionSidecarEveryFrame"), "wait {wait}: {message}");
+    }
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
+/// An export whose thread the system refuses does have a job, which has failed: the reason is said once.
+#[test]
+fn the_queues_last_message_says_once_why_a_thread_could_not_start() {
+    let (mut q, mut s) = QueueRuns::new("queue-no-thread");
+    q.add(&mut s, q.good, true);
+    crate::export_tools::REFUSE_NEXT_SPAWN.set(true);
+    s.execute("export.queue.start", json!({})).unwrap();
+    let message = last_queue_message(&mut s, |_| ()).unwrap_or_default();
+    assert!(message.starts_with("Export queue finished (1 failed); Queue: "), "{message}");
+    assert_eq!(message.matches("could not start the job").count(), 1, "{message}");
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
+/// The queue's last message is about the run that ended: not about the items of earlier runs that
+/// are still listed, but about those cleared while it ran, and an item tried again counts once.
+#[test]
+fn the_queues_last_message_is_about_its_own_run() {
+    let (mut q, mut s) = QueueRuns::new("queue-runs");
+    let (good, bad) = (q.good, q.bad);
+    let mut add = |s: &mut Session, seq, writable: bool| q.add(s, seq, writable);
+    let start = |s: &mut Session| s.execute("export.queue.start", json!({})).unwrap();
+    let (plain, without) = (Some("Export queue finished"), Some("Export queue finished, without some media: gone.wav (missing)"));
+
+    // the items of the first run stay listed
+    add(&mut s, bad, true);
+    start(&mut s);
+    assert_eq!(last_queue_message(&mut s, |_| ()).as_deref(), without);
+    add(&mut s, good, true);
+    start(&mut s);
+    assert_eq!(last_queue_message(&mut s, |_| ()).as_deref(), plain);
+    assert_eq!(s.export_queue.items.len(), 2);
+
+    // cleared as soon as it is done, with the next one running
+    add(&mut s, bad, true);
+    add(&mut s, good, true);
+    start(&mut s);
+    let mut cleared = false;
+    let message = last_queue_message(&mut s, |s| {
+        if !cleared && s.export_queue.items[2].status == crate::export_tools::QueueStatus::Done {
+            s.execute("export.queue.clear", json!({})).unwrap();
+            cleared = true;
+        }
+    });
+    assert!(cleared && s.export_queue.items.len() == 1, "{:?}", s.export_queue.items.len());
+    assert_eq!(message.as_deref(), without);
+
+    // stopped at its last item, a run is over; stopped before, Start goes on with it
+    add(&mut s, bad, true);
+    start(&mut s);
+    s.execute("export.queue.stop", json!({})).unwrap();
+    last_queue_message(&mut s, |_| ());
+    add(&mut s, good, true);
+    start(&mut s);
+    assert_eq!(last_queue_message(&mut s, |_| ()).as_deref(), plain);
+    add(&mut s, bad, true);
+    add(&mut s, good, true);
+    start(&mut s);
+    s.execute("export.queue.stop", json!({})).unwrap();
+    last_queue_message(&mut s, |_| ());
+    start(&mut s);
+    assert_eq!(last_queue_message(&mut s, |_| ()).as_deref(), without);
+
+    // tried again while the queue runs, it fails twice and counts once
+    let failing = add(&mut s, good, false);
+    add(&mut s, good, true);
+    start(&mut s);
+    let (mut again, mut messages) = (false, Vec::new());
+    last_queue_message(&mut s, |s| {
+        if !again && s.export_queue.items.iter().any(|i| i.id == failing && i.status == crate::export_tools::QueueStatus::Failed) {
+            s.execute("export.queue.retry", json!({"id": failing})).unwrap();
+            again = true;
+        }
+        messages.extend(s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }));
+    });
+    assert!(again && messages.iter().any(|m| m == "Export queue finished (1 failed)"), "{messages:?}");
+
+    // run in one go, the message gives the first three reasons
+    add(&mut s, bad, true);
+    for _ in 0..5 {
+        add(&mut s, good, false);
+    }
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let message = last_queue_message(&mut s, |_| ()).unwrap();
+    assert!(message.starts_with("Export queue finished (5 failed), without some media: gone.wav (missing); Queue: "), "{message}");
+    assert_eq!(message.matches(" failed: I/O").count(), 3, "{message}");
+    assert!(message.ends_with("; and 2 more failed"), "{message}");
+    let _ = std::fs::remove_dir_all(&q.dir);
+}
+
+/// A background export that failed, or finished with a clip's file missing, says so in a message:
+/// its progress bar goes away in both cases, as it does for an export that worked.
+#[test]
+fn an_export_that_failed_or_missed_media_shows_a_message() {
+    let dir = crate::media_test_util::tmp_dir("export-messages");
+    let gone = dir.join("gone.wav");
+    crate::media_test_util::write_wav(&gone, 1.0);
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 48, "fps": 24})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#ff6600", "seconds": 0.25})).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": matte, "track": "V1"})).unwrap();
+    // the messages an export to `path` leaves, once however often the jobs are polled
+    let messages = |s: &mut Session, path: &std::path::Path, cancel: bool| -> Vec<String> {
+        s.drain_events();
+        let r = s.execute("file.exportMedia", json!({"path": path.to_string_lossy(), "format": "wav"})).unwrap();
+        let job = s.jobs.iter().find(|j| r["job"] == j.id).unwrap().clone();
+        if cancel {
+            job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        while job.result.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        s.poll_persistence();
+        s.poll_persistence();
+        s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, error: true } = e { Some(message) } else { None }).collect()
+    };
+    assert_eq!(messages(&mut s, &dir.join("good.wav"), false), Vec::<String>::new());
+    // its folder can't be made: a file has that name
+    let failed = messages(&mut s, &dir.join("good.wav").join("a.wav"), false);
+    assert!(matches!(&failed[..], [m] if m.starts_with("Export ") && m.contains(" failed: I/O")), "{failed:?}");
+    assert_eq!(messages(&mut s, &dir.join("cancelled.wav"), true), Vec::<String>::new());
+    // two that fail between two polls share one message: a window shows only the last
+    for (id, name) in [(901, "one"), (902, "two")] {
+        let job = crate::Job::new(id, format!("Export {name}"), crate::JobKind::Export);
+        *job.result.lock().unwrap() = Some(Err("disk full".into()));
+        s.jobs.push(job);
+    }
+    s.poll_persistence();
+    let toasts: Vec<_> = s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).collect();
+    assert_eq!(toasts, ["Export one failed: disk full; Export two failed: disk full"]);
+    let tone = s.execute("file.import", json!({"paths": [gone.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": tone, "audioTrack": "A1", "time": 0})).unwrap();
+    // gone since the project was last open: the session reads no kept copy of it
+    let saved = dir.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": saved})).unwrap();
+    assert_eq!(messages(&mut s, &dir.join("missing.wav"), false), ["Export missing.wav finished without some of its media: gone.wav (missing)"]);
+    // the same of an export the host advances step by step, as the browser does
+    let (project, seq) = (s.project.clone(), s.state.active_sequence.unwrap());
+    let settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::Mjpeg,
+        path: dir.join("stepped.mov").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let job = crate::Job::new(990, "Export stepped.mov".into(), crate::JobKind::Export);
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
+    let exporter = filmcraft_export::Exporter::new(project, seq, &settings, &job.progress).unwrap();
+    s.export_offline.entry(990).or_default();
+    s.stepped.push(crate::SteppedJob { job: 990, exporter, provider, progress: job.progress.clone(), result: job.result.clone() });
+    s.jobs.push(job);
+    while s.pump_jobs(std::time::Duration::from_millis(1)) {}
+    s.drain_events();
+    s.poll_persistence();
+    let toasts: Vec<_> = s.drain_events().into_iter().filter_map(|e| if let crate::Event::Toast { message, .. } = e { Some(message) } else { None }).collect();
+    assert_eq!(toasts, ["Export stepped.mov finished without some of its media: gone.wav (missing)"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #620: project notes are saved in the project file; typing (one `merge` key) is one undo step.
 #[test]
 fn project_notes_are_saved_and_typing_is_one_undo_step() {
