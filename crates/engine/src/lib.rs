@@ -482,6 +482,20 @@ pub struct Targeting {
     pub audio_dest: Option<TrackId>,
 }
 
+/// The source patching and track targeting of a sequence by the tracks' places (`0` is V1 or A1) instead of their ids,
+/// so a frontend can keep it between runs and give it to another sequence: the project file does not hold it, and a
+/// track's id means nothing in another project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TargetingSetup {
+    /// The video track the source's picture goes to; `None` = unpatched.
+    pub video_dest: Option<usize>,
+    /// The audio track the source's sound goes to; `None` = unpatched.
+    pub audio_dest: Option<usize>,
+    pub video_targeted: Vec<usize>,
+    pub audio_targeted: Vec<usize>,
+}
+
 /// A gap on one track of the active sequence (see [`EditorState::gap_selection`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GapSelection {
@@ -1778,6 +1792,49 @@ impl Session {
         }
     }
 
+    /// The active sequence's patching and targeting by the tracks' places, or `None` while they are still the default
+    /// nobody set. A patch to a track that is gone counts as one to the first track, not as unpatched.
+    pub fn targeting_setup(&self) -> Option<TargetingSetup> {
+        let seq = self.setup_sequence()?;
+        let tg = self.state.targeting.get(&self.state.active_sequence?)?;
+        let place = |tracks: &[Track], id: Option<TrackId>| id.map(|id| tracks.iter().position(|t| t.id == id).unwrap_or(0));
+        let targeted = |tracks: &[Track]| -> Vec<usize> { tracks.iter().enumerate().filter(|(_, t)| tg.targeted.contains(&t.id)).map(|(i, _)| i).collect() };
+        Some(TargetingSetup {
+            video_dest: place(&seq.video_tracks, tg.video_dest),
+            audio_dest: place(&seq.audio_tracks, tg.audio_dest),
+            video_targeted: targeted(&seq.video_tracks),
+            audio_targeted: targeted(&seq.audio_tracks),
+        })
+    }
+
+    /// Gives the active sequence `setup`, unless its patching and targeting were already set: those win. A place the
+    /// sequence has no track at is left out of the targeting, and a patch to one goes to the first track of its kind.
+    /// `setup` is not trusted (it may come from an edited file). Returns whether it was applied.
+    /// A sequence without video or without audio tracks neither takes a setup nor gives one.
+    pub fn apply_targeting_setup(&mut self, setup: &TargetingSetup) -> bool {
+        let Some(id) = self.state.active_sequence else { return false };
+        if self.state.targeting.contains_key(&id) {
+            return false;
+        }
+        let Some(seq) = self.setup_sequence() else { return false };
+        let dest = |tracks: &[Track], place: Option<usize>| place.and_then(|i| tracks.get(i).or(tracks.first())).map(|t| t.id);
+        let targeted =
+            |tracks: &[Track], places: &[usize]| -> Vec<TrackId> { tracks.iter().enumerate().filter(|(i, _)| places.contains(i)).map(|(_, t)| t.id).collect() };
+        let tg = Targeting {
+            targeted: [targeted(&seq.video_tracks, &setup.video_targeted), targeted(&seq.audio_tracks, &setup.audio_targeted)].concat(),
+            video_dest: dest(&seq.video_tracks, setup.video_dest),
+            audio_dest: dest(&seq.audio_tracks, setup.audio_dest),
+        };
+        self.state.targeting.insert(id, tg);
+        true
+    }
+
+    /// The active sequence, if it has tracks of both kinds: a setup taken from one without would say "unpatched" for
+    /// the kind it lacks, and one given to it would leave the tracks added later unpatched and untargeted.
+    fn setup_sequence(&self) -> Option<&Sequence> {
+        self.active_sequence().filter(|q| !q.video_tracks.is_empty() && !q.audio_tracks.is_empty())
+    }
+
     /// The clip under the playhead on a targeted track, from top video track down, then audio.
     pub fn targeted_clip_at_playhead(&self) -> Option<(&Track, &TrackItem)> {
         let seq = self.active_sequence()?;
@@ -2017,6 +2074,8 @@ mod split_edit_ripple_trim_tests;
 mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
+#[cfg(test)]
+mod targeting_setup_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

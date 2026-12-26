@@ -157,6 +157,7 @@ impl FilmcraftApp {
             timeline_view_last: None,
             timeline_setup: None,
             timeline_setup_unsaved: false,
+            patching_seen: None,
             fps: 60.0,
             last_time: 0.0,
             tl: Default::default(),

@@ -366,6 +366,73 @@ fn a_projects_own_track_heights_win_over_the_kept_setup() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// (video destination, audio destination, targeted video places, targeted audio places) of the open sequence.
+fn patching(d: &mut Driver) -> (Option<usize>, Option<usize>, Vec<usize>, Vec<usize>) {
+    let app = d.app();
+    let tg = app.session.targeting();
+    let seq = app.session.active_sequence().unwrap();
+    let at = |tracks: &[filmcraft_project::Track], id: Option<filmcraft_project::TrackId>| id.and_then(|id| tracks.iter().position(|t| t.id == id));
+    let targeted = |tracks: &[filmcraft_project::Track]| -> Vec<usize> { (0..tracks.len()).filter(|i| tg.targeted.contains(&tracks[*i].id)).collect() };
+    (at(&seq.video_tracks, tg.video_dest), at(&seq.audio_tracks, tg.audio_dest), targeted(&seq.video_tracks), targeted(&seq.audio_tracks))
+}
+
+fn set_patching(d: &mut Driver) {
+    for p in [json!({"track": "V2", "sourcePatch": true}), json!({"track": "A1", "sourcePatch": false}), json!({"track": "A2", "targeted": false})] {
+        d.exec("timeline.setTargeting", p);
+    }
+}
+
+/// The V and A buttons (where the source goes) and the targeted tracks come back after a restart, by the tracks' places,
+/// since the project does not keep them. A sequence the user has not set up opens with that setup.
+#[test]
+fn the_source_patching_comes_back_after_a_restart() {
+    let data = data_dir("source-patch");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    let default = patching(&mut d);
+    set_patching(&mut d);
+    let set = patching(&mut d);
+    assert_ne!(set, default, "premise: the patching was changed");
+    d.frames(3);
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(patching(&mut d), set);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A sequence with fewer tracks shows what it can of the kept setup, and only showing it does not replace the setup.
+#[test]
+fn opening_a_smaller_sequence_keeps_the_source_patching() {
+    let data = data_dir("source-patch-smaller");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    set_patching(&mut d);
+    let set = patching(&mut d);
+    d.frames(3);
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    // a sequence that has only V1, the others deleted before the window opens
+    let mut session = demo_session();
+    while session.active_sequence().is_some_and(|q| q.video_tracks.len() > 1) {
+        session.execute("sequence.deleteTracks", json!({"video": "V2"})).unwrap();
+    }
+    session.prefs_path = Some(data.join("preferences.json"));
+    let mut d = Driver::open(session, with_snapshots(builder()));
+    d.frames(3);
+    assert_eq!(patching(&mut d).0, Some(0), "premise: V1 stands in for the missing V2");
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(patching(&mut d), set);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A setup that could not be written is not written again in every frame, but once more when the app closes.
 #[test]
 fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {

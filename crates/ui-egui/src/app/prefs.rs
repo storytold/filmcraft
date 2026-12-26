@@ -141,7 +141,8 @@ impl FilmcraftApp {
     }
 
     /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`]) across restarts: reads its file before the
-    /// first frame, and writes it after a change, once the pointer that drags the change is up.
+    /// first frame, and writes it after a change, once the pointer that drags the change is up. The source patching in
+    /// it is also given to each sequence shown that has none set.
     pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, closing: bool) {
         let Some(path) = self.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE)) else { return };
         if self.timeline_setup.is_none() {
@@ -150,9 +151,24 @@ impl FilmcraftApp {
             self.timeline_setup = Some(saved);
             return;
         }
-        let now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
+        let kept = self.timeline_setup.as_ref().and_then(|saved| saved.source_patching.clone());
+        if let Some(patching) = &kept {
+            self.session.apply_targeting_setup(patching);
+        }
+        let state = &self.session.state;
+        let shown = state.active_sequence.map(|id| (self.session.project_instance.clone(), id, state.targeting.get(&id).cloned()));
+        // Only a change made to the sequence while it is shown replaces the kept patching: showing a sequence with
+        // fewer tracks, or one set up earlier, does not.
+        let changed = matches!((&self.patching_seen, &shown), (Some((project, id, before)), Some((project_now, id_now, after)))
+            if std::sync::Arc::ptr_eq(project, project_now) && id == id_now && before != after);
+        let mut now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
+        now.source_patching = if changed { self.session.targeting_setup().or(kept) } else { kept };
+        if pointer_down {
+            return;
+        }
+        self.patching_seen = shown;
         let retry = closing && self.timeline_setup_unsaved;
-        if pointer_down || (self.timeline_setup.as_ref() == Some(&now) && !retry) {
+        if self.timeline_setup.as_ref() == Some(&now) && !retry {
             return;
         }
         let saved = now.save(&path);

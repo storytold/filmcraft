@@ -455,6 +455,8 @@ pub struct FilmcraftApp {
     timeline_setup: Option<state::TimelineSetup>,
     /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
     timeline_setup_unsaved: bool,
+    /// The sequence `keep_timeline_setup` last looked at (with its project) and the patching it had set then.
+    patching_seen: Option<(std::sync::Arc<()>, filmcraft_engine::project::ItemId, Option<filmcraft_engine::Targeting>)>,
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,
