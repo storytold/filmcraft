@@ -175,7 +175,12 @@ impl Bench {
 
     /// The peaks a monitor shows of `item` at this moment.
     fn monitor(&mut self, item: ItemId) -> Option<usize> {
-        request_peaks(&mut self.app, &self.ctx, item, 0).map(|p| p.len())
+        request_peaks(&mut self.app, &self.ctx, item, 0).map(|(list, _)| list.len())
+    }
+
+    /// Whether what a monitor shows of `item` at this moment is a part of a waveform that is still being made.
+    fn partial(&mut self, item: ItemId) -> bool {
+        request_peaks(&mut self.app, &self.ctx, item, 0).is_some_and(|(_, whole)| !whole)
     }
 
     /// Runs passes of the monitor showing `item` until `until` likes what it shows.
@@ -250,6 +255,49 @@ fn the_interface_does_not_open_the_file_of_a_clip_opened_in_the_source_monitor()
     assert!(!opened_on.contains(&std::thread::current().id()), "no pass of the interface opened the file");
 }
 
+/// Whether `shape` draws `words`.
+fn draws(shape: &egui::Shape, words: &str) -> bool {
+    match shape {
+        egui::Shape::Text(text) => text.galley.text() == words,
+        egui::Shape::Vec(shapes) => shapes.iter().any(|shape| draws(shape, words)),
+        _ => false,
+    }
+}
+
+/// What is not read yet looks like silence: the Source monitor says that its waveform is still being made until all of
+/// it is there.
+#[test]
+fn the_source_monitor_says_a_waveform_is_still_being_made_until_it_is_whole() {
+    let mut bench = Bench::new();
+    let (item, file) = bench.sound(40, Some(20));
+    let session = std::mem::take(&mut bench.app.session);
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        crate::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session, &cc.egui_ctx)
+    });
+    harness.step();
+    harness.state_mut().session.execute("source.open", serde_json::json!({"item": item.0})).unwrap();
+    let start = Instant::now();
+    while !file.reached.load(Ordering::SeqCst) {
+        harness.step();
+        assert!(start.elapsed() < PATIENCE / 2, "the premise: the read is under way");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let says = |harness: &egui_kittest::Harness<'_, FilmcraftApp>| harness.output().shapes.iter().any(|s| draws(&s.shape, "Generating waveform…"));
+    // the part that was read is on show now
+    harness.step();
+    harness.step();
+    assert!(says(&harness), "the rest is not read yet");
+    file.reading.set(true);
+    while harness.state().tl.peaks.get((item, 0)).is_none() {
+        harness.step();
+        assert!(start.elapsed() < PATIENCE / 2, "the whole waveform is kept");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    harness.step();
+    assert!(!says(&harness), "the whole waveform is there");
+}
+
 #[test]
 fn a_waveform_stays_on_show_while_its_file_is_opened_again() {
     let mut bench = Bench::new();
@@ -267,6 +315,7 @@ fn a_monitor_shows_a_long_sound_while_it_is_read() {
     let shown = bench.monitor_until(item, "what was read of the sound shows", |shown| shown > 0);
     assert!(shown < peaks_of(40), "the rest cannot be read yet");
     assert!(bench.app.tl.peaks.get((item, 0)).is_none(), "a part is not taken for the whole waveform");
+    assert!(bench.partial(item), "and the monitor is told it is a part");
     file.reading.set(true);
     bench.monitor_until(item, "the whole sound shows", |shown| shown == peaks_of(40));
     let start = Instant::now();
@@ -274,6 +323,7 @@ fn a_monitor_shows_a_long_sound_while_it_is_read() {
         assert_eq!(bench.monitor(item), Some(peaks_of(40)), "the whole sound stays on show");
         assert!(start.elapsed() < PATIENCE / 2, "the whole waveform is kept");
     }
+    assert!(!bench.partial(item), "the whole waveform is not called a part");
 }
 
 #[test]

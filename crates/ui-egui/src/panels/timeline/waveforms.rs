@@ -760,21 +760,22 @@ pub(super) fn source_peaks_outcome_from(
 /// the Timeline does before it draws: with the Timeline hidden nothing else builds the queue or takes its results.
 ///
 /// The clip is what the user looks at now: its file is opened in a job, it does not wait for the Timeline's sounds, and
-/// until its waveform is made this is the part of it that is, from the start on, with another pass soon for more.
-pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+/// until its waveform is made this is the part of it that is, from the start on, with another pass soon for more. The
+/// flag says whether the list is the whole waveform: what lies past a part is not read yet, which is not silence.
+pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<(Arc<Vec<(f32, f32)>>, bool)> {
     pump_peaks(app, ctx);
     let peaks = &app.tl.peaks;
     if app.session.project.sequence(item).is_some() {
-        return peaks.request(app, Some(ctx), item, stream);
+        return peaks.request(app, Some(ctx), item, stream).map(|list| (list, true));
     }
     let key = (item, stream);
     if let Some(peaks) = peaks.media_peaks(app, Some(ctx), key, true) {
-        return Some(peaks.list.clone());
+        return Some((peaks.list.clone(), true));
     }
     if [&peaks.lane, &peaks.asked].into_iter().any(|lane| lane.existing().is_some_and(|queue| queue.contains(&key))) {
         ctx.request_repaint_after(LOOK);
     }
-    peaks.so_far(app, key)
+    peaks.so_far(app, key).map(|list| (list, false))
 }
 
 #[cfg(test)]
