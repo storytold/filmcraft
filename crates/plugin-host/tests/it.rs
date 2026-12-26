@@ -332,6 +332,14 @@ fn vst3_lifecycle_calls_run_on_one_thread_and_processing_on_the_callers() {
     let (root, report) = scanned("vst3-threads");
     let d = find(&report, PluginFormat::Vst3).clone();
     filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH))) }
+        .unwrap();
+    // SAFETY: the fixture's exports, of these types.
+    let thread_of = unsafe { lib.get::<extern "C" fn(u32) -> usize>(b"filmcraft_fixture_vst3_thread\0") }.unwrap();
+    // SAFETY: as above.
+    let clear = unsafe { lib.get::<extern "C" fn()>(b"filmcraft_fixture_vst3_clear_threads\0") }.unwrap();
+    clear(); // what the scan did is not what is checked
     // started on one worker, processed and dropped on another (as the renderer's pool does)
     let id = d.params[0].id.clone();
     let e = effect(&d, &[(&id, 0.25)]);
@@ -345,11 +353,11 @@ fn vst3_lifecycle_calls_run_on_one_thread_and_processing_on_the_callers() {
     .join()
     .unwrap();
     assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it ran: {lowered:.2} dB");
-    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
-    let lib = unsafe { libloading::Library::new(root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH))) }
-        .unwrap();
-    // SAFETY: the fixture's export, of this type.
-    let thread_of = unsafe { lib.get::<extern "C" fn(u32) -> usize>(b"filmcraft_fixture_vst3_thread\0") }.unwrap();
+    // the dropped instance waits in the pool: a rescan retires it, and the next start shuts it down
+    assert_eq!(thread_of(3), 0, "not terminated yet");
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    drop(std::thread::spawn(move || running(&effect(&d, &[]))).join().unwrap());
+    assert_ne!(thread_of(3), 0, "the playback instance was terminated");
     let ui = thread_of(0);
     assert_ne!(ui, 0);
     for call in 1..4 {

@@ -41,6 +41,12 @@ pub extern "C" fn filmcraft_fixture_vst3_thread(call: u32) -> usize {
     CALLED_ON.get(call as usize).map_or(0, |c| c.load(Ordering::SeqCst))
 }
 
+/// For the host's tests: forgets the recorded threads.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_vst3_clear_threads() {
+    CALLED_ON.iter().for_each(|c| c.store(0, Ordering::SeqCst));
+}
+
 fn copy_cstring(src: &str, dst: &mut [c_char]) {
     let c_string = CString::new(src).unwrap_or_else(|_| CString::default());
     let bytes = c_string.as_bytes_with_nul();
