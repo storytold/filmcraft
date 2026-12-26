@@ -432,6 +432,9 @@ impl Session {
         // first, and the file it pointed to stays as it was.
         if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
             let staged = dir.join(format!(".{}.importing", preset_file_stem(&p.name)));
+            if std::fs::symlink_metadata(&staged).is_ok_and(|m| m.file_type().is_symlink()) {
+                std::fs::remove_file(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+            }
             p.write(&staged)?;
             if let Err(e) = std::fs::rename(&staged, &target) {
                 let _ = std::fs::remove_file(&staged);
