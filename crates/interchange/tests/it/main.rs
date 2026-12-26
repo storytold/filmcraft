@@ -11,6 +11,7 @@ mod nested_sequence_markers;
 mod otio;
 mod point_markers;
 mod rates;
+mod sliver_clips;
 mod support;
 mod uncarried_clips;
 mod wav_extensible;
