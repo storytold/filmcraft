@@ -44,8 +44,9 @@ pub fn targets(s: &Session, p: &Value) -> Vec<ClipId> {
     seq.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| all.contains(&i.id)).map(|i| i.id).collect()
 }
 
-fn mt_of(it: &TrackItem, t: Tick) -> Tick {
-    it.source_time_at(t.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
+/// The clip's media time at the playhead `ph`, held on one of the clip's frames from outside it.
+fn mt_of(it: &TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+    it.source_time_at(crate::commands::time_in_clip(it, ph, rate))
 }
 
 /// Change the settings of `clips` with `f` and reconcile their effects, as one undo step (or merged
@@ -65,6 +66,7 @@ fn update(
     let ph = s.playhead();
     let body = |p: &mut Project, _: &mut crate::EditorState| -> Result<usize> {
         let seq = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let rate = seq.settings.frame_rate;
         let mut n = 0;
         for it in seq.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).filter(|i| clips.contains(&i.id)) {
             let old = it.essential.clone();
@@ -72,7 +74,7 @@ fn update(
             f(it, &mut next).map_err(|e| bad(cmd, e))?;
             if next != old {
                 it.essential = next;
-                let mt = mt_of(it, ph);
+                let mt = mt_of(it, ph, rate);
                 es::apply(it, old.as_ref(), mt);
                 n += 1;
             }
@@ -106,7 +108,7 @@ fn type_p(p: &Value, cmd: &str) -> Result<Option<AudioType>> {
 
 fn clip_json(s: &Session, it: &TrackItem, track: &str) -> Value {
     let t = s.playhead();
-    let level = it.effect("volume").map(|e| e.f64_at("level", mt_of(it, t))).unwrap_or(0.0);
+    let level = it.effect("volume").map(|e| e.f64_at("level", mt_of(it, t, s.sequence_rate()))).unwrap_or(0.0);
     json!({
         "clip": it.id.0,
         "name": it.name,
@@ -434,7 +436,9 @@ fn generate_ducking(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(e) = it.essential.as_mut() {
                 e.ducking.enabled = true;
             }
-            let at: Vec<(Tick, f64)> = ticks.iter().map(|(t, v)| (mt_of(it, *t), *v)).collect();
+            // the envelope's own times, not the playhead: they need not sit on frames
+            let last = (it.end() - Tick(1)).max(it.start);
+            let at: Vec<(Tick, f64)> = ticks.iter().map(|(t, v)| (it.source_time_at((*t).clamp(it.start, last)), *v)).collect();
             let Some(par) = it.effect_mut("volume").and_then(|e| e.param_mut("level")) else { continue };
             par.keyframes.clear();
             par.value = ParamValue::Float(*base);

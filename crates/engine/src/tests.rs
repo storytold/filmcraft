@@ -1590,3 +1590,102 @@ fn implicit_keying_handles_unaligned_starts_and_rejects_frameless_clips() {
     let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c1)).unwrap().1;
     assert!(!it.effect("motion").unwrap().params["scale"].is_animated());
 }
+
+/// The last frame and the out point of a clip, with `param` of its effect `effect` keyed `at_last` on
+/// the one and `at_end` on the other: what is read or keyed a tick before the out point is off.
+fn key_the_clip_end(s: &mut Session, clip: u64, effect: Value, param: &str, at_last: Value, at_end: Value) -> (Tick, Tick) {
+    let (last, end) = {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1;
+        (s.sequence_rate().snap(it.end() - Tick(1)), it.end())
+    };
+    for (time, value) in [(last, at_last), (end, at_end)] {
+        s.execute("effects.setParam", json!({"clip": clip, "effect": effect, "param": param, "value": value, "time": time.0, "keyframe": true})).unwrap();
+    }
+    (last, end)
+}
+
+/// The keyframes of a clip's parameter, as media times counted from its last frame's.
+fn end_keys(s: &Session, clip: u64, effect: &str, param: &str, last: Tick) -> Vec<(i64, filmcraft_project::ParamValue)> {
+    let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1;
+    let origin = it.source_time_at(last);
+    it.effect(effect).unwrap().params[param].keyframes.iter().map(|k| ((k.time - origin).0, k.value.clone())).collect()
+}
+
+/// #4840: with the playhead past a clip's out point, what reads the clip at the playhead gives the
+/// same as on the clip's last frame, where the keyframes at the playhead go.
+#[test]
+fn reads_past_the_out_point_are_the_last_frames() {
+    let mut s = demo_unlocked();
+    let clip = v1(&s)[0].0;
+    let reference = v1(&s).last().map(|c| (c.1.0 + c.2.0) / 2).unwrap();
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "lumetri"})).unwrap();
+    key_the_clip_end(&mut s, clip, json!("lumetri"), "exposure", json!(0.0), json!(2.0));
+    let (last, end) = key_the_clip_end(&mut s, clip, json!("motion"), "position", json!([960.0, 540.0]), json!([1760.0, 540.0]));
+    let motion = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "motion").unwrap();
+    let dir = std::env::temp_dir().join(format!("filmcraft-out-point-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("grade.cube").to_string_lossy().into_owned();
+
+    let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let (audio_last, audio_end) = key_the_clip_end(&mut s, audio, json!("volume"), "level", json!(-10.0), json!(0.0));
+
+    let mut read = |t: Tick, audio_t: Tick| {
+        s.set_playhead(t);
+        s.execute("lumetri.exportCube", json!({"clip": clip, "path": path, "size": 9})).unwrap();
+        let cube = std::fs::read_to_string(&path).unwrap();
+        let preset = s.execute("presets.save", json!({"name": "End", "clip": clip, "effects": [motion], "keyframes": "none"})).unwrap();
+        let matched = s.execute("lumetri.applyMatch", json!({"clip": clip, "referenceTime": reference})).unwrap();
+        s.undo();
+        s.set_playhead(audio_t);
+        let level = s.execute("essentialSound.inspect", json!({"clips": [audio]})).unwrap()["clips"][0]["volumeDb"].clone();
+        (cube, preset, matched, level)
+    };
+    let (on_last, past) = (read(last, audio_last), read(end, audio_end));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(on_last.0 == past.0, "lumetri.exportCube");
+    assert_eq!(on_last.1, past.1, "presets.save");
+    assert_eq!(on_last.2, past.2, "lumetri.applyMatch");
+    assert_eq!((on_last.3, past.3), (json!(-10.0), json!(-10.0)), "essentialSound.inspect");
+}
+
+/// #4840: past the out point, the nudge and text keys and the Audio Clip Mixer change the keyframe
+/// on the clip's last frame instead of adding one between two frames.
+#[test]
+fn edits_past_the_out_point_key_the_last_frame() {
+    use filmcraft_project::ParamValue;
+    let mut s = demo_unlocked();
+    let clip = v1(&s)[0].0;
+    let (last, end) = key_the_clip_end(&mut s, clip, json!("motion"), "position", json!([960.0, 540.0]), json!([1360.0, 540.0]));
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    s.set_playhead(end);
+    s.execute("graphics.nudgeRight", json!({})).unwrap();
+    let keys = end_keys(&s, clip, "motion", "position", last);
+    assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, (end - last).0], "nudge");
+    assert_eq!(keys[0].1.as_vec2().map(|p| p.x), Some(961.0), "nudge");
+
+    let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let (last, end) = key_the_clip_end(&mut s, audio.id.0, json!("volume"), "level", json!(-10.0), json!(0.0));
+    let level = |s: &Session| end_keys(s, audio.id.0, "volume", "level", last);
+    s.set_playhead(end);
+    s.execute("clipMixer.set", json!({"clip": audio.id.0, "value": -5.0})).unwrap();
+    assert_eq!(level(&s), [(0, ParamValue::Float(-5.0)), ((end - last).0, ParamValue::Float(0.0))], "clipMixer.set");
+    // a control let go after playback left the clip it was grabbed on
+    s.execute("clipMixer.touch", json!({"track": "A1", "lane": "volume", "value": -7.0, "time": audio.start.0})).unwrap();
+    s.execute("clipMixer.release", json!({"track": "A1", "lane": "volume", "time": (end + (end - last)).0})).unwrap();
+    assert_eq!(level(&s), [(0, ParamValue::Float(-7.0)), ((end - last).0, ParamValue::Float(0.0))], "clipMixer.release");
+
+    s.set_playhead(Tick::ZERO);
+    let text = s.execute("graphics.newText", json!({"text": "Hello"})).unwrap()["clip"].as_u64().unwrap();
+    let (layer, kind) = {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(text)).unwrap().1;
+        let i = *filmcraft_project::graphic::layer_indices(&it.effects).last().unwrap();
+        (i, it.effects[i].effect.clone())
+    };
+    let (last, end) = key_the_clip_end(&mut s, text, json!(layer), "size", json!(100.0), json!(200.0));
+    s.execute("timeline.select", json!({"clips": [text]})).unwrap();
+    s.set_playhead(end);
+    s.execute("graphics.fontSizeUp", json!({})).unwrap();
+    let keys = end_keys(&s, text, &kind, "size", last);
+    assert_eq!(keys, [(0, ParamValue::Float(101.0)), ((end - last).0, ParamValue::Float(200.0))], "font size");
+}

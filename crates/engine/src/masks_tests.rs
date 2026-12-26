@@ -294,6 +294,20 @@ fn tracking_follows_known_motion_forward_and_backward() {
     assert_eq!(&undo[undo.len() - 2..], ["Track Mask", "Track Mask"], "{undo:?}");
 }
 
+/// Tracking from the out point starts on the clip's last frame, where the playhead can go (#4840).
+#[test]
+fn tracking_back_from_the_out_point_starts_on_the_last_frame() {
+    let (mut s, _) = tracking_session();
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    s.set_playhead(rate.tick_of(48));
+    let c = truth(47.0).apply(filmcraft_geom::Vec2::ZERO);
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+    s.execute("masks.track", json!({"direction": "backward", "frames": 2, "wait": true})).unwrap();
+    let l = s.execute("masks.list", json!({})).unwrap();
+    let keys: Vec<i64> = l["masks"][0]["pathKeyframes"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+    assert_eq!(keys, [45, 46, 47].map(|f| rate.tick_of(f).0));
+}
+
 #[test]
 fn tracking_runs_in_the_background_and_can_be_cancelled() {
     let (mut s, _) = tracking_session();

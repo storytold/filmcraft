@@ -641,7 +641,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(seq.settings.frame_rate);
     let fd = rate.frame_duration();
     let ph = time_p(s, p, "").unwrap_or(s.playhead());
-    let mt0 = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let mt0 = it.source_time_at(crate::commands::time_in_clip(&it, ph, seq.settings.frame_rate));
     let (a, b) = (it.source_time_at(it.start), it.source_time_at(it.end() - Tick(1)));
     let (lo, hi) = (a.min(b), a.max(b));
     let room = if backward { (mt0 - lo).0 / fd.0.max(1) } else { (hi - mt0).0 / fd.0.max(1) };

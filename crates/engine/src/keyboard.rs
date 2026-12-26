@@ -469,8 +469,9 @@ fn edit_layers(s: &mut Session, label: &str, param: &'static str, text_only: boo
     let (clip, layers) = text_layer_targets(s)?;
     let tl = s.playhead();
     let n = s.edit_sequence(label, |q, _, _| {
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+        let mt = it.source_time_at(crate::commands::time_in_clip(it, tl, rate));
         let mut n = 0;
         for ei in &layers {
             let Some(e) = it.effects.get_mut(*ei) else { continue };
@@ -529,9 +530,10 @@ fn nudge_object(s: &mut Session, dx: f64, dy: f64) -> Result<Value> {
     }
     let tl = s.playhead();
     s.edit_sequence("Nudge", |q, _, _| {
+        let rate = q.settings.frame_rate;
         for c in &clips {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
-            let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+            let mt = it.source_time_at(crate::commands::time_in_clip(it, tl, rate));
             if let Some(p) = it.effect_mut("motion").and_then(|e| e.param_mut("position"))
                 && let Some(v) = shift(&p.value_at(mt))
             {
