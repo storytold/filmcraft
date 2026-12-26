@@ -371,7 +371,7 @@ struct Plan {
 /// every clip that shows `item` (through subclips too). An "auto" (NaN) anchor stays auto.
 /// Position (sequence pixels) and Scale (relative to the source) do not depend on the source size
 /// and are left as they are.
-fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
+pub(crate) fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
     if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
         return;
     }

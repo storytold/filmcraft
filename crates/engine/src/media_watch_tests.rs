@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use filmcraft_media::{DemoScene, SharedSource};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
+use filmcraft_time::FrameRate;
 use serde_json::json;
 
 use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
@@ -155,6 +156,100 @@ fn a_project_brought_back_after_a_read_keeps_the_timecode_modify_timecode_set() 
             assert_ne!(by_hand, first, "premise");
             assert_eq!(start, by_hand, "case {case}");
         }
+    }
+}
+
+/// A timecode set with Modify Timecode keeps its label where the file read again counts at another
+/// rate, and so does the file's own start that its reset goes back to.
+#[test]
+fn a_timecode_set_by_hand_keeps_its_label_at_the_rate_of_the_file_read_again() {
+    let root = tmp_dir("watch-history-rate");
+    let a = root.join("a.mxf");
+    let write = |rate, frames| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie_at(&a, DemoScene::Aurora, W, H, rate, frames, 100);
+    };
+    write(FrameRate::FPS_24, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    refresh(&mut s);
+    let label = |s: &Session| {
+        let m = s.project.item(items[0]).unwrap().as_media().unwrap();
+        filmcraft_time::format_timecode_frames(m.info.start_timecode.unwrap(), m.frame_rate(), m.info.drop_frame_timecode)
+    };
+    let own = label(&s);
+    s.execute("clip.modifyTimecode", json!({"item": items[0].0, "timecode": "01:00:00:00"})).unwrap();
+    s.execute("markers.add", json!({"time": 0})).unwrap();
+    write(FrameRate::FPS_30, 24);
+    assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}));
+    s.undo();
+    assert_eq!(s.project.item(items[0]).unwrap().as_media().unwrap().frame_rate(), FrameRate::FPS_30, "premise");
+    assert_eq!(label(&s), "01:00:00:00");
+    s.execute("clip.modifyTimecode", json!({"item": items[0].0, "reset": true})).unwrap();
+    assert_eq!(label(&s), own, "the reset");
+}
+
+/// A file of another picture size takes its place: a project the history brings back shows it
+/// centred, as the clips showed the file before, whether a relink or the watcher read it.
+#[test]
+fn a_project_brought_back_keeps_the_picture_centred_at_the_new_size() {
+    let movie = |path: &std::path::Path, w, h| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        make_movie(path, DemoScene::Aurora, w, h, 12);
+    };
+    let link = |s: &mut Session, item: ItemId, path: &std::path::Path| {
+        s.execute("media.relink", json!({"item": item.0, "path": path.to_string_lossy(), "force": true})).unwrap();
+    };
+    for relink in [true, false] {
+        let root = tmp_dir(&format!("watch-history-size-{relink}"));
+        let a = root.join("a.mov");
+        // what the sequence shows of the larger file where the clip's anchor is its centre
+        movie(&a, W, H);
+        let (mut r, ids, _) = session_with(&[&a]);
+        movie(&a, W * 2, H * 2);
+        link(&mut r, ids[0], &a);
+        let centred = frame_rgba(&mut r, 3, 1.0).2;
+
+        movie(&a, W, H);
+        let (mut s, items, _) = session_with(&[&a]);
+        refresh(&mut s);
+        if relink {
+            movie(&a, W * 2, H * 2);
+            link(&mut s, items[0], &a);
+        } else {
+            s.execute("markers.add", json!({"time": 0})).unwrap();
+            movie(&a, W * 2, H * 2);
+            assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}));
+            assert!(psnr(&frame_rgba(&mut s, 3, 1.0).2, &centred) < 30.0, "premise: the watcher leaves the anchors");
+        }
+        s.undo();
+        assert_eq!(s.project.source_size(items[0]), Some((W * 2, H * 2)), "relink {relink}: the new size");
+        assert!(psnr(&frame_rgba(&mut s, 3, 1.0).2, &centred) > 40.0, "relink {relink}: centred");
+    }
+}
+
+/// What a read found comes back with its record also where the item itself did not hold it before
+/// the step: made offline while another item on the file was read, or linked elsewhere.
+#[test]
+fn a_project_brought_back_takes_what_a_read_found_from_another_item_on_the_file() {
+    for offline in [true, false] {
+        let root = tmp_dir(&format!("watch-history-other-{offline}"));
+        let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+        make_movie(&a, DemoScene::Aurora, W, H, 12);
+        std::fs::copy(&a, &b).unwrap();
+        let (mut s, items, _) = session_with(&[&a]);
+        s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+        refresh(&mut s);
+        let length = |s: &Session| s.project.item(items[0]).unwrap().duration();
+        let old = length(&s);
+        if offline {
+            s.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        } else {
+            s.execute("media.relink", json!({"item": items[0].0, "path": b.to_string_lossy(), "force": true})).unwrap();
+        }
+        rerender(&a, DemoScene::CityNight, 24);
+        assert_eq!(refresh(&mut s)["refreshed"].as_array().map(Vec::len), Some(1), "offline {offline}: the other item");
+        s.undo();
+        assert!(length(&s) > old, "offline {offline}: the new length");
     }
 }
 

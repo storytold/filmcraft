@@ -53,7 +53,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project};
+use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaRef, Project, ProjectItem};
+use filmcraft_time::{FrameRate, format_timecode_frames, parse_timecode};
 use serde_json::{Value, json};
 
 use crate::clip_ops::FILE_TC;
@@ -82,6 +83,16 @@ pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 /// ([`Services::file_stamp`]).
 fn stamp(services: &dyn Services, path: &str) -> Option<Stamp> {
     services.file_stamp(path).ok().flatten()
+}
+
+/// Timecode frame `frame`, counted at `from`'s rate and drop-frame flag, as the frame `to` gives
+/// the same label (the same time where `to` can't read that label).
+fn recount(frame: i64, from: (FrameRate, bool), to: (FrameRate, bool)) -> i64 {
+    if from == to {
+        return frame;
+    }
+    let label = format_timecode_frames(frame, from.0, from.1);
+    parse_timecode(&label, to.0, to.1, 0).unwrap_or_else(|_| to.0.frame_at(from.0.tick_of(frame)))
 }
 
 /// A file a proxy's record needs read anew ([`due_reads`]): the path its items name, the file the
@@ -653,10 +664,12 @@ impl Session {
     /// brings back (undo, redo, a revert, a roll-back) takes it too: no history change brings back
     /// a record older than what FilmCraft has read of the file since.
     ///
-    /// An item of `previous`, the project before the history change, that holds the same read also
-    /// holds what it found, so the item brought back takes its info and identity with the record.
-    /// Where Modify Timecode was used on either, the start timecode brought back stays: it is the
-    /// edit's, not the file's.
+    /// The record alone would leave the item with the details of the file before the read, and the
+    /// watcher would not read it again. So where an item of `previous`, the project before the
+    /// history change, records that read of the same path and has its identity, the item brought
+    /// back takes its media info and identity ([`Self::carry_details`]). Where none does (the
+    /// items that did were taken off the path by the steps taken back at once, or no item was ever
+    /// given what the read found: a read anew, a file that won't open), only the record comes.
     ///
     /// Here, and where a read anew lands, an item's record changes without the read that changes it
     /// opening a source for it, so an item whose record changes lets go of the sources opened under
@@ -664,21 +677,47 @@ impl Session {
     pub(crate) fn take_latest_reads(&mut self, previous: &Project) {
         let newer = self.newer_reads(|_| true);
         for (id, read) in &newer {
-            let Some(before) = previous.item(*id) else { continue };
-            let Some(known) = before.as_media().filter(|m| m.last_read.as_ref() == Some(read)) else { continue };
-            let by_hand = before.metadata.contains_key(FILE_TC) || self.project.item(*id).is_some_and(|it| it.metadata.contains_key(FILE_TC));
-            if let Some(m) = Arc::make_mut(&mut self.project).item_mut(*id).and_then(|it| it.as_media_mut()) {
-                let start = m.info.start_timecode;
-                m.info = known.info.clone();
-                if by_hand {
-                    m.info.start_timecode = start;
-                }
-                if known.identity.is_some() {
-                    m.identity = known.identity;
+            self.carry_details(*id, read, previous);
+        }
+        self.take_records(newer);
+    }
+
+    /// Give item `id` what `read`, the read it is about to record, found, from the item of
+    /// `previous` that holds it: itself, else another on the path. Each clip's Motion anchor keeps
+    /// its spot in a picture of another size, as at a relink. Where Modify Timecode was used on
+    /// either item, the start timecode stays the edit's, recounted where the file counts its
+    /// timecode another way now.
+    fn carry_details(&mut self, id: ItemId, read: &FileRecord, previous: &Project) {
+        let Some(m) = self.project.item(id).and_then(|it| it.as_media()) else { return };
+        if read.identity.is_none() {
+            return;
+        }
+        let holds = |it: &&ProjectItem| {
+            it.as_media().is_some_and(|k| k.media == m.media && k.info.kind == m.info.kind && k.identity == read.identity && k.last_read.as_ref() == Some(read))
+        };
+        let Some(before) = previous.item(id).filter(holds).or_else(|| previous.items.values().find(holds)) else { return };
+        let Some(known) = before.as_media() else { return };
+        let by_hand = before.metadata.contains_key(FILE_TC) || self.project.item(id).is_some_and(|it| it.metadata.contains_key(FILE_TC));
+        let p = Arc::make_mut(&mut self.project);
+        let size = p.source_size(id);
+        if let Some(it) = p.item_mut(id) {
+            let Some(m) = it.as_media_mut() else { return };
+            let (start, count) = (m.info.start_timecode, (m.frame_rate(), m.info.drop_frame_timecode));
+            m.info = known.info.clone();
+            m.identity = read.identity;
+            if by_hand {
+                let now = (m.frame_rate(), m.info.drop_frame_timecode);
+                m.info.start_timecode = start.map(|f| recount(f, count, now));
+                if let Some(own) = it.metadata.get_mut(FILE_TC)
+                    && let Ok(f) = own.parse::<i64>()
+                {
+                    *own = recount(f, count, now).to_string();
                 }
             }
         }
-        self.take_records(newer);
+        if let (Some(from), Some(to)) = (size, p.source_size(id)) {
+            crate::relink::rescale_anchors(p, id, from, to);
+        }
     }
 
     /// Each item whose path `at` takes gets the latest read there as its record.
