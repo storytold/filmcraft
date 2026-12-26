@@ -54,7 +54,7 @@ use rayon::prelude::*;
 
 use crate::SourceProvider;
 use crate::audio::{pan_gains, track_input_at};
-use crate::audio_fx::{Mapping, mapping};
+use crate::audio_fx::{Mapping, mapping_for};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
@@ -339,7 +339,7 @@ fn inserts<'a>(track: &'a Track, post: bool) -> Vec<Insert<'a>> {
         .enumerate()
         .take(filmcraft_project::mixer::MAX_INSERTS)
         .filter(|(_, e)| e.enabled && e.post_fader == post && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false))
-        .filter_map(|(slot, e)| mapping(&e.effect).map(|m| (slot, e, m)))
+        .filter_map(|(slot, e)| mapping_for(e).map(|m| (slot, e, m)))
         .map(|(slot, e, map)| {
             let effect = if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) };
             Insert { slot, effect, map }
@@ -392,7 +392,7 @@ impl<'a> Plan<'a> {
                     .take(filmcraft_project::mixer::MAX_INSERTS)
                     .filter(|(_, e)| e.enabled && e.post_fader == post)
                     .filter_map(|(slot, e)| {
-                        mapping(&e.effect).map(|map| Insert { slot, effect: if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) }, map })
+                        mapping_for(e).map(|map| Insert { slot, effect: if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) }, map })
                     })
                     .collect()
             };
@@ -513,6 +513,10 @@ impl<'a> Plan<'a> {
         let s = self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| (i.map.preroll)(&i.effect, t)).fold(0.0, f64::max);
         (s.min(MAX_PREROLL_S) * sr as f64).ceil() as usize
     }
+
+    fn has_reference_eq(&self) -> bool {
+        self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).any(|i| crate::audio_fx::graphic_eq_dsp(&i.effect).is_some())
+    }
 }
 
 // ------------------------------------------------------------------------------------- state
@@ -569,6 +573,25 @@ struct GraphState {
     strips: Vec<StripState>,
     latency: usize,
 }
+
+/// Why a mixer graph cannot be built: its total insert latency or its route compensation
+/// delays are past the bounded limits in [`build_state`]. This is a refusal, not silence: a
+/// caller that cannot accept it must fail instead of writing a silent mix as if it were the
+/// sequence's audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MixError {
+    GraphTooLarge,
+}
+
+impl std::fmt::Display for MixError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MixError::GraphTooLarge => write!(f, "mixer graph refused: total insert latency or route compensation exceeds the supported limits"),
+        }
+    }
+}
+
+impl std::error::Error for MixError {}
 
 /// The graph's state, or None when its latency or compensation delays are past the limits above.
 fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
@@ -675,9 +698,25 @@ fn convert_width(buf: &Bus, layout: Layout, to: usize) -> Bus {
     }
 }
 
+/// Run `chain` over `buf` (input-time samples from `x0`, `lat` behind their content).
+///
+/// A reference Graphic EQ delays the signal, so in a chain with one each insert reads its controls
+/// on its own output clock, as on a clip. Other chains keep the chain's input clock.
+fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
+    if !ins.iter().any(|i| crate::audio_fx::graphic_eq_dsp(&i.effect).is_some()) {
+        run_on_clock(chain, ins, buf, x0, lat, sr);
+        return;
+    }
+    let mut start = x0 - lat as i64;
+    for (d, e) in chain.iter_mut().zip(ins) {
+        start -= d.latency() as i64;
+        run_on_clock(std::slice::from_mut(d), std::slice::from_ref(e), buf, start, 0, sr);
+    }
+}
+
 /// Run `chain` over `buf` (input-time samples from `x0`) with parameters at content time
 /// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid.
-fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
+fn run_on_clock(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
     if chain.is_empty() {
         return;
     }
@@ -895,6 +934,21 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
+    // Playback keeps the previous silent fallback, but a refusal is now logged instead of
+    // looking like intentional silence. Offline callers use [`mix_graph_checked`], which fails.
+    match mix_graph_checked(project, seq, start, frames, sources, live) {
+        Ok(buf) => buf,
+        Err(e) => {
+            log::warn!("{e}");
+            AudioBuffer::silence(crate::audio::bounded_sample_rate(seq.settings.sample_rate), 2, frames)
+        }
+    }
+}
+
+/// [`mix_graph`] that reports a refused graph as [`MixError`] instead of returning silence,
+/// so export (and any caller that writes the mix down) fails rather than writing a silent
+/// file for a sequence whose inserts exceed the latency or compensation limits.
+pub fn mix_graph_checked(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> Result<AudioBuffer, MixError> {
     // The desktop mix-ahead thread must not queue its track work behind video
     // renders (e.g. opacity masks). Nested mixes inherit this pool too. Leave
     // offline work on the caller's pool and web playback on its single thread.
@@ -927,7 +981,7 @@ pub(crate) fn mix_graph_at(
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
     depth: u32,
-) -> AudioBuffer {
+) -> Result<AudioBuffer, MixError> {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
@@ -941,11 +995,9 @@ pub(crate) fn mix_graph_at(
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
         None => {
-            // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
-            let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
             // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
             if lock(refused_graphs()).contains(&key) {
-                return refused();
+                return Err(MixError::GraphTooLarge);
             }
             let Some(st) = build_state(&plan, sr) else {
                 let mut r = lock(refused_graphs());
@@ -953,9 +1005,16 @@ pub(crate) fn mix_graph_at(
                     r.clear();
                 }
                 r.insert(key);
-                return refused();
+                return Err(MixError::GraphTooLarge);
             };
-            let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+            let mut pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
+            if plan.has_reference_eq() {
+                // Its linear-phase filter needs half its length of history (never more than the
+                // graph's latency), and its convolution partitions must lie where playback's do:
+                // start the fresh graph on the absolute block grid, as a clip rack does.
+                pre = pre.max(st.latency.saturating_mul(2));
+                pre += (start + st.latency as i64 - pre as i64).rem_euclid(crate::audio_fx::BLOCK as i64) as usize;
+            }
             (st, pre)
         }
     };
@@ -1040,5 +1099,5 @@ pub(crate) fn mix_graph_at(
     if let Some(l) = live {
         l.post_meters(&meters);
     }
-    AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() }
+    Ok(AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() })
 }

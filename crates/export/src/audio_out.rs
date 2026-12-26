@@ -139,7 +139,7 @@ impl AudioOut {
             }
             let n = (self.end - pos).min(self.sr as i64) as usize;
             // live: the store being filled is not readable yet
-            let buf = self.mix_live(pos, n, sources);
+            let buf = self.mix_live(pos, n, sources)?;
             if store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
                 store = None;
             }
@@ -174,7 +174,7 @@ impl AudioOut {
                         return Err(ExportError::Cancelled);
                     }
                     let until = self.out.saturating_add(self.sr as i64).min(self.end);
-                    if let Some(buf) = self.pull(until, sources) {
+                    if let Some(buf) = self.pull(until, sources)? {
                         let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
                         limited.process(&refs);
                     }
@@ -216,24 +216,25 @@ impl AudioOut {
     /// Mix `n` samples from `pos`, folded to the output channels (silence past the range end).
     /// Stereo output of a 5.1 Mix is the ITU-R BS.775 downmix; 5.1 output of a stereo Mix places it
     /// on L and R; 5.1 is in L, R, C, LFE, Ls, Rs order.
-    fn mix(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Vec<Vec<f32>> {
+    fn mix(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Result<Vec<Vec<f32>>> {
         if let Some(store) = &self.store {
             // a failed read falls back to mixing live for just this call (the same samples
             // wherever the sources do not depend on request boundaries: see the module docs)
             if let Ok(buf) = store.read(pos, n) {
-                return buf;
+                return Ok(buf);
             }
         }
         self.mix_live(pos, n, sources)
     }
 
-    /// [`Self::mix`] straight from the sequence.
-    fn mix_live(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Vec<Vec<f32>> {
+    /// [`Self::mix`] straight from the sequence. A mixer graph refused for exceeding the
+    /// latency or compensation limits fails the export instead of writing silence.
+    fn mix_live(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Result<Vec<Vec<f32>>> {
         let real = (self.end - pos).clamp(0, n as i64) as usize;
         let out_ch = if self.channels == 6 { 6 } else { 2 };
         let mut st = if real > 0 {
             let layout = filmcraft_audio_dsp::channels::Layout::from_channels(out_ch);
-            filmcraft_render::audio::mix_sequence_layout(
+            filmcraft_render::audio::mix_sequence_layout_checked(
                 &self.project,
                 &self.seq,
                 pos,
@@ -242,6 +243,7 @@ impl AudioOut {
                 layout,
                 filmcraft_audio_dsp::channels::Mixdown::FrontRear,
             )
+            .map_err(|e| ExportError::Unsupported(e.to_string()))?
             .channels
         } else {
             vec![Vec::new(); out_ch]
@@ -250,18 +252,18 @@ impl AudioOut {
         for c in st.iter_mut() {
             c.resize(n, 0.0);
         }
-        if self.channels == 1 { vec![st[0].iter().zip(&st[1]).map(|(l, r)| 0.5 * (l + r)).collect()] } else { st }
+        if self.channels == 1 { Ok(vec![st[0].iter().zip(&st[1]).map(|(l, r)| 0.5 * (l + r)).collect()]) } else { Ok(st) }
     }
 
     /// Output samples up to `until` (exclusive), planar; None when there is nothing new.
-    pub fn pull(&mut self, until: i64, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
+    pub fn pull(&mut self, until: i64, sources: &dyn SourceProvider) -> Result<Option<Vec<Vec<f32>>>> {
         let until = until.min(self.end);
         if until <= self.out {
-            return None;
+            return Ok(None);
         }
         let want_in = until + self.latency;
         let n_in = (want_in - self.next_in).max(0) as usize;
-        let mut buf = self.mix(self.next_in, n_in, sources);
+        let mut buf = self.mix(self.next_in, n_in, sources)?;
         // the first call also fills the limiter's look-ahead
         let drop = (self.latency - (self.next_in - self.out)).clamp(0, n_in as i64) as usize;
         self.next_in = want_in;
@@ -282,7 +284,7 @@ impl AudioOut {
             // delivery is done: free the temporary file now
             self.store = None;
         }
-        Some(buf)
+        Ok(Some(buf))
     }
 
     /// Output samples still to come (per channel).
@@ -291,7 +293,7 @@ impl AudioOut {
     }
 
     /// Everything still to come (to the end of the range).
-    pub fn rest(&mut self, sources: &dyn SourceProvider) -> Option<Vec<Vec<f32>>> {
+    pub fn rest(&mut self, sources: &dyn SourceProvider) -> Result<Option<Vec<Vec<f32>>>> {
         self.pull(self.end, sources)
     }
 }

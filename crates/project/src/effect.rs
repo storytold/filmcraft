@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if reference_eq_effect(self.id) {
+            params.insert(REFERENCE_EQ.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -153,6 +156,25 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Highpass, Lowpass, Parametric Equalizer or Graphic
+/// Equalizer (10, 20 or 30 bands) made after #6500 gave them the reference's filter shapes: the
+/// pass filters fall 24 dB/octave (4th-order Linkwitz-Riley), the equalizer's bells are wider at
+/// the same Q, and a graphic band is a zero-phase raised-cosine crossfade between its
+/// neighbours. Written by [`EffectDef::instance`] like [`REFERENCE_SIGN`] and hidden the same
+/// way (not a declared parameter; Reset leaves it); an instance saved without it keeps the sound
+/// it was made with.
+pub const REFERENCE_EQ: &str = "reference_eq";
+
+/// Whether new instances of `effect` carry [`REFERENCE_EQ`].
+pub fn reference_eq_effect(effect: &str) -> bool {
+    matches!(effect, "highpass" | "lowpass" | "parametric_eq" | "graphic_eq" | "graphic_eq_20" | "graphic_eq_30")
+}
+
+/// Whether `e` carries [`REFERENCE_EQ`] set to `true`.
+pub fn reference_eq(e: &EffectInstance) -> bool {
+    e.params.get(REFERENCE_EQ).and_then(|p| p.value.as_bool()) == Some(true)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1185,6 +1207,18 @@ pub fn intrinsic_audio() -> Vec<EffectInstance> {
 mod tests {
     use super::*;
 
+    /// #6500: new Highpass, Lowpass, Parametric Equalizer and Graphic Equalizer instances carry the
+    /// hidden `reference_eq` flag; no other effect does, and it is not a declared parameter.
+    #[test]
+    fn new_equalizers_carry_the_reference_flag() {
+        for e in effect_defs() {
+            let inst = e.instance();
+            let named = ["highpass", "lowpass", "parametric_eq", "graphic_eq", "graphic_eq_20", "graphic_eq_30"].contains(&e.id);
+            assert_eq!(reference_eq(&inst), named, "{}", e.id);
+            assert!(e.param(REFERENCE_EQ).is_none(), "{}", e.id);
+        }
+    }
+
     /// #6370: new Lighting Effects lights start at the reference's size, angle and intensity, but an
     /// instance that lacks those fields (a hand-written project or preset) keeps the earlier values.
     #[test]
@@ -1226,7 +1260,10 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra
+                    .iter()
+                    .all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_EQ]
+                        .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );

@@ -788,3 +788,21 @@ fn audio_transition_schema_lists_edge_params_and_reverse() {
         assert!(params.contains(key), "schema `{params}` is missing {key}");
     }
 }
+
+#[test]
+fn mixer_edits_only_declared_equalizer_controls() {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"})).unwrap();
+    let original = a1(&s).effects[0].clone();
+    assert!(filmcraft_project::effect::reference_eq(&original));
+
+    assert!(s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.reference_eq", "value": 1})).is_err());
+    assert!(s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"cutoff": 123.0, "reference_eq": false}})).is_err());
+    assert_eq!(a1(&s).effects[0], original);
+
+    s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.cutoff", "value": 125.0})).unwrap();
+    assert_eq!(a1(&s).lane_static("fx.0.cutoff"), Some(125.0));
+    s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"cutoff": 175.0}})).unwrap();
+    assert_eq!(a1(&s).lane_static("fx.0.cutoff"), Some(175.0));
+    assert!(filmcraft_project::effect::reference_eq(&a1(&s).effects[0]));
+}

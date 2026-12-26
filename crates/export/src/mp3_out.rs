@@ -43,7 +43,7 @@ pub(crate) fn export(
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
     let mut out = Out::create(settings)?;
-    while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources) {
+    while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources)? {
         if cancelled() {
             return Err(ExportError::Cancelled);
         }

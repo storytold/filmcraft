@@ -33,7 +33,16 @@ pub fn db_to_gain(db: f64) -> f32 {
 /// the full mixer graph ([`crate::mixer`]). A 5.1 Mix is folded to stereo with the ITU-R BS.775
 /// downmix. Export and playback use [`mix_sequence_layout`] for other channel counts.
 pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> AudioBuffer {
-    to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), Layout::Stereo, Mixdown::FrontRear)
+    mix_sequence_checked(project, seq, start, frames, sources).unwrap_or_else(|e| {
+        log::warn!("{e}");
+        AudioBuffer::silence(bounded_sample_rate(seq.settings.sample_rate), 2, frames)
+    })
+}
+
+/// [`mix_sequence`] that reports a refused mixer graph as [`crate::mixer::MixError`]
+/// instead of returning silence, for callers that write the mix down (export).
+pub fn mix_sequence_checked(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> Result<AudioBuffer, crate::mixer::MixError> {
+    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, Layout::Stereo, Mixdown::FrontRear))
 }
 
 /// The sequence mix in `layout` (mono, stereo or 5.1): a 5.1 Mix is downmixed with `mixdown`
@@ -47,7 +56,24 @@ pub fn mix_sequence_layout(
     layout: Layout,
     mixdown: Mixdown,
 ) -> AudioBuffer {
-    to_layout(crate::mixer::mix_graph(project, seq, start, frames, sources, None), layout, mixdown)
+    mix_sequence_layout_checked(project, seq, start, frames, sources, layout, mixdown).unwrap_or_else(|e| {
+        log::warn!("{e}");
+        AudioBuffer::silence(bounded_sample_rate(seq.settings.sample_rate), layout.channels(), frames)
+    })
+}
+
+/// [`mix_sequence_layout`] that reports a refused mixer graph as [`crate::mixer::MixError`]
+/// instead of returning silence, for callers that write the mix down (export).
+pub fn mix_sequence_layout_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    layout: Layout,
+    mixdown: Mixdown,
+) -> Result<AudioBuffer, crate::mixer::MixError> {
+    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, layout, mixdown))
 }
 
 /// Convert a mixed buffer (2 or 6 channels) to `layout`.
@@ -315,7 +341,10 @@ fn nested_mix(project: &Project, nested: &Sequence, win: Window, sources: &dyn S
     let lead = first.min(0).unsigned_abs().min(count as u64) as usize;
     let mut mix = AudioBuffer::silence(own, w, count);
     if count > lead {
-        let b = crate::mixer::mix_graph_at(project, nested, first + lead as i64, count - lead, sources, None, depth + 1);
+        let b = crate::mixer::mix_graph_at(project, nested, first + lead as i64, count - lead, sources, None, depth + 1).unwrap_or_else(|e| {
+            log::warn!("{e}");
+            AudioBuffer::silence(own, w, count - lead)
+        });
         let b = to_layout(b, Layout::from_channels(w), Mixdown::FrontRear);
         for (dst, src) in mix.channels.iter_mut().zip(&b.channels) {
             let m = src.len().min(count - lead);

@@ -11,7 +11,7 @@ use filmcraft_project::{
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
+use crate::mixer::{LiveMix, MixError, balance, graph_latency, mix_graph, mix_graph_checked, pan_law_mono};
 use crate::{SourceMap, mixer};
 
 #[path = "../tests/support/mixer.rs"]
@@ -829,6 +829,52 @@ fn a_graph_with_absurd_latency_is_refused_not_allocated() {
     assert!(l.iter().all(|s| *s == 0.0));
 }
 
+/// A graph that crosses the latency limit only once a reference Graphic EQ is enabled is a
+/// refusal, not a silent mix: the checked entry point reports it, the plain one stays silent
+/// (logged), and disabling the insert recovers a real mix.
+#[test]
+fn a_reference_graphic_eq_crossing_the_latency_limit_is_a_refusal_not_silence() {
+    let mut r = Rig::new(&[impulse]);
+    // 47 submixes: the first carries the reference Graphic EQ plus four FFT Filters, the
+    // other 46 carry five each. 234 FFT Filters of 2048 samples = 479,232, under the
+    // 10 s (480,000-sample) limit; the EQ's 788 samples (660 centre + 128 partition)
+    // push the total to 480,020, over it, only while the EQ is enabled.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let eq = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+    assert!(filmcraft_project::effect::reference_eq(&eq), "a fresh Graphic EQ runs the reference model");
+    let chain: Vec<_> = (0..47).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    r.submix(chain[0]).effects.push(eq);
+    for _ in 0..4 {
+        r.submix(chain[0]).effects.push(fft.clone());
+    }
+    for (i, id) in chain.iter().skip(1).enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(fft.clone());
+        }
+        let _ = i;
+    }
+    for (i, id) in chain.iter().enumerate() {
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+    }
+    r.track(0).mixer.output = Some(chain[0]);
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert_eq!(graph_latency(seq), 0, "the graph is refused, not built");
+    assert_eq!(
+        mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None),
+        Err(MixError::GraphTooLarge),
+        "the checked mix reports the refusal"
+    );
+    // The plain entry point keeps playback's silent fallback (now logged).
+    let [l, _] = r.mix(0, 1_000);
+    assert!(l.iter().all(|s| *s == 0.0));
+    // Disabling the insert brings the graph back under the limit and the impulse through.
+    r.submix(chain[0]).effects.last_mut().unwrap().enabled = false;
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert!(graph_latency(seq) > 0, "without the EQ the graph builds again");
+    let out = mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None).unwrap();
+    assert!(out.channels[0].iter().any(|s| *s != 0.0), "recovery mixes real audio");
+}
+
 #[test]
 fn a_refused_51_graph_returns_six_channels_of_silence() {
     let mut r = Rig::new(&[dc]);
@@ -1057,4 +1103,44 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     let mut both = stretched_clip(0x1684_0502, 1.5, false);
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
+}
+
+/// #6500 review: a reference Graphic EQ delays the signal, so it and the inserts behind it take a
+/// held change at its content time, not a block and half a filter early.
+#[test]
+fn inserts_behind_a_reference_graphic_eq_change_at_their_content_time() {
+    const KEY: i64 = 24_000;
+    // the EQ's own master gain, then an Amplify behind a flat EQ
+    for (effect, db) in [("graphic_eq", -12.0), ("amplify", -96.0)] {
+        let mut r = Rig::new(&[dc]);
+        r.track(0).effects.push(filmcraft_project::find_effect("graphic_eq").unwrap().instance());
+        if effect != "graphic_eq" {
+            r.track(0).effects.push(filmcraft_project::find_effect(effect).unwrap().instance());
+        }
+        let gain = r.track(0).effects.last_mut().unwrap().param_mut("gain").unwrap();
+        gain.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        gain.put_keyframe(Tick::from_units(KEY, SR), ParamValue::Float(db));
+        gain.keyframes[0].interp = filmcraft_project::Interpolation::Hold;
+        let [l, _] = r.mix(KEY - 2000, 4000);
+        assert!(close(l[1999], 0.5, 1e-3), "{effect} changed early: {}", l[1999]);
+        assert!(close(l[3500], 0.5 * 10f32.powf(db as f32 / 20.0), 1e-3), "{effect} did not change: {}", l[3500]);
+    }
+}
+
+/// #6500 review: a fresh graph puts the reference Graphic EQ's convolution partitions where
+/// playback has them, so a band change lands on the same samples after a seek.
+#[test]
+fn a_seek_through_a_reference_graphic_eq_matches_playback() {
+    let mut r = Rig::new(&[noise]);
+    let mut eq = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+    let band = eq.param_mut("b6").unwrap();
+    band.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+    band.put_keyframe(Tick::from_units(24_000, SR), ParamValue::Float(12.0));
+    band.keyframes[0].interp = filmcraft_project::Interpolation::Hold;
+    r.track(0).effects.push(eq);
+    let playback = r.mix_cut(0, 26_000, &[1024], None);
+    let seek = r.mix(23_001, 2_999);
+    for (seek, playback) in seek.iter().zip(&playback) {
+        assert!(seek.iter().zip(&playback[23_001..]).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
 }
