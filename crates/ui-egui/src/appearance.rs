@@ -107,6 +107,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.text_size = chosen.text_size;
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
+    // A focused number field takes the wheel only while the pointer is over it; elsewhere the wheel scrolls or zooms
+    // what is under the pointer (the timeline, a monitor), so it does not change a value the user is not looking at.
+    env.pointer_scoped_field_wheel = true;
     // Production's dialogs open with nothing focused, except the few that ask for their field (a rename).
     env.dialog_focus = DialogFocus::Unfocused;
     // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
