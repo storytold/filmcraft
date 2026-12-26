@@ -258,7 +258,14 @@ fn a_library_only_a_project_names_is_never_loaded() {
     std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
     std::fs::copy(library(), &planted).unwrap();
     let saved = PluginDescriptor { path: planted.to_string_lossy().into_owned(), ..d.clone() };
-    let loaded = || std::fs::read_to_string("/proc/self/maps").unwrap().contains("planted-by-a-project");
+    // mapped now, or loaded at any time (the fixture logs every load of a copy, by its path; a copy
+    // loaded and unloaded again leaves no mapping)
+    let log = std::env::temp_dir().join(format!("filmcraft-fixture-loads-{}", std::process::id()));
+    assert!(std::fs::read_to_string(&log).is_ok_and(|l| l.contains("test-gain")), "the fixture logs its loads");
+    let loaded = || {
+        std::fs::read_to_string("/proc/self/maps").unwrap().contains("planted-by-a-project")
+            || std::fs::read_to_string(&log).unwrap_or_default().contains("planted-by-a-project")
+    };
     let host = filmcraft_plugin_host::Host;
     filmcraft_project::plugin::set_scanned(Vec::new());
     let refused = host.instantiate(&saved, SR as f32, 2, 1024).err();
