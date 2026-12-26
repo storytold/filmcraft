@@ -694,3 +694,35 @@ fn the_top_right_curve_point_is_not_under_the_scroll_bar() {
     assert_eq!(after.len(), before.len(), "the white point moved, no point was added: {after:?}");
     assert!(after.iter().all(|p| p[1] < 0.9), "the white point came down: {after:?}");
 }
+
+#[test]
+fn the_look_and_mask_lists_and_the_color_wheels_answer_to_ids() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.frames(3);
+    for (section, id) in [("Creative", "look"), ("HSL Secondary", "hsl_show_mask")] {
+        d.click(&format!("lumetri.section.{section}"));
+        d.frames(3);
+        let before = lumetri(&mut d, clip)["params"][id]["value"].clone();
+        d.click(&format!("lumetri.param.{id}"));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "ArrowDown"}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        assert_ne!(lumetri(&mut d, clip)["params"][id]["value"], before, "lumetri.param.{id} opens its list");
+        d.click(&format!("lumetri.section.{section}"));
+        d.frames(2);
+    }
+    d.click("lumetri.section.Color Wheels & Match");
+    d.frames(3);
+    for id in ["wheel_shadows", "wheel_midtones", "wheel_highlights"] {
+        let before = lumetri(&mut d, clip)["params"][id]["value"].clone();
+        let r = d.element(&format!("lumetri.wheel.{id}")).unwrap_or_else(|| panic!("no element lumetri.wheel.{id}"));
+        d.ok("ui.drag", json!({"from": {"id": format!("lumetri.wheel.{id}")}, "to": {"x": r[0] + r[2] * 0.7, "y": r[1] + r[3] * 0.5}, "steps": 6}));
+        d.frames(8);
+        assert_ne!(lumetri(&mut d, clip)["params"][id]["value"], before, "dragging lumetri.wheel.{id} grades");
+    }
+}

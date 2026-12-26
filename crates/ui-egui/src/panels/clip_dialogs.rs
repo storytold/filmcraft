@@ -354,7 +354,11 @@ fn clips_row(channels: u16) -> Param {
             let mut row = ListRow::new(tlf!("Clip {n}", n = *key + 1)).cells(icx.cells()).in_label_column();
             for c in 0..channels {
                 let on = clips[*key].contains(&c);
-                row = row.toggle(ToggleCell::check(ColumnKey::index(c as u32), ToggleState::of(on), format!("{} {{row}}", tlf!("Ch. {n}", n = c + 1))));
+                let mut cell = ToggleCell::check(ColumnKey::index(c as u32), ToggleState::of(on), format!("{} {{row}}", tlf!("Ch. {n}", n = c + 1)));
+                if let Some(part) = cx.part_key(&format!("clips.{key}.channel.{c}")) {
+                    cell = cell.key(part);
+                }
+                row = row.toggle(cell);
             }
             row
         });

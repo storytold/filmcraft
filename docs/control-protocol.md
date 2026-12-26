@@ -129,7 +129,7 @@ both take a gesture's `merge` key and `begin`, so a drag is one undo step);
 `effects.setDefaultTransition`. UI ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|
 record|soloSafe|output|input|fx.<n>|send.<n>|meter|name>` (popup entries below them, e.g.
 `mixer.A1.mode.Touch`, `mixer.A1.fx.0.studio_reverb`), `mixer.showEffects`, `mixer.transport.<cmd>`,
-`clipMixer.A1.<fader|pan|mute|solo|keyframe|value>`, `timeline.track.A1.keyframes[.<lane>|.clip]`,
+`clipMixer.A1.<fader|value|pan|panValue|mode|mute|solo|keyframe>`, `timeline.track.A1.keyframes[.<lane>|.clip]`,
 `timeline.track.A1.lane[.kf.<n>]`, `audioGain.mode.<set|adjust|normalizeMax|normalizeAll>`, `audioGain.<ok|cancel|peak>`.
 
 `captions.select {captions, add?, toggle?}`: `toggle` takes a selected caption out of the selection and puts
@@ -152,9 +152,15 @@ nothing to duck under, the clip is left with no keyframes); all take `clips` (de
 `essentialSound.tab.<Browse|Edit>`, `essentialSound.type.<Dialogue|Music|SFX|Ambience>`,
 `essentialSound.clearType`, `essentialSound.preset[.save|.delete|.name|.ok]`,
 `essentialSound.section.<Name>[.toggle]`, a row per setting key (`essentialSound.repair.noise.on`,
-`essentialSound.repair.noise.amount`, `essentialSound.repair.humHz.<i>`), `essentialSound.autoMatch`,
+`essentialSound.repair.noise.amount`, `essentialSound.repair.humHz.<i>`, `essentialSound.clarity.enhanceTone.<i>`),
+`essentialSound.autoMatch`,
 `essentialSound.ducking.against.<Type>`, `essentialSound.generateDucking`, `essentialSound.volume.on`,
 `essentialSound.volume.levelDb`, `essentialSound.mute`, `essentialSound.browse.<Type>.<preset>`.
+
+Effect Controls UI ids: `effectControls.timecode` (the time under the list), and above the keyframes
+`effectControls.clipView` (`.source`, `.sequence`) and `effectControls.clipBar.clip.<clip>`. Clip ▸ Modify ▸ Audio
+Channels ticks a clip's source channels with `audioChannels.clips.<n>.channel.<n>` (both from 0). The Project panel's
+Save Arrangement form is `saveArrangement` (`saveArrangement.name`, `saveArrangement.ok|cancel`).
 
 Project files, auto-save, crash recovery and preferences commands (`file.recover`, `prefs.set`, …) and their
 automation ids are listed in [project-files.md](project-files.md). That file also lists the media
@@ -230,8 +236,8 @@ entry `panel.menu.LumetriColor.exportCube` asks for the path). Without
 params the menu entries open dialogs (ids `colorDialog.space.<id>`, `colorDialog.working.<id>`,
 `colorDialog.wideGamut`, `colorDialog.autoToneMap`, `colorDialog.hlgSdr.<id>`, `colorDialog.ok|cancel`). Color Grading panel ids:
 `lumetri.input_lut`, `lumetri.look_lut`, `lumetri.switch.<section>`, `lumetri.section.<section>`,
-`lumetri.match.*`; HDR scopes: `scopes.hdrWaveform`. `file.exportMedia {sdr: true}` exports an HDR
-sequence as tone-mapped SDR.
+`lumetri.param.<parameter>` (sliders, Look and Show Mask), `lumetri.wheel.<parameter>`, `lumetri.match.*`;
+HDR scopes: `scopes.hdrWaveform`. `file.exportMedia {sdr: true}` exports an HDR sequence as tone-mapped SDR.
 
 **Keyboard shortcuts** (`crates/engine/src/shortcuts.rs`): `shortcuts.list {query?, panel?}`,
 `shortcuts.get`, `shortcuts.set {command, keys, panel?, add?, keepConflicts?}`, `shortcuts.clear`,

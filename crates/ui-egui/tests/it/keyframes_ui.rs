@@ -819,3 +819,19 @@ fn a_zoom_belongs_to_its_clip() {
     d.exec("timeline.select", json!({"clips": [clip.id]}));
     assert!(d.zoomed().1 < 0.6, "the first clip keeps its zoom: {:?}", d.zoomed());
 }
+
+#[test]
+fn the_effect_controls_timecode_clip_view_and_bar_answer_to_ids() {
+    let (mut d, clip) = Driver::demo();
+    let shown = |d: &mut Driver| d.find_element("effectControls.timecode").map(|e| e["value"].clone()).expect("the timecode under the list");
+    d.seek(0.0);
+    let start = shown(&mut d);
+    d.seek(1.0);
+    assert_ne!(shown(&mut d), start, "it reads the playhead");
+    for (id, enabled) in [("effectControls.clipView.source", false), ("effectControls.clipView.sequence", true)] {
+        let half = d.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
+        assert_eq!(half["enabled"], enabled, "{half}");
+    }
+    let bar = format!("effectControls.clipBar.clip.{}", clip.id);
+    assert!(d.find_element(&bar).is_some(), "no element {bar}");
+}

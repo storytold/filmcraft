@@ -303,14 +303,15 @@ fn grade_section(
 }
 
 fn choice(ui: &mut egui::Ui, app: &mut FilmcraftApp, target: (ClipId, usize), id: &str, label: &str, current: usize, labels: &[String]) {
-    use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
     use craft::ui::form::Field;
     use craft::ui::pickers::Select;
 
     let (clip, idx) = target;
     let entries: Vec<_> = labels.iter().enumerate().map(|(i, label)| Entry::new(i, label.clone())).collect();
-    let response =
-        Field::new(label.to_string()).show(ui, |ui, _| Select::new(label.to_string(), Bind::given(current), &entries).placeholder(tl!("None")).show(ui));
+    let response = Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::given(current), &entries).placeholder(tl!("None")).automation_key(format!("lumetri.param.{id}")).show(ui)
+    });
     if let Some(value) = response.inner.and_then(|output| output.value().copied())
         && let Err(err) = app.session.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}))
     {
@@ -545,7 +546,7 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
 /// Balance offset and lightness for one tonal range.
 fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInstance, Tick), ids: (&str, &str, &str), target: (ClipId, usize)) {
     use craft::color_ui::ui::BalanceWheel;
-    use craft::ui::contract::{Bind, Show as _};
+    use craft::ui::contract::{Bind, Props as _, Show as _};
 
     let (e, mt) = effect;
     let (id, lid, label) = ids;
@@ -553,8 +554,10 @@ fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInst
     let offset = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
     let offset = [offset.x, offset.y];
     let lightness = e.param(lid).map(|p| p.f64_at(mt)).unwrap_or(0.0);
-    let output =
-        BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
+    let output = BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0]))
+        .lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0)
+        .automation_key(format!("lumetri.wheel.{id}"))
+        .show(ui);
     for event in &output.offset.events {
         let value = event.value().copied().unwrap_or(offset);
         let key = format!("param:{}:{idx}:{id}", clip.0);

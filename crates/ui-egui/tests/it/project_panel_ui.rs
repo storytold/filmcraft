@@ -1784,6 +1784,22 @@ fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
     assert!(label.starts_with("Reopened Card"), "the card is the reopened project's: {label}");
 }
 
+/// Save Arrangement's form has ids of its own, not the ones the other project forms share.
+#[test]
+fn save_arrangement_answers_to_its_own_ids() {
+    let mut d = project_driver();
+    let (bin, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.saveArrangement", "params": {"bin": bin, "width": 400.0}}));
+    d.frames(3);
+    d.click("saveArrangement.name");
+    d.ok("ui.type", json!({"text": "Selects"}));
+    d.frames(2);
+    d.click("saveArrangement.ok");
+    d.frames(3);
+    let saved = d.exec("project.freeform.arrangements", json!({"bin": bin}));
+    assert_eq!(saved["arrangements"].as_array().map(Vec::len), Some(1), "{saved}");
+}
+
 /// #3774 review: Save Arrangement takes the bin of the canvas it was opened on; an unknown bin
 /// is refused instead of saving to the root bin.
 #[test]
