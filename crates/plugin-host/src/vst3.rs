@@ -252,7 +252,7 @@ fn open_library(bundle: &Path, exe: &Path) -> Result<libloading::Library, String
     {
         use libloading::os::unix::{Library as UnixLib, RTLD_LOCAL, RTLD_NOW};
         // SAFETY: loading a shared library runs its static initialisers. That is inherent to
-        // hosting plug-ins; we only load files found in plug-in folders or saved in a project.
+        // hosting plug-ins; we only load files the scan found in the plug-in folders (`Host::instantiate`).
         let lib = unsafe { UnixLib::open(Some(exe), RTLD_NOW | RTLD_LOCAL) }.map_err(|e| with_reason(&e))?;
         type ModuleEntry = unsafe extern "C" fn(*mut c_void) -> bool;
         // SAFETY: `ModuleEntry` is the VST3-mandated Linux entry with this signature.
@@ -272,7 +272,7 @@ fn open_library(bundle: &Path, exe: &Path) -> Result<libloading::Library, String
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     {
         // SAFETY: loading a shared library runs its static initialisers. That is inherent to
-        // hosting plug-ins; we only load files found in plug-in folders or saved in a project.
+        // hosting plug-ins; we only load files the scan found in the plug-in folders (`Host::instantiate`).
         let lib = unsafe { libloading::Library::new(exe) }.map_err(|e| with_reason(&e))?;
         #[cfg(windows)]
         {
@@ -931,16 +931,19 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
     }
     let processor = component.cast::<IAudioProcessor>().ok_or("the component is not an audio processor")?;
     let wanted = if channels == 1 { 1 } else { 2 };
-    let (bus_in, bus_out) = main_buses(&component);
-    let (mut c_in, mut c_out) = (wanted, wanted);
     let mut ain = arrangement(wanted);
     let mut aout = arrangement(wanted);
-    // SAFETY: one input and one output arrangement, valid for the call.
-    if !ok(unsafe { processor.setBusArrangements(&mut ain, 1, &mut aout, 1) }) {
-        // keep what the plug-in has (mono or stereo) and map channels to it
-        c_in = bus_in.clamp(1, 2);
-        c_out = bus_out.clamp(1, 2);
+    // SAFETY: one input and one output arrangement, valid for the call. A refusal keeps the
+    // plug-in's own layout, read below.
+    unsafe { processor.setBusArrangements(&mut ain, 1, &mut aout, 1) };
+    // the layout after negotiation: FilmCraft runs mono and stereo main buses, nothing wider
+    let (bus_in, bus_out) = main_buses(&component);
+    if !(1..=2).contains(&bus_in) || !(1..=2).contains(&bus_out) {
+        // SAFETY: initialised above and not used again.
+        unsafe { component.terminate() };
+        return Err(format!("its main buses have {bus_in} in and {bus_out} out channels (FilmCraft runs mono and stereo effects)"));
     }
+    let (c_in, c_out) = (bus_in as usize, bus_out as usize);
     for (dir, n) in [(int(BusDirections_::kInput), bus_in), (int(BusDirections_::kOutput), bus_out)] {
         // SAFETY: valid component; activating bus 0 when it exists.
         let buses = unsafe { component.getBusCount(int(MediaTypes_::kAudio), dir) };

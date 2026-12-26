@@ -1,16 +1,26 @@
 // Ported from the `gain` example of the vst3 crate (https://github.com/coupler-rs/vst3-rs,
 // examples/gain.rs as published in vst3 0.3.0 on crates.io; MIT OR Apache-2.0,
 // Copyright (c) Micah Johnston). Changed for FilmCraft's tests: the plug-in's name and class ids,
-// the entry points moved to lib.rs, the crate-level attributes dropped and two argument names in
-// Rust style. See ATTRIBUTION.md.
+// the entry points moved to lib.rs, the crate-level attributes dropped, two argument names in
+// Rust style, and a main-bus width the tests can change (`filmcraft_fixture_vst3_channels`). See
+// ATTRIBUTION.md.
 
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CString};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::{ptr, slice};
 
 use vst3::{uid, Class, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*};
+
+/// The width of both main buses (2 unless a test changes it); any other width refuses stereo.
+static MAIN_CHANNELS: AtomicI32 = AtomicI32::new(2);
+
+/// For the host's tests: sets the main buses' width.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_vst3_channels(n: i32) {
+    MAIN_CHANNELS.store(n, Ordering::SeqCst);
+}
 
 fn copy_cstring(src: &str, dst: &mut [c_char]) {
     let c_string = CString::new(src).unwrap_or_else(|_| CString::default());
@@ -118,7 +128,7 @@ impl IComponentTrait for GainProcessor {
 
                         bus.mediaType = MediaTypes_::kAudio as MediaType;
                         bus.direction = BusDirections_::kInput as BusDirection;
-                        bus.channelCount = 2;
+                        bus.channelCount = MAIN_CHANNELS.load(Ordering::SeqCst);
                         copy_wstring("Input", &mut bus.name);
                         bus.busType = BusTypes_::kMain as BusType;
                         bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
@@ -133,7 +143,7 @@ impl IComponentTrait for GainProcessor {
 
                         bus.mediaType = MediaTypes_::kAudio as MediaType;
                         bus.direction = BusDirections_::kOutput as BusDirection;
-                        bus.channelCount = 2;
+                        bus.channelCount = MAIN_CHANNELS.load(Ordering::SeqCst);
                         copy_wstring("Output", &mut bus.name);
                         bus.busType = BusTypes_::kMain as BusType;
                         bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32 as uint32;
@@ -188,7 +198,7 @@ impl IAudioProcessorTrait for GainProcessor {
         outputs: *mut SpeakerArrangement,
         num_outs: i32,
     ) -> tresult {
-        if num_ins != 1 || num_outs != 1 {
+        if num_ins != 1 || num_outs != 1 || MAIN_CHANNELS.load(Ordering::SeqCst) != 2 {
             return kResultFalse;
         }
 

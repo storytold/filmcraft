@@ -1,7 +1,7 @@
 //! The CLAP side: one stereo in / out port, one parameter (id 0, "Gain", -24..12 dB).
 
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{CLAP_EVENT_PARAM_VALUE, clap_event_param_value};
@@ -11,7 +11,7 @@ use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, clap_par
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
-use clap_sys::process::{CLAP_PROCESS_CONTINUE, clap_process, clap_process_status};
+use clap_sys::process::{CLAP_PROCESS_CONTINUE, CLAP_PROCESS_ERROR, clap_process, clap_process_status};
 use clap_sys::version::CLAP_VERSION;
 
 /// The latency the CLAP side reports, in samples.
@@ -40,6 +40,7 @@ static DESCRIPTOR: Desc = Desc(clap_plugin_descriptor {
 
 struct Gain {
     plugin: clap_plugin,
+    host: *const clap_host,
     gain_db: AtomicU32,
 }
 
@@ -47,14 +48,59 @@ unsafe fn gain(p: *const clap_plugin) -> &'static Gain {
     unsafe { &*((*p).plugin_data as *const Gain) }
 }
 
-unsafe extern "C" fn init(_p: *const clap_plugin) -> bool {
+extern "C" {
+    fn pthread_self() -> usize;
+}
+
+/// The main ports' width and the number of input ports (the first main, the others a mono
+/// side-chain), which the tests can change.
+static MAIN_CHANNELS: AtomicU32 = AtomicU32::new(2);
+static INPUT_PORTS: AtomicU32 = AtomicU32::new(1);
+
+/// For the host's tests: sets the main ports' width and the number of input ports.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_ports(main_channels: u32, input_ports: u32) {
+    MAIN_CHANNELS.store(main_channels, Ordering::SeqCst);
+    INPUT_PORTS.store(input_ports, Ordering::SeqCst);
+}
+
+/// The thread of the last init, activate, on_main_thread, deactivate and destroy call (0: none).
+static CALLED_ON: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+
+fn record(call: usize) {
+    // SAFETY: always callable.
+    CALLED_ON[call].store(unsafe { pthread_self() }, Ordering::SeqCst);
+}
+
+/// For the host's tests: the thread (`pthread_self`) of the last call of kind `call` (0 init,
+/// 1 activate, 2 on_main_thread, 3 deactivate, 4 destroy), 0 when there was none.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_thread(call: u32) -> usize {
+    CALLED_ON.get(call as usize).map_or(0, |c| c.load(Ordering::SeqCst))
+}
+
+unsafe extern "C" fn init(p: *const clap_plugin) -> bool {
+    record(0);
+    // asks for `on_main_thread`, as plug-ins do to finish work off the audio thread
+    unsafe {
+        let host = &*gain(p).host;
+        (host.request_callback.unwrap())(host);
+    }
     true
 }
 unsafe extern "C" fn destroy(p: *const clap_plugin) {
+    record(4);
     unsafe { drop(Box::from_raw((*p).plugin_data as *mut Gain)) };
 }
 unsafe extern "C" fn activate(_p: *const clap_plugin, _sr: f64, _min: u32, _max: u32) -> bool {
+    record(1);
     true
+}
+unsafe extern "C" fn on_main_thread(_p: *const clap_plugin) {
+    record(2);
+}
+unsafe extern "C" fn deactivate(_p: *const clap_plugin) {
+    record(3);
 }
 unsafe extern "C" fn nothing(_p: *const clap_plugin) {}
 unsafe extern "C" fn start(_p: *const clap_plugin) -> bool {
@@ -65,6 +111,10 @@ unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -
     unsafe {
         let g = gain(p);
         let data = &*data;
+        // a host must hand over every declared port
+        if data.audio_inputs_count != INPUT_PORTS.load(Ordering::SeqCst) || data.audio_outputs_count != 1 {
+            return CLAP_PROCESS_ERROR;
+        }
         let events = &*data.in_events;
         let n = (events.size.unwrap())(events);
         for i in 0..n {
@@ -91,18 +141,18 @@ unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -
     CLAP_PROCESS_CONTINUE
 }
 
-unsafe extern "C" fn ports_count(_p: *const clap_plugin, _input: bool) -> u32 {
-    1
+unsafe extern "C" fn ports_count(_p: *const clap_plugin, input: bool) -> u32 {
+    if input { INPUT_PORTS.load(Ordering::SeqCst) } else { 1 }
 }
-unsafe extern "C" fn ports_get(_p: *const clap_plugin, index: u32, _input: bool, info: *mut clap_audio_port_info) -> bool {
-    if index != 0 {
+unsafe extern "C" fn ports_get(p: *const clap_plugin, index: u32, input: bool, info: *mut clap_audio_port_info) -> bool {
+    if index >= unsafe { ports_count(p, input) } {
         return false;
     }
     unsafe {
         let info = &mut *info;
-        info.id = 0;
-        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-        info.channel_count = 2;
+        info.id = index;
+        info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
+        info.channel_count = if index == 0 { MAIN_CHANNELS.load(Ordering::SeqCst) } else { 1 };
         info.port_type = CLAP_PORT_STEREO.as_ptr();
         info.in_place_pair = u32::MAX;
     }
@@ -170,7 +220,7 @@ unsafe extern "C" fn count(_f: *const clap_plugin_factory) -> u32 {
 unsafe extern "C" fn get_descriptor(_f: *const clap_plugin_factory, index: u32) -> *const clap_plugin_descriptor {
     if index == 0 { &DESCRIPTOR.0 } else { std::ptr::null() }
 }
-unsafe extern "C" fn create(_f: *const clap_plugin_factory, _host: *const clap_host, id: *const c_char) -> *const clap_plugin {
+unsafe extern "C" fn create(_f: *const clap_plugin_factory, host: *const clap_host, id: *const c_char) -> *const clap_plugin {
     if unsafe { CStr::from_ptr(id) } != c"org.filmcraft.test-gain" {
         return std::ptr::null();
     }
@@ -181,14 +231,15 @@ unsafe extern "C" fn create(_f: *const clap_plugin_factory, _host: *const clap_h
             init: Some(init),
             destroy: Some(destroy),
             activate: Some(activate),
-            deactivate: Some(nothing),
+            deactivate: Some(deactivate),
             start_processing: Some(start),
             stop_processing: Some(nothing),
             reset: Some(nothing),
             process: Some(process),
             get_extension: Some(extension),
-            on_main_thread: Some(nothing),
+            on_main_thread: Some(on_main_thread),
         },
+        host,
         gain_db: AtomicU32::new(0f32.to_bits()),
     }));
     unsafe {

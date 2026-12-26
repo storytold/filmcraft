@@ -3,15 +3,29 @@
 //!
 //! Parameter values are the plug-in's own (`clap_param_info` min..max); changes go to the plug-in
 //! as `CLAP_EVENT_PARAM_VALUE` events at the start of the next block.
+//!
+//! Threads: CLAP's main-thread calls (`init`, the audio-port, parameter and latency queries,
+//! `activate`, `deactivate`, `destroy`, `on_main_thread`) all run on one dedicated thread that
+//! FilmCraft treats as the plug-ins' main thread ([`on_main`]), whichever thread scans, starts or
+//! drops an instance; `start_processing`, `process`, `reset` and `stop_processing` run on the
+//! renderer's thread that owns the instance (CLAP's audio thread). A plug-in's
+//! `request_callback` wakes the main thread, which then calls its `on_main_thread`. FilmCraft has
+//! no editor windows, so no plug-in needs the app's own UI thread.
+//!
+//! Audio ports: the first input and output ports are the main ones (mono or stereo); further
+//! ports (side-chains, auxiliary outputs) are given buffers of their declared width, silent inputs
+//! and outputs that are not read. A layout outside that (no ports, a main port wider than stereo,
+//! more ports or channels than [`MAX_PORTS`] / [`MAX_PORT_CHANNELS`]) is refused.
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, clap_event_header, clap_event_param_value, clap_input_events, clap_output_events};
-use clap_sys::ext::audio_ports::{CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports};
+use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_IS_BYPASS, CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, clap_param_info,
@@ -31,6 +45,107 @@ const MAX_PLUGINS: u32 = 256;
 const MAX_PARAMS: u32 = 2048;
 /// Stepped parameters with more steps than this are numbers, not choices.
 const MAX_CHOICES: f64 = 128.0;
+/// Audio ports per direction, at most.
+const MAX_PORTS: u32 = 16;
+/// Channels of one audio port, at most.
+const MAX_PORT_CHANNELS: u32 = 64;
+
+// ------------------------------------------------------------------ the main thread
+
+type Job = Box<dyn FnOnce() + Send>;
+
+struct MainThread {
+    jobs: Mutex<Vec<Job>>,
+    /// Set by a plug-in's `request_callback` (see [`Host::callback`]).
+    callbacks: AtomicBool,
+    thread: std::thread::Thread,
+}
+
+/// The live plug-ins' hosts, read and changed on the main thread only.
+struct Hosts(Vec<*const Host>);
+// SAFETY: the pointers are only dereferenced on the main thread, while their plug-ins live (a host
+// is removed before its plug-in is destroyed, on that thread).
+unsafe impl Send for Hosts {}
+
+fn hosts() -> &'static Mutex<Hosts> {
+    static H: OnceLock<Mutex<Hosts>> = OnceLock::new();
+    H.get_or_init(|| Mutex::new(Hosts(Vec::new())))
+}
+
+/// The thread FilmCraft treats as CLAP's main thread, started on first use.
+fn main_thread() -> Option<&'static MainThread> {
+    static M: OnceLock<Option<MainThread>> = OnceLock::new();
+    M.get_or_init(|| {
+        let spawned = std::thread::Builder::new().name("clap-main".into()).spawn(|| {
+            loop {
+                let Some(m) = main_thread() else { return };
+                let jobs = std::mem::take(&mut *m.jobs.lock().unwrap_or_else(|e| e.into_inner()));
+                for job in jobs {
+                    // a panic in our code must not stop the thread every CLAP plug-in needs
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+                if m.callbacks.swap(false, Ordering::AcqRel) {
+                    let _ = std::panic::catch_unwind(run_callbacks);
+                }
+                std::thread::park_timeout(std::time::Duration::from_secs(1));
+            }
+        });
+        match spawned {
+            Ok(h) => Some(MainThread { jobs: Mutex::new(Vec::new()), callbacks: AtomicBool::new(false), thread: h.thread().clone() }),
+            Err(e) => {
+                log::warn!("CLAP: cannot start the plug-ins' main thread: {e}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// Calls `on_main_thread` of every plug-in that asked for it (on the main thread).
+fn run_callbacks() {
+    let live: Vec<*const Host> = hosts().lock().unwrap_or_else(|e| e.into_inner()).0.clone();
+    for h in live {
+        // SAFETY: a live host (see `Hosts`); this is the main thread.
+        let h = unsafe { &*h };
+        if !h.callback.swap(false, Ordering::AcqRel) {
+            continue;
+        }
+        let p = h.plugin.load(Ordering::Acquire);
+        if p.is_null() {
+            continue;
+        }
+        // SAFETY: an initialised plug-in (`plugin` is set after `init`); this is its main thread.
+        if let Some(f) = unsafe { (*p).on_main_thread } {
+            // SAFETY: as above.
+            unsafe { f(p) };
+        }
+    }
+}
+
+/// Whether this is the plug-ins' main thread.
+fn is_main() -> bool {
+    main_thread().is_some_and(|m| m.thread.id() == std::thread::current().id())
+}
+
+/// Runs `f` on the plug-ins' main thread and waits for it (at once when already there). `None`
+/// when it could not run (no main thread, or `f` panicked).
+fn on_main<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    let m = main_thread()?;
+    if is_main() {
+        return Some(f());
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    m.jobs.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(move || {
+        let _ = tx.send(f());
+    }));
+    m.thread.unpark();
+    rx.recv().ok()
+}
+
+/// A pointer moved to the main thread for one call.
+struct SendPtr(*const clap_plugin);
+// SAFETY: only used for calls CLAP allows on the main thread, while the plug-in lives.
+unsafe impl Send for SendPtr {}
 
 fn cstr(p: *const c_char) -> String {
     if p.is_null() {
@@ -80,7 +195,7 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
     }
     let exe = binary_of(path);
     // SAFETY: loading a shared library runs its static initialisers. That is inherent to
-    // hosting plug-ins; we only load files found in plug-in folders or saved in a project.
+    // hosting plug-ins; we only load files the scan found in the user's plug-in folders (`Host::instantiate`).
     let lib = unsafe { libloading::Library::new(&exe) }.map_err(|e| e.to_string())?;
     // SAFETY: `clap_entry` is the CLAP export: a `clap_plugin_entry` struct.
     let entry = *unsafe { lib.get::<*const clap_plugin_entry>(b"clap_entry\0") }.map_err(|e| e.to_string())?;
@@ -107,16 +222,31 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
 
 // ------------------------------------------------------------------ the host
 
-/// The `clap_host` given to plug-ins; it offers no extensions.
+/// The `clap_host` given to plug-ins; it offers no extensions. `host_data` points at it.
 struct Host {
     host: clap_host,
     _strings: [CString; 4],
+    /// The plug-in asked for `on_main_thread`.
+    callback: AtomicBool,
+    /// The plug-in, once initialised.
+    plugin: AtomicPtr<clap_plugin>,
 }
 
 unsafe extern "C" fn get_extension(_host: *const clap_host, _id: *const c_char) -> *const c_void {
     std::ptr::null()
 }
 unsafe extern "C" fn request_nothing(_host: *const clap_host) {}
+
+/// `request_callback` (any thread, the audio thread included): no lock, no allocation.
+unsafe extern "C" fn request_callback(host: *const clap_host) {
+    // SAFETY: our own `clap_host`, whose `host_data` is its `Host`, alive while the plug-in is.
+    let Some(h) = (unsafe { host.as_ref() }).and_then(|host| unsafe { host.host_data.cast::<Host>().as_ref() }) else { return };
+    h.callback.store(true, Ordering::Release);
+    if let Some(m) = main_thread() {
+        m.callbacks.store(true, Ordering::Release);
+        m.thread.unpark();
+    }
+}
 
 fn new_host() -> Box<Host> {
     let strings = [c"FilmCraft".to_owned(), c"FilmCraft".to_owned(), c"https://github.com/storytold/filmcraft".to_owned(), c"1".to_owned()];
@@ -130,33 +260,85 @@ fn new_host() -> Box<Host> {
         get_extension: Some(get_extension),
         request_restart: Some(request_nothing),
         request_process: Some(request_nothing),
-        request_callback: Some(request_nothing),
+        request_callback: Some(request_callback),
     };
-    Box::new(Host { host, _strings: strings })
+    let mut h = Box::new(Host { host, _strings: strings, callback: AtomicBool::new(false), plugin: AtomicPtr::new(std::ptr::null_mut()) });
+    let at: *mut Host = &mut *h;
+    h.host.host_data = at.cast();
+    h
 }
 
-/// A created plug-in, destroyed on drop.
+/// A created plug-in, destroyed on drop (on the main thread).
 struct Plugin {
     plugin: *const clap_plugin,
-    _host: Box<Host>,
+    host: Box<Host>,
     _module: Arc<Module>,
 }
 
+// SAFETY: a plug-in is moved between threads, never shared; its main-thread calls are made on
+// the main thread (`create` is called there, `Drop` sends `destroy` there).
+unsafe impl Send for Plugin {}
+
 impl Plugin {
+    /// Creates and initialises the plug-in; call on the main thread.
     fn create(module: &Arc<Module>, id: &CStr) -> Option<Plugin> {
+        debug_assert!(is_main());
         let host = new_host();
-        // SAFETY: a valid factory (thread-safe).
+        // SAFETY: a valid factory.
         let create = unsafe { (*module.factory).create_plugin }?;
         // SAFETY: a valid factory, host and plug-in id; the host lives as long as the plug-in.
         let plugin = unsafe { create(module.factory, &host.host, id.as_ptr()) };
         if plugin.is_null() {
             return None;
         }
-        let p = Plugin { plugin, _host: host, _module: Arc::clone(module) };
-        // SAFETY: a fresh plug-in; `init` is its first call.
+        let host_ptr: *const Host = &*host;
+        hosts().lock().unwrap_or_else(|e| e.into_inner()).0.push(host_ptr);
+        let p = Plugin { plugin, host, _module: Arc::clone(module) };
+        // SAFETY: a fresh plug-in; `init` is its first call, on the main thread.
         let init = unsafe { (*plugin).init }?;
         // SAFETY: as above.
-        unsafe { init(plugin) }.then_some(p)
+        if !unsafe { init(plugin) } {
+            return None;
+        }
+        // from now on its requested callbacks are delivered
+        p.host.plugin.store(plugin.cast_mut(), Ordering::Release);
+        if p.host.callback.load(Ordering::Acquire)
+            && let Some(m) = main_thread()
+        {
+            m.callbacks.store(true, Ordering::Release);
+        }
+        Some(p)
+    }
+
+    /// The channel count of every audio port (`input`: the inputs), the main one first; a
+    /// plug-in without the extension has one stereo port.
+    fn ports(&self, input: bool) -> Result<Vec<u32>, String> {
+        let Some(ports) = self.extension::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) else { return Ok(vec![2]) };
+        let (Some(count), Some(get)) = (ports.count, ports.get) else { return Err("incomplete audio ports".into()) };
+        let side = if input { "inputs" } else { "outputs" };
+        // SAFETY: a valid plug-in and its own extension, on the main thread.
+        let n = unsafe { count(self.plugin, input) };
+        if n == 0 || n > MAX_PORTS {
+            return Err(format!("{n} audio {side} ports (FilmCraft runs effects with 1 to {MAX_PORTS})"));
+        }
+        let mut out = Vec::new();
+        for i in 0..n {
+            // SAFETY: plain data; all-zero is valid.
+            let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
+            // SAFETY: an index below the count; `info` is writable.
+            if !unsafe { get(self.plugin, i, input, &mut info) } {
+                return Err(format!("audio {side} port {i} could not be read"));
+            }
+            if info.channel_count > MAX_PORT_CHANNELS {
+                return Err(format!("audio {side} port {i} has {} channels", info.channel_count));
+            }
+            out.push(info.channel_count);
+        }
+        // the main port is the first (CLAP_AUDIO_PORT_IS_MAIN, "always at index 0")
+        if !(1..=2).contains(&out[0]) {
+            return Err(format!("its main audio {side} have {} channels (FilmCraft runs mono and stereo effects)", out[0]));
+        }
+        Ok(out)
     }
 
     fn extension<T>(&self, id: &CStr) -> Option<&T> {
@@ -165,28 +347,6 @@ impl Plugin {
         // SAFETY: a valid, initialised plug-in; the result is the extension's struct of type `T`
         // (by the id) or null, valid while the plug-in lives.
         unsafe { get(self.plugin, id.as_ptr()).cast::<T>().as_ref() }
-    }
-
-    fn main_channels(&self, input: bool) -> u32 {
-        let Some(ports) = self.extension::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) else { return 2 };
-        let (Some(count), Some(get)) = (ports.count, ports.get) else { return 0 };
-        // SAFETY: a valid plug-in and its own extension.
-        let n = unsafe { count(self.plugin, input) };
-        let mut first = 0;
-        for i in 0..n.min(64) {
-            // SAFETY: plain data; all-zero is valid.
-            let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
-            // SAFETY: an index below the count; `info` is writable.
-            if unsafe { get(self.plugin, i, input, &mut info) } {
-                if info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 {
-                    return info.channel_count;
-                }
-                if i == 0 {
-                    first = info.channel_count;
-                }
-            }
-        }
-        first
     }
 
     fn params(&self) -> Vec<PluginParam> {
@@ -236,18 +396,43 @@ impl Plugin {
 
 impl Drop for Plugin {
     fn drop(&mut self) {
-        // SAFETY: a valid plug-in, deactivated by its owner; `destroy` is its last call.
-        if let Some(destroy) = unsafe { (*self.plugin).destroy } {
-            // SAFETY: as above.
-            unsafe { destroy(self.plugin) };
+        let host: *const Host = &*self.host;
+        let p = SendPtr(self.plugin);
+        let host = HostPtr(host);
+        let destroyed = on_main(move || {
+            let (p, host) = (p, host);
+            // no callback after this point
+            hosts().lock().unwrap_or_else(|e| e.into_inner()).0.retain(|h| !std::ptr::eq(*h, host.0));
+            // SAFETY: a valid plug-in, deactivated by its owner; `destroy` is its last call, on
+            // the main thread.
+            if let Some(destroy) = unsafe { (*p.0).destroy } {
+                // SAFETY: as above.
+                unsafe { destroy(p.0) };
+            }
+        });
+        if destroyed.is_none() {
+            // never leave a host pointer to freed memory behind (the plug-in is leaked instead)
+            hosts().lock().unwrap_or_else(|e| e.into_inner()).0.retain(|h| !std::ptr::eq(*h, host.0));
+            std::mem::forget(std::mem::replace(&mut self.host, new_host()));
         }
     }
 }
 
+/// A host pointer moved to the main thread for one call.
+#[derive(Clone, Copy)]
+struct HostPtr(*const Host);
+// SAFETY: only compared and removed from `Hosts`.
+unsafe impl Send for HostPtr {}
+
 // ------------------------------------------------------------------ scanning
 
-/// The audio effects in one `.clap` module.
+/// The audio effects in one `.clap` module (read on the main thread).
 pub(crate) fn scan(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
+    let path = path.to_path_buf();
+    on_main(move || scan_here(&path)).unwrap_or_else(|| Err("the scan failed".into()))
+}
+
+fn scan_here(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
     let module = load(path)?;
     let f = module.factory;
     // SAFETY: a valid factory (thread-safe calls).
@@ -257,6 +442,7 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
     // SAFETY: as above.
     let n = unsafe { count(f) }.min(MAX_PLUGINS);
     let mut out = Vec::new();
+    let mut refused = Vec::new();
     for i in 0..n {
         // SAFETY: an index below the count; the descriptor lives as long as the module.
         let Some(d) = (unsafe { get_desc(f, i).as_ref() }) else { continue };
@@ -278,10 +464,13 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
         let id = cstr(d.id);
         let Ok(id_c) = CString::new(id.clone()) else { continue };
         let Some(plugin) = Plugin::create(&module, &id_c) else { continue };
-        let (inputs, outputs) = (plugin.main_channels(true), plugin.main_channels(false));
-        if inputs == 0 || outputs == 0 {
-            continue;
-        }
+        let (inputs, outputs) = match (plugin.ports(true), plugin.ports(false)) {
+            (Ok(i), Ok(o)) => (i[0], o[0]),
+            (Err(e), _) | (_, Err(e)) => {
+                refused.push(format!("{}: {e}", cstr(d.name)));
+                continue;
+            }
+        };
         out.push(PluginDescriptor {
             format: PluginFormat::Clap,
             uid: id,
@@ -294,7 +483,11 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
             outputs,
         });
     }
-    Ok(out)
+    // a module whose every effect has a layout FilmCraft cannot run says why
+    match refused.into_iter().next() {
+        Some(why) if out.is_empty() => Err(why),
+        _ => Ok(out),
+    }
 }
 
 // ------------------------------------------------------------------ processing
@@ -319,61 +512,85 @@ unsafe extern "C" fn events_push(_list: *const clap_output_events, _event: *cons
     true // the plug-in's own parameter changes are not taken back (no editor)
 }
 
+/// Buffers for every audio port of one direction, and the `clap_audio_buffer`s pointing at them.
+struct Ports {
+    data: Vec<Vec<Vec<f32>>>,
+    /// The channel pointers `buffers` point at (kept alive here).
+    _ptrs: Vec<Vec<*mut f32>>,
+    buffers: Vec<clap_audio_buffer>,
+}
+
+impl Ports {
+    fn new(widths: &[u32], max_block: usize) -> Ports {
+        let mut data: Vec<Vec<Vec<f32>>> = widths.iter().map(|w| (0..*w).map(|_| vec![0.0; max_block]).collect()).collect();
+        let mut ptrs: Vec<Vec<*mut f32>> = data.iter_mut().map(|port| port.iter_mut().map(|c| c.as_mut_ptr()).collect()).collect();
+        // the channel buffers and pointer lists are never resized: these pointers stay valid
+        let buffers = ptrs
+            .iter_mut()
+            .map(|p| clap_audio_buffer { data32: p.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: p.len() as u32, latency: 0, constant_mask: 0 })
+            .collect();
+        Ports { data, _ptrs: ptrs, buffers }
+    }
+}
+
 struct ClapInstance {
-    plugin: Plugin,
+    /// `None` only while dropping.
+    plugin: Option<Plugin>,
+    raw: *const clap_plugin,
     ids: Vec<u32>,
     events: Box<Events>,
     in_events: clap_input_events,
     out_events: clap_output_events,
-    ins: Vec<Vec<f32>>,
-    outs: Vec<Vec<f32>>,
-    in_ptrs: Vec<*mut f32>,
-    out_ptrs: Vec<*mut f32>,
+    ins: Ports,
+    outs: Ports,
     steady: i64,
     latency: usize,
     processing: bool,
 }
 
 // SAFETY: one thread at a time drives the instance (the renderer moves it but never shares it);
-// the pointers point into the instance's own buffers.
+// the pointers point into the instance's own buffers; main-thread calls go to the main thread.
 unsafe impl Send for ClapInstance {}
 
 pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+    let _ = channels;
+    let d = d.clone();
+    on_main(move || instantiate_here(&d, sample_rate, max_block)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
+}
+
+/// Creates, checks and activates the plug-in (on the main thread).
+fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
     let module = load(Path::new(&d.path))?;
     let id = CString::new(d.uid.clone()).map_err(|_| "bad plug-in id")?;
     let plugin = Plugin::create(&module, &id).ok_or("the plug-in could not be created")?;
-    let (c_in, c_out) = (plugin.main_channels(true).clamp(1, 2) as usize, plugin.main_channels(false).clamp(1, 2) as usize);
-    let _ = channels;
+    let (ins, outs) = (plugin.ports(true)?, plugin.ports(false)?);
     // SAFETY: a valid plug-in.
     let activate = unsafe { (*plugin.plugin).activate }.ok_or("no activate")?;
-    // SAFETY: an initialised, inactive plug-in.
+    // SAFETY: an initialised, inactive plug-in, on the main thread.
     if !unsafe { activate(plugin.plugin, f64::from(sample_rate), 1, max_block as u32) } {
         return Err("the plug-in did not start".into());
     }
     let latency = plugin.extension::<clap_plugin_latency>(CLAP_EXT_LATENCY).and_then(|l| l.get).map_or(0, |get| {
-        // SAFETY: an active plug-in and its own extension.
+        // SAFETY: an active plug-in and its own extension, on the main thread.
         unsafe { get(plugin.plugin) as usize }
     });
     let ids = d.params.iter().map(|p| p.id.parse::<u32>().unwrap_or(u32::MAX)).collect();
     let mut events = Box::new(Events { list: Vec::with_capacity(d.params.len()) });
     let ctx: *mut Events = &mut *events;
-    let mut inst = ClapInstance {
-        plugin,
+    let raw = plugin.plugin;
+    Ok(Box::new(ClapInstance {
+        plugin: Some(plugin),
+        raw,
         ids,
         events,
         in_events: clap_input_events { ctx: ctx.cast(), size: Some(events_size), get: Some(events_get) },
         out_events: clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(events_push) },
-        ins: (0..c_in).map(|_| vec![0.0; max_block]).collect(),
-        outs: (0..c_out).map(|_| vec![0.0; max_block]).collect(),
-        in_ptrs: Vec::new(),
-        out_ptrs: Vec::new(),
+        ins: Ports::new(&ins, max_block),
+        outs: Ports::new(&outs, max_block),
         steady: 0,
         latency,
         processing: false,
-    };
-    inst.in_ptrs = inst.ins.iter_mut().map(|c| c.as_mut_ptr()).collect();
-    inst.out_ptrs = inst.outs.iter_mut().map(|c| c.as_mut_ptr()).collect();
-    Ok(Box::new(inst))
+    }))
 }
 
 impl PluginInstance for ClapInstance {
@@ -405,13 +622,14 @@ impl PluginInstance for ClapInstance {
     }
 
     fn process(&mut self, channels: &mut [&mut [f32]]) {
-        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(self.ins.first().map_or(0, Vec::len));
+        let block = self.ins.data[0].first().map_or(0, Vec::len);
+        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(block);
         if n == 0 || channels.is_empty() {
             return;
         }
-        let p = self.plugin.plugin;
+        let p = self.raw;
         if !self.processing {
-            // SAFETY: an active plug-in; `start_processing` precedes the first `process`.
+            // SAFETY: an active plug-in; `start_processing` precedes the first `process` (audio thread).
             let start = unsafe { (*p).start_processing };
             // SAFETY: as above.
             self.processing = start.is_none_or(|f| unsafe { f(p) });
@@ -420,57 +638,49 @@ impl PluginInstance for ClapInstance {
             }
         }
         let last = channels.len() - 1;
-        for (i, buf) in self.ins.iter_mut().enumerate() {
+        for (i, buf) in self.ins.data[0].iter_mut().enumerate() {
             buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
         }
-        let input = clap_audio_buffer {
-            data32: self.in_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: self.ins.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
-        let mut output = clap_audio_buffer {
-            data32: self.out_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: self.outs.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
+        // side-chain and other inputs are silent (a plug-in may have used them as scratch)
+        for port in self.ins.data.iter_mut().skip(1) {
+            port.iter_mut().for_each(|c| c[..n].fill(0.0));
+        }
         let data = clap_process {
             steady_time: self.steady,
             frames_count: n as u32,
             transport: std::ptr::null(),
-            audio_inputs: &input,
-            audio_outputs: &mut output,
-            audio_inputs_count: 1,
-            audio_outputs_count: 1,
+            audio_inputs: self.ins.buffers.as_ptr(),
+            audio_outputs: self.outs.buffers.as_mut_ptr(),
+            audio_inputs_count: self.ins.buffers.len() as u32,
+            audio_outputs_count: self.outs.buffers.len() as u32,
             in_events: &self.in_events,
             out_events: &self.out_events,
         };
         // SAFETY: a valid plug-in.
         let Some(process) = (unsafe { (*p).process }) else { return };
         // SAFETY: a processing plug-in; every pointer in `data` points at buffers and lists this
-        // instance owns, valid for `n` frames, for the duration of the call.
+        // instance owns (one buffer per declared port, of its declared width), valid for `n`
+        // frames, for the duration of the call.
         let status = unsafe { process(p, &data) };
         self.events.list.clear();
         self.steady += n as i64;
         if status == CLAP_PROCESS_ERROR {
             return;
         }
-        let outs = self.outs.len();
+        let main = &self.outs.data[0];
+        let outs = main.len();
         // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through
         let fill = if outs == 1 { 2 } else { outs };
         for (i, ch) in channels.iter_mut().enumerate().take(fill) {
-            if let Some(src) = self.outs.get(i.min(outs.saturating_sub(1))) {
+            if let Some(src) = main.get(i.min(outs.saturating_sub(1))) {
                 ch[..n].copy_from_slice(&src[..n]);
             }
         }
     }
 
     fn reset(&mut self) {
-        let p = self.plugin.plugin;
-        // SAFETY: a valid, active plug-in; `reset` clears its buffers.
+        let p = self.raw;
+        // SAFETY: a valid, active plug-in; `reset` clears its buffers (audio thread).
         if let Some(reset) = unsafe { (*p).reset } {
             // SAFETY: as above.
             unsafe { reset(p) };
@@ -484,18 +694,26 @@ impl PluginInstance for ClapInstance {
 
 impl Drop for ClapInstance {
     fn drop(&mut self) {
-        let p = self.plugin.plugin;
+        let p = self.raw;
         if self.processing {
-            // SAFETY: a processing plug-in.
+            // SAFETY: a processing plug-in; `stop_processing` is an audio-thread call, made by the
+            // thread that processed.
             if let Some(stop) = unsafe { (*p).stop_processing } {
                 // SAFETY: as above.
                 unsafe { stop(p) };
             }
         }
-        // SAFETY: an active plug-in.
-        if let Some(deactivate) = unsafe { (*p).deactivate } {
-            // SAFETY: as above.
-            unsafe { deactivate(p) };
-        }
+        let Some(plugin) = self.plugin.take() else { return };
+        let p = SendPtr(p);
+        // `deactivate` and then `destroy` (the plug-in's drop) on the main thread
+        let _ = on_main(move || {
+            let p = p;
+            // SAFETY: an active, stopped plug-in, on the main thread.
+            if let Some(deactivate) = unsafe { (*p.0).deactivate } {
+                // SAFETY: as above.
+                unsafe { deactivate(p.0) };
+            }
+            drop(plugin);
+        });
     }
 }

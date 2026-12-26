@@ -275,3 +275,84 @@ fn a_rescan_that_removes_a_plugin_stops_reusing_its_idle_instances() {
     filmcraft_project::plugin::set_scanned(report.plugins.clone());
     assert!(running(&e).is_running());
 }
+
+#[test]
+#[allow(unsafe_code)] // the fixture's own record of its calls, read through its export
+fn clap_main_thread_calls_run_on_one_thread_and_requested_callbacks_arrive() {
+    let _turn = turn();
+    let (root, report) = scanned("threads");
+    let d = find(&report, PluginFormat::Clap).clone();
+    drop(running(&effect(&d, &[])));
+    // an idle instance waits in the pool: a rescan retires it, and the next start drops it
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    drop(running(&effect(&d, &[])));
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let thread_of = unsafe { lib.get::<extern "C" fn(u32) -> usize>(b"filmcraft_fixture_clap_thread\0") }.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while thread_of(2) == 0 || thread_of(3) == 0 || thread_of(4) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "init {} activate {} on_main_thread {} deactivate {} destroy {}",
+            thread_of(0),
+            thread_of(1),
+            thread_of(2),
+            thread_of(3),
+            thread_of(4)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+    }
+    // SAFETY: always callable.
+    let here = unsafe { pthread_self() };
+    let main = thread_of(0);
+    assert_ne!(main, here, "not the thread that asked");
+    for call in 1..5 {
+        assert_eq!(thread_of(call), main, "call {call} ran on the plug-ins' main thread");
+    }
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its bus width, through its export
+fn a_vst3_plugin_with_wider_main_buses_is_refused_not_truncated() {
+    let _turn = turn();
+    let (root, report) = scanned("buses");
+    let d = find(&report, PluginFormat::Vst3).clone();
+    let binary = root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH));
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(&binary) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let set_channels = unsafe { lib.get::<extern "C" fn(i32)>(b"filmcraft_fixture_vst3_channels\0") }.unwrap();
+    let host = filmcraft_plugin_host::Host;
+    set_channels(6);
+    let refused = host.instantiate(&d, SR as f32, 2, 1024).err();
+    set_channels(2);
+    assert!(refused.as_deref().is_some_and(|r| r.contains("6 in and 6 out")), "{refused:?}");
+    assert!(host.instantiate(&d, SR as f32, 2, 1024).is_ok(), "stereo still runs");
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its ports, through its export
+fn every_clap_port_gets_a_buffer_and_wider_main_ports_are_refused() {
+    let _turn = turn();
+    let (root, report) = scanned("ports");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let set_ports = unsafe { lib.get::<extern "C" fn(u32, u32)>(b"filmcraft_fixture_clap_ports\0") }.unwrap();
+    // a side-chain input: the plug-in runs (it checks that it was given both input ports)
+    set_ports(2, 2);
+    let e = effect(&d, &[("0", -12.0)]);
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // no idle instance of the old layout
+    let lowered = level(&mut running(&e));
+    // a 6-channel main port: refused
+    set_ports(6, 1);
+    let refused = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024).err();
+    set_ports(2, 1);
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "the side-chained plug-in ran: {lowered:.2} dB");
+    assert!(refused.as_deref().is_some_and(|r| r.contains("6 channels")), "{refused:?}");
+}
