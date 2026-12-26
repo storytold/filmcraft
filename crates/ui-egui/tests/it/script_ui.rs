@@ -513,6 +513,16 @@ fn multiline_clipboard_paste_at_editor_caret_creates_one_row_per_break() {
     driver.ok("ui.key", json!({"key":"Z","command":true}));
     assert_eq!(driver.exec("script.inspect", json!({"item":item}))["document"], before);
     driver.snapshot("paste-at-caret");
+
+    // That Undo did not come back to the app as a field's leftover key does, so the next one must not be taken for it.
+    driver.frames(6);
+    driver.double_click(&format!("script.line.{first}"));
+    driver.ok("ui.click", json!({"id":format!("script.line.{first}.edit")}));
+    driver.harness.input_mut().events.push(egui::Event::Paste(" C\nD".into()));
+    driver.frames(6);
+    assert_ne!(driver.exec("script.inspect", json!({"item":item}))["document"], before, "the second paste splits the row");
+    driver.ok("ui.key", json!({"key":"Z","command":true}));
+    assert_eq!(driver.exec("script.inspect", json!({"item":item}))["document"], before, "and Undo takes it back too");
 }
 
 #[test]
