@@ -593,7 +593,7 @@ impl<'a> Plan<'a> {
         let back = (MAX_PREROLL_S * sr as f64).ceil() as i64;
         let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(to - back, sr as i64), Tick::from_units(to + ahead, sr as i64));
         for (ti, tr) in listened.into_iter().filter_map(|ti| Some((ti, seq.audio_tracks.get(ti)?))) {
-            h.json(&(tr.channels, tr.muted, tr.mixer.mode, tr.lane(LANE_MUTE)));
+            h.json(&(tr.channels, tr.muted, tr.mixer.mode, tr.mixer.input_map, tr.lane(LANE_MUTE)));
             hash_listened(&mut h, project, (ti, tr), Some(range));
         }
         Some(h.value())
@@ -915,6 +915,29 @@ struct StripRun<'a> {
     key: &'a KeyFn<'a>,
 }
 
+/// What a track takes of the two sides of its clips: its input map, then the fold of a mono track. A wider signal keeps
+/// its channels.
+fn fold_input(tr: &Track, buf: &mut [Vec<f32>]) {
+    let [l, r] = buf else { return };
+    let mut map = tr.mixer.input_map;
+    match map {
+        InputMap::Stereo | InputMap::Mono => {}
+        InputMap::Left => r.copy_from_slice(l),
+        InputMap::Right => l.copy_from_slice(r),
+        InputMap::Swap => std::mem::swap(l, r),
+    }
+    if tr.channels == AudioChannels::Mono {
+        map = InputMap::Mono;
+    }
+    if map == InputMap::Mono {
+        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+            let m = (*a + *b) * 0.5;
+            *a = m;
+            *b = m;
+        }
+    }
+}
+
 fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: StripRun<'_>) -> StripOut {
     let StripRun { x0, skip, sr, ovs, key } = run;
     let s = &plan.strips[si];
@@ -927,29 +950,8 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     // input map / mono fold (tracks; stereo-wide strips only)
     let mono = tr.channels == AudioChannels::Mono;
     let layout = source_layout(tr, s.width);
-    if s.kind != Kind::Master && buf.len() == 2 {
-        let (l, r) = buf.split_at_mut(1);
-        let (l, r) = (&mut l[0], &mut r[0]);
-        match tr.mixer.input_map {
-            InputMap::Stereo => {}
-            InputMap::Left => r.copy_from_slice(l),
-            InputMap::Right => l.copy_from_slice(r),
-            InputMap::Swap => std::mem::swap(l, r),
-            InputMap::Mono => {
-                for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-                    let m = (*a + *b) * 0.5;
-                    *a = m;
-                    *b = m;
-                }
-            }
-        }
-        if mono && tr.mixer.input_map != InputMap::Mono {
-            for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-                let m = (*a + *b) * 0.5;
-                *a = m;
-                *b = m;
-            }
-        }
+    if s.kind != Kind::Master {
+        fold_input(tr, &mut buf);
     }
     let lat_a = st.in_lat;
     run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr, key);
@@ -1101,7 +1103,8 @@ pub(crate) fn mix_graph_at(
     let mut meters: Vec<(TrackId, Vec<f32>)> = Vec::new();
     let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(x0, sr as i64), Tick::from_units(x0 + total as i64, sr as i64));
     // The key of a Ducking insert: the loudest sample, over all channels, of the listened tracks' clips (after clip
-    // gain, clip effects and clip Volume; before the track's own effects, fader and pan). It is worked out from the
+    // gain, clip effects and clip Volume, and through the track's input map and mono fold, which decide what of them is
+    // heard; before the track's own effects, fader and pan). It is worked out from the
     // clips at each request, so it is right after any edit. Each track is read once for each window asked, here,
     // before the strips run: Duckings that listen to one voice share the read where they ask for the same samples, and
     // the number of reads (each goes on with a saved state of the voice clips' effects) is the same in every request,
@@ -1126,7 +1129,8 @@ pub(crate) fn mix_graph_at(
             if !tr.items.iter().any(|i| i.enabled && i.range().overlaps(&range)) && !tr.transitions.iter().any(|x| x.range().overlaps(&range)) {
                 return None;
             }
-            let input = track_input_at(project, tr, Window { start: at, frames: total, sr }, sources, &ovs, scope);
+            let mut input = track_input_at(project, tr, Window { start: at, frames: total, sr }, sources, &ovs, scope);
+            fold_input(tr, &mut input.channels);
             let mut peaks = vec![0.0f32; total];
             for c in &input.channels {
                 for (k, s) in peaks.iter_mut().zip(c) {

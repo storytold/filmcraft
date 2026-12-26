@@ -1259,6 +1259,44 @@ fn bypassed_ducking_changes_nothing() {
     assert_eq!(left(&r, 3.0)[at(2.5)], full);
 }
 
+/// The voice of [`voice`] on the right channel only.
+fn right_voice(i: i64, c: usize) -> f32 {
+    if c == 1 { voice(i, c) } else { 0.0 }
+}
+
+/// The voice of [`voice`] with its two channels in antiphase: nothing is left of it once they are folded to one.
+fn antiphase_voice(i: i64, c: usize) -> f32 {
+    if c == 1 { -voice(i, c) } else { voice(i, c) }
+}
+
+/// What the voice track's input map, or its mono fold, leaves out is not heard, so it does not turn the music down,
+/// also in a render that comes to where one stopped before the map was changed.
+#[test]
+fn ducking_hears_only_what_the_voice_track_takes_of_its_clips() {
+    let full = full_level();
+    let second = SR as usize;
+    let mut r = Rig::new(&[right_voice, dc]);
+    own_ids(&mut r, 2_400_000);
+    r.track(0).volume_db = -96.0;
+    let voice_id = r.track(0).id;
+    r.track(1).effects.push(ducking(&[voice_id]));
+    let before = r.mix_cut(0, 3 * second, &[second], None);
+    assert!(before[0][at(2.5)] < 0.6 * full, "control: the right channel is heard and ducks");
+    r.track(0).mixer.input_map = filmcraft_project::InputMap::Left;
+    let after = r.mix_cut(3 * SR, second, &[second], None);
+    assert!(after[0].iter().all(|&s| s == full), "a render from 3 s does not keep the dip");
+    assert!(left(&r, 3.0).iter().all(|&s| s == full), "input Left takes the silent side: full level");
+
+    let mut r = Rig::new(&[antiphase_voice, dc]);
+    own_ids(&mut r, 2_450_000);
+    r.track(0).volume_db = -96.0;
+    let voice_id = r.track(0).id;
+    r.track(1).effects.push(ducking(&[voice_id]));
+    assert!(left(&r, 3.0)[at(2.5)] < 0.6 * full, "control: heard on a stereo track");
+    r.track(0).channels = filmcraft_project::AudioChannels::Mono;
+    assert!(left(&r, 3.0).iter().all(|&s| s == full), "a mono track folds it to silence: full level");
+}
+
 #[test]
 fn ducking_ignores_a_muted_track_a_missing_track_and_itself() {
     let full = full_level();
