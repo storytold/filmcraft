@@ -584,6 +584,10 @@ struct StripState {
     post: Vec<Box<dyn AudioEffect>>,
     lat_pre: usize,
     lat_post: usize,
+    /// Each pre- and post-fader insert's latency as compensated (they sum to `lat_pre`,
+    /// `lat_post`): an insert's automation is read that far behind the ones ahead of it.
+    each_pre: Vec<usize>,
+    each_post: Vec<usize>,
     /// Latency of the strip's input (bus alignment).
     in_lat: usize,
     /// Compensation delay per outgoing route (same order as the plan's routes from this strip).
@@ -616,9 +620,10 @@ fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
             // a silent strip is heard nowhere: its inserts are not built, so its latency (a
             // plug-in's too) neither delays nor refuses the graph
             let (pre, post) = if s.silent { (Vec::new(), Vec::new()) } else { (mk(&s.pre, s.width), mk(&s.post, s.width)) };
-            let lat_pre = pre.iter().map(|d| d.latency()).sum();
-            let lat_post = post.iter().map(|d| d.latency()).sum();
-            StripState { pre, post, lat_pre, lat_post, in_lat: 0, delays: Vec::new(), drifted: false }
+            let each_pre: Vec<usize> = pre.iter().map(|d| d.latency()).collect();
+            let each_post: Vec<usize> = post.iter().map(|d| d.latency()).collect();
+            let (lat_pre, lat_post) = (each_pre.iter().sum(), each_post.iter().sum());
+            StripState { pre, post, lat_pre, lat_post, each_pre, each_post, in_lat: 0, delays: Vec::new(), drifted: false }
         })
         .collect();
     // a hosted plug-in whose latency takes the graph past the limits is bypassed (and says so,
@@ -682,8 +687,10 @@ fn fit_limits(plan: &Plan, strips: &mut [StripState], sr: u32) -> Option<usize> 
         let st = &mut strips[si];
         let chain = if post { &mut st.post } else { &mut st.pre };
         bypass_for_latency(chain[k].as_mut(), sr);
-        st.lat_pre = st.pre.iter().map(|d| d.latency()).sum();
-        st.lat_post = st.post.iter().map(|d| d.latency()).sum();
+        st.each_pre = st.pre.iter().map(|d| d.latency()).collect();
+        st.each_post = st.post.iter().map(|d| d.latency()).collect();
+        st.lat_pre = st.each_pre.iter().sum();
+        st.lat_post = st.each_post.iter().sum();
         bypassed += 1;
     }
     Some(bypassed)
@@ -758,19 +765,20 @@ fn convert_width(buf: &Bus, layout: Layout, to: usize) -> Bus {
 
 /// Run `chain` over `buf` (input-time samples from `x0`) with parameters at content time
 /// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid.
-/// True when the chain's latency differed from `built` (what it is compensated for) after a block.
-fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32, built: usize) -> bool {
+/// True when an insert's latency differed from `built` (each one's, as compensated) after a
+/// block: also when they changed and the total did not (the times read behind them moved).
+fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32, built: &[usize]) -> bool {
     if chain.is_empty() {
         return false;
     }
     let mut drifted = false;
-    // an insert after ones with latency hears audio that much older: its values are those of the
-    // time it hears
+    // an insert after ones with latency hears audio that much older (and the strip's input is
+    // `lat` behind): its values are those of the time it hears
     let mut behind = Vec::with_capacity(chain.len());
-    let mut sum = 0i64;
-    for d in chain.iter() {
+    let mut sum = lat as i64;
+    for l in built {
         behind.push(sum);
-        sum += d.latency() as i64;
+        sum += *l as i64;
     }
     let n = buf[0].len();
     // Reapply constant settings once per request (so live edits are picked up), not at every
@@ -790,7 +798,7 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
         for (((d, e), refresh), back) in chain.iter_mut().zip(ins).zip(&refresh).zip(&behind) {
             // parameters of the whole grid block (also when a request starts mid-block)
             if i == 0 || (*refresh && (pos - back).rem_euclid(PARAM_BLOCK) == 0) {
-                let t = (pos - back).div_euclid(PARAM_BLOCK) * PARAM_BLOCK - lat as i64;
+                let t = (pos - back).div_euclid(PARAM_BLOCK) * PARAM_BLOCK;
                 (e.map.apply)(d.as_mut(), &e.effect, Tick::from_units(t, sr as i64));
             }
         }
@@ -798,7 +806,7 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
         for d in chain.iter_mut() {
             d.process(&mut ch);
         }
-        drifted |= chain.iter().map(|d| d.latency()).sum::<usize>() != built;
+        drifted |= chain.iter().zip(built).any(|(d, l)| d.latency() != *l);
         i = end;
     }
     drifted
@@ -926,7 +934,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
         }
     }
     let lat_a = st.in_lat;
-    st.drifted |= run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr, st.lat_pre);
+    st.drifted |= run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr, &st.each_pre);
     crate::plugins::report_pass_throughs(&mut st.pre, sources);
     let lat_b = st.in_lat + st.lat_pre;
     let c_b = x0 - lat_b as i64;
@@ -968,7 +976,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     let g = vol.fill(c_b, sr, &mut scratch, db_gain);
     apply_gain(&mut buf, g, &scratch);
     let meter: Vec<f32> = buf.iter().map(|c| c[skip.min(n)..].iter().fold(0f32, |a, x| a.max(x.abs()))).collect();
-    st.drifted |= run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr, st.lat_post);
+    st.drifted |= run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr, &st.each_post);
     crate::plugins::report_pass_throughs(&mut st.post, sources);
     let lat_c = lat_b + st.lat_post;
     let c_c = x0 - lat_c as i64;
@@ -1286,6 +1294,38 @@ mod refusal_tests {
         assert_eq!(ha, structure(&a));
     }
 
+    #[test]
+    fn two_inserts_trading_latency_count_as_a_drift_though_the_total_holds() {
+        use crate::audio_fx::tests::Shifts;
+        let mut chain: Vec<Box<dyn filmcraft_audio_dsp::AudioEffect>> = vec![Box::new(Shifts(0, 16, false)), Box::new(Shifts(16, 0, false))];
+        let mut buf: super::Bus = vec![vec![0.0; 256]; 2];
+        assert!(super::run_inserts(&mut chain, &[], &mut buf, 0, 0, 48_000, &[0, 16]));
+        let mut chain: Vec<Box<dyn filmcraft_audio_dsp::AudioEffect>> = vec![Box::new(Shifts(0, 0, false)), Box::new(Shifts(16, 16, false))];
+        assert!(!super::run_inserts(&mut chain, &[], &mut buf, 0, 0, 48_000, &[0, 16]));
+    }
+
+    thread_local! {
+        static APPLIED: std::cell::RefCell<Vec<Tick>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn an_insert_behind_the_strips_latency_reads_its_values_on_the_grid_of_what_it_hears() {
+        fn record(_: &mut dyn filmcraft_audio_dsp::AudioEffect, _: &filmcraft_project::EffectInstance, t: Tick) {
+            APPLIED.with(|a| a.borrow_mut().push(t));
+        }
+        let e = filmcraft_project::find_effect("invert").unwrap().instance();
+        let ins =
+            [super::Insert { slot: 0, effect: std::borrow::Cow::Owned(e), map: crate::audio_fx::Mapping { dsp: "gain", preroll: |_, _| 0.0, apply: record } }];
+        let mut chain: Vec<Box<dyn filmcraft_audio_dsp::AudioEffect>> = vec![Box::new(crate::audio_fx::tests::Shifts(0, 0, false))];
+        // the strip's input is 32 behind: buffer sample 96 is content sample 64, a grid boundary
+        let mut buf: super::Bus = vec![vec![0.0; 128]; 2];
+        APPLIED.with(|a| a.borrow_mut().clear());
+        super::run_inserts(&mut chain, &ins, &mut buf, 64, 32, 48_000, &[0]);
+        let got = APPLIED.with(|a| a.borrow().clone());
+        // (content 32..160: grid blocks 0, 64 and 128, changing at buffer samples 96 and 160)
+        assert_eq!(got, [0, 64, 128].map(|t| Tick::from_units(t, 48_000)).to_vec());
+    }
+
     /// A hosted plug-in stand-in with a fixed latency, which can be bypassed.
     struct Late(usize, Option<String>);
 
@@ -1325,7 +1365,17 @@ mod refusal_tests {
         let mut strips: Vec<super::StripState> = plan
             .strips
             .iter()
-            .map(|_| super::StripState { pre: Vec::new(), post: Vec::new(), lat_pre: 0, lat_post: 0, in_lat: 0, delays: Vec::new(), drifted: false })
+            .map(|_| super::StripState {
+                pre: Vec::new(),
+                post: Vec::new(),
+                lat_pre: 0,
+                lat_post: 0,
+                each_pre: Vec::new(),
+                each_post: Vec::new(),
+                in_lat: 0,
+                delays: Vec::new(),
+                drifted: false,
+            })
             .collect();
         // eleven seconds on A1 (past the ten the mix compensates), a millisecond on A2
         strips[0].pre.push(Box::new(Late(11 * sr as usize, None)));

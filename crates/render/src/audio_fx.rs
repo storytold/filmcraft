@@ -364,6 +364,9 @@ pub fn has_effects(item: &TrackItem) -> bool {
 struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
     latency: usize,
+    /// Each effect's latency as built (they sum to `latency`): an effect's values are read that
+    /// far behind the ones ahead of it.
+    each: Vec<usize>,
     /// Next timeline sample this chain will output.
     next_out: i64,
     /// Set when a plug-in was bypassed for its latency: the values that decided it
@@ -436,9 +439,10 @@ fn structure_hash(item: &TrackItem) -> u64 {
 const BLOCK: usize = 256;
 
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
-/// chain, setting keyframed parameters per block. True when the chain's latency differed from the
+/// chain, setting keyframed parameters per block. True when an effect's latency differed from the
 /// one it was built for after any block (one changed and changed back counts: the blocks between
-/// were not compensated for it).
+/// were not compensated for it; so do two that changed and kept the total: the times read
+/// behind them moved).
 fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) -> bool {
     let mut changed = false;
     let act = active(item);
@@ -447,9 +451,9 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
     // the time it hears (as built, the latency the chain is compensated for)
     let mut behind = Vec::with_capacity(chain.fx.len());
     let mut sum = 0usize;
-    for d in &chain.fx {
+    for l in &chain.each {
         behind.push(sum as i64);
-        sum += d.latency();
+        sum += l;
     }
     let b = BLOCK as i64;
     let mut i = 0;
@@ -469,7 +473,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
         for d in chain.fx.iter_mut() {
             d.process(&mut chans);
         }
-        changed |= chain.fx.iter().map(|d| d.latency()).sum::<usize>() != chain.latency;
+        changed |= chain.fx.iter().zip(&chain.each).any(|(d, l)| d.latency() != *l);
         i = end;
     }
     changed
@@ -620,7 +624,8 @@ fn process_once(
             // before `a0`, not the opening of the request (a plug-in may report more than the
             // effects' pre-roll)
             let pre = ((pre_s * sr as f64).ceil() as usize).max(latency);
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64, bypassed_for };
+            let each = fx.iter().map(|d| d.latency()).collect();
+            let chain = Chain { fx, latency, each, next_out: a0 - pre as i64, bypassed_for };
             let x0 = a0 - pre as i64;
             (chain, read(x0 + latency as i64, pre + n), pre)
         }
@@ -654,10 +659,53 @@ fn process_once(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use filmcraft_audio_dsp::Unit;
     use filmcraft_project::{EffectKind, ParamKind, effect_defs};
+
+    /// An effect whose latency is `before` until it processes, then `after`.
+    pub(crate) struct Shifts(pub usize, pub usize, pub bool);
+
+    impl AudioEffect for Shifts {
+        fn id(&self) -> &'static str {
+            "plugin"
+        }
+        fn params(&self) -> &'static [filmcraft_audio_dsp::ParamSpec] {
+            &[]
+        }
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
+        fn reset(&mut self) {}
+        fn process(&mut self, _: &mut [&mut [f32]]) {
+            self.2 = true;
+        }
+        fn latency(&self) -> usize {
+            if self.2 { self.1 } else { self.0 }
+        }
+    }
+
+    #[test]
+    fn two_effects_trading_latency_count_as_a_change_though_the_total_holds() {
+        let item: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 1, "item": 2, "name": "m", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(1.0).0, "source_in": 0,
+            "speed": 1.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        // (0, 16) becomes (16, 0): still 16 in all, but the second one's values were read 0 behind
+        let fx: Vec<Box<dyn AudioEffect>> = vec![Box::new(Shifts(0, 16, false)), Box::new(Shifts(16, 0, false))];
+        let mut chain = Chain { fx, latency: 16, each: vec![0, 16], next_out: 0, bypassed_for: None };
+        let mut input = vec![vec![0.0f32; 512]; 2];
+        assert!(run(&mut chain, &item, 0, &mut input, 48_000), "the change is reported");
+        // unchanged: not
+        let fx: Vec<Box<dyn AudioEffect>> = vec![Box::new(Shifts(0, 0, false)), Box::new(Shifts(16, 16, false))];
+        let mut chain = Chain { fx, latency: 16, each: vec![0, 16], next_out: 0, bypassed_for: None };
+        assert!(!run(&mut chain, &item, 0, &mut input, 48_000));
+    }
 
     #[test]
     fn every_audio_effect_has_dsp() {
