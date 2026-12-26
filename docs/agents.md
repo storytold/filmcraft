@@ -189,7 +189,8 @@ claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft
 | `ui_control` | bridge | call any control-channel method directly (`ui.set`, `ui.scroll`, `ui.timeline.locate`, …) |
 
 Typical loop: `project_inspect` / `sequence_inspect` → get ids → `command_run` → `render_frame` or
-`ui_screenshot` → look at the result → `edit.undo` if it's wrong.
+`ui_screenshot` → look at the result → `edit.undo` if it's wrong. Judge an effect with `render_frame`, which says when
+effects are muted.
 
 On a long sequence, read one stretch at a time: `command_run` `sequence.inspect` with `from` / `to`
 (ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
