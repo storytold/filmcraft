@@ -137,8 +137,19 @@ For example, setting opacity `blend` to `"Screen"` returns
 `effects.addKeyframe` toggles: it returns `{"added": true, "mediaTime": t}` when it added a keyframe and
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
 is, to find it again. An explicit `time` keeps its place, outside the clip too, as in `effects.setParam`;
-only the playhead (when no `time` is given) is held to the clip's last tick. `effects.deleteKeyframe`
+only the playhead (when no `time` is given) is held to the clip's last frame. So without `time` this toggle
+does not find a key that an older version left on the clip's last tick; an explicit `time` on that tick finds
+the key and removes it. `effects.deleteKeyframe` with the key's exact `mediaTime` removes it as well; it
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
+Mask, graphics, graphics-template, Essential Sound and Clip Mixer commands that change a value at the
+playhead hold it to the clip's last frame in the same way. An explicit `time` to a mask or graphics
+command is held inside the clip as before; to `clipMixer.set` it is held from the clip's start to its end,
+the end itself included. `clipMixer.release` is the exception: its `time` is where the control was let go
+(the Clip Mixer sends the playhead), so outside an automation recording it is held to the clip's last
+frame like the playhead, also when it was given. A pass that is recording the control keeps the given time.
+A held clip with Hold Filters on is the exception: its effects stay at the held frame, so every `time` stands
+for that frame and the toggle adds or removes a key there. To remove a key that lies elsewhere, use
+`effects.deleteKeyframe` with its exact `mediaTime`.
 
 Use the optional `interp` argument to set interpolation when `effects.addKeyframe` adds a key,
 `effects.setParam` writes a new key, or `effects.toggleAnimation` seeds the first key. It accepts

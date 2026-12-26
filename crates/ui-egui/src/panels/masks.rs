@@ -347,7 +347,7 @@ pub(crate) fn pen_events(app: &mut FilmcraftApp) {
                 app.mask_pen = None;
                 let Some(drawn) = committed.take().filter(|path| path.closed) else { continue };
                 // the pen draws in document points; the mask keeps clip pixels
-                let time = crate::panels::effect_controls::effect_time_now(&item, app.session.playhead());
+                let time = crate::panels::effect_controls::effect_time_now(&item, app.session.playhead(), app.session.sequence_rate());
                 let Some(to_clip) = clip_to_doc(app, &with_new_mask(&item, effect), time).map(|to_doc| to_doc.inverse()) else {
                     app.ui.status = tl!("The mask could not be placed on the clip").into();
                     continue;

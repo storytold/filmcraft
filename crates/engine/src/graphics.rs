@@ -283,19 +283,11 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
     Ok(counts)
 }
 
-/// Set properties `props` on a layer (keyframe-aware at time `tl`). Changing the text keeps
+/// Set properties `props` on a layer (keyframe-aware at the playhead). Changing the text keeps
 /// per-character styles on their characters. `merge` folds consecutive calls with the same key
 /// into one undo step (a drag is one undoable change, like `effects.setParam`).
-pub(crate) fn set_props(
-    s: &mut Session,
-    clip: ClipId,
-    eidx: usize,
-    props: &serde_json::Map<String, Value>,
-    tl: Tick,
-    label: &str,
-    merge: Option<&str>,
-) -> Result<()> {
-    set_props_keyed(s, clip, eidx, props, tl, label, merge, false).map(|_| ())
+pub(crate) fn set_props(s: &mut Session, clip: ClipId, eidx: usize, props: &serde_json::Map<String, Value>, label: &str, merge: Option<&str>) -> Result<()> {
+    set_props_keyed(s, clip, eidx, props, None, label, merge, false).map(|_| ())
 }
 
 /// [`set_props`] that can put a keyframe on each property (`keyframe`); returns the keyframe count
@@ -306,32 +298,35 @@ pub(crate) fn set_props_keyed(
     clip: ClipId,
     eidx: usize,
     props: &serde_json::Map<String, Value>,
-    tl: Tick,
+    at: Option<Tick>,
     label: &str,
     merge: Option<&str>,
     keyframe: bool,
 ) -> Result<Vec<(String, usize)>> {
-    set_props_on(s, &[(clip, eidx)], props, tl, label, merge, keyframe)
+    set_props_on(s, &[(clip, eidx)], props, at, label, merge, keyframe)
 }
 
 /// [`set_props_keyed`] on several layers (each a clip and the effect index of one of its layers)
 /// as one undo step: every layer gets the same values, each at its own clip's media time, and an
-/// error on any of them changes none (#4625). Returns the first layer's keyframe counts.
+/// error on any of them changes none (#4625). Returns the first layer's keyframe counts. Without a
+/// time (`at`) each clip takes the playhead, held on its last frame.
 fn set_props_on(
     s: &mut Session,
     targets: &[(ClipId, usize)],
     props: &serde_json::Map<String, Value>,
-    tl: Tick,
+    at: Option<Tick>,
     label: &str,
     merge: Option<&str>,
     keyframe: bool,
 ) -> Result<Vec<(String, usize)>> {
+    let ph = s.playhead();
     let props = props.clone();
     let mut counts = Vec::new();
     s.edit_sequence_as(label, merge, |q, _, _| {
+        let rate = q.settings.frame_rate;
         for (i, &(clip, eidx)) in targets.iter().enumerate() {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-            let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+            let mt = it.source_time_at(at.map_or_else(|| it.held_time(ph, rate), |t| t.clamp(it.start, it.end() - Tick(1))));
             let e = it.effects.get_mut(eidx).ok_or_else(|| bad("graphics.set", "no such layer"))?;
             let c = apply_props(e, &props, mt, keyframe)?;
             if i == 0 {
@@ -362,8 +357,7 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
         Some(ItemKind::Graphic { width, height, .. }) => (*width, *height),
         _ => (seq.settings.width, seq.settings.height),
     };
-    let ph = s.playhead();
-    let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let mt = it.source_time_at(it.held_time(s.playhead(), seq.settings.frame_rate));
     let spec = it.effects.get(ei).and_then(|e| eval_layer(e, mt, size)).ok_or_else(|| bad(ID, "no such layer"))?;
     let LayerContent::Text(tp) = &spec.content else { return Err(bad(ID, "not a text layer")) };
     if tp.vertical {
@@ -431,8 +425,7 @@ fn list_layers(s: &Session, clip: ClipId) -> Result<Value> {
         Some(ItemKind::Graphic { width, height, .. }) => (*width, *height),
         _ => (seq.settings.width, seq.settings.height),
     };
-    let ph = s.playhead();
-    let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let mt = it.source_time_at(it.held_time(s.playhead(), seq.settings.frame_rate));
     let shown = item_layer_specs(it, mt, size);
     let layers: Vec<Value> = layer_indices(&it.effects)
         .iter()
@@ -499,7 +492,7 @@ fn layer_boxes(s: &Session, clip: ClipId, layers: &[usize]) -> Result<(Vec<(usiz
         Some(ItemKind::Graphic { width, height, .. }) => (*width, *height),
         _ => (seq.settings.width, seq.settings.height),
     };
-    let mt = it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)));
+    let mt = it.source_time_at(it.held_time(s.playhead(), seq.settings.frame_rate));
     let idx = layer_indices(&it.effects);
     let shown = item_layer_specs(it, mt, size);
     let mut out = Vec::new();
@@ -528,8 +521,9 @@ fn layers_p(s: &Session, clip: ClipId, p: &Value) -> Result<Vec<usize>> {
 pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: Vec<(usize, Vec2)>, label: &str) -> Result<()> {
     let tl = s.playhead();
     s.edit_sequence(label, |q, _, _| {
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+        let mt = it.source_time_at(it.held_time(tl, rate));
         // how far each moving layer goes, by uid, before anything changes
         let deltas: Vec<(u64, f64, f64)> = moves
             .iter()
@@ -614,7 +608,8 @@ fn has_graphic_or_clip(s: &Session) -> std::result::Result<(), String> {
 fn align_clips(s: &mut Session, clips: &[ClipId], how: &str, mode: AlignTo) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let t = s.playhead();
-    let at = |it: &filmcraft_project::TrackItem| it.source_time_at(t.min(it.end() - Tick(1)).max(it.start));
+    let rate = seq.settings.frame_rate;
+    let at = |it: &filmcraft_project::TrackItem| it.source_time_at(it.held_time(t, rate));
     let frame = [0.0, 0.0, seq.settings.width as f64, seq.settings.height as f64];
     let mut boxes = Vec::new();
     for (i, &c) in clips.iter().enumerate() {
@@ -1119,8 +1114,7 @@ pub fn commands() -> Vec<CommandSpec> {
             }
             let mut props = serde_json::Map::new();
             props.insert("text".into(), Value::String(text));
-            let ph = s.playhead();
-            set_props(s, clip, ei, &props, ph, "Edit Text", Some(merge.as_str()))?;
+            set_props(s, clip, ei, &props, "Edit Text", Some(merge.as_str()))?;
             Ok(Value::Null)
         }),
         spec(
@@ -1146,7 +1140,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 };
                 let targets = clips.iter().map(|&c| layer_effect_index(s, c, p).map(|(_, ei)| (c, ei))).collect::<Result<Vec<_>>>()?;
                 let props = p.get("props").and_then(Value::as_object).ok_or_else(|| bad("graphics.set", "need `props`"))?.clone();
-                let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
+                let at = time_p(s, p, "");
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
                 let merge = merge_key_p(p, || format!("graphics.set:{key}"));
@@ -1154,7 +1148,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     s.history.merge_key = None;
                 }
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
-                let counts = set_props_on(s, &targets, &props, tl, "Change Graphic Property", merge.as_deref(), keyframe)?;
+                let counts = set_props_on(s, &targets, &props, at, "Change Graphic Property", merge.as_deref(), keyframe)?;
                 // unchanged for a call without `keyframe`: nothing to report
                 if keyframe {
                     Ok(json!({"keyframes": counts.into_iter().map(|(k, n)| (k, json!(n))).collect::<serde_json::Map<_, _>>()}))

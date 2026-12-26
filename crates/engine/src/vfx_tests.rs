@@ -431,3 +431,311 @@ fn lens_distortion_fill_alpha_refuses_new_keys_and_allows_removing_old_ones() {
     s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": idx, "param": "fill_alpha", "mediaTime": 0})).unwrap();
     assert_eq!(keys(&s), 0);
 }
+
+/// A value set, or the stopwatch clicked, with the playhead on the cut after a clip or later keys
+/// the clip's last frame, as Effect Controls shows it, never the tick before the clip's end that is
+/// on no frame (a second key two points from the last frame's, which the last frame never shows).
+#[test]
+fn keys_made_past_the_clip_end_land_on_its_last_frame() {
+    use filmcraft_time::Tick;
+    let item = |s: &Session, c: u64| s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.clone();
+    let keys = |it: &filmcraft_project::TrackItem, effect: &str, param: &str| -> Vec<Tick> {
+        it.effect(effect).unwrap().param(param).unwrap().keyframes.iter().map(|k| k.time).collect()
+    };
+    // a video clip: the playhead on its cut, then ten frames past it
+    for past in [0, 10] {
+        let mut s = demo();
+        let clip = first_v1_clip(&s);
+        let rate = s.sequence_rate();
+        let it = item(&s, clip);
+        s.set_playhead(it.end() + Tick(rate.frame_duration().0 * past));
+        assert!(s.playhead() >= it.end());
+        s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "opacity", "param": "opacity"})).unwrap();
+        s.execute("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": 40.0})).unwrap();
+        let it = item(&s, clip);
+        let last = rate.snap(it.end() - Tick(1));
+        assert!(last > it.start && last < it.end());
+        assert_eq!(keys(&it, "opacity", "opacity"), vec![it.effect_time_at(last)], "playhead {past} frames past the end");
+        let shown = it.effect("opacity").unwrap().param("opacity").unwrap().value_at(it.effect_time_at(last));
+        assert_eq!(shown.as_f64(), Some(40.0));
+        // Add/Remove Keyframe from the same playhead finds that key and removes it
+        let r = s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "opacity", "param": "opacity"})).unwrap();
+        assert_eq!(r["added"], json!(false), "{r}");
+        assert!(keys(&item(&s, clip), "opacity", "opacity").is_empty());
+    }
+    // an audio clip whose end stands between two frames (the last one: no transition on its Out edge)
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let frame = rate.frame_duration();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items.last().unwrap().id.0;
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "delta": -(frame.0 / 3)})).unwrap();
+    let it = item(&s, clip);
+    s.set_playhead(it.end() + Tick(frame.0 * 10));
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": -6.0, "keyframe": true})).unwrap();
+    let it = item(&s, clip);
+    let last = rate.snap(it.end() - Tick(1)).max(it.start);
+    assert_eq!(keys(&it, "volume", "level"), vec![it.effect_time_at(last)]);
+    assert_eq!(rate.snap(last), last);
+}
+
+/// The media times of the keys on `param` of effect `idx` of a clip (`mask`: of that mask).
+fn key_times(s: &Session, clip: u64, idx: usize, mask: Option<usize>, param: &str) -> Vec<filmcraft_time::Tick> {
+    let e = &s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx];
+    let prm = match mask {
+        Some(m) if param == "path" => &e.masks[m].path,
+        Some(m) if param == "feather" => &e.masks[m].feather,
+        _ => &e.params[param],
+    };
+    prm.keyframes.iter().map(|k| k.time).collect()
+}
+
+fn effect_at(s: &Session, clip: u64, effect: &str) -> usize {
+    s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == effect).unwrap()
+}
+
+/// The start of the clip's last frame and the media time a key there has; the playhead goes ten
+/// frames past the clip's end.
+fn park_past_end(s: &mut Session, clip: u64) -> (filmcraft_time::Tick, filmcraft_time::Tick) {
+    let rate = s.sequence_rate();
+    let it = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.clone();
+    let last = rate.snap(it.end() - filmcraft_time::Tick(1));
+    s.set_playhead(it.end() + filmcraft_time::Tick(rate.frame_duration().0 * 10));
+    (last, it.source_time_at(last))
+}
+
+/// Mask, graphic, template, nudge, Essential Sound and Clip Mixer edits past a clip's end change the
+/// key on its last frame; none adds a second one a tick before the clip's end.
+#[test]
+fn playhead_edits_past_the_clip_end_change_the_last_frames_key() {
+    // graphic layers
+    for (cmd, param, params) in [
+        ("graphics.set", "position", json!({"props": {"position": [10.0, 20.0]}})),
+        ("graphics.setText", "text", json!({"text": "longer"})),
+        ("graphics.moveLayers", "position", json!({"delta": [5.0, 0.0]})),
+        ("graphics.nudgeRight", "position", json!({})),
+        ("graphics.fontSizeUp", "size", json!({})),
+        ("graphics.leadingUp", "leading", json!({})),
+        ("graphics.alignFrame.left", "position", json!({})),
+        ("graphics.setTextType", "box_width", json!({"type": "paragraph"})),
+    ] {
+        let mut s = demo();
+        let made = s.execute("graphics.newText", json!({"text": "Hi"})).unwrap();
+        let clip = made["clip"].as_u64().unwrap();
+        let idx = effect_at(&s, clip, filmcraft_project::graphic::TEXT_LAYER);
+        let (last, media) = park_past_end(&mut s, clip);
+        let value = match param {
+            "position" => json!([1.0, 2.0]),
+            "text" => json!("Hi"),
+            "box_width" => json!(0),
+            _ => json!(1),
+        };
+        s.execute("graphics.set", json!({"clip": clip, "time": last.0, "keyframe": true, "props": {param: value}})).unwrap();
+        assert_eq!(key_times(&s, clip, idx, None, param), vec![media], "{cmd}: the key to start from");
+        s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+        s.execute(cmd, params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        assert_eq!(key_times(&s, clip, idx, None, param), vec![media], "{cmd}");
+    }
+    // masks
+    for (cmd, param, params) in [
+        ("masks.set", "feather", json!({"feather": 30.0})),
+        ("masks.translate", "path", json!({"delta": [5.0, 0.0]})),
+        ("masks.moveVertex", "path", json!({"vertex": 0, "delta": [5.0, 0.0]})),
+    ] {
+        let mut s = demo();
+        let clip = first_v1_clip(&s);
+        s.execute("masks.add", json!({"clip": clip, "effect": "opacity"})).unwrap();
+        let idx = effect_at(&s, clip, "opacity");
+        let (last, media) = park_past_end(&mut s, clip);
+        s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "opacity", "mask": 0, "param": param, "time": last.0})).unwrap();
+        let mut params = params;
+        params["clip"] = json!(clip);
+        params["mask"] = json!(0);
+        s.execute(cmd, params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        assert_eq!(key_times(&s, clip, idx, Some(0), param), vec![media], "{cmd}");
+    }
+    // a video clip's Motion position
+    for cmd in ["graphics.nudgeRight", "graphics.alignFrame.left"] {
+        let mut s = demo();
+        let clip = first_v1_clip(&s);
+        let idx = effect_at(&s, clip, "motion");
+        let (last, media) = park_past_end(&mut s, clip);
+        s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "motion", "param": "position", "time": last.0})).unwrap();
+        s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+        s.execute(cmd, json!({})).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        assert_eq!(key_times(&s, clip, idx, None, "position"), vec![media], "{cmd} on a video clip");
+    }
+    // audio: Essential Sound's Pan, the Clip Mixer's fader set, and one let go after playback left
+    for (cmd, effect, param) in [("essentialSound.set", "panner", "balance"), ("clipMixer.set", "volume", "level"), ("clipMixer.release", "volume", "level")] {
+        let mut s = demo();
+        let (track, it) = {
+            let t = &s.active_sequence().unwrap().audio_tracks[0];
+            (t.id.0, t.items[0].clone())
+        };
+        let clip = it.id.0;
+        s.execute("essentialSound.setType", json!({"clips": [clip], "type": "sfx"})).unwrap();
+        let idx = effect_at(&s, clip, effect);
+        let (last, media) = park_past_end(&mut s, clip);
+        s.execute("effects.addKeyframe", json!({"clip": clip, "effect": effect, "param": param, "time": last.0})).unwrap();
+        match cmd {
+            "essentialSound.set" => {
+                s.execute(cmd, json!({"clips": [clip], "values": {"pan.enabled": true, "pan.value": 30.0}})).unwrap();
+            }
+            "clipMixer.set" => {
+                s.execute(cmd, json!({"clip": clip, "value": -6.0})).unwrap();
+            }
+            _ => {
+                let past = s.playhead();
+                s.execute("clipMixer.setMode", json!({"track": track, "mode": "Touch"})).unwrap();
+                s.execute("clipMixer.touch", json!({"track": track, "lane": "volume", "value": -6.0, "time": it.start.0})).unwrap();
+                s.execute(cmd, json!({"track": track, "lane": "volume", "time": past.0})).unwrap();
+            }
+        }
+        assert_eq!(key_times(&s, clip, idx, None, param), vec![media], "{cmd}");
+    }
+}
+
+/// A project made before this can hold a second key a tick before the clip's end. Past the end,
+/// everything that reports or saves a value takes the last frame's, not that one's.
+#[test]
+fn values_read_past_the_clip_end_are_the_last_frames() {
+    use filmcraft_time::Tick;
+    let mut s = demo();
+    let made = s.execute("graphics.newText", json!({"text": "Hi"})).unwrap();
+    let clip = made["clip"].as_u64().unwrap();
+    let (last, _) = park_past_end(&mut s, clip);
+    let end = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.end();
+    for (time, x) in [(last, 100.0), (end - Tick(1), 500.0)] {
+        s.execute("graphics.set", json!({"clip": clip, "time": time.0, "keyframe": true, "props": {"position": [x, 0.0]}})).unwrap();
+    }
+    let listed = s.execute("graphics.list", json!({"clip": clip})).unwrap();
+    assert_eq!(listed["layers"][0]["position"][0], json!(100.0), "{listed}");
+    // a move adds its distance to the position shown, not to the older key's
+    s.execute("graphics.moveLayers", json!({"clip": clip, "delta": [5.0, 0.0]})).unwrap();
+    let listed = s.execute("graphics.list", json!({"clip": clip})).unwrap();
+    assert_eq!(listed["layers"][0]["position"][0], json!(105.0), "{listed}");
+
+    let clip = first_v1_clip(&s);
+    s.execute("masks.add", json!({"clip": clip, "effect": "opacity"})).unwrap();
+    let (last, _) = park_past_end(&mut s, clip);
+    let end = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.end();
+    for (time, x) in [(last, 10.0), (end - Tick(1), 50.0)] {
+        let at = json!({"clip": clip, "effect": "opacity", "mask": 0, "param": "feather", "time": time.0});
+        s.execute("effects.addKeyframe", at).unwrap();
+        s.execute("masks.set", json!({"clip": clip, "mask": 0, "time": time.0, "feather": x})).unwrap();
+    }
+    let listed = s.execute("masks.list", json!({"clip": clip})).unwrap();
+    assert_eq!(listed["masks"][0]["feather"], json!(10.0), "{listed}");
+}
+
+/// A graphics template's property, the mask tracker, Character Style, the template's and Essential
+/// Sound's reports and a saved preset all work from the clip's last frame too.
+#[test]
+fn templates_tracking_and_reports_past_the_clip_end_use_its_last_frame() {
+    use filmcraft_time::Tick;
+    let item = |s: &Session, c: u64| s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.clone();
+
+    // Change Template Property, and what the template reports
+    let mut s = demo();
+    let list = s.execute("graphics.template.list", json!({})).unwrap();
+    let id = list.as_array().unwrap().iter().find(|t| t["controls"].as_array().unwrap().iter().any(|c| c["param"] == "text")).unwrap()["id"].clone();
+    let clip = s.execute("graphics.template.apply", json!({"template": id})).unwrap()["clip"].as_u64().unwrap();
+    let controls = s.execute("graphics.template.controls", json!({"clip": clip})).unwrap();
+    let control = controls["controls"].as_array().unwrap().iter().find(|c| c["param"] == "text").unwrap().clone();
+    let name = control["id"].as_str().unwrap().to_string();
+    let (last, media) = park_past_end(&mut s, clip);
+    let end = item(&s, clip).end();
+    let layer = control["layer"].as_u64().unwrap();
+    let is_it = |e: &filmcraft_project::EffectInstance| e.layer.as_ref().is_some_and(|x| x.uid == layer);
+    let idx = item(&s, clip).effects.iter().position(is_it).unwrap();
+    let layer_i = filmcraft_project::graphic::layer_indices(&item(&s, clip).effects).iter().position(|&i| i == idx).unwrap();
+    s.execute("graphics.set", json!({"clip": clip, "layer": layer_i, "time": last.0, "keyframe": true, "props": {"text": "one"}})).unwrap();
+    s.execute("graphics.template.set", json!({"clip": clip, "control": name, "value": "two"})).unwrap();
+    assert_eq!(key_times(&s, clip, idx, None, "text"), vec![media], "template property");
+    s.execute("graphics.set", json!({"clip": clip, "layer": layer_i, "time": (end - Tick(1)).0, "keyframe": true, "props": {"text": "older"}})).unwrap();
+    let controls = s.execute("graphics.template.controls", json!({"clip": clip})).unwrap();
+    let shown = controls["controls"].as_array().unwrap().iter().find(|c| c["id"] == control["id"]).unwrap()["value"].clone();
+    assert_eq!(shown, json!("two"), "{controls}");
+    // Character Style counts the characters of the text shown, not of the older key
+    let styled = s.execute("graphics.setCharStyle", json!({"clip": clip, "layer": layer_i, "style": {"stroke": true}})).unwrap();
+    assert_eq!(styled["styles"][0]["end"], json!(3), "{styled}");
+
+    // mask tracking starts from the last frame, so its keys stand on frames
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("masks.add", json!({"clip": clip, "effect": "opacity"})).unwrap();
+    let idx = effect_at(&s, clip, "opacity");
+    let (_, media) = park_past_end(&mut s, clip);
+    s.execute("masks.track", json!({"clip": clip, "mask": 0, "direction": "backward", "frames": 2, "wait": true})).unwrap();
+    let keys = key_times(&s, clip, idx, Some(0), "path");
+    assert_eq!(keys.last(), Some(&media), "{keys:?}");
+    assert_eq!(keys.len(), 3, "the start and both tracked frames: {keys:?}");
+
+    // Essential Sound's level and a preset saved without keyframes
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    s.execute("essentialSound.setType", json!({"clips": [clip], "type": "dialogue"})).unwrap();
+    let (last, _) = park_past_end(&mut s, clip);
+    let end = item(&s, clip).end();
+    for (time, db) in [(last, -3.0), (end - Tick(1), -9.0)] {
+        let at = json!({"clip": clip, "effect": "volume", "param": "level", "time": time.0});
+        s.execute("effects.addKeyframe", at).unwrap();
+        s.execute("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": db, "time": time.0})).unwrap();
+    }
+    let seen = s.execute("essentialSound.inspect", json!({"clips": [clip]})).unwrap();
+    assert_eq!(seen["clips"][0]["volumeDb"], json!(-3.0), "{seen}");
+
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
+    let idx = effect_at(&s, clip, "gaussian_blur");
+    let (last, _) = park_past_end(&mut s, clip);
+    let end = item(&s, clip).end();
+    for (time, v) in [(last, 10.0), (end - Tick(1), 50.0)] {
+        s.execute("effects.addKeyframe", json!({"clip": clip, "effect": idx, "param": "blurriness", "time": time.0})).unwrap();
+        s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "blurriness", "value": v, "time": time.0})).unwrap();
+    }
+    s.execute("presets.save", json!({"clip": clip, "name": "at the end", "effects": [idx], "keyframes": "none"})).unwrap();
+    let other = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;
+    s.execute("presets.apply", json!({"clips": [other], "preset": "at the end"})).unwrap();
+    let saved = &item(&s, other).effects[effect_at(&s, other, "gaussian_blur")].params["blurriness"].value;
+    assert_eq!(saved.as_f64(), Some(10.0));
+}
+
+/// Reset Effect and Reset Parameter past a clip's end change the last frame's key, and Export LUT
+/// samples the grade there.
+#[test]
+fn resets_and_lut_export_past_the_clip_end_use_its_last_frame() {
+    for cmd in ["effects.reset", "effects.resetParam"] {
+        let mut s = demo();
+        let clip = first_v1_clip(&s);
+        let idx = effect_at(&s, clip, "opacity");
+        let (last, media) = park_past_end(&mut s, clip);
+        s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "opacity", "param": "opacity", "time": last.0})).unwrap();
+        s.execute(cmd, json!({"clip": clip, "index": idx, "effect": "opacity", "param": "opacity"})).unwrap();
+        assert_eq!(key_times(&s, clip, idx, None, "opacity"), vec![media], "{cmd}");
+    }
+
+    let dir = std::env::temp_dir().join(format!("filmcraft-held-lut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "lumetri"})).unwrap();
+    let idx = effect_at(&s, clip, "lumetri");
+    let (last, _) = park_past_end(&mut s, clip);
+    let past = s.playhead();
+    let end = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.end();
+    for (time, v) in [(last, 1.0), (end - filmcraft_time::Tick(1), -1.0)] {
+        s.execute("effects.addKeyframe", json!({"clip": clip, "effect": idx, "param": "exposure", "time": time.0})).unwrap();
+        s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "exposure", "value": v, "time": time.0})).unwrap();
+    }
+    let export = |s: &mut Session, at: filmcraft_time::Tick, name: &str| {
+        s.set_playhead(at);
+        let path = dir.join(name);
+        s.execute("lumetri.exportCube", json!({"clip": clip, "path": path.to_string_lossy(), "size": 5})).unwrap();
+        std::fs::read_to_string(path).unwrap()
+    };
+    let on_last = export(&mut s, last, "last.cube");
+    let beyond = export(&mut s, past, "past.cube");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(on_last, beyond);
+}

@@ -171,14 +171,17 @@ fn source_size(s: &Session, clip: ClipId) -> (f64, f64) {
 fn edit_mask<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut Mask, Tick) -> Result<R>) -> Result<R> {
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
-    let ph = time_p(s, p, "").unwrap_or(s.playhead());
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
     let eff = p.get("effect").cloned();
     let mask_i = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask));
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let body = move |pr: &mut filmcraft_project::Project, _: &mut crate::EditorState| -> Result<R> {
         let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let rate = q.settings.frame_rate;
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-        let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+        // the playhead is held on the clip's last frame, where the panel shows the value
+        let mt = it.effect_time_at(at.map_or_else(|| it.held_time(ph, rate), |t| t.clamp(it.start, it.end() - Tick(1))));
         let ei = effect_index(&it.effects, eff.as_ref(), sel, clip).ok_or_else(|| bad(label, "no such effect on clip"))?;
         let e = &mut it.effects[ei];
         let mi = mask_i.ok_or_else(|| bad(label, "need `mask`"))?;
@@ -602,7 +605,8 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 /// Masks of a clip (or every clip with masks) evaluated at the playhead.
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let ph = time_p(s, p, "").unwrap_or(s.playhead());
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
     let only = clip_p(p, "clip");
     let mut out = Vec::new();
     for tr in &seq.video_tracks {
@@ -610,7 +614,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
             if only.is_some_and(|c| c != it.id) {
                 continue;
             }
-            let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+            let mt = it.effect_time_at(at.map_or_else(|| it.held_time(ph, seq.settings.frame_rate), |t| t.clamp(it.start, it.end() - Tick(1))));
             for (ei, e) in it.effects.iter().enumerate() {
                 for (mi, m) in e.masks.iter().enumerate() {
                     out.push(json!({
@@ -694,8 +698,9 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
     // tracking steps through the media's frames: a subclip's are those of the media its chain ends in
     let rate = s.project.item_rate(it.item);
     let fd = rate.frame_duration();
-    let ph = time_p(s, p, "").unwrap_or(s.playhead());
-    let mt0 = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
+    let sequence_rate = s.sequence_rate();
+    let ph = time_p(s, p, "").map_or_else(|| it.held_time(s.playhead(), sequence_rate), |t| t.clamp(it.start, it.end() - Tick(1)));
+    let mt0 = it.source_time_at(ph);
     let (a, b) = (it.source_time_at(it.start), it.source_time_at(it.end() - Tick(1)));
     let (lo, hi) = (a.min(b), a.max(b));
     let room = if backward { (mt0 - lo).0 / fd.0.max(1) } else { (hi - mt0).0 / fd.0.max(1) };
