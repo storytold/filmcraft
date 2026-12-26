@@ -988,3 +988,33 @@ fn an_effect_after_a_plugin_with_latency_is_automated_at_the_time_it_hears() {
         assert!(worst < 1e-4, "on_track {on_track}: off by {worst}");
     }
 }
+
+#[test]
+fn a_scan_waits_for_another_process_saving_and_then_does_not_save_over_it() {
+    let _turn = turn();
+    let _ = demo();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    // another process is saving: it holds the lock
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(crate::audio_plugins::LOCK_FILE)).unwrap();
+    lock.lock().unwrap();
+    let folders = [(PluginFormat::Clap, std::path::PathBuf::from("/plugins/with-gain"))];
+    let (done, finished) = std::sync::mpsc::channel();
+    let ours = {
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let scan = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
+            done.send(()).unwrap();
+            scan
+        })
+    };
+    assert!(finished.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "it waits for the lock");
+    // the other process saves its list and lets go
+    let theirs = crate::audio_plugins::SavedScan { plugins: vec![gain("/elsewhere/gain.clap")], ..Default::default() };
+    crate::audio_plugins::write_cache(&dir, &theirs).unwrap();
+    drop(lock);
+    let scan = ours.join().unwrap();
+    assert!(!scan.saved && scan.save_error.as_deref().is_some_and(|e| e.contains("another FilmCraft")), "{:?}", scan.save_error);
+    let kept: crate::audio_plugins::SavedScan = serde_json::from_str(&std::fs::read_to_string(dir.join(crate::audio_plugins::CACHE_FILE)).unwrap()).unwrap();
+    assert_eq!(kept.plugins[0].path, "/elsewhere/gain.clap", "theirs is kept");
+}

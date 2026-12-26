@@ -142,6 +142,35 @@ fn cache_fingerprint(dir: &Path) -> Option<u64> {
     Some(h.finish())
 }
 
+/// The file the processes saving a plug-in list in one data folder take turns with
+/// ([`commit_cache`]).
+pub const LOCK_FILE: &str = "audio-plugins.lock";
+
+/// Saves `scan` in place of the list that was there when it started (`before`,
+/// [`cache_fingerprint`]): under an exclusive lock on [`LOCK_FILE`], which every process saving
+/// there takes for the comparison and the replacement, so a list another process saved meanwhile
+/// is never replaced by this older scan. That case is an error, and nothing is written.
+fn commit_cache(dir: &Path, scan: &SavedScan, before: Option<u64>) -> std::result::Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let lock_path = dir.join(LOCK_FILE);
+        let lock = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path))
+            .map_err(|e| format!("cannot save {} (its lock {}): {e}", dir.join(CACHE_FILE).display(), lock_path.display()))?;
+        // held until `lock` is dropped (closed), at the end of this function
+        lock.lock().map_err(|e| format!("cannot save {} (its lock {}): {e}", dir.join(CACHE_FILE).display(), lock_path.display()))?;
+        if cache_fingerprint(dir) != before {
+            return Err(format!("another FilmCraft saved a plug-in list in {} while this scan ran; this scan's list was not saved over it", dir.display()));
+        }
+        write_cache(dir, scan)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = before;
+        write_cache(dir, scan)
+    }
+}
+
 /// Largest saved scan read.
 const MAX_CACHE: u64 = 64 << 20;
 
@@ -214,11 +243,9 @@ pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>,
     }
     let mut scan = SavedScan::from_report(report);
     if let Some(dir) = dir {
-        let newer = replaces.is_some_and(|before| cache_fingerprint(dir) != before);
-        let written = if newer {
-            Err(format!("another FilmCraft saved a plug-in list in {} while this scan ran; this scan's list was not saved over it", dir.display()))
-        } else {
-            write_cache(dir, &scan)
+        let written = match replaces {
+            Some(before) => commit_cache(dir, &scan, before),
+            None => write_cache(dir, &scan),
         };
         match written {
             Ok(()) => scan.saved = true,

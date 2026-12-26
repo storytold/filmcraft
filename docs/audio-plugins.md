@@ -116,7 +116,9 @@ sequences that use the plug-in, so they are rendered again.
 
 The app and `filmcraft-cli` save the plug-in list to the same data folder. A scan that finds the
 list saved by another of them while it ran does not save over it: it uses its own list in this
-run, and says the list was not saved.
+run, and says the list was not saved. The processes take turns on a lock file
+(`audio-plugins.lock`, next to the list) for that check and the replacement, so it holds even
+when two scans end at once.
 
 ## Automation
 
