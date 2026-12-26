@@ -59,6 +59,7 @@ pub mod project_views;
 pub(crate) mod recovery;
 pub mod reference;
 pub mod remix;
+pub(crate) mod safe_zones;
 pub(crate) mod save_prompts;
 pub mod scopes;
 pub mod script;

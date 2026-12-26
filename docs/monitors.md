@@ -24,14 +24,28 @@ focused monitor (Program by default). Code: `crates/ui-egui/src/panels/monitor.r
 | `view.transparencyGrid` | wrench menu ▸ Transparency Grid | the picture's checkerboard shows its transparent areas; off by default, each monitor keeps its own; takes `{"enabled": bool}`. The Program monitor renders on the CPU while the grid is on |
 | `view.fullScreenProgram` | View ▸ Full Screen Program Monitor (Ctrl+`) | the Program's picture alone, full screen; the command again or Esc leaves it |
 | `view.safeMargins` | Guide Templates ▸ Safe Margins | action- and title-safe boxes |
+| `view.safeZone` | View ▸ Safe Zones ▸ Show Safe Zones, and the wrench menu's Safe Zones submenu | draws the chosen safe zone layout over the picture: the areas a player's own interface covers (filled, outlined, labelled) and the free area (outline and "Free area"). Each monitor has its own switch; takes `{"enabled": bool}`. Result: `{monitor, safeZone, layout, name, fits, note?}`. A layout made for another picture shape (more than 1 % off) or a layout that is gone is not drawn; a note in the picture and the result say why. Never in exports, rendered frames, the cinema view or the comparison reference; the project does not change |
+| `view.safeZone.next`, `view.safeZone.choose {layout}` | Safe Zones ▸ Next Safe Zone Layout, the wrench menu's one row per layout | Next switches the overlay on, or goes to the next layout and wraps; Choose takes a layout id (`safeZones.list`) and refuses an unknown one |
+| `view.safeZone.reload` | Safe Zones ▸ Reload Safe Zone Files | reads the `Safe Zones` folder again (`safeZones.reload`) and says how many layouts loaded and how many files could not be read |
+| `view.safeZone.strength {percent}` | wrench menu ▸ Safe Zones ▸ Light / Medium / Strong Fill | how strong the fill of a covered area is, 10 to 100 (default 50) |
 | `view.guideTemplates.save`, `.manage`, `.apply`, `.delete` | Guide Templates ▸ Save Guides as Template… / Manage Guides… | templates are stored in the user preferences (`guides.templates`) |
+
+The safe zone switches, the chosen layout and the strength are preferences, not `MonitorView` state, so they are
+kept after a restart: `guides.safeZone.program`, `.source`, `.layout`, `.strength`.
+`prefs.set {"key": "guides.safeZone.program", "value": true}` in the running app, for example through
+`filmcraft-cli --bridge`, switches the Program overlay on and keeps it; `prefs.get` reads it. A session without the
+window saves no preferences: what is set there lasts only for that session. Layout files, their limits and the
+built-in layout: [safe-zones.md](safe-zones.md).
+Every safe zone command says what it did in the status bar, or to a screen reader when the status bar is hidden.
 
 Guides are in frame pixels. Drag out of the top ruler for a horizontal guide or the left ruler for
 a vertical one; drag a guide to move it (unless locked) and drop it outside the picture to remove it.
 
 Automation ids: `<monitor>.zoom`, `<monitor>.zoom.<level>`, `<monitor>.settings.<command suffix>`
 (wrench menu items, e.g. `program.settings.display.alpha`), `<monitor>.ruler.top|left`,
-`<monitor>.guide.<n>`, `<monitor>.picture`, `program.compare.reference|prev|next|set`, `source.waveform`, and in the
+`<monitor>.guide.<n>`, `<monitor>.picture`, `<monitor>.safeZone` (the overlay), `<monitor>.safeZone.free`,
+`<monitor>.safeZone.zone.<n>` (each labelled shape), `<monitor>.safeZone.note`, the wrench rows
+`<monitor>.settings.safeZone.show|next|reload|choose.<id>|strength.<light|medium|strong>`, `program.compare.reference|prev|next|set`, `source.waveform`, and in the
 dialogs `guides.add.vertical|horizontal|position|ok|cancel`, `guides.save.name|ok|cancel`,
 `guides.manage.row.<n>|apply|delete|close`.
 
