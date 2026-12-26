@@ -2465,7 +2465,10 @@ fn saved_vr_glow_and_plane_to_sphere_without_the_field_keep_their_old_look() {
     assert_eq!(reloaded, fresh, "reload preserves the feather default");
     let mut feathered = fresh.clone();
     setf(&mut feathered, "feather", 50.0);
-    assert!(max_diff(&run("vr_plane_to_sphere", &feathered, &img, &c), &run("vr_plane_to_sphere", &fresh, &img, &c)) > 1e-3, "an explicit feather changes the edge");
+    assert!(
+        max_diff(&run("vr_plane_to_sphere", &feathered, &img, &c), &run("vr_plane_to_sphere", &fresh, &img, &c)) > 1e-3,
+        "an explicit feather changes the edge"
+    );
 }
 
 #[test]
