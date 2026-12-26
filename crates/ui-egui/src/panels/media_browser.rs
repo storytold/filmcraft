@@ -263,9 +263,16 @@ fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, entrie
 
     Row::new().fill_width().show(ui, |ui, _| {
         if let Some(entries) = entries {
-            let n = entries.iter().filter(|e| !e.is_dir).count();
+            // every listed row counts, folders too: a selected folder is one of them
+            let n = entries.len();
             let sel = app.session.browser.selection.len();
-            let status = if sel > 0 { tlf!("{sel} of {total} items selected", sel, total = n) } else { tlf!("{total} items", total = n) };
+            let status = if sel > 0 {
+                tlf!("{sel} of {total} items selected", sel, total = n)
+            } else if n == 1 {
+                tl!("1 item").to_string()
+            } else {
+                tlf!("{total} items", total = n)
+            };
             Text::new(status).sizing(Sizing::FillWidth).automation_key("mediaBrowser.count").show(ui);
         }
         if prefs.view == "thumbnails" {
