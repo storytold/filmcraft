@@ -58,7 +58,7 @@ Method and calibration: [docs/target-app-parity.md](docs/target-app-parity.md#th
 | Performance | ~55% | 60–120 | [performance.md](docs/performance.md) |
 | Stability | ~45% | 60–120 | [gaps.md G4](docs/gaps.md#g4-crashes-at-start-up-and-no-macos-test-ci-on-pull-requests) |
 | Platforms (macOS, Windows, Linux, FreeBSD, web) | ~60% | 50–90 | [gaps.md G9](docs/gaps.md#g9-windows-and-linux-at-run-time) |
-| Plugins and ecosystem | ~5% | 200–400 | [gaps.md G11](docs/gaps.md#g11-no-plugin-hosting) |
+| Plugins and ecosystem | ~15% | 170–360 | [gaps.md G11](docs/gaps.md#g11-no-plugin-hosting) |
 | AI features | ~25% | 150–300 | [gaps.md G12](docs/gaps.md#g12-ai-features) |
 
 ## Features
@@ -114,7 +114,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 5. **Real-world media corpus and workflow acceptance tests.** 40–70 h.
 6. **Hardware acceleration, continued** (#30): zero-copy upload, more effects on the GPU, Quick Sync / AMD encoders, VideoToolbox Main 10. 120–200 h.
 7. **UI fidelity:** Program monitor transform handles, Effect Controls, docking. 120–200 h.
-8. **Plugin hosting** (VST3 / AU, then OpenFX). Owner decision needed. 200–400 h.
+8. **Plugin hosting**: VST3, CLAP and LV2 audio effects on clips are in (pending the owner's decision on [ADR 0003](docs/adr/0003-audio-plugin-ffi.md)); next Audio Units, plug-in editors and state, out-of-process scanning, mixer inserts in the UI, then OpenFX. 170–360 h.
 
 ## Progress log
 
