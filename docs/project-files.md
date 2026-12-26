@@ -553,8 +553,8 @@ The remaining fields are kept for parity and shown, but have no effect yet (`wir
 UI automation ids: `settings.category.<id>`; `settings.<key>` for every control (for example
 `settings.timeline.autoScroll`, `settings.labels.colors.rose.color`); `settings.<key>.<value>` for
 the items of an open dropdown; `settings.<key>.browse`, `settings.<key>.hex`;
-`settings.mediaCache.clean`; `settings.help`, `settings.reset` (this page back to its defaults),
-`settings.cancel`, `settings.ok`. The open dialog's page and draft are `ui.settings` in `ui.inspect`;
+`settings.mediaCache.clean`; `settings.labelPresets.list` (the list of label presets); `settings.help`,
+`settings.reset` (this page back to its defaults), `settings.cancel`, `settings.ok`. The open dialog's page and draft are `ui.settings` in `ui.inspect`;
 `ui.set {"settings": {"page": id, "values": {key: value}}}` edits the draft (OK applies it).
 
 ## Media: offline, relinking, proxies, ingest

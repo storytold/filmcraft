@@ -310,7 +310,12 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         .footer(|ui, _| {
             // read-only: it reports no edit to apply; plain accent text at the start edge, as production's footer
             let row = Stack::new().fill_width().show(ui, |ui, _| {
-                let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).look(FieldLook::Inline).large().read_only(true).show(ui);
+                let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format)
+                    .look(FieldLook::Inline)
+                    .large()
+                    .read_only(true)
+                    .automation_key("effectControls.timecode")
+                    .show(ui);
             });
             // the keyframes' zoom bar, under their lanes and beside the timecode, where it takes no room from the rows
             let Some(Keyframes { area, shown, mut view, lanes, playhead }) = keyframes.get() else { return };
@@ -346,11 +351,14 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 let top = TopStrip::new(list).show(ui, |ui, _| {
                     Stack::new().fill_width().show(ui, |ui, _| {
                         let entries = [
-                            Entry::new(false, tlf!("Source · {name}", name = it.name).to_string()).enabled(false),
-                            Entry::new(true, format!("{seq_name} · {}", it.name)),
+                            Entry::new(false, tlf!("Source · {name}", name = it.name).to_string()).enabled(false).key("source"),
+                            Entry::new(true, format!("{seq_name} · {}", it.name)).key("sequence"),
                         ];
                         // one line across the list column, the two halves cut, as production's pair of pills
-                        Segmented::new(tl!("Source and sequence"), Bind::given(true), &entries).sizing(Sizing::FillWidth).show(ui);
+                        Segmented::new(tl!("Source and sequence"), Bind::given(true), &entries)
+                            .sizing(Sizing::FillWidth)
+                            .automation_key("effectControls.clipView")
+                            .show(ui);
                     });
                     Stack::new().fill_width().show(ui, |ui, _| {
                         // production's lane header: a short ruler and a thin clip bar over the lanes
@@ -366,7 +374,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                 app.session.set_playhead(*time);
                             }
                         }
-                        ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
+                        ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).panel_key(Some("effectControls.clipBar")).show(ui);
                     });
                 });
                 // the lanes' side of the strip: the headers stand along the start edge

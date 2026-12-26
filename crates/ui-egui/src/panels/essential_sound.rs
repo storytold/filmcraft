@@ -422,7 +422,8 @@ fn typed_body(
                     slot(ui, actions, tl!("Reduce Noise"), "repair.noise", st.repair.noise, on);
                     slot(ui, actions, tl!("Reduce Rumble"), "repair.rumble", st.repair.rumble, on);
                     slot(ui, actions, tl!("DeHum"), "repair.dehum", st.repair.dehum, on);
-                    let entries = [Entry::new(50, "50 Hz"), Entry::new(60, "60 Hz")];
+                    let entries =
+                        [Entry::new(50, "50 Hz").full_key("essentialSound.repair.humHz.0"), Entry::new(60, "60 Hz").full_key("essentialSound.repair.humHz.1")];
                     choice(ui, actions, "repair.humHz", st.repair.hum_hz, &entries, on && st.repair.dehum.on);
                     slot(ui, actions, tl!("DeEss"), "repair.deess", st.repair.deess, on);
                     slot(ui, actions, tl!("Reduce Reverb"), "repair.reverb", st.repair.reverb, on);
@@ -434,7 +435,10 @@ fn typed_body(
                     pick(ui, actions, "clarity.eqPreset", &st.clarity.eq_preset, &names, on && st.clarity.eq.on);
                     slider(ui, actions, tl!("Amount"), "clarity.eq.amount", st.clarity.eq.amount, Shown::plain(0.0..=10.0), on && st.clarity.eq.on);
                     switch(ui, actions, tl!("Enhance Speech"), "clarity.enhance.on", st.clarity.enhance.on, on);
-                    let entries = [Entry::new(0, tl!("Low Tone")), Entry::new(1, tl!("High Tone"))];
+                    let entries = [
+                        Entry::new(0, tl!("Low Tone")).full_key("essentialSound.clarity.enhanceTone.0"),
+                        Entry::new(1, tl!("High Tone")).full_key("essentialSound.clarity.enhanceTone.1"),
+                    ];
                     choice(ui, actions, "clarity.enhanceTone", st.clarity.enhance_tone, &entries, on && st.clarity.enhance.on);
                     slider(ui, actions, tl!("Mix"), "clarity.enhance.amount", st.clarity.enhance.amount, Shown::plain(0.0..=10.0), on && st.clarity.enhance.on);
                 }

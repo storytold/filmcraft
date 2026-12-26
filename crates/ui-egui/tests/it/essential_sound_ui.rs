@@ -136,3 +136,26 @@ fn each_click_of_mute_is_its_own_undo_step() {
     d.exec("edit.undo", json!({}));
     assert!(muted(&mut d), "one Undo takes back only the second click");
 }
+
+#[test]
+fn the_hum_frequency_and_speech_tone_choices_answer_to_ids() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let dialogue = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [dialogue]}));
+    d.exec("essentialSound.setType", json!({"type": "dialogue"}));
+    d.exec("essentialSound.set", json!({"values": {"repair.dehum.on": true, "clarity.enhance.on": true}}));
+    d.frames(3);
+    // each pair starts with the choice the clip does not hold
+    for (key, setting, choices) in [("repair.humHz", "hum_hz", [0, 1]), ("clarity.enhanceTone", "enhance_tone", [1, 0])] {
+        let section = key.split('.').next().unwrap();
+        for choice in choices {
+            let before = es(&mut d, dialogue)["settings"][section][setting].clone();
+            d.click(&format!("essentialSound.{key}.{choice}"));
+            d.frames(2);
+            assert_ne!(es(&mut d, dialogue)["settings"][section][setting], before, "{key}.{choice} picks its choice");
+        }
+    }
+}

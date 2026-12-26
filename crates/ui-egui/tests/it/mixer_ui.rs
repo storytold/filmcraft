@@ -290,6 +290,21 @@ fn a_clicked_pan_readout_takes_the_typed_value_in_place_of_its_own() {
     assert_eq!(d.strip("A1")["pan"].as_f64(), Some(7.0));
 }
 
+#[test]
+fn the_clip_mixer_pan_readout_answers_to_an_id() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "AudioClipMixer"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "clipMixer.A1.panValue"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let effects = seq["audio"][0]["items"][0]["effects"].clone();
+    let panner = effects.as_array().unwrap().iter().find(|e| e["effect"] == "panner").cloned().unwrap_or_else(|| panic!("no panner: {effects}"));
+    assert_eq!(panner["params"]["balance"]["value"], "Float(7.0)");
+}
+
 /// A track's automation line edits that track, even one named like another strip ("Mix"): a
 /// dragged keyframe moves in time, a dragged segment moves both its keyframes and adds none at the
 /// playhead, and its menu's Delete removes the clicked track's keyframe.

@@ -10,7 +10,7 @@
 //! Automation ids: `mixer.<A1|S1|Mix>.<fader|value|pan|panValue|mode|mute|solo|record|output|input|
 //! fx.<slot>|send.<slot>|meter|name>`, popup entries below them (`mixer.A1.mode.Touch`…), the
 //! effects disclosure `mixer.showEffects`, and the footer transport `mixer.transport.<command>`.
-//! The Clip Mixer uses `clipMixer.A1.<fader|value|pan|mute|solo|keyframe|mode>`.
+//! The Clip Mixer uses `clipMixer.A1.<fader|value|pan|panValue|mute|solo|keyframe|mode>`.
 //!
 //! Strips feeding a 5.1 submix or Mix show the 5.1 panner instead of the pan knob: a puck in the
 //! listening square (`mixer.A1.pan51`, drag; double-click: front centre) with Center % and LFE
@@ -810,6 +810,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
                     .decimals(1)
                     .captions_tone(craft::theme::variant::Tone::Accent)
                     .automation_key(format!("{key}.pan"))
+                    .value_key(format!("{key}.panValue"))
                     .show(ui);
                 for event in &output.edit.events {
                     pan_edit.apply(&mut acts.borrow_mut(), event);

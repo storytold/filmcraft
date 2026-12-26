@@ -415,3 +415,26 @@ fn preferences_sidebar_keeps_the_clicked_page() {
         assert_eq!(d.draft()["page"], page);
     }
 }
+
+#[test]
+fn the_label_preset_list_and_the_font_rows_answer_to_ids() {
+    let mut d = Driver::demo();
+    d.menu("app.settings.labels");
+    let preset = d.draft()["values"]["labels"]["preset"].clone();
+    d.click("settings.labelPresets.list");
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "ArrowDown"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_ne!(d.draft()["values"]["labels"]["preset"], preset, "the list opens and picks");
+    d.click("settings.cancel");
+
+    d.menu("app.settings.graphics");
+    let font = d.draft()["values"]["graphics"]["defaultFont"].clone();
+    d.click("settings.graphics.defaultFont");
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "ArrowDown"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_ne!(d.draft()["values"]["graphics"]["defaultFont"], font, "the font list opens and picks");
+}
