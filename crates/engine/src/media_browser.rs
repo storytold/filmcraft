@@ -394,7 +394,9 @@ pub fn current_dir(s: &Session) -> String {
 /// Joining a rooted path without a prefix is lexical and does not open the volume.
 #[cfg(windows)]
 fn windows_root(dir: &std::path::Path) -> String {
-    dir.join("\\").to_string_lossy().into_owned()
+    let mut root = dir.to_path_buf();
+    root.push("\\");
+    root.to_string_lossy().into_owned()
 }
 
 fn save_prefs(s: &mut Session, prefs: crate::autosave::Preferences) -> Result<()> {
