@@ -7,15 +7,26 @@
 //! the sibling the camera wrote beside it and hands the two out as one picture — the fused
 //! layout [`insta360::fused_uv`] samples — so a recording's view reprojects what the camera saw,
 //! not what one lens saw. [`fused_size`] reports that fused layout in the item's info.
+//!
+//! And the commands that drive a 360 clip's own view ([`Insta360Interpret`]): `clip.360View`
+//! and the [`PRESET_TABLE`] presets aim the camera (keyframable, at clip time), Reorient turns
+//! the recording's axes under them, and the rest set the output size, the lens calibration, the
+//! Horizon Lock and the stabilization flags.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use filmcraft_frame::{AudioBuffer, PixelData, VideoFrame};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaInfo, MediaSource, SharedSource, insta360};
+use filmcraft_project::insta360::{FOV_MAX, FOV_MIN, PITCH_LIMIT};
+use filmcraft_project::{ClipId, HorizonLock, Insta360Interpret, ItemId, MediaRef, Param, ParamValue, StabMode, TrackItem};
+use filmcraft_time::Tick;
+use serde_json::{Value, json};
 
 use super::Services;
 use super::media_pool::MediaPool;
+use crate::commands::{CommandSpec, bad, bool_p, checked_u32_p, clip_p, f64_p, has_seq, merge_key_p, str_p, time_p};
+use crate::{Result, Session};
 
 /// The recording's sidecar as the item's proxy: its path when the camera wrote a `.lrv` beside
 /// it and that file matches the item — length within one frame, the item's frame rate, a video
@@ -204,6 +215,586 @@ fn side_by_side<T: Copy + Default>(a: &[T], b: &[T], w: usize, h: usize) -> Vec<
     out
 }
 
+// ---------- the 360 view commands ----------
+
+type Run = fn(&mut Session, &Value) -> Result<Value>;
+type Enabled = fn(&Session) -> std::result::Result<(), String>;
+
+fn spec(id: &'static str, label: &'static str, menu: &'static [&'static str], params: &'static str, enabled: Enabled, run: Run) -> CommandSpec {
+    CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
+}
+fn query(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {
+    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: crate::commands::always, run, journal: false, named: crate::commands::NamedKeys::NONE }
+}
+
+/// One row of the preset chips: the angles a preset sets — the fields it leaves `None` it leaves
+/// as they are — plus the Horizon Lock and the lens calibration it may carry.
+pub struct ViewPreset {
+    pub name: &'static str,
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+    pub fov: Option<f32>,
+    pub horizon: Option<HorizonLock>,
+    pub calib: Option<f32>,
+}
+
+/// The view presets of the Reframe panel and the monitor's 360 row, Insta360 Studio's own
+/// numbers: the view presets aim the camera, the width presets change only the field of view,
+/// the Horizon Lock presets only the lock, and Natural View narrows the field with the lens'
+/// own calibration. The single source for the UI, [`find_preset`] and the tests.
+pub const PRESET_TABLE: &[ViewPreset] = &[
+    ViewPreset { name: "Front", yaw: Some(0.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Back", yaw: Some(180.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Left", yaw: Some(-90.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Right", yaw: Some(90.0), pitch: Some(0.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "Top", yaw: Some(0.0), pitch: Some(89.0), fov: Some(90.0), horizon: None, calib: None },
+    ViewPreset { name: "FPV", yaw: Some(0.0), pitch: Some(-10.0), fov: Some(100.0), horizon: None, calib: None },
+    ViewPreset { name: "Wide", yaw: None, pitch: None, fov: Some(75.0), horizon: None, calib: None },
+    ViewPreset { name: "Narrow", yaw: None, pitch: None, fov: Some(45.0), horizon: None, calib: None },
+    ViewPreset { name: "UltraWide", yaw: None, pitch: None, fov: Some(110.0), horizon: None, calib: None },
+    ViewPreset { name: "UltraWide+", yaw: None, pitch: None, fov: Some(130.0), horizon: None, calib: None },
+    ViewPreset { name: "MaxView", yaw: None, pitch: None, fov: Some(150.0), horizon: None, calib: None },
+    ViewPreset { name: "Horizon Lock 360", yaw: None, pitch: None, fov: None, horizon: Some(HorizonLock::Lock360), calib: None },
+    ViewPreset { name: "Horizon Lock 45", yaw: None, pitch: None, fov: None, horizon: Some(HorizonLock::Lock45), calib: None },
+    ViewPreset { name: "Natural View", yaw: Some(0.0), pitch: Some(0.0), fov: Some(75.0), horizon: None, calib: Some(103.0) },
+];
+
+/// The preset named `name`, by any casing.
+pub fn find_preset(name: &str) -> Option<&'static ViewPreset> {
+    PRESET_TABLE.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+}
+
+/// A clip's source is an Insta360 recording: its media reports a view, or the file is one of
+/// the camera's `.insv` recordings.
+fn is_360_item(s: &Session, item: ItemId) -> bool {
+    s.project
+        .resolve_media(item)
+        .is_some_and(|(_, media, _)| media.interpret.insta360.is_some() || matches!(&media.media, MediaRef::File { path } if insta360::is_360(path)))
+}
+
+/// The clip a 360 command addresses: `clip` when named and on the active sequence, else the
+/// first selected 360 clip, else the first selected clip (the commands then say what a clip
+/// that is not a 360 one takes).
+fn clip_target(s: &Session, p: &Value) -> Option<ClipId> {
+    if let Some(c) = clip_p(p, "clip") {
+        return s.active_sequence().and_then(|q| q.find_item(c).map(|_| c));
+    }
+    let q = s.active_sequence()?;
+    let mut fallback = None;
+    for c in &s.state.selection {
+        if let Some((_, it)) = q.find_item(*c) {
+            if is_360_item(s, it.item) {
+                return Some(*c);
+            }
+            fallback.get_or_insert(*c);
+        }
+    }
+    fallback
+}
+
+fn has_360(s: &Session) -> std::result::Result<(), String> {
+    has_seq(s)?;
+    let q = s.active_sequence().ok_or("no sequence is open")?;
+    let any = s.state.selection.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| is_360_item(s, it.item)));
+    if any { Ok(()) } else { Err("select a 360 clip in the timeline".into()) }
+}
+
+/// The clip-relative time a write or a read lands at: `time`/`frame`/`seconds`/`timecode`
+/// when the caller names one, else the playhead pinned to the clip — as `effects.setParam`
+/// pins its keyframes. Clip time is `0` at the clip's first frame, as [`Insta360Interpret`]'s.
+fn clip_time(at: Option<Tick>, ph: Tick, it: &TrackItem) -> Tick {
+    let at = at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+    (at - it.start).max(Tick::ZERO)
+}
+
+/// Write a view angle at clip time `t`: the static value while nothing is keyed, a keyframe
+/// once the parameter is animated (`keyframe`), as `effects.setParam` writes its parameters.
+fn set_keyed(p: &mut Param, t: Tick, keyframe: bool, value: f64) {
+    let v = ParamValue::Float(value);
+    if keyframe {
+        p.put_keyframe(t, v);
+    } else {
+        p.set_at(t, v);
+    }
+}
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "clip.360View",
+            "360 View…",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"mode":"flat"|"equirect"?,"yaw":num?,"pitch":num?,"roll":num?,"fov":num?,"time":ticks|frame|seconds|timecode? (clip time, default the playhead pinned to the clip),"keyframe":bool? (true: write a keyframe and animate),"merge":bool|key?,"begin":bool?}"#,
+            has_360,
+            clip_360_view,
+        ),
+        spec(
+            "clip.360Preset",
+            "360 View Preset",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"preset":str (one of the PRESET_TABLE names, any casing)}"#,
+            has_360,
+            clip_360_preset,
+        ),
+        spec(
+            "clip.360Reorient",
+            "360 Reorient…",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"yaw":num?,"pitch":num?,"roll":num?} (a base rotation added under the keyed angles; keyframes never overwrite it)"#,
+            has_360,
+            clip_360_reorient,
+        ),
+        spec(
+            "clip.360Reset",
+            "360 Reset",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"what":"all"|"view"|"reorient"? (default all: the view and the reorient; the output size, the calibration and the stabilization flags stay)}"#,
+            has_360,
+            clip_360_reset,
+        ),
+        spec(
+            "clip.360Output",
+            "360 Output Size…",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"width":int,"height":int} (the Flat view's output in pixels; 0 in either half follows the fused frame's)"#,
+            has_360,
+            clip_360_output,
+        ),
+        spec("clip.360HorizonLock", "360 Horizon Lock", &["Clip", "360 Video"], r#"{"clip":id?,"mode":"off"|"lock360"|"lock45"}"#, has_360, clip_360_horizon),
+        spec(
+            "clip.360Stabilization",
+            "360 Stabilization…",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"flowstate":bool?,"mode":"standard"|"advanced"|"fpv"|"tiltRecovery"|"jitter"?,"directionLock":bool? (true implies FlowState)}"#,
+            has_360,
+            clip_360_stabilization,
+        ),
+        spec(
+            "clip.360Distortion",
+            "360 Distortion…",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"maxAngleDeg":num} (the lens calibration's equidistant half-angle, clamped to 50–120°)"#,
+            has_360,
+            clip_360_distortion,
+        ),
+        spec(
+            "clip.360KeyframeAdd",
+            "360 Add Keyframe",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"time":ticks|frame|seconds|timecode? (clip time, default the playhead pinned to the clip)}"#,
+            has_360,
+            clip_360_keyframe_add,
+        ),
+        spec(
+            "clip.360KeyframeRemove",
+            "360 Remove Keyframe",
+            &["Clip", "360 Video"],
+            r#"{"clip":id?,"time":ticks|frame|seconds|timecode?}"#,
+            has_360,
+            clip_360_keyframe_remove,
+        ),
+        spec("clip.360KeyframePrev", "360 Previous Keyframe", &["Clip", "360 Video"], r#"{"clip":id?}"#, has_360, clip_360_keyframe_prev),
+        spec("clip.360KeyframeNext", "360 Next Keyframe", &["Clip", "360 Video"], r#"{"clip":id?}"#, has_360, clip_360_keyframe_next),
+        query(
+            "clip.360Info",
+            "360 Info",
+            r#"{"clip":id?,"time":ticks|frame|seconds|timecode? (clip time, default the playhead pinned to the clip)}"#,
+            clip_360_info,
+        ),
+    ]
+}
+
+fn clip_360_view(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360View";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let mode = match str_p(p, "mode") {
+        None | Some("") => None,
+        Some("flat") | Some("360") => Some(insta360::ViewMode::Flat),
+        Some("equirect") | Some("equirectangular") => Some(insta360::ViewMode::Equirect),
+        Some(m) => return Err(bad(CMD, format!("mode must be \"flat\" or \"equirect\", got `{m}`"))),
+    };
+    if mode.is_none() && f64_p(p, "yaw").is_none() && f64_p(p, "pitch").is_none() && f64_p(p, "roll").is_none() && f64_p(p, "fov").is_none() {
+        return Err(bad(CMD, "need `mode`, `yaw`, `pitch`, `roll` or `fov`"));
+    }
+    let keyframe = bool_p(p, "keyframe").unwrap_or(false);
+    let merge = merge_key_p(p, || format!("360View:{}", c.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, merge.as_deref(), c, at, ph, |v, t| {
+        if let Some(mode) = mode {
+            v.mode = mode;
+        }
+        if let Some(y) = f64_p(p, "yaw") {
+            set_keyed(&mut v.yaw, t, keyframe, y);
+        }
+        if let Some(x) = f64_p(p, "pitch") {
+            set_keyed(&mut v.pitch, t, keyframe, x.clamp(-f64::from(PITCH_LIMIT), f64::from(PITCH_LIMIT)));
+        }
+        if let Some(r) = f64_p(p, "roll") {
+            set_keyed(&mut v.roll, t, keyframe, r);
+        }
+        if let Some(f) = f64_p(p, "fov") {
+            set_keyed(&mut v.fov, t, keyframe, f.clamp(f64::from(FOV_MIN), f64::from(FOV_MAX)));
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn clip_360_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360Preset";
+    let name = str_p(p, "preset").ok_or_else(|| bad(CMD, "need `preset`"))?;
+    let preset = find_preset(name).ok_or_else(|| {
+        let names: Vec<&str> = PRESET_TABLE.iter().map(|p| p.name).collect();
+        bad(CMD, format!("unknown preset `{name}`; the presets are {names:?}"))
+    })?;
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let merge = merge_key_p(p, || format!("360View:{}", c.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    let keyframe = bool_p(p, "keyframe").unwrap_or(false);
+    edit_view(s, CMD, merge.as_deref(), c, at, ph, |v, t| {
+        if let Some(y) = preset.yaw {
+            set_keyed(&mut v.yaw, t, keyframe, f64::from(y));
+        }
+        if let Some(x) = preset.pitch {
+            set_keyed(&mut v.pitch, t, keyframe, f64::from(x).clamp(-f64::from(PITCH_LIMIT), f64::from(PITCH_LIMIT)));
+        }
+        if let Some(f) = preset.fov {
+            set_keyed(&mut v.fov, t, keyframe, f64::from(f).clamp(f64::from(FOV_MIN), f64::from(FOV_MAX)));
+        }
+        if let Some(h) = preset.horizon {
+            v.horizon_lock = h;
+        }
+        if let Some(cal) = preset.calib {
+            v.calib_max_angle_deg = cal.clamp(insta360::MAX_ANGLE_DEG_MIN, insta360::MAX_ANGLE_DEG_MAX);
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn clip_360_reorient(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360Reorient";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    if f64_p(p, "yaw").is_none() && f64_p(p, "pitch").is_none() && f64_p(p, "roll").is_none() {
+        return Err(bad(CMD, "need `yaw`, `pitch` or `roll`"));
+    }
+    let merge = merge_key_p(p, || format!("360Reorient:{}", c.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, merge.as_deref(), c, at, ph, |v, _| {
+        if let Some(y) = f64_p(p, "yaw") {
+            v.reorient_yaw = y as f32;
+        }
+        if let Some(x) = f64_p(p, "pitch") {
+            v.reorient_pitch = x as f32;
+        }
+        if let Some(r) = f64_p(p, "roll") {
+            v.reorient_roll = r as f32;
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn clip_360_reset(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360Reset";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let (reset_view, reset_reorient) = match str_p(p, "what") {
+        None | Some("") | Some("all") => (true, true),
+        Some("view") => (true, false),
+        Some("reorient") => (false, true),
+        Some(w) => return Err(bad(CMD, format!("what must be \"all\", \"view\" or \"reorient\", got `{w}`"))),
+    };
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, _| {
+        if reset_view {
+            let d = Insta360Interpret::default();
+            v.mode = d.mode;
+            v.yaw = d.yaw;
+            v.pitch = d.pitch;
+            v.roll = d.roll;
+            v.fov = d.fov;
+            v.horizon_lock = d.horizon_lock;
+        }
+        if reset_reorient {
+            v.reorient_yaw = 0.0;
+            v.reorient_pitch = 0.0;
+            v.reorient_roll = 0.0;
+        }
+        // the output size, the lens calibration and the stabilization flags ride on
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn clip_360_output(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360Output";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let w = checked_u32_p(p, "width", CMD)?.ok_or_else(|| bad(CMD, "need `width`"))?;
+    let h = checked_u32_p(p, "height", CMD)?.ok_or_else(|| bad(CMD, "need `height`"))?;
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, _| {
+        v.out_w = w;
+        v.out_h = h;
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn clip_360_horizon(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360HorizonLock";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let mode = match str_p(p, "mode") {
+        Some("off") => HorizonLock::Off,
+        Some("lock360") => HorizonLock::Lock360,
+        Some("lock45") => HorizonLock::Lock45,
+        Some(m) => return Err(bad(CMD, format!("mode must be \"off\", \"lock360\" or \"lock45\", got `{m}`"))),
+        None => return Err(bad(CMD, "need `mode`")),
+    };
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, _| {
+        v.horizon_lock = mode;
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn parse_stab_mode(name: &str) -> Option<StabMode> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "standard" => Some(StabMode::Standard),
+        "advanced" => Some(StabMode::Advanced),
+        "fpv" => Some(StabMode::Fpv),
+        "tiltrecovery" | "tilt_recovery" | "tilt-recovery" => Some(StabMode::TiltRecovery),
+        "jitter" => Some(StabMode::Jitter),
+        _ => None,
+    }
+}
+
+fn clip_360_stabilization(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360Stabilization";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let mode = match str_p(p, "mode") {
+        None => None,
+        Some(m) => Some(parse_stab_mode(m).ok_or_else(|| bad(CMD, format!("mode must be standard, advanced, fpv, tiltRecovery or jitter, got `{m}`")))?),
+    };
+    let flow = bool_p(p, "flowstate");
+    let dir = bool_p(p, "directionLock");
+    if mode.is_none() && flow.is_none() && dir.is_none() {
+        return Err(bad(CMD, "need `flowstate`, `mode` or `directionLock`"));
+    }
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, _| {
+        if let Some(m) = mode {
+            v.stab_mode = m;
+        }
+        if let Some(f) = flow {
+            v.flowstate = f;
+            if !f {
+                v.direction_lock = false;
+            }
+        }
+        if dir == Some(true) {
+            // Direction Lock holds a heading, so it rides FlowState
+            v.flowstate = true;
+            v.direction_lock = true;
+        } else if dir == Some(false) {
+            v.direction_lock = false;
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn clip_360_distortion(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360Distortion";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let a = f64_p(p, "maxAngleDeg").ok_or_else(|| bad(CMD, "need `maxAngleDeg`"))?;
+    let a = (a as f32).clamp(insta360::MAX_ANGLE_DEG_MIN, insta360::MAX_ANGLE_DEG_MAX);
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    edit_view(s, CMD, None, c, at, ph, |v, _| {
+        v.calib_max_angle_deg = a;
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+/// The four view parameters a keyframe command works on together, as the stopwatch does.
+fn view_params_mut(v: &mut Insta360Interpret) -> [&mut Param; 4] {
+    [&mut v.yaw, &mut v.pitch, &mut v.roll, &mut v.fov]
+}
+
+fn clip_360_keyframe_add(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360KeyframeAdd";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    s.edit_sequence_as(CMD, None, |q, _, _| {
+        let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        let t = clip_time(at, ph, it);
+        let v = it.insta360.get_or_insert_with(Default::default);
+        for prm in view_params_mut(v) {
+            prm.add_keyframe(t);
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+fn clip_360_keyframe_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.360KeyframeRemove";
+    let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
+    let at = time_p(s, p, "");
+    let ph = s.playhead();
+    s.edit_sequence_as(CMD, None, |q, _, _| {
+        let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        let t = clip_time(at, ph, it);
+        let Some(v) = it.insta360.as_mut() else { return Ok(()) };
+        for prm in view_params_mut(v) {
+            prm.remove_keyframe_at(t);
+        }
+        Ok(())
+    })?;
+    Ok(read360(s, c, p))
+}
+
+/// Walk the playhead to the previous / next keyframe of any view angle: the latest keyframe
+/// before the playhead for `prev`, the earliest after it for `next`.
+fn keyframe_navigate(s: &mut Session, p: &Value, prev: bool) -> Result<Value> {
+    const CMD_PREV: &str = "clip.360KeyframePrev";
+    const CMD_NEXT: &str = "clip.360KeyframeNext";
+    let c = clip_target(s, p).ok_or_else(|| bad(if prev { CMD_PREV } else { CMD_NEXT }, "need a 360 clip"))?;
+    let target = {
+        let q = s.active_sequence().ok_or_else(|| bad(if prev { CMD_PREV } else { CMD_NEXT }, "no sequence is open"))?;
+        let (_, it) = q.find_item(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        let now = clip_time(None, s.playhead(), it);
+        let mut best: Option<Tick> = None;
+        if let Some(v) = &it.insta360 {
+            for prm in [&v.yaw, &v.pitch, &v.roll, &v.fov] {
+                let cand = if prev { prm.prev_keyframe(now) } else { prm.next_keyframe(now) };
+                if let Some(k) = cand {
+                    best = Some(match best {
+                        Some(b) if prev => b.max(k),
+                        Some(b) => b.min(k),
+                        None => k,
+                    });
+                }
+            }
+        }
+        best.map(|k| (it.start, k))
+    };
+    if let Some((start, k)) = target {
+        s.set_playhead(start + k);
+    }
+    Ok(json!({ "clip": c.0, "playhead": s.playhead().0 }))
+}
+
+fn clip_360_keyframe_prev(s: &mut Session, p: &Value) -> Result<Value> {
+    keyframe_navigate(s, p, true)
+}
+
+fn clip_360_keyframe_next(s: &mut Session, p: &Value) -> Result<Value> {
+    keyframe_navigate(s, p, false)
+}
+
+fn clip_360_info(s: &mut Session, p: &Value) -> Result<Value> {
+    let c = clip_target(s, p).ok_or_else(|| bad("clip.360Info", "need a 360 clip"))?;
+    Ok(read360(s, c, p))
+}
+
+/// One gesture's edit into a 360 clip's interpretation: `at`/`ph` resolve the clip time (as
+/// `effects.setParam` pins its keyframes), the merge key shares the undo step with the gesture's
+/// earlier writes.
+fn edit_view(
+    s: &mut Session,
+    label: &str,
+    merge: Option<&str>,
+    c: ClipId,
+    at: Option<Tick>,
+    ph: Tick,
+    f: impl FnOnce(&mut Insta360Interpret, Tick) -> Result<()>,
+) -> Result<()> {
+    s.edit_sequence_as(label, merge, |q, _, _| {
+        let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+        let t = clip_time(at, ph, it);
+        let v = it.insta360.get_or_insert_with(Default::default);
+        f(v, t)
+    })
+}
+
+fn mode_name(mode: insta360::ViewMode) -> &'static str {
+    match mode {
+        insta360::ViewMode::Flat => "flat",
+        insta360::ViewMode::Equirect => "equirect",
+    }
+}
+
+fn stab_mode_name(mode: StabMode) -> &'static str {
+    match mode {
+        StabMode::Standard => "standard",
+        StabMode::Advanced => "advanced",
+        StabMode::Fpv => "fpv",
+        StabMode::TiltRecovery => "tiltRecovery",
+        StabMode::Jitter => "jitter",
+    }
+}
+
+/// `clip.360Info`'s reading: the clip's interpretation at `time` when named, else the playhead
+/// pinned to the clip. The angles are the parameters' own at that time — the reorient base
+/// rides on top of them at render, never in the keys.
+fn read360(s: &Session, c: ClipId, p: &Value) -> Value {
+    let Some((_, it)) = s.active_sequence().and_then(|q| q.find_item(c)) else {
+        return json!({ "clip": c.0 });
+    };
+    let t = clip_time(time_p(s, p, ""), s.playhead(), it);
+    let default = Insta360Interpret::default();
+    let v = it.insta360.as_ref().unwrap_or(&default);
+    json!({
+        "clip": c.0,
+        "time": t.0,
+        "mode": mode_name(v.mode),
+        "yaw": v.yaw.f64_at(t),
+        "pitch": v.pitch.f64_at(t),
+        "roll": v.roll.f64_at(t),
+        "fov": v.fov.f64_at(t),
+        "reorientYaw": f64::from(v.reorient_yaw),
+        "reorientPitch": f64::from(v.reorient_pitch),
+        "reorientRoll": f64::from(v.reorient_roll),
+        "horizonLock": match v.horizon_lock {
+            HorizonLock::Off => "off",
+            HorizonLock::Lock360 => "lock360",
+            HorizonLock::Lock45 => "lock45",
+        },
+        "out": { "width": v.out_w, "height": v.out_h },
+        "calibMaxAngleDeg": f64::from(v.calib_max_angle_deg),
+        "flowstate": v.flowstate,
+        "stabMode": stab_mode_name(v.stab_mode),
+        "directionLock": v.direction_lock,
+        "animated": v.is_animated(),
+        "keyframeTimes": {
+            "yaw": v.yaw.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(),
+            "pitch": v.pitch.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(),
+            "roll": v.roll.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(),
+            "fov": v.fov.keyframes.iter().map(|k| k.time.0).collect::<Vec<_>>(),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +944,197 @@ mod tests {
         crate::media_test_util::make_movie(&solo, DemoScene::OceanSunset, 64, 32, 4);
         let (s, items, _) = crate::media_test_util::session_with(&[&solo]);
         assert_eq!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy, None);
+    }
+}
+
+#[cfg(test)]
+mod cmd_tests {
+    use super::*;
+    use crate::EngineError;
+    use crate::media_test_util::{make_movie, session_with, tmp_dir};
+    use filmcraft_media::DemoScene;
+
+    /// A session holding a 360 recording on V1/A1, and its clip's id.
+    fn session360(name: &str) -> (Session, ItemId, ClipId) {
+        let dir = tmp_dir(name);
+        let insv = dir.join("VID_20260730_084643_00_001.insv");
+        make_movie(&insv, DemoScene::Aurora, 32, 32, 8);
+        let (s, _items, seq) = session_with(&[&insv]);
+        let c = clip_of(&s, seq);
+        (s, seq, c)
+    }
+
+    fn clip_of(s: &Session, seq: ItemId) -> ClipId {
+        s.project.sequence(seq).unwrap().video_tracks[0].items[0].id
+    }
+
+    fn view_of_clip(s: &Session, seq: ItemId) -> Insta360Interpret {
+        s.project.sequence(seq).unwrap().video_tracks[0].items[0].insta360.clone().unwrap_or_default()
+    }
+
+    /// Every preset of the table sets exactly its angles, locks and calibration — and nothing
+    /// else moves: the fields a preset leaves out keep their defaults, nothing is keyed.
+    #[test]
+    fn every_preset_sets_its_exact_angles() {
+        let (mut s, seq, c) = session360("insta360-cmd-presets");
+        for preset in PRESET_TABLE {
+            s.execute("clip.360Reset", json!({ "clip": c.0, "what": "all" })).unwrap();
+            let r = s.execute("clip.360Preset", json!({ "clip": c.0, "preset": preset.name })).unwrap();
+            let v = view_of_clip(&s, seq);
+            let d = Insta360Interpret::default();
+            if let Some(y) = preset.yaw {
+                assert_eq!(v.yaw.value, ParamValue::Float(f64::from(y)), "{}", preset.name);
+            }
+            if let Some(x) = preset.pitch {
+                assert_eq!(v.pitch.value, ParamValue::Float(f64::from(x)), "{}", preset.name);
+            }
+            if let Some(f) = preset.fov {
+                assert_eq!(v.fov.value, ParamValue::Float(f64::from(f)), "{}", preset.name);
+            } else {
+                assert_eq!(v.fov.value, d.fov.value, "{} keeps its field of view", preset.name);
+            }
+            match preset.horizon {
+                Some(h) => assert_eq!(v.horizon_lock, h, "{}", preset.name),
+                None => assert_eq!(v.horizon_lock, HorizonLock::Off, "{}", preset.name),
+            }
+            match preset.calib {
+                Some(cal) => assert!((v.calib_max_angle_deg - cal).abs() < 1e-4, "{}: {}", preset.name, v.calib_max_angle_deg),
+                None => assert_eq!(v.calib_max_angle_deg, 95.0, "{}", preset.name),
+            }
+            assert!(!v.is_animated(), "{}", preset.name);
+            // the command's and the info's reading agree with the stored view
+            let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+            assert_eq!(r["mode"], json!("flat"), "{}", preset.name);
+            assert_eq!(info["mode"], json!("flat"), "{}", preset.name);
+            if let Some(y) = preset.yaw {
+                assert_eq!(info["yaw"], json!(f64::from(y)), "{}", preset.name);
+            }
+        }
+    }
+
+    /// A write clamps to the warp's reach, and one gesture (`merge`, opened with `begin`) is one
+    /// undo step: one undo takes the whole gesture back, redo applies it again.
+    #[test]
+    fn a_gesture_merges_into_one_undo_step() {
+        let (mut s, seq, c) = session360("insta360-cmd-merge");
+        let undo0 = s.history.undo.len();
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 200.0, "pitch": 95.0, "fov": 400.0, "begin": true, "merge": true })).unwrap();
+        s.execute("clip.360View", json!({ "clip": c.0, "fov": 10.0, "merge": true })).unwrap();
+        assert_eq!(s.history.undo.len(), undo0 + 1, "one gesture is one undo step");
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.value, ParamValue::Float(200.0), "yaw is not clamped");
+        assert_eq!(v.pitch.value, ParamValue::Float(89.0), "pitch clamps to the warp's reach");
+        assert_eq!(v.fov.value, ParamValue::Float(30.0), "fov clamps to the warp's reach");
+        s.undo();
+        assert_eq!(view_of_clip(&s, seq), Insta360Interpret::default(), "the whole gesture undoes");
+        s.redo();
+        assert_eq!(view_of_clip(&s, seq).fov.value, ParamValue::Float(30.0), "and redo applies it again");
+    }
+
+    /// A keyframed write lands at clip time; the stopwatch keys every view angle at the
+    /// playhead; prev/next walk the playhead between the keys; remove clears one time's keys.
+    #[test]
+    fn keyframes_land_at_clip_time_and_navigate() {
+        let (mut s, seq, c) = session360("insta360-cmd-keyframes");
+        let rate = s.sequence_rate();
+        let (t2, t3) = (rate.tick_of(2), rate.tick_of(3));
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 45.0, "keyframe": true, "frame": 2 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.keyframes.len(), 1);
+        assert_eq!(v.yaw.keyframes[0].time, t2);
+        assert!(!v.pitch.is_animated(), "only the angle written is keyed");
+        // the stopwatch keys every view angle at the playhead; yaw keeps its frame-2 key too
+        s.set_playhead(t3);
+        s.execute("clip.360KeyframeAdd", json!({ "clip": c.0 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        let times = |prm: &Param| prm.keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+        assert_eq!(times(&v.yaw), vec![t2, t3], "yaw");
+        assert_eq!(times(&v.pitch), vec![t3], "pitch");
+        assert_eq!(times(&v.roll), vec![t3], "roll");
+        assert_eq!(times(&v.fov), vec![t3], "fov");
+        // navigation: back from frame 3 to frame 2, forward again
+        let r = s.execute("clip.360KeyframePrev", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(r["playhead"].as_i64(), Some(t2.0));
+        let r = s.execute("clip.360KeyframeNext", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(r["playhead"].as_i64(), Some(t3.0));
+        // removing at frame 2 clears that time's keys, the frame-3 ones stay
+        s.execute("clip.360KeyframeRemove", json!({ "clip": c.0, "frame": 2 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.yaw.keyframes.len(), 1, "yaw keeps its frame-3 keyframe");
+        assert_eq!(v.yaw.keyframes[0].time, t3);
+        assert_eq!(v.fov.keyframes.len(), 1);
+        assert_eq!(v.fov.keyframes[0].time, t3);
+        // the info reads the keyed view at a time: before its first key the view holds the first
+        let info = s.execute("clip.360Info", json!({ "clip": c.0, "frame": 2 })).unwrap();
+        assert_eq!(info["animated"], json!(true));
+        assert_eq!(info["yaw"].as_f64(), Some(45.0));
+    }
+
+    /// Reorient adds a base under the keyed angles and keyframes never overwrite it; reset
+    /// reorient clears the base and keeps the keys; reset all takes the view back while the
+    /// output size and the calibration ride on.
+    #[test]
+    fn reorient_rides_on_top_and_reset_clears_it() {
+        let (mut s, seq, c) = session360("insta360-cmd-reorient");
+        s.execute("clip.360View", json!({ "clip": c.0, "yaw": 45.0, "keyframe": true, "frame": 1 })).unwrap();
+        s.execute("clip.360Reorient", json!({ "clip": c.0, "yaw": 30.0 })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.reorient_yaw, 30.0);
+        let pose = v.pose_at(v.yaw.keyframes[0].time);
+        assert!((pose.yaw - 75.0).abs() < 1e-3, "reorient adds under the keyed angle: {}", pose.yaw);
+        assert_eq!(v.yaw.keyframes.len(), 1, "the reorient does not touch the keys");
+        assert_eq!(v.yaw.keyframes[0].value, ParamValue::Float(45.0));
+        // reset reorient: the base goes, the keyed view stays
+        s.execute("clip.360Reset", json!({ "clip": c.0, "what": "reorient" })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert_eq!(v.reorient_yaw, 0.0);
+        assert_eq!(v.yaw.keyframes.len(), 1);
+        // the output size and the calibration (clamped to the lens' reach)
+        s.execute("clip.360Output", json!({ "clip": c.0, "width": 64, "height": 32 })).unwrap();
+        s.execute("clip.360Distortion", json!({ "clip": c.0, "maxAngleDeg": 300.0 })).unwrap();
+        assert_eq!(view_of_clip(&s, seq).calib_max_angle_deg, 120.0);
+        // reset all: the view goes back to its default, those two stay
+        s.execute("clip.360Reset", json!({ "clip": c.0 })).unwrap();
+        let expected = Insta360Interpret { out_w: 64, out_h: 32, calib_max_angle_deg: 120.0, ..Default::default() };
+        assert_eq!(view_of_clip(&s, seq), expected);
+    }
+
+    /// The gate: a recording that is not a 360 one, or no clip at all, refuses the commands.
+    /// Direction Lock implies FlowState; the stabilization mode parses by any casing; the
+    /// selection alone addresses the clip.
+    #[test]
+    fn gating_and_stabilization() {
+        let dir = tmp_dir("insta360-cmd-gate");
+        let mov = dir.join("movie.mov");
+        make_movie(&mov, DemoScene::Aurora, 32, 32, 4);
+        let (mut s, _items, seq) = session_with(&[&mov]);
+        let c = clip_of(&s, seq);
+        let e = s.execute("clip.360Preset", json!({ "clip": c.0, "preset": "Front" })).unwrap_err();
+        assert!(matches!(e, EngineError::Disabled(_, _)), "{e:?}");
+
+        let (mut s, seq, c) = session360("insta360-cmd-stab");
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "directionLock": true, "mode": "tiltRecovery" })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert!(v.direction_lock && v.flowstate, "Direction Lock implies FlowState");
+        assert_eq!(v.stab_mode, StabMode::TiltRecovery);
+        // FlowState off takes the direction lock with it
+        s.execute("clip.360Stabilization", json!({ "clip": c.0, "flowstate": false })).unwrap();
+        let v = view_of_clip(&s, seq);
+        assert!(!v.flowstate && !v.direction_lock);
+        // the Horizon Lock command and the info reading it back
+        s.execute("clip.360HorizonLock", json!({ "clip": c.0, "mode": "lock45" })).unwrap();
+        let info = s.execute("clip.360Info", json!({ "clip": c.0 })).unwrap();
+        assert_eq!(info["horizonLock"], json!("lock45"));
+        assert_eq!(info["stabMode"], json!("tiltRecovery"));
+        assert_eq!(info["mode"], json!("flat"));
+        assert_eq!(info["animated"], json!(false));
+        // the selection alone addresses the clip: no `clip` parameter
+        s.state.selection = vec![c];
+        s.execute("clip.360Preset", json!({ "preset": "Back" })).unwrap();
+        assert_eq!(view_of_clip(&s, seq).yaw.value, ParamValue::Float(180.0));
+        // an empty selection with no named clip is refused
+        s.state.selection = vec![];
+        let e = s.execute("clip.360Preset", json!({ "preset": "Front" })).unwrap_err();
+        assert!(matches!(e, EngineError::Disabled(_, _)), "{e:?}");
     }
 }

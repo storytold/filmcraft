@@ -4564,6 +4564,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
     v.extend(crate::stabilizer::commands());
+    v.extend(crate::insta360::commands());
     #[cfg(not(target_arch = "wasm32"))]
     v.extend([
         CommandSpec {
