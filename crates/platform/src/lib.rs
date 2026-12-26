@@ -45,6 +45,9 @@ pub mod display_color;
 #[allow(unsafe_code)]
 mod driver_order;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod finder;
+#[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;
 #[cfg(target_os = "windows")]
