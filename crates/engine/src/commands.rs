@@ -3555,12 +3555,9 @@ fn build() -> Vec<CommandSpec> {
                         None => place_one(s, p),
                     })
                 };
-                // the sequence settings change before the placement, and a group that fails is rolled
-                // back but still moves the revision: a placement that would fail is refused first
-                if bool_p(p, "matchSequence") == Some(true) {
-                    s.dry_run(place)?;
-                }
-                place(s)
+                // the sequence settings change before the placement, and a group that is rolled back
+                // moves the revision: a placement that is refused must leave no trace of either
+                if bool_p(p, "matchSequence") == Some(true) { s.edit_on_copy(label, place) } else { place(s) }
             }
         ),
         cmd!(

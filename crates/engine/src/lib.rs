@@ -1332,17 +1332,31 @@ impl Session {
         })
     }
 
-    /// Whether `f` would succeed: runs it and takes its edits back either way. Unlike a group that is
-    /// rolled back, nothing shows that it ran: the project, the editor state, the history and the
-    /// revision are the ones from before, and no event tells of a change. `f` may only edit the
-    /// project and the editor state (no files, jobs or [`Session::execute`]).
-    pub(crate) fn dry_run<R>(&mut self, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<()> {
-        let (project, state, history) = (self.project.clone(), self.state.clone(), self.history.clone());
-        let (revision, events) = (self.revision, self.events.len());
-        let r = f(self);
-        (self.project, self.state, self.history, self.revision) = (project, state, history, revision);
-        self.events.truncate(events);
-        r.map(drop)
+    /// Several edits as one edit labelled `label`, for a change that may be refused after its first
+    /// edit: `f` makes them in a session of its own, on a copy of the project and the editor state,
+    /// and this session takes the outcome in one [`Session::edit`]. When `f` fails or panics nothing
+    /// happened here, so there is nothing to roll back: no revision moves, no media is read anew or
+    /// let go of, no event is sent. `f` may only edit the project and the editor state, as nothing
+    /// else of its session is kept.
+    pub(crate) fn edit_on_copy<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+        let mut copy = self.editing_copy();
+        let r = f(&mut copy)?;
+        self.edit(label, |p, st| {
+            *p = Arc::unwrap_or_clone(copy.project);
+            *st = copy.state;
+            Ok(r)
+        })
+    }
+
+    /// A session with this one's project, editor state and preferences, and a media pool and
+    /// history of its own.
+    fn editing_copy(&self) -> Session {
+        let mut copy = Session::new(self.services.clone());
+        copy.project = self.project.clone();
+        copy.state = self.state.clone();
+        copy.prefs = self.prefs.clone();
+        copy.command_origin = self.command_origin.clone();
+        copy
     }
 
     fn checkpoint(&self) -> Checkpoint {

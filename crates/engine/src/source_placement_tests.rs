@@ -698,9 +698,9 @@ fn place_with_match_sequence_refuses_whatever_the_placement_refuses() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The check does not refuse more than the placement: `"new"` adds a track for the first item of a
+/// `matchSequence` does not refuse more than the placement: `"new"` adds a track for the first item of a
 /// list that needs one and the rest follow, and times are read at the rate the sequence takes. The
-/// settings, the tracks and the clips are one undo step.
+/// settings, the tracks and the clips are one edit: one undo step, one revision, one event.
 #[test]
 fn place_with_match_sequence_takes_what_the_placement_takes() {
     // a drop-frame sequence, the clip's rate, parameters, how many clips land
@@ -721,7 +721,8 @@ fn place_with_match_sequence_takes_what_the_placement_takes() {
         }
         p["time"] = json!(0);
         p["matchSequence"] = json!(true);
-        let (before, undo) = (s.project.clone(), s.history.undo.len());
+        s.events.clear();
+        let (before, undo, revision) = (s.project.clone(), s.history.undo.len(), s.revision);
         let r = s.execute("timeline.place", p.clone()).unwrap_or_else(|e| panic!("{p}: {e}"));
         assert_eq!(r["clips"].as_array().unwrap().len(), clips, "{p}");
         let q = s.active_sequence().unwrap();
@@ -731,7 +732,32 @@ fn place_with_match_sequence_takes_what_the_placement_takes() {
             assert_eq!(q.video_tracks[0].items[0].duration, q.settings.frame_rate.tick_of(1500), "{p}");
         }
         assert_eq!(s.history.undo.len(), undo + 1, "{p}: one undo step");
+        assert_eq!(s.revision, revision + 1, "{p}: one edit");
+        assert_eq!(s.events, [Event::ProjectChanged { revision: s.revision }], "{p}: one event");
         s.undo();
         assert_eq!(*s.project, *before, "{p}");
     }
+}
+
+/// A panic part way through the edits of [`Session::edit_on_copy`] leaves the session as it was.
+#[test]
+fn a_panic_while_editing_on_a_copy_changes_nothing() {
+    let mut s = match_session(false);
+    s.execute("file.newBin", json!({"name":"Undone"})).unwrap();
+    s.undo();
+    s.events.clear();
+    let state = |s: &Session| serde_json::to_value(&s.state).unwrap();
+    let (project, before, revision) = (s.project.clone(), state(&s), s.revision);
+    let (undo, redo) = (s.history.undo.len(), s.history.redo.len());
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.edit_on_copy("Panics", |s| -> crate::Result<()> {
+            s.execute("file.newBin", json!({"name":"Half done"}))?;
+            panic!("part way");
+        })
+    }));
+    assert!(r.is_err(), "the panic goes on to the caller");
+    assert_eq!(*s.project, *project);
+    assert_eq!(state(&s), before);
+    assert_eq!((s.revision, s.history.undo.len(), s.history.redo.len()), (revision, undo, redo));
+    assert!(s.events.is_empty(), "{:?}", s.events);
 }
