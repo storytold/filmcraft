@@ -114,7 +114,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 5. **Real-world media corpus and workflow acceptance tests.** 40–70 h.
 6. **Hardware acceleration, continued** (#30): zero-copy upload, more effects on the GPU, Quick Sync / AMD encoders, VideoToolbox Main 10. 120–200 h.
 7. **UI fidelity:** Program monitor transform handles, Effect Controls, docking. 120–200 h.
-8. **Plugin hosting**: VST3, CLAP and LV2 audio effects on clips are in (pending the owner's decision on [ADR 0003](docs/adr/0003-audio-plugin-ffi.md)); next Audio Units, plug-in editors and state, out-of-process scanning, mixer inserts in the UI, then OpenFX. 170–360 h.
+8. **Plugin hosting**: VST3, CLAP and LV2 audio effects on clips are in, and Audio Units compile for macOS (pending the owner's decision on [ADR 0003](docs/adr/0003-audio-plugin-ffi.md)); next running the Audio Units and the Windows / macOS hosts with real plug-ins, plug-in editors and state, out-of-process scanning, mixer inserts in the UI, then OpenFX. 170–360 h.
 
 ## Progress log
 

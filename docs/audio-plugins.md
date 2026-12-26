@@ -1,9 +1,9 @@
 # Audio plug-ins
 
-FilmCraft runs third-party audio effects in the **VST3**, **CLAP** and **LV2** formats on clips,
-in playback and in export. They are not available in the web build. The host is tested on Linux
-(real plug-ins and the test plug-in); on Windows it is built but not yet tested with plug-ins, and
-on macOS it has not been built yet.
+FilmCraft runs third-party audio effects in the **VST3**, **CLAP** and **LV2** formats, and on
+macOS **Audio Units**, on clips, in playback and in export. They are not available in the web
+build. The host is tested on Linux (real plug-ins and the test plug-in); on Windows and macOS it is
+compile-checked but not yet run with plug-ins, so Audio Units have not been run at all yet.
 How the hosting is built and why it may use `unsafe`: [ADR 0003](adr/0003-audio-plugin-ffi.md).
 
 ## Where FilmCraft looks
@@ -20,6 +20,10 @@ create inside them:
 `VST3_PATH` and `CLAP_PATH` (lists of folders, `:`-separated, `;` on Windows) add folders in front
 of these; `LV2_PATH` replaces the LV2 list, as other LV2 hosts do.
 
+Audio Units are not looked for in folders: macOS registers every unit installed in
+`~/Library/Audio/Plug-Ins/Components` and `/Library/Audio/Plug-Ins/Components` (and Apple's own),
+and FilmCraft lists the effect units (`aufx`, `aumf`) the system knows.
+
 ## Scanning
 
 **Settings ▸ Plugins ▸ Audio Plug-ins**:
@@ -27,8 +31,11 @@ of these; `LV2_PATH` replaces the LV2 list, as other LV2 hosts do.
 - **Scan the plug-in folders at every startup** (off by default): with it on, every start scans
   the folders again in the background and updates the list. With it off, FilmCraft uses the list
   of the last scan, saved as `audio-plugins.json` in its data folder.
-- **Rescan**, next to it, scans the folders now and updates the list. Below it, the number of
-  plug-ins found per format, and how many files could not be read (the log says why).
+- **Rescan**, next to it, scans the folders again. The scan runs in the background, a format at a
+  time, as a job (it shows with the other background jobs): the window keeps working, the status
+  line says it is scanning, and when it ends the lists update and the status line says how many
+  plug-ins it found. Below the button, the number of plug-ins found per format, and how many files
+  could not be read (the log says why). One scan runs at a time.
 
 The Effects panel's **Audio Plug-ins** folder has the same **Rescan Plug-in Folders** row.
 
@@ -39,11 +46,25 @@ The Effects panel lists the plug-ins found under **Audio Plug-ins**, one sub-fol
 audio clip, or select clips and double-click it. Search finds plug-ins by name or vendor.
 
 Effect Controls shows the plug-in's parameters as ordinary controls: numbers, switches and lists.
-They can be keyframed. A plug-in's own editor window is not opened.
+They can be keyframed. A plug-in's own editor window is not opened. The names of plug-ins, of their
+parameters and of their choices are the vendor's and are shown as they are, in every interface
+language.
 
-Values are the plug-in's own, as it reports them: LV2 and CLAP parameters in their units (for
-example dB); VST3 parameters as 0 to 1, the scale VST3 hosts exchange with plug-ins (a VST3 "Output"
-of −24 to +12 dB shows as 0 to 1).
+Values are shown in the plug-in's own units:
+
+- LV2, CLAP and Audio Units parameters have their range in their units (for example −24 to +12 dB),
+  and FilmCraft stores and shows those numbers.
+- VST3 plug-ins exchange every parameter as 0 to 1. When scanning, FilmCraft reads the text the
+  plug-in shows for a parameter at 33 evenly spaced values. If every text starts with a number in
+  one unit and the numbers run one way, that is the scale shown and stored: a VST3 "Output" shows
+  −24 to +12 dB and is set in dB, and FilmCraft turns the number back into 0 to 1 for the plug-in
+  (between the 33 readings it interpolates; rounded text that follows a straight or logarithmic
+  line is taken as that line). Otherwise it uses the controller's plain values when they differ
+  from 0 to 1, and otherwise 0 to 1 itself (for example a parameter whose text is words, or one
+  that shows "-inf"). Choices and switches always show the plug-in's own labels.
+- The scale is saved with the project's copy of the plug-in, so a project shows the same numbers
+  on a computer without the plug-in. Keyframes are in these numbers, so a ramp in dB is linear in
+  dB.
 
 ## Projects
 
@@ -58,11 +79,11 @@ found.
 
 | Command | Does |
 |---|---|
-| `plugins.scan` `{"folders":[{"format":"vst3"\|"clap"\|"lv2","path":str}]?}` | Scans the standard folders (or the given ones), saves the list and returns it: `plugins`, `failures`, `folders`, `formats`. |
+| `plugins.scan` `{"folders":[{"format":"vst3"\|"clap"\|"lv2"\|"au","path":str}]?,"background":bool?}` | Scans the standard folders (or the given ones), saves the list and returns it: `plugins`, `failures`, `folders`, `formats`. It waits for the scan (and for one already running); with `"background": true` it returns `{"job": id}` at once and the job (`jobs.list`) ends with the count found. |
 | `plugins.list` `{}` | The plug-ins found, the formats this build hosts (`available`, `formats`), `scanAtStartup`, and the project's plug-in effects that cannot run here (`missing`, with `reason`). |
 | `effects.list` `{"folder":"Audio Plug-ins"}` | Plug-ins as effects (`plugin:<format>:<id>`), with their parameters (`detail: true`). |
 | `effects.apply` `{"effect":"plugin:lv2:…"\|"<plug-in name>"}` | Applies one to the selected (or given) clips. |
-| `effects.setParam` `{"clip":id,"effect":index,"param":"<id>","value":n}` | Sets a parameter (VST3 / CLAP: its number; LV2: the port symbol or the parameter's URI). |
+| `effects.setParam` `{"clip":id,"effect":index,"param":"<id>","value":n}` | Sets a parameter (VST3 / CLAP / Audio Units: its number; LV2: the port symbol or the parameter's URI), in the shown units (see above). |
 
 The setting is `plugins.scanAtStartup` (`settings.set`).
 
@@ -72,6 +93,10 @@ The setting is `plugins.scanAtStartup` (`settings.set`).
 - Only effects with audio in and out are listed; instruments are not.
 - Plug-in editor windows are not opened; plug-in presets and saved plug-in state (beyond the
   parameter values) are not kept yet.
-- Mono and stereo clips only; a plug-in with other channel layouts gets its first two channels.
-- The **Rescan** in Settings and the Effects panel scans while you wait.
-- Audio Units (macOS) and VST2 are not supported. The VST2 SDK can no longer be licensed.
+- A plug-in gets at most two channels: a mono plug-in fills both channels of a stereo pair, and the
+  channels past a plug-in's own (the surrounds of a 5.1 clip) pass through unchanged.
+- Audio Units: version 2 units that open synchronously; version 3 units that only open
+  asynchronously are skipped. They are compile-checked for macOS (x86_64 and arm64) but have not
+  been run yet.
+- VST2 is not supported: Steinberg no longer licenses the VST2 SDK, and there is no free
+  replacement FilmCraft could ship.

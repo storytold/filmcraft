@@ -17,9 +17,11 @@ hosting is neither OS media nor OS integration: it loads code written by third p
 
 The bindings used are permissively licensed: the `vst3` crate (MIT OR Apache-2.0, generated from
 Steinberg's VST 3 SDK headers, which are MIT since SDK 3.8), `clap-sys` (MIT OR Apache-2.0, from the
-MIT CLAP headers), and our own declarations of the LV2 ABI (from the ISC-licensed LV2
-specification). `libloading` (ISC) loads the libraries. Nothing GPL / LGPL is linked or read. The
-VST2 SDK is not licensable any more, so VST2 is not hosted.
+MIT CLAP headers), our own declarations of the LV2 ABI (from the ISC-licensed LV2
+specification), and hand-written AudioToolbox / CoreFoundation declarations for Audio Units,
+ported from SoundCraft's `au-host` (MIT OR Apache-2.0; no Apple SDK is needed to build them).
+`libloading` (ISC) loads the libraries. Nothing GPL / LGPL is linked or read. The VST2 SDK is not
+licensable any more, so VST2 is not hosted.
 
 ## Decision
 
@@ -28,16 +30,17 @@ job: hosting third-party audio effect plug-ins. The containment rules are ADR 00
 
 1. The crate does not use `lints.workspace = true`. Its `[lints]` table copies the workspace lints
    except `unsafe_code = "deny"` (not `forbid`), and adds `clippy::undocumented_unsafe_blocks =
-   "deny"`. Only the FFI modules opt in with `#[allow(unsafe_code)]`: `vst3`, `clap` and
-   `lv2::ffi`. Scanning the folders (`folders`), reading LV2's Turtle descriptions (`lv2::ttl`)
+   "deny"`. Only the FFI modules opt in with `#[allow(unsafe_code)]`: `vst3`, `clap`,
+   `lv2::ffi` and (macOS only) `au`. Scanning the folders (`folders`), reading LV2's Turtle descriptions (`lv2::ttl`)
    and turning them into parameters (`lv2`) keep `unsafe` denied.
 2. Every `unsafe` block has a `// SAFETY:` comment.
 3. The public API is safe: `Host` implements `filmcraft_render::plugins::PluginHost` (descriptors
    in, `Result`s and boxed `PluginInstance`s out), and `register()` installs it. No raw pointers
    or FFI types in public signatures.
 4. No panic crosses the FFI boundary: the host's callbacks (VST3 `IHostApplication`,
-   `IMessage`, `IAttributeList`, `IParameterChanges`; CLAP's event lists; LV2's `urid:map`)
-   do not panic, and `urid:map` runs inside `catch_unwind`. Scanning and starting a plug-in run in
+   `IMessage`, `IAttributeList`, `IParameterChanges`; CLAP's event lists; LV2's `urid:map`; the
+   Audio Unit input render callback) do not panic, and `urid:map` and the render callback run
+   inside `catch_unwind`. Scanning and starting a plug-in run in
    `catch_unwind` too, so a panic in our own code is a failed plug-in, not a crash.
 5. The crate compiles on every target: the bindings are dependencies only off `wasm32`, where
    `register()` does nothing and the Effects panel shows no plug-in folder.
@@ -61,9 +64,11 @@ renderer stay web-portable.
 - Only effects with audio in and out are listed; instruments are skipped. Their editor windows
   are not opened: Effect Controls shows their parameters as ordinary controls, and they can be
   keyframed like any effect parameter.
-- Audio Units are not hosted yet: their API is macOS-only and could not be built or tested where
-  this was written. The project model already knows the format (`plugin:au:...`), so it can be
-  added to this crate under the same rules.
-- SoundCraft (storytold/soundcraft) hosts the same formats; parts of its VST3 module loading were
-  ported here (see ATTRIBUTION.md). Moving one shared host into craft-libs, used by both apps, is
+- Audio Units are hosted on macOS (`#[cfg(target_os = "macos")]`), found through the component
+  registry rather than in folders. Where this was written they could only be compile-checked
+  (`cargo check` and `clippy` for `aarch64-apple-darwin` and `x86_64-apple-darwin`); the layouts of
+  the C structs are checked at compile time, but no Audio Unit has been run yet. The same holds for
+  the macOS paths of VST3 and CLAP (bundle binaries), and for Windows.
+- SoundCraft (storytold/soundcraft) hosts the same formats; parts of its VST3 module loading and
+  its Audio Unit declarations, scan and render path were ported here (see ATTRIBUTION.md). Moving one shared host into craft-libs, used by both apps, is
   the natural follow-up (AGENTS.md rule 9).
