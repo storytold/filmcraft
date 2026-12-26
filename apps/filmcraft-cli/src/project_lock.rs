@@ -31,7 +31,7 @@ fn same_file(a: &str, b: &str) -> bool {
 /// The path this run saves over, when that is the file it opens. `--save-as` somewhere else replaces
 /// that file whatever it held, so there is no edit of its to lose.
 ///
-/// The lock goes by this path as written and, for a symlink, by the file it points to as well
+/// The lock goes by this path as written or, for a symlink, by the file it points to
 /// ([`lock_names`]).
 ///
 /// A missing `--project` is an error here, before anything else, the same one `Backend::open` would
@@ -54,20 +54,30 @@ fn saved_in_place(a: &Args) -> Result<Option<&Path>, String> {
     }
 }
 
-/// The paths whose locks a save of `project` takes, in the order it takes them. A run through a
-/// symlink and a run through the real path, or through another link, edit one file, so a link also
-/// takes the lock of the file it points to (#4151). Its own lock stays: a save through a link
-/// replaces the link with a regular file (#4005), and the runs before and after that save must
-/// still share a lock. Every run takes the link's lock before the file's, so two runs can never each
-/// hold a lock the other is waiting for.
+/// The paths whose locks a save of `project` takes: one. A run through a symlink and a run through
+/// the real path, or through another link, edit one file, so a link takes the lock of the file it
+/// points to (#4151) and none of its own: since a save keeps the link (#4007), that lock keeps every
+/// run on the file apart. A run that held two locks could deadlock with another: lock names keep
+/// only the first 200 bytes of a file name, so two links whose lock names match each other's
+/// targets would take the same two lock files in opposite orders (#5968).
 fn lock_names(project: &Path) -> Vec<PathBuf> {
-    let mut names = vec![project.to_path_buf()];
     if std::fs::symlink_metadata(project).is_ok_and(|m| m.file_type().is_symlink())
         && let Ok(target) = std::fs::canonicalize(project)
     {
-        names.push(target);
+        return vec![target];
     }
-    names
+    vec![project.to_path_buf()]
+}
+
+/// Why [`lock`] couldn't lock a lock file.
+#[derive(Debug)]
+enum LockError {
+    /// The lock file couldn't be opened or created. Another run may hold it, so a save without it
+    /// could drop that run's edits.
+    Open(std::io::Error),
+    /// The file is open, but the file system won't lock it: one without locks, or a network share
+    /// that refuses them. No run gets that lock, so none is holding it.
+    Lock(std::io::Error),
 }
 
 /// Open the lock file `path` and lock it, calling `waiting` first if another run holds it. `None`
@@ -75,9 +85,15 @@ fn lock_names(project: &Path) -> Vec<PathBuf> {
 /// 200 bytes, a link to the folder, a case-insensitive volume, a hard link. A second lock on a file
 /// this process holds would wait on itself forever, so lock files are told apart by what they are
 /// (device and inode, or volume and file index), not by how their paths are spelt.
-fn lock(path: &Path, held: &[Handle], waiting: impl FnOnce()) -> std::io::Result<Option<Handle>> {
-    let file = File::options().create(true).truncate(false).read(true).write(true).open(path)?;
-    let handle = Handle::from_file(file)?;
+///
+/// A lock file this user can't write, another user's, is opened to read: a lock taken through that
+/// still keeps runs apart.
+fn lock(path: &Path, held: &[Handle], waiting: impl FnOnce()) -> Result<Option<Handle>, LockError> {
+    let file = match File::options().create(true).truncate(false).read(true).write(true).open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => File::open(path).map_err(|_| LockError::Open(e))?,
+        file => file.map_err(LockError::Open)?,
+    };
+    let handle = Handle::from_file(file).map_err(LockError::Open)?;
     if held.contains(&handle) {
         return Ok(None);
     }
@@ -85,18 +101,20 @@ fn lock(path: &Path, held: &[Handle], waiting: impl FnOnce()) -> std::io::Result
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
             waiting();
-            handle.as_file().lock()?;
+            handle.as_file().lock().map_err(LockError::Lock)?;
         }
-        Err(TryLockError::Error(e)) => return Err(e),
+        Err(TryLockError::Error(e)) => return Err(LockError::Lock(e)),
     }
     Ok(Some(handle))
 }
 
 /// Take the project's locks if this run saves over the file it opens, or exit if `--project` is
 /// missing. Call it before opening the project and keep the result until the save is done. Blocks
-/// while another run holds a lock, which is fine here: nothing else is running yet. A lock that
-/// can't be had (a read-only folder, a file system without locks) is a warning and not an error, so
-/// that saving works where it did.
+/// while another run holds a lock, which is fine here: nothing else is running yet. A lock file
+/// this run can't open or create, for any reason, stops it before it reads the project: another run
+/// may hold that lock, and saving without it could drop that run's edits. A file system that won't
+/// lock an open file is a warning and not an error, so that saving works there as it did: no run
+/// can hold a lock on it, so the lock keeps no one apart and stopping would only block saving.
 pub fn for_save(a: &Args) -> Vec<Handle> {
     let Some(project) = saved_in_place(a).unwrap_or_else(|e| crate::fail(e)) else { return Vec::new() };
     let shown = project.display();
@@ -105,9 +123,16 @@ pub fn for_save(a: &Args) -> Vec<Handle> {
         let file = lock_path(&name);
         let waiting = || crate::diag(format_args!("filmcraft-cli: waiting for another run saving {shown}"));
         match lock(&file, &locks, waiting) {
-            Ok(Some(handle)) => locks.push(handle),
-            Ok(None) => {}
-            Err(e) => {
+            Ok(Some(handle)) => {
+                locks.push(handle);
+                break;
+            }
+            Ok(None) => break,
+            Err(LockError::Open(e)) => crate::fail(format_args!(
+                "can't open the lock file {} ({e}), so this run can't take turns with others saving {shown}; nothing was saved",
+                file.display()
+            )),
+            Err(LockError::Lock(e)) => {
                 crate::diag(format_args!("filmcraft-cli: warning: can't lock {} ({e}); another run saving it now could overwrite these edits", file.display()))
             }
         }
@@ -158,7 +183,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_symlink_takes_its_own_lock_and_then_the_lock_of_the_file_it_points_to() {
+    fn a_symlink_takes_only_the_lock_of_the_file_it_points_to() {
         let dir = std::env::temp_dir().join(format!("fc-cli-lock-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("links")).unwrap();
@@ -170,8 +195,8 @@ mod tests {
         std::os::unix::fs::symlink(&link, &chained).unwrap();
         let real_name = std::fs::canonicalize(&real).unwrap();
         assert_eq!(lock_names(&real), std::slice::from_ref(&real));
-        assert_eq!(lock_names(&link), [link.clone(), real_name.clone()]);
-        assert_eq!(lock_names(&chained), [chained.clone(), real_name]);
+        assert_eq!(lock_names(&link), std::slice::from_ref(&real_name));
+        assert_eq!(lock_names(&chained), [real_name]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

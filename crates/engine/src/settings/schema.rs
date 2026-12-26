@@ -192,7 +192,8 @@ const TIMECODE: &[(&str, &str)] = &[("useMediaSource", "Use Media Source"), ("ge
 
 const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", "Start at 1"), ("timecodeConversion", "Timecode Conversion")];
 
-const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
+const SCALING: &[(&str, &str)] =
+    &[("fitOversized", "Fit oversized media"), ("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
 
 /// Settings ▸ Media ▸ Find media ([`crate::doc_path::FindMedia`]).
 const FIND_MEDIA: &[(&str, &str)] = &[("relativeFirst", "Relative to the project first"), ("savedLocationFirst", "At its saved location first")];
@@ -255,12 +256,16 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("hi", "हिन्दी"),
                     ("ja", "日本語"),
                     ("zh-cn", "简体中文"),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ("zh-tw", "繁體中文（台灣）"),
                     ("ko", "한국어"),
                 ]),
                 true,
             ),
             f("general.atStartup", "At Startup", Kind::Choice(STARTUP), true),
             f("general.whenOpeningProject", "When Opening a Project", Kind::Choice(OPENING), false),
+            #[cfg(not(target_arch = "wasm32"))]
+            f("general.defaultOutputFolder", "Default Output Folder", Kind::Path, true),
             Row::Group(
                 "Bins",
                 &[
@@ -567,7 +572,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("playback.draftDecode", "Draft decoding at reduced playback resolution (H.264: faster, some frames less filtered)", true),
             f("playback.hardwareDecoding", "Hardware decoding", Kind::Choice(HW_DECODE), true),
             Row::Note(
-                "Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.",
+                "Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API (H.264, HEVC and AV1) or NVDEC (H.264, HEVC and VP8) on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.",
             ),
         ],
     },
@@ -600,6 +605,10 @@ pub(super) static CATEGORIES: &[Category] = &[
                 ],
             ),
             b("timeline.focusTimelineOnEdit", "Set focus on the Timeline when performing Insert/Overwrite edits", false),
+            b("timeline.rippleDeleteClipUnderPlayhead", "Ripple Delete Clip Under Playhead", true),
+            Row::Note(
+                "The Ripple Delete shortcut deletes the clip under the playhead on the targeted tracks when nothing is selected. On Windows, assign a shortcut other than Shift+Delete to delete without a selection.",
+            ),
             b("timeline.snapPlayhead", "Snap playhead in Timeline when Snap is enabled", true),
             b("timeline.returnToBeginning", "At playback end, return to beginning when restarting playback", true),
             b("timeline.outOfSyncUnlinked", "Display out of sync indicators for unlinked clips", false),
@@ -757,6 +766,14 @@ pub fn migrate(v: &mut Value) {
         // (filled in from defaults by serde). The v1 "Auto Save" dialog wrote integer seconds for
         // pre/postroll; v2 stores them as reals, which serde reads either way.
         m.insert("version".into(), json!(2));
+    }
+    if ver < 3 {
+        // Audio during scrubbing was on by default, and every file holds every setting, so an "on" in an older one
+        // says nothing about what its user chose: it goes off once, and stays as they set it after that.
+        if let Some(audio) = m.get_mut("audio").and_then(Value::as_object_mut) {
+            audio.remove("scrubAudio");
+        }
+        m.insert("version".into(), json!(3));
     }
     // Files from before appearance modes had one Color Theme: keep showing it, as a fixed Dark or
     // Light mode, instead of switching established users to another theme or to Auto.

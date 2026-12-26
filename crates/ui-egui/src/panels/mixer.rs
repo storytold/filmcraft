@@ -24,7 +24,7 @@ use filmcraft_project::mixer::{
     FADER_MAX_DB, FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, MASTER_STRIP,
 };
 use filmcraft_project::{AutomationMode, InputMap, Sequence, Track, TrackId};
-use filmcraft_time::{TimeDisplay, format_time};
+use filmcraft_time::format_time;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -681,8 +681,8 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
     use craft::ui::runtime::env::{WordsOverride, with_env};
 
     let seq = cx.seq;
-    let time = format_time(cx.now, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
-    let duration = format_time(seq.duration(), seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
+    let time = format_time(cx.now, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, seq.settings.sample_rate as i64);
+    let duration = format_time(seq.duration(), seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, seq.settings.sample_rate as i64);
     let sample = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
     let in_to_out = TransportButton::custom("playback.inToOut", craft::behavior::IconId::new("play_in_to_out"), "Play In to Out");
     let buttons =

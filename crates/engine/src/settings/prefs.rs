@@ -8,13 +8,15 @@ use super::{Deserialize, FrameRate, Serialize, Tick};
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralPrefs {
     /// Interface language (persisted independently of projects): `en`, `ja`, `es`, `pt-br`, `uk`,
-    /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, or `system` (the default: the operating system's preferred language when the
+    /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, `bs`, native `zh-tw`, or `system` (the default: the operating system's preferred language when the
     /// interface has it, otherwise English).
     pub interface_language: String,
     /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`.
     pub at_startup: String,
     /// "When Opening a Project": `showOpenDialog` | `showHome`.
     pub when_opening_project: String,
+    /// Preferred folder for exports without an explicit destination.
+    pub default_output_folder: String,
     /// Bins ▸ Double-click / + Cmd / + Opt: `openInPlace` | `openNewTab` | `openNewWindow`.
     pub bins_double_click: String,
     pub bins_cmd_double_click: String,
@@ -46,6 +48,7 @@ impl Default for GeneralPrefs {
             interface_language: "system".into(),
             at_startup: "showHome".into(),
             when_opening_project: "showOpenDialog".into(),
+            default_output_folder: String::new(),
             bins_double_click: "openInPlace".into(),
             bins_cmd_double_click: "openNewTab".into(),
             bins_opt_double_click: "openNewWindow".into(),
@@ -381,6 +384,7 @@ pub struct TimelinePrefs {
     pub surround_media_tracks: String,
     pub multichannel_mono_media_tracks: String,
     pub focus_timeline_on_edit: bool,
+    pub ripple_delete_clip_under_playhead: bool,
     pub snap_playhead: bool,
     pub return_to_beginning: bool,
     pub out_of_sync_unlinked: bool,
@@ -394,6 +398,8 @@ pub struct TimelinePrefs {
     /// Sequence ▸ Selection Follows Playhead: moving the playhead selects the clips under it on
     /// targeted tracks (#3089: persisted, so it survives a restart like the sibling toggles).
     pub selection_follows_playhead: bool,
+    /// View ▸ Boost Quiet Audio Waveforms: raise quiet source peaks for display.
+    pub boost_quiet_waveforms: bool,
 }
 
 impl Default for TimelinePrefs {
@@ -406,12 +412,13 @@ impl Default for TimelinePrefs {
             still_image_duration: 5.0,
             still_image_unit: "seconds".into(),
             auto_scroll: "pageScroll".into(),
-            mouse_scrolling: "vertical".into(),
+            mouse_scrolling: if cfg!(target_os = "windows") { "horizontal" } else { "vertical" }.into(),
             mono_media_tracks: "useFile".into(),
             stereo_media_tracks: "useFile".into(),
             surround_media_tracks: "useFile".into(),
             multichannel_mono_media_tracks: "useFile".into(),
             focus_timeline_on_edit: false,
+            ripple_delete_clip_under_playhead: false,
             snap_playhead: true,
             return_to_beginning: true,
             out_of_sync_unlinked: false,
@@ -422,6 +429,7 @@ impl Default for TimelinePrefs {
             add_tracks_automatically: true,
             drop_import_to_timeline: true,
             selection_follows_playhead: false,
+            boost_quiet_waveforms: false,
         }
     }
 }

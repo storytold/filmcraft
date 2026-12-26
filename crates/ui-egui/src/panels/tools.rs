@@ -45,13 +45,16 @@ pub fn tool_slots() -> Vec<ToolSlot<Tool>> {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let rail = &app.ui.tool_rail;
     let room = rail_room(ui, rail.slots.len());
-    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+    let output = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ToolRail::new(tl!("Tools"), &rail.slots, &app.ui.tool, &rail.last_used)
             .automation_key("tools")
             .active_look(ActiveLook::Solid)
             .bar_at_rest()
-            .show_rail(ui, |_, _| {});
+            .show_rail(ui, |_, _| {})
     });
+    if let Some(last_used) = output.inner.last_used {
+        *app.ui.tool_rail.last_used = last_used;
+    }
 }
 
 /// The room a rail of `cells` tools lays out in: the panel's, or a few points past its end where the rail's end padding

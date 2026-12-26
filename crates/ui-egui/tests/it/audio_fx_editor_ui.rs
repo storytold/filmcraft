@@ -68,6 +68,27 @@ fn truthy(v: &Value) -> bool {
 }
 
 #[test]
+fn compressor_band_disclosure_keeps_its_keyboard_focus_and_other_groups() {
+    use egui_kittest::kittest::{By, Queryable as _};
+
+    let mut d = Driver::demo();
+    d.audio_clip_with("multiband_compressor");
+    let disclosure = || By::new().predicate(|n| n.author_id() == Some("effectControls.multiband_compressor.group.xo1.twirl"));
+    d.harness.get(disclosure()).focus();
+    d.frames(2);
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.harness.get(disclosure()).is_focused());
+    assert!(d.element("effectControls.multiband_compressor.xo1").is_none());
+    assert!(d.harness.query_all_by_label("Attack (Band 1)").next().is_some());
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.element("effectControls.multiband_compressor.xo1").is_some());
+    assert_eq!(d.undo_len(), undo);
+}
+
+#[test]
 fn parametric_eq_editor_from_effect_controls() {
     let mut d = Driver::demo();
     let clip = d.audio_clip_with("parametric_eq");

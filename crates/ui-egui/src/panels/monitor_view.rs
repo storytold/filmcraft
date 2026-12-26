@@ -35,13 +35,29 @@ use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorChoice, Monitor
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
     [("10", 0.1), ("25", 0.25), ("50", 0.5), ("75", 0.75), ("100", 1.0), ("150", 1.5), ("200", 2.0), ("400", 4.0), ("800", 8.0), ("1600", 16.0)];
-pub(crate) const RES_NAMES: [(&str, PlaybackRes); 5] = [
+pub(crate) const RES_NAMES: [(&str, PlaybackRes); 6] = [
+    ("auto", PlaybackRes::Auto),
     ("full", PlaybackRes::Full),
     ("half", PlaybackRes::Half),
     ("quarter", PlaybackRes::Quarter),
     ("eighth", PlaybackRes::Eighth),
     ("sixteenth", PlaybackRes::Sixteenth),
 ];
+
+/// CPU Preview modes by their stable automation keys (`view.cpuPreview.<key>`).
+pub(crate) const CPU_PREVIEW_NAMES: [(&str, craft_preview_policy::Mode); 3] = [
+    ("adaptive", craft_preview_policy::Mode::Adaptive),
+    ("performance", craft_preview_policy::Mode::Performance),
+    ("accuracy", craft_preview_policy::Mode::Accuracy),
+];
+
+/// The CPU Preview mode a name picks: its automation key, its label or its variant name, in any case.
+pub(crate) fn cpu_preview_named(name: &str) -> Option<craft_preview_policy::Mode> {
+    CPU_PREVIEW_NAMES
+        .iter()
+        .find(|(key, mode)| key.eq_ignore_ascii_case(name) || mode.label().eq_ignore_ascii_case(name) || format!("{mode:?}").eq_ignore_ascii_case(name))
+        .map(|(_, mode)| *mode)
+}
 
 const DISPLAY_NAMES: [(&str, DisplayMode); 8] = [
     ("composite", DisplayMode::Composite),
@@ -75,6 +91,25 @@ pub fn view(app: &FilmcraftApp, w: Which) -> &MonitorView {
 
 pub fn view_mut(app: &mut FilmcraftApp, w: Which) -> &mut MonitorView {
     if w == Which::Program { &mut app.ui.program } else { &mut app.ui.source }
+}
+
+/// Whether this view sends its picture to the GPU compositor, even if the plan later renders on the CPU.
+pub(crate) fn uses_gpu_compositor(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
+    which == Which::Program
+        && app.gpu.is_some()
+        && !view.display_mode().is_some_and(DisplayMode::is_channel)
+        && !view.transparency_grid
+        && !crate::panels::menu_commands::software_renderer(app)
+}
+
+/// Auto adapts on the CPU monitor path. A GPU-bound picture requests Full.
+pub(crate) fn compositor_resolution(requested: PlaybackRes, use_gpu: bool) -> PlaybackRes {
+    if use_gpu && requested == PlaybackRes::Auto { PlaybackRes::Full } else { requested }
+}
+
+/// Name the requested option and disclose its fixed resolution on the GPU.
+pub(crate) fn resolution_choice_label(requested: PlaybackRes, use_gpu: bool) -> &'static str {
+    if compositor_resolution(requested, use_gpu) != requested { tl!("Auto (Full on GPU)") } else { crate::i18n::t(requested.label()) }
 }
 
 /// Convert the monitor's guides to canvas guides in their existing order.
@@ -133,6 +168,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     let rest = id.strip_prefix("view.")?;
     let w = which_of(app, params);
     let pfx = prefix(w);
+    if let Some(name) = rest.strip_prefix("cpuPreview.") {
+        let (_, mode) = CPU_PREVIEW_NAMES.iter().find(|(key, _)| *key == name)?;
+        view_mut(app, w).cpu_preview = *mode;
+        ctx.request_repaint();
+        return Some(Ok(json!({"monitor": pfx, "cpuPreview": name})));
+    }
     if let Some(r) = rest.strip_prefix("playbackRes.") {
         let (_, res) = RES_NAMES.iter().find(|(n, _)| *n == r)?;
         view_mut(app, w).res = *res;
@@ -430,6 +471,9 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     let rest = id.strip_prefix("view.")?;
     let w = which_of(app, &Value::Null);
     let v = view(app, w);
+    if let Some(r) = rest.strip_prefix("cpuPreview.") {
+        return CPU_PREVIEW_NAMES.iter().find(|(n, _)| *n == r).map(|(_, x)| *x == v.cpu_preview);
+    }
     if let Some(r) = rest.strip_prefix("playbackRes.") {
         return RES_NAMES.iter().find(|(n, _)| *n == r).map(|(_, x)| *x == v.res);
     }
@@ -607,6 +651,25 @@ impl FormOwner for ChooseDisplay {
                 Accepted::Refused(tl!("The connected displays changed. Choose again.").into())
             }
             Err(ChooseError::Failed(error)) => Accepted::Refused(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_discloses_full_only_on_the_gpu_compositor_path() {
+        crate::i18n::in_english(|| {
+            assert_eq!(resolution_choice_label(PlaybackRes::Auto, true), "Auto (Full on GPU)");
+            assert_eq!(resolution_choice_label(PlaybackRes::Auto, false), "Auto");
+        });
+        assert_eq!(compositor_resolution(PlaybackRes::Auto, true), PlaybackRes::Full);
+        assert_eq!(compositor_resolution(PlaybackRes::Auto, false), PlaybackRes::Auto);
+        for manual in PlaybackRes::ALL.into_iter().filter(|res| *res != PlaybackRes::Auto) {
+            assert_eq!(compositor_resolution(manual, true), manual);
+            assert_eq!(compositor_resolution(manual, false), manual);
         }
     }
 }

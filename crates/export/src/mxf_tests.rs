@@ -208,6 +208,23 @@ fn op_atom_writes_one_file_per_essence() {
 }
 
 #[test]
+fn exclusive_op_atom_removes_its_audio_files_when_the_picture_file_is_taken() {
+    let (p, seq, m) = project();
+    let path = tmp("atom_taken.mxf");
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(&path, b"someone else's file").unwrap();
+    let audio = opatom_audio_paths(&path, 2);
+    for a in &audio {
+        let _ = std::fs::remove_file(a);
+    }
+    let settings = ExportSettings { exclusive_output: true, ..settings(Format::MxfOpAtom, MxfVideoCodec::Dnxhr, &path) };
+    assert!(export(&p, seq, &settings, &m, &Progress::default()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"someone else's file", "the existing picture file is untouched");
+    assert!(audio.iter().all(|a| !Path::new(a).exists()), "the audio files this export created are removed");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn mxf_formats_and_presets() {
     assert_eq!(Format::from_name("mxf"), Some(Format::MxfOp1a));
     assert_eq!(Format::from_name("mxf-op1a"), Some(Format::MxfOp1a));

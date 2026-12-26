@@ -7,8 +7,8 @@
 //! one panel (panel shortcuts apply while that panel has focus and override application ones).
 //!
 //! Built-in sets: **FilmCraft Default** (each command's default plus the Premiere-default audit,
-//! see [`Shortcuts::audit`]), **Premiere Pro Compatible**, **Final Cut Pro Compatible** and
-//! **Avid Media Composer Compatible** ([`crate::shortcut_presets`]); each is the overrides that
+//! see [`Shortcuts::audit`]), **Premiere Pro Compatible**, **Final Cut Pro Compatible**,
+//! **Avid Media Composer Compatible** and the A/B/T edit preset ([`crate::shortcut_presets`]); each is the overrides that
 //! apply its table to the defaults.
 //!
 //! Files written by earlier versions (`active.json` and one `PresetFile` per custom set) are read
@@ -69,7 +69,8 @@ pub const DEFAULT_PRESET: &str = "FilmCraft Default";
 pub const PREMIERE_PRESET: &str = "Premiere Pro Compatible";
 pub const FCP_PRESET: &str = "Final Cut Pro Compatible";
 pub const AVID_PRESET: &str = "Avid Media Composer Compatible";
-pub const BUILTIN_PRESETS: [&str; 4] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRESET, AVID_PRESET];
+pub const RESOLVE_PRESET: &str = "Edit (A B T, F9 F10)";
+pub const BUILTIN_PRESETS: [&str; 5] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRESET, AVID_PRESET, RESOLVE_PRESET];
 
 /// The `format` tag of the per-set files earlier versions wrote.
 const FILE_FORMAT: &str = "filmcraft-keyboard-shortcuts";
@@ -189,12 +190,12 @@ fn drop_control_collisions(defs: &mut [CommandDef], platform: Platform) {
 
 /// The keys of the `bindings` that are not on the Mac Control key, as `platform` presses them, and their panels.
 fn command_keys<'a>(bindings: impl Iterator<Item = &'a Binding>, platform: Platform) -> Vec<(Option<String>, Trigger)> {
-    bindings.filter(|b| !b.trigger.chord.mods.ctrl).map(|b| (panel_of(b), b.trigger.effective(platform))).collect()
+    bindings.filter(|b| !b.trigger.mods().ctrl).map(|b| (panel_of(b), b.trigger.effective(platform))).collect()
 }
 
 /// Whether `b` is on the Mac Control key and `platform` presses it as one of `taken` ([`command_keys`]).
 fn on_command_key(b: &Binding, taken: &[(Option<String>, Trigger)], platform: Platform) -> bool {
-    b.trigger.chord.mods.ctrl && taken.iter().any(|(panel, t)| *panel == panel_of(b) && *t == b.trigger.effective(platform))
+    b.trigger.mods().ctrl && taken.iter().any(|(panel, t)| *panel == panel_of(b) && *t == b.trigger.effective(platform))
 }
 
 /// A key taken out of a saved or imported set, because off macOS it is another command's key too
@@ -300,17 +301,35 @@ fn check_panel(panel: Option<&str>) -> std::result::Result<Option<&'static str>,
 /// The overrides of each built-in set: its table applied to the catalog's defaults, so listed
 /// commands get exactly the listed keys and a listed key is taken from whatever else had it.
 fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str, Overrides)> {
-    let tables: [(&'static str, Vec<Entry>); 3] =
-        [(PREMIERE_PRESET, presets::premiere()), (FCP_PRESET, presets::FINAL_CUT.to_vec()), (AVID_PRESET, presets::AVID.to_vec())];
+    let tables: [(&'static str, Vec<Entry>); 4] = [
+        (PREMIERE_PRESET, presets::premiere()),
+        (FCP_PRESET, presets::FINAL_CUT.to_vec()),
+        (AVID_PRESET, presets::AVID.to_vec()),
+        (RESOLVE_PRESET, presets::RESOLVE.to_vec()),
+    ];
     let mut sets = vec![(DEFAULT_PRESET, Overrides::new())];
     for (name, table) in tables {
         let mut km = Keymap::new(catalog.to_vec(), scopes(), platform);
         let mut grouped: Vec<(&str, Vec<Binding>)> = Vec::new();
         for (id, keys, panel) in table {
+            // Keep the catalog's Windows shortcuts. The Mac pair would bind Ctrl+Alt+M
+            // to Clear All instead of Clear Selected Marker (#6234).
+            if name == PREMIERE_PRESET && platform == Platform::Windows && matches!(id, "markers.clearCurrent" | "markers.clearAll") {
+                continue;
+            }
             if km.bindable(&CommandRef::new(id)).is_none() {
                 continue;
             }
             let Some(b) = binding(keys, panel_opt(panel)) else { continue };
+            // Panel bindings win over application shortcuts, including the alternative
+            // deletion key and the Timeline's track-height shortcuts. Assign only in
+            // the Timeline so Script's Clear and the bare zoom keys still work.
+            if name == RESOLVE_PRESET && panel == "Timeline" {
+                if let Err(error) = km.assign(&CommandRef::new(id), b, Policy::Steal) {
+                    log::warn!("keyboard preset {name} could not assign {keys} to {id} in {panel}: {error}");
+                }
+                continue;
+            }
             match grouped.iter_mut().find(|g| g.0 == id) {
                 Some(g) => {
                     if !g.1.contains(&b) {
@@ -716,7 +735,7 @@ impl Shortcuts {
                 let at = |b: &Binding| panel_of(b) == panel_of(key);
                 let Some(bound) = km.bindings(command).into_iter().find(|b| b.trigger == key.trigger && at(b)) else { continue };
                 let pressed = key.trigger.effective(platform);
-                let takes = |b: &Binding| at(b) && !b.trigger.chord.mods.ctrl && b.trigger.effective(platform) == pressed;
+                let takes = |b: &Binding| at(b) && !b.trigger.mods().ctrl && b.trigger.effective(platform) == pressed;
                 let runs = km.catalog().iter().map(|d| &d.command).find(|c| *c != command && km.bindings(c).iter().any(takes)).map(|c| c.id.clone());
                 // `Keymap::remove` matches by effective key, which would take a Command key of the same command along
                 let rest: Vec<Binding> = km.bindings(command).into_iter().filter(|b| *b != bound).collect();
@@ -746,7 +765,7 @@ impl Shortcuts {
         for table in [presets::premiere(), presets::FINAL_CUT.to_vec(), presets::AVID.to_vec()] {
             keys.extend(table.into_iter().filter_map(|(id, keys, panel)| Some((CommandRef::new(id), binding(keys, panel_opt(panel))?))));
         }
-        keys.retain(|(_, b)| b.trigger.chord.mods.ctrl);
+        keys.retain(|(_, b)| b.trigger.mods().ctrl);
         let mut unique: Vec<(CommandRef, Binding)> = Vec::with_capacity(keys.len());
         for key in keys {
             if !unique.contains(&key) {
@@ -1329,7 +1348,8 @@ impl Shortcuts {
         let active = panel.map_or(Active::NONE, Active::panel);
         let Lookup::Run(cmd) = km.lookup(chord, false, &active) else { return None };
         let eff = chord.effective(p);
-        let found: Vec<Option<String>> = km.bindings(&cmd).iter().filter(|b| b.trigger.chord.effective(p) == eff).map(panel_of).collect();
+        let found: Vec<Option<String>> =
+            km.bindings(&cmd).iter().filter(|b| b.trigger.single_chord().is_some_and(|chord| chord.effective(p) == eff)).map(panel_of).collect();
         let at = found.iter().find(|s| panel.is_some() && s.as_deref() == panel).or(found.first()).cloned().flatten();
         Some((cmd.id, at))
     }
@@ -1375,7 +1395,7 @@ impl Shortcuts {
         let mut v: Vec<(Binding, String)> = Vec::new();
         for def in self.keymap.catalog() {
             for b in self.keymap.bindings(&def.command) {
-                if b.trigger.chord.key == target {
+                if b.trigger.chord().is_some_and(|chord| chord.key == target) {
                     v.push((b, def.command.id.clone()));
                 }
             }

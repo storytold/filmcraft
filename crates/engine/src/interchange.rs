@@ -99,7 +99,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     let (media, services) = (s.media.clone(), s.services.clone());
     // The media is linked inside the edit, not in one of its own per file: undo takes the whole
     // import back in one step, and a document with many files leaves the user's history alone.
-    let (seqs, linked, offline) = s.edit(&format!("Import {name}"), |proj, _| {
+    let (seqs, linked, mut offline) = s.edit(&format!("Import {name}"), |proj, _| {
         let seqs = filmcraft_interchange::merge_into(proj, fragment, bin);
         let new_media: Vec<(ItemId, String)> = proj
             .items
@@ -155,10 +155,19 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| !is_file_media(source) || linked.contains_key(&source.id));
         Ok((seqs, linked, offline))
     })?;
-    let linked_count = linked.len();
     s.note_reads(&linked.keys().copied().collect::<Vec<_>>());
+    let mut linked_count = 0;
     for (id, (mpath, src)) in linked {
         s.media.insert_file(id, &mpath, src);
+        // A file whose picture FilmCraft can't show stays linked, so its sound plays, but its clips
+        // show the slate: it is reported with the files that do.
+        match s.media.offline_status(id) {
+            Some(why) => {
+                log::warn!("{mpath} shows no picture: {}", why.error);
+                offline.push(mpath);
+            }
+            None => linked_count += 1,
+        }
     }
     if let Some(&first) = seqs.first() {
         s.state.active_sequence = Some(first);

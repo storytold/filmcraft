@@ -55,6 +55,24 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+/// Whether the app runs from an app bundle (`exe` in `<name>.app/Contents/MacOS/`). The bundle then
+/// supplies the Dock icon: its `CFBundleIconFile`, or the custom icon the user pasted in Finder's
+/// Get Info. Setting an icon at runtime would replace the user's icon for as long as the app runs
+/// (#4790), so the window gets an empty icon, which eframe takes as "leave the icon alone". Without
+/// an executable path, the app sets its own icon.
+fn leaves_icon_to_bundle(exe: Option<&std::path::Path>) -> bool {
+    exe.is_some_and(in_app_bundle)
+}
+
+/// Whether `exe` is the executable of a macOS app bundle: `<name>.app/Contents/MacOS/<exe>`.
+fn in_app_bundle(exe: &std::path::Path) -> bool {
+    let named = |dir: Option<&std::path::Path>, name: &str| dir.and_then(std::path::Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case(name));
+    let macos = exe.parent();
+    let contents = macos.and_then(std::path::Path::parent);
+    let bundle = contents.and_then(std::path::Path::parent);
+    named(macos, "MacOS") && named(contents, "Contents") && bundle.and_then(std::path::Path::extension).is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
+
 /// Print `text` (stdout, or stderr for an error). A Windows release build has no console
 /// (`windows_subsystem = "windows"`), so there it is also shown in a message box: otherwise `--help`
 /// would print nothing and a bad option would quit without a word.
@@ -138,7 +156,7 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         std::process::exit(2)
     });
     // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // -- --version`: answered before process identity, logging or any window.
+    // --version`: answered before process identity, logging or any window.
     if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && !internal && early.is_version_query() {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
@@ -170,12 +188,31 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 }
 
 /// What `main` parses once the profile is selected. A Launcher start gets the profile's own
-/// passthrough arguments: the raw argv still holds `--launch-profile`/`--profile-root`, which
-/// `args::parse` refuses as unknown options, so every Nightly GUI start would exit 2. The graphics
-/// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
-/// it ([`probe::child_main`]).
+/// passthrough arguments behind the launcher's `--`, so they stay files: the raw argv still
+/// holds `--launch-profile`/`--profile-root`, which `args::parse` refuses as unknown options,
+/// so every Nightly GUI start would exit 2. A start through one of this repository's Linux
+/// wrappers gets them without it, so `--graphics`, `--demo` and the like stay options; the
+/// plain Linux tar's doubled `--` keeps just the caller's one. The graphics test child keeps its `--test-graphics-start <mode>` re-entry
+/// line, and ignores the tokens after it ([`probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
-    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
+    if internal {
+        return argv;
+    }
+    // The repository's own Linux wrappers (the plain tar's, and the deb, rpm, AppImage, Arch,
+    // Flatpak and distro tar launchers') put the user's arguments behind their `--`, so those
+    // stay options and files as typed: the tail is the passthrough list without the separator.
+    // The plain tar adds its separator even when the caller supplied one; the caller's own then
+    // stays, and the packaged launchers drop it before forwarding. Only another launcher, such
+    // as ArtCraft Launcher with its private root, keeps its `--`: all it passes are files.
+    let wrapper_start = cfg!(target_os = "linux") && launch.has_launcher_separator() && launch.profile.root().is_some_and(is_wrapper_profile_root);
+    let tail = if wrapper_start { launch.passthrough_args.clone() } else { launch.passthrough_args_with_launcher_separator() };
+    launch.leading_flags.iter().cloned().chain(tail).collect()
+}
+
+/// The profile root a repository-owned Linux wrapper starts with: the plain tar's shared default
+/// root, or the packaged launchers' `<data>/filmcraft-nightly/profile`.
+fn is_wrapper_profile_root(root: &std::path::Path) -> bool {
+    root.ends_with("filmcraft-nightly/profile") || craft::nightly::canonical_profile_root(profile_root::APP_ID).is_ok_and(|canonical| canonical == root)
 }
 
 fn nightly_cli_override_error(nightly: bool, launch: &Launch) -> Option<&'static str> {
@@ -341,8 +378,13 @@ fn main() -> eframe::Result {
     let started = loop {
         let mut options = native_options(launch.control.port.is_some());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
+        let mode = lock_graphics(&graphics).mode();
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            apply_graphics(setup, lock_graphics(&graphics).mode());
+            apply_graphics(setup, mode);
+        }
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if mode == Mode::Default {
+            graphics::enable_nvdec_vulkan(&mut options);
         }
         let app_created = Arc::new(AtomicBool::new(false));
         let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone(), os_requests.clone());
@@ -414,6 +456,25 @@ fn main() -> eframe::Result {
     started
 }
 
+/// The message for the status bar (and the log) when a start-up step failed; the launch goes on
+/// with what it has, but never silently. A step that partly worked (an import where some files
+/// came in and others did not) reports the ones that failed from its `errors` list.
+fn startup_error(result: filmcraft_engine::Result<serde_json::Value>) -> Option<String> {
+    let message = match result {
+        Err(e) => e.to_string(),
+        Ok(value) => {
+            let errors: Vec<&str> =
+                value.get("errors").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
+            if errors.is_empty() {
+                return None;
+            }
+            errors.join("; ")
+        }
+    };
+    log::error!("{message}");
+    Some(message)
+}
+
 fn lock_graphics(graphics: &Mutex<Start>) -> MutexGuard<'_, Start> {
     graphics.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -446,8 +507,13 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
     let defaults = craft::behavior::placement::Defaults::new([1600.0, 980.0], [900.0, 560.0]);
     let mut spec = craft::ui::shell::app::AppSpec::new(filmcraft_ui_egui::os_window::app_id(), filmcraft_ui_egui::os_window::name(), defaults)
         .frame(frame_decision())
-        .icon(png)
         .prefer_x11_for_drops();
+    if leaves_icon_to_bundle(std::env::current_exe().ok().as_deref()) {
+        // Unset, eframe would give the window its own default icon.
+        spec.icon = Some(Arc::new(egui::IconData::default()));
+    } else {
+        spec = spec.icon(png);
+    }
     if agent {
         spec = spec.automated();
     }
@@ -526,7 +592,7 @@ fn app_creator(
     session_notice: Option<SessionNotice>,
     os_requests: OsRequests,
 ) -> eframe::AppCreator<'static> {
-    let Launch { control, control_input_only, mut files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
+    let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
         let wake = cc.egui_ctx.clone();
         let (files_service, panels): (craft::dialogs::service::FileService, craft::dialogs::service::FilePanels) =
@@ -568,7 +634,7 @@ fn app_creator(
                 filmcraft_platform::display_color::tag_windows_srgb();
             }),
         );
-        let mut session = Session::default();
+        let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;
@@ -588,7 +654,7 @@ fn app_creator(
         // share can take a while, and other launches never use the answer
         let at_startup = session.prefs.general.at_startup.clone();
         let recent = (project.is_none() && media.is_empty() && !startup_flag && at_startup == "openMostRecent")
-            .then(|| session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned())
+            .then(|| args::recent_project(&session.prefs.general.recent_projects, project_folders))
             .flatten();
         let start = args::startup(project.as_deref(), !media.is_empty(), demo, startup_flag, &at_startup, recent.as_deref());
         let mut open_error = None;
@@ -600,7 +666,7 @@ fn app_creator(
                 }
             }
             args::Startup::Demo => {
-                let _ = session.execute("file.openDemoProject", json!({}));
+                open_error = startup_error(session.execute("file.openDemoProject", json!({})));
             }
             args::Startup::Empty | args::Startup::Home => {}
         }
@@ -608,7 +674,7 @@ fn app_creator(
         let mut show_home = start == args::Startup::Home;
         // what came with a project that can't be opened isn't for another one
         if !media.is_empty() && open_error.is_none() {
-            let _ = session.execute("file.import", json!({"paths": media}));
+            open_error = startup_error(session.import_startup_media(&media));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
@@ -658,7 +724,13 @@ fn app_creator(
         if let Some(rs) = cc.wgpu_render_state.clone()
             && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
         {
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            let resident_nv12 = filmcraft_platform::nvdec::vulkan::install(&rs.device, &rs.queue);
             app.set_wgpu(rs);
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            if let Some(enabled) = resident_nv12 {
+                app.set_resident_nv12(enabled);
+            }
         }
         // Keep device selection available even when the default device is unavailable.
         // Settings ▸ Audio Hardware is applied on the first frame (`apply_prefs`).
@@ -749,11 +821,50 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
     ) -> Option<(usize, usize, Vec<u8>)> {
         self.0.render_rgba8(project, seq, t, opts, sources)
     }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn render_gpu_rgba8(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<filmcraft_export::GpuRgba8Render> {
+        Some(match self.0.render_gpu_rgba8(project, seq, t, opts, sources)? {
+            filmcraft_gpu::ExportPicture::Resident { device, queue, texture } => {
+                filmcraft_export::GpuRgba8Render::Resident(Box::new(NvencFrame(filmcraft_platform::nvenc::gpu::Frame { device, queue, texture })))
+            }
+            filmcraft_gpu::ExportPicture::Host(w, h, rgba) => filmcraft_export::GpuRgba8Render::Host(w, h, rgba),
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+struct NvencFrame(filmcraft_platform::nvenc::gpu::Frame);
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl filmcraft_export::GpuRgba8Frame for NvencFrame {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.0.texture.width(), self.0.texture.height())
+    }
+
+    fn encoder_input(&self) -> &dyn std::any::Any {
+        &self.0
+    }
+
+    fn read_rgba8(&self) -> Option<Vec<u8>> {
+        filmcraft_gpu::ExportRenderer::read_rgba8_texture(&self.0.device, &self.0.queue, &self.0.texture)
+    }
 }
 
 fn register_gpu_frame_renderer() {
     filmcraft_export::register_frame_renderer(|| {
-        filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(GpuFrameRenderer(r)) as Box<dyn filmcraft_export::FrameRenderer>)
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let renderer = filmcraft_gpu::ExportRenderer::new()?;
+        Some(Box::new(GpuFrameRenderer(renderer)))
     });
 }
 
@@ -773,6 +884,85 @@ fn local_offset(unix: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plain_tar_keeps_one_file_delimiter_and_all_literal_operands() {
+        use crate::build_flavor::BuildFlavor::NightlyV1;
+        use std::ffi::OsString;
+
+        let root = craft::nightly::canonical_profile_root(crate::profile_root::APP_ID).unwrap();
+        for (args, expected) in [
+            (vec!["--", "--version"], vec!["--version"]),
+            (vec!["--", "-V", "clip with spaces.mp4"], vec!["-V", "clip with spaces.mp4"]),
+            (vec!["--", "--", "--demo"], vec!["--", "--demo"]),
+            (vec!["cut.fcproj", "--", "other.mp4"], vec!["cut.fcproj", "other.mp4"]),
+            (vec!["--"], vec![]),
+        ] {
+            let files = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            let argv = crate::launch_profile::launch_arguments(&root, &files);
+            let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+            assert!(!launch.is_version_query());
+            let tail = super::runnable_argv(false, argv, &launch);
+            assert!(matches!(crate::args::parse(tail), Ok(crate::args::Cli::Run(l)) if l.files == expected));
+        }
+        // A packaged launcher already consumed the caller's first delimiter, and its own
+        // separator is not a file: what follows stays as typed.
+        let packaged = std::path::Path::new("/nightly-data/filmcraft-nightly/profile");
+        let argv = crate::launch_profile::launch_arguments(packaged, &[OsString::from("--")]);
+        let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+        assert!(matches!(crate::args::parse(super::runnable_argv(false, argv, &launch)), Ok(crate::args::Cli::Run(l)) if l.files.is_empty()));
+    }
+
+    /// Run from an app bundle, FilmCraft sets no runtime icon, so the Dock keeps the bundle's icon,
+    /// including a custom one set in Finder (#4790); run unbundled, it sets its own.
+    #[test]
+    fn a_bundled_app_leaves_the_dock_icon_to_the_bundle() {
+        use std::path::Path;
+        assert!(super::leaves_icon_to_bundle(Some(Path::new("/Applications/FilmCraft.app/Contents/MacOS/FilmCraft"))));
+        assert!(super::leaves_icon_to_bundle(Some(Path::new("/Users/x/Apps/My Film.APP/Contents/MacOS/FilmCraft"))));
+        // unbundled (a development build, Linux, Windows, or no executable path): the app's own icon
+        for exe in [Some(Path::new("/Users/x/filmcraft/target/release/filmcraft")), Some(Path::new("/usr/bin/filmcraft")), Some(Path::new("FilmCraft")), None] {
+            assert!(!super::leaves_icon_to_bundle(exe), "{exe:?}");
+        }
+        // only the bundle layout counts
+        assert!(!super::leaves_icon_to_bundle(Some(Path::new("/x/FilmCraft.app/MacOS/FilmCraft"))));
+        assert!(!super::leaves_icon_to_bundle(Some(Path::new("/x/FilmCraft/Contents/MacOS/FilmCraft"))));
+    }
+
+    /// The repository's Linux wrappers forward the user's arguments behind their own `--`:
+    /// GUI options given through them are still options, while the same text after
+    /// ArtCraft Launcher's `--` names a file.
+    #[test]
+    fn wrapper_options_stay_options_and_launcher_option_like_names_stay_files() {
+        use crate::build_flavor::BuildFlavor::NightlyV1;
+        use std::ffi::OsString;
+
+        let run = |root: &std::path::Path, user: &[&str]| {
+            let user = user.iter().map(OsString::from).collect::<Vec<_>>();
+            let argv = crate::launch_profile::launch_arguments(root, &user);
+            let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+            match crate::args::parse(super::runnable_argv(false, argv, &launch)) {
+                Ok(crate::args::Cli::Run(l)) => l,
+                other => panic!("a nightly launch should start the app, got {other:?}"),
+            }
+        };
+        let tar = craft::nightly::canonical_profile_root(crate::profile_root::APP_ID).unwrap();
+        let packaged = std::path::Path::new("/nightly-data/filmcraft-nightly/profile");
+        let launcher = std::path::Path::new(if cfg!(windows) { r"C:\NightlyData\profiles\filmcraft" } else { "/nightly-data/profiles/filmcraft" });
+        // The wrappers are Linux's; elsewhere every root keeps the launcher's separator.
+        for wrapper in [tar.as_path(), packaged].into_iter().filter(|_| cfg!(target_os = "linux")) {
+            let l = run(wrapper, &["--graphics", "software", "--demo", "cut.fcproj"]);
+            assert!(l.demo && l.graphics.is_some(), "{wrapper:?}");
+            assert_eq!(l.files, ["cut.fcproj"], "{wrapper:?}");
+            assert!(run(wrapper, &["--empty", "cut.fcproj"]).startup_flag, "{wrapper:?}");
+        }
+        let l = run(launcher, &["--graphics", "software", "--demo", "cut.fcproj"]);
+        assert!(!l.demo && l.graphics.is_none());
+        assert_eq!(l.files, ["--graphics", "software", "--demo", "cut.fcproj"]);
+        // A first file named `--` survives the Launcher's own separator.
+        assert_eq!(run(launcher, &["--"]).files, ["--"]);
+    }
+
     /// A Launcher start hands `main` the profile's own tail: the raw argv (still holding
     /// `--launch-profile`/`--profile-root`) made `args::parse` exit 2 on every Nightly window.
     #[test]
@@ -782,15 +972,21 @@ mod tests {
         let argv = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "cut.fcproj", "clip with spaces.mp4"]);
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, argv.clone()).unwrap();
         let tail = super::runnable_argv(false, argv.clone(), &launch);
-        assert_eq!(tail, launch.passthrough_args);
+        assert_eq!(tail, os(&["--", "cut.fcproj", "clip with spaces.mp4"]));
         match crate::args::parse(tail) {
             Ok(crate::args::Cli::Run(l)) => assert_eq!(l.files, ["cut.fcproj", "clip with spaces.mp4"]),
             other => panic!("a nightly launch should start the app, got {other:?}"),
         }
         // Launcher version queries are handled before startup; a direct `-- --version` stays a file name.
-        let query = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "--version"]);
+        let query = craft::nightly::version_query_arguments(std::path::Path::new(root));
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, query).unwrap();
         assert!(launch.is_version_query());
+        for name in ["--version", "-V", "--demo"] {
+            let file = crate::launch_profile::launch_arguments(std::path::Path::new(root), &os(&[name]));
+            let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, file.clone()).unwrap();
+            assert!(!launch.is_version_query());
+            assert!(matches!(crate::args::parse(super::runnable_argv(false, file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == [name]));
+        }
         let direct_file = os(&["--", "--version"]);
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, direct_file.clone()).unwrap();
         assert!(!launch.is_version_query());
@@ -856,6 +1052,62 @@ mod tests {
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    }
+}
+
+#[cfg(test)]
+mod startup_error_tests {
+    use serde_json::json;
+
+    /// `filmcraft --empty bad.mp4 missing.mov` used to open an empty project with no message at all.
+    #[test]
+    fn media_that_cannot_be_imported_at_launch_is_reported() {
+        let mut session = filmcraft_engine::Session::default();
+        let bad = std::env::temp_dir().join(format!("filmcraft-startup-missing-{}.mov", std::process::id()));
+        let paths = vec![bad.to_string_lossy().to_string()];
+        let message = super::startup_error(session.import_startup_media(&paths));
+        assert!(message.is_some_and(|m| !m.is_empty()));
+        assert!(super::startup_error(Ok(json!({}))).is_none());
+    }
+
+    /// A 16-bit mono PCM WAV file of `samples` silent samples.
+    fn wav(samples: u32) -> Vec<u8> {
+        let data = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&96_000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        b.resize(b.len() + data as usize, 0);
+        b
+    }
+
+    /// `filmcraft --empty good.wav missing.mov`: the good file came in, `file.import` succeeded
+    /// with an `errors` list, and the missing file was never mentioned (UI-4 follow-up).
+    #[test]
+    fn a_launch_import_that_partly_fails_reports_the_files_that_failed() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-startup-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.wav");
+        std::fs::write(&good, wav(4800)).unwrap();
+        let missing = dir.join("missing.mov");
+        let paths = vec![good.to_string_lossy().to_string(), missing.to_string_lossy().to_string()];
+        let mut session = filmcraft_engine::Session::default();
+        let result = session.import_startup_media(&paths);
+        let _ = std::fs::remove_dir_all(&dir);
+        let imported = result.as_ref().map(|r| r["items"].as_array().map_or(0, Vec::len)).unwrap_or(0);
+        assert_eq!(imported, 1, "the good file imports: {result:?}");
+        let message = super::startup_error(result).expect("the failed file is reported");
+        assert!(message.contains("missing.mov"), "{message}");
+        assert!(!message.contains("good.wav"), "{message}");
     }
 }
 

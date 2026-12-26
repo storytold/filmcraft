@@ -431,6 +431,9 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             );
         }
         ParamDialog::command("sequenceSettings", if new_sequence { tl!("New Sequence") } else { tl!("Sequence Settings") }, Vec::<Param>::new())
+            // Reserve space for the aspect ratio as a partial dimension changes it from
+            // a short ratio to a decimal. Keep the fields and footer still during typing.
+            .shaped(command_forms::width(craft::ui::contract::LeastWidth::Points(560)))
             .tabs(tabs)
             .values(Bind::bound(fields))
     });

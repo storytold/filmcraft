@@ -29,14 +29,14 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
         let different_context = source_resolution.ok() != s.media.follow(media_path).ok()
             && (s.media.has_stored_path(media_path)
                 || media_paths(&s.project).any(|p| p == media_path)
-                || s.history.undo.iter().any(|(_, before, _)| media_paths(before).any(|p| p == media_path)));
+                || s.history.undo.iter().any(|(_, before, _, _)| media_paths(before).any(|p| p == media_path)));
         // The media pool associates a path with one document. Sharing the key must neither
         // open a refused source path nor block an existing reference in the destination.
         if !cfg!(target_arch = "wasm32") && (now_allowed || different_context) {
             return Err(EngineError::Other(format!("{path}: media path {media_path} has a different access context in the current project")));
         }
     }
-    crate::still_migration::migrate_legacy_still_sizes(&mut source, &source_media, &*s.services);
+    crate::still_migration::migrate_legacy_still_sizes(&mut source, &source_media, &*s.services, |_| {});
 
     let first = ItemId(s.project.next_id);
     let sequences = source.sequences().map(|item| item.id).collect();

@@ -342,7 +342,7 @@ fn selected_pins(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, Pins)
     let mt = it.effect_time_at(app.session.playhead());
     let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
     // Corner Pin warps the clip's own pixels before Motion places them (`filmcraft_render::vfx::corner_pin`)
-    let to_doc = canvas_square(app).then_apply(&filmcraft_render::motion_matrix(seq, it, size, filmcraft_render::source_par(project, it.item), mt));
+    let to_doc = canvas_square(app).then_apply(&filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), mt));
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let points = PIN_CORNERS.map(|id| {
         let v = e.param(id).map_or(Vec2::new(f64::NAN, f64::NAN), |p| p.vec2_at(mt));
@@ -415,7 +415,7 @@ fn clip_under(app: &FilmcraftApp, p: Vec2) -> Option<ClipId> {
     let project = &app.session.project;
     seq.video_tracks.iter().rev().filter(|tr| tr.enabled).filter_map(|tr| tr.item_at(t)).filter(|it| it.enabled).find_map(|it| {
         let size = filmcraft_render::source_size(project, it.item).unwrap_or(frame);
-        let m = filmcraft_render::motion_matrix(seq, it, size, filmcraft_render::source_par(project, it.item), it.effect_time_at(t));
+        let m = filmcraft_render::layer_matrix(project, seq, it, size, filmcraft_render::source_par(project, it.item), it.effect_time_at(t));
         let at = m.inverse()?.apply(p);
         (at.x >= 0.0 && at.y >= 0.0 && at.x <= f64::from(size.0) && at.y <= f64::from(size.1)).then_some(it.id)
     })

@@ -211,6 +211,25 @@ fn the_source_timecodes_follow_the_slip() {
     assert_eq!(p["out"]["sourceTimecode"], json!("00:00:03:19"));
 }
 
+/// A drop-frame source shows its timecode drop-frame: past a minute, the labels skip ;00 and ;01
+/// the way the media's own timecode does (#4090).
+#[test]
+fn a_drop_frame_source_shows_drop_frame_timecodes() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Slip"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 29.97, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    let r =
+        s.execute("file.newOfflineFile", json!({"name": "DF", "fps": 29.97, "timecode": "00:00:59;28", "seconds": 10, "video": true, "audio": false})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let second = s.sequence_rate().tick_of(30).0;
+    let r = s.execute("timeline.place", json!({"item": item, "track": "V1", "audio": false, "time": 0, "sourceIn": 0, "duration": second})).unwrap();
+    let clip = r["clips"][0].as_u64().unwrap();
+    // media frames 2 and 31: the first frames of the minute's ;02 and of the next second
+    let p = preview(&mut s, clip, 2);
+    assert_eq!((&p["in"]["mediaFrame"], &p["out"]["mediaFrame"]), (&json!(2), &json!(31)), "the premise: {p}");
+    assert_eq!((&p["in"]["sourceTimecode"], &p["out"]["sourceTimecode"]), (&json!("00;01;00;02"), &json!("00;01;01;01")));
+}
+
 /// A subclip has no frames or timecode of its own: slipping a clip of one shows the media frames
 /// and timecodes a clip of its movie shows at the same media times, also through a subclip of a
 /// subclip.

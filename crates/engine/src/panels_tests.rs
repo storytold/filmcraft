@@ -125,7 +125,7 @@ fn metadata_targets_follow_the_selection() {
 fn a_subclip_of_a_subclip_shows_the_media_fields_of_a_subclip_of_its_media() {
     // a subclip that starts after the media does, so its Media Start shows the rate it is read at
     let (s, _, direct, nested) = crate::media_test_util::subclip_chain(10, 40);
-    let fields = |id| metadata_fields(&s.project, id).into_iter().filter(|f| f.name != "Name").collect::<Vec<_>>();
+    let fields = |id| metadata_fields(&s.project, id, String::from).into_iter().filter(|f| f.name != "Name").collect::<Vec<_>>();
     assert!(fields(direct).iter().any(|f| f.name == "Video Info"), "a subclip of the media shows its streams");
     assert_eq!(fields(nested), fields(direct));
 }
@@ -253,4 +253,44 @@ fn project_notes_refuse_bad_input() {
     let huge = "x".repeat(crate::panels::MAX_NOTES_BYTES + 1);
     assert!(s.execute("project.setNotes", json!({"text": huge})).is_err());
     assert_eq!(s.project.notes, "");
+}
+
+#[test]
+fn batch_log_fields_validate_before_edit_and_survive_reopen() {
+    let mut s = demo();
+    let ids: Vec<_> = s.project.items.values().filter(|it| it.as_media().is_some()).take(2).map(|it| it.id.0).collect();
+    let (a, b) = (ids[0], ids[1]);
+    for (i, id) in ids.iter().enumerate() {
+        s.execute("metadata.set", json!({"item":id,"fields":{"Take":i.to_string(),"Scene":format!("old{i}")}})).unwrap();
+    }
+    let undo = s.history.undo.len();
+    for p in [
+        json!({"items":[a,u64::MAX],"fields":{"Scene":"42"}}),
+        json!({"items":[a,b],"fields":{"Scene":"42","Frame Rate":"24"}}),
+        json!({"items":[a,b],"fields":{"Take":null}}),
+        json!({"items":[],"fields":{"Scene":"42"}}),
+    ] {
+        assert!(s.execute("clip.editMetadata", p).is_err());
+    }
+    assert_eq!(s.history.undo.len(), undo);
+    let p = json!({"items":[a,b,a],"fields":{"Scene":"42A"}});
+    assert_eq!(s.execute("clip.editMetadata", p.clone()).unwrap()["changed"], 2);
+    assert_eq!(s.execute("clip.editMetadata", p).unwrap()["changed"], 0);
+    assert_eq!(s.history.undo.len(), undo + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(s.project.item(ItemId(*id)).unwrap().metadata["Scene"], format!("old{i}"));
+    }
+    s.execute("edit.redo", json!({})).unwrap();
+    let dir = crate::media_test_util::tmp_dir("batch-log");
+    let path = dir.join("logged.fcproj");
+    s.execute("file.saveAs", json!({"path":path})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path":path})).unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        let log = &reopened.project.item(ItemId(*id)).unwrap().metadata;
+        assert_eq!(log["Scene"], "42A");
+        assert_eq!(log["Take"], i.to_string());
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
