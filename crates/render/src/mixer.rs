@@ -919,7 +919,9 @@ pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, s
         Ok(buf) => buf,
         Err(e) => {
             log::warn!("{e}");
-            AudioBuffer::silence(crate::audio::bounded_sample_rate(seq.settings.sample_rate), 2, frames)
+            // Keep the Mix's width (6 channels for a 5.1 Mix), as the refused
+            // graph used to, instead of folding the fallback to stereo.
+            AudioBuffer::silence(crate::audio::bounded_sample_rate(seq.settings.sample_rate), width_of(seq.master_strip().channels), frames)
         }
     }
 }
