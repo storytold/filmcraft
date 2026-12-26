@@ -552,8 +552,8 @@ essentialSound.generateDucking   trigger clips' summed level (10 ms hops) → ac
   of the user's own effects. Only parameters whose derived value changed are written (at the playhead),
   so keyframes added in Effect Controls survive. A section switch bypasses its effects, a slot switch
   removes its effect, clearing the type removes them all. Auto-match gain, Clip Volume (an offset on
-  the Volume level or on all its keyframes) and Pan are applied as deltas, so clearing restores the
-  clip. Because these are normal effects, playback, the mixer and export need nothing special.
+  the Volume level or on all its keyframes, cut to what fits under +15 dB) and Pan are applied as
+  deltas, so clearing restores the clip. Because these are normal effects, playback, the mixer and export need nothing special.
 - **Loudness.** The clip signal (clip gain + effects, before Volume) is measured with the BS.1770
   meter; the gain is linear after the effects, so one measurement hits the target exactly. Targets are
   preferences (`audio.dialogueTargetLufs` −23, `musicTargetLufs` −25, `sfxTargetLufs` −21,
