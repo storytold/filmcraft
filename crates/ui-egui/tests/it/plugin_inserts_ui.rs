@@ -1,5 +1,5 @@
 //! Audio plug-ins in the UI: the Audio Track Mixer's insert menu, the Track Fx Editor on a plug-in
-//! insert. A stand-in host offers one plug-in, only
+//! insert and the Parameters section of Effect Controls. A stand-in host offers one plug-in, only
 //! while [`Listed`] is held (the host slot and the scanned list are process-wide).
 
 use std::sync::Arc;
@@ -100,7 +100,7 @@ impl Driver {
 }
 
 #[test]
-fn a_plugin_is_picked_for_inserts_and_edited_with_its_own_words() {
+fn a_plugin_is_picked_for_inserts_edited_and_its_clip_parameters_start_folded() {
     let listed = Listed::new();
     let id = listed.0.as_str();
     // frames 1/60 s apart, so two clicks are a double click
@@ -129,4 +129,28 @@ fn a_plugin_is_picked_for_inserts_and_edited_with_its_own_words() {
     assert!(painted.iter().any(|t| t.contains("Shape")) && !painted.iter().any(|t| t.contains("Forma")), "{painted:?}");
     d.click(&format!("fxEditor.{id}.close"));
     d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
+
+    // on a clip, Effect Controls folds the parameters away until asked
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let clip = d.exec("sequence.inspect", json!({}))["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("sequence.linkedSelection", json!({"on": false}));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": id}));
+    d.frames(3);
+    for fx in ["volume", "channel_volume", "panner"] {
+        d.click(&format!("effectControls.effect.{fx}.twirl"));
+    }
+    let section = format!("effectControls.effect.{id}.parameters");
+    let row = format!("effectControls.{id}.0");
+    assert!(d.has(&section), "{:?}", d.ids("effectControls."));
+    assert!(!d.has(&row), "closed by default");
+    d.click(&format!("{section}.twirl"));
+    assert!(d.has(&row), "{:?}", d.ids("effectControls."));
+    // and it stays open for this instance after the selection leaves and returns
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    assert!(!d.has(&section));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.frames(3);
+    assert!(d.has(&row), "remembered");
 }

@@ -3,7 +3,7 @@
 use craft::timeline::ui::RowEvent;
 use craft::timeline::ui::{NavigatorState, PropertyRowInfo, PropertyRowsOutput, RowKey, RowKind};
 use craft::ui::contract::CollectionEvent;
-use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, EffectDef, EffectInstance, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 use std::hash::{Hash, Hasher};
@@ -25,6 +25,8 @@ pub(crate) enum RowContent {
     CustomSetup { effect: usize },
     /// Why an audio plug-in effect cannot run here.
     PluginMissing { effect: usize },
+    /// The disclosure over an audio plug-in's parameters, closed until opened.
+    PluginParams { effect: usize },
     /// The mask creation tools for an effect.
     MaskTools { effect: usize },
     /// A mask's group row.
@@ -103,6 +105,10 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
         }
+        // A plug-in can have hundreds of parameters: they fold under one closed disclosure.
+        if filmcraft_project::plugin::is_plugin_id(&e.effect) && !plugin_params_row(app, b, clip, idx, e, def) {
+            continue;
+        }
         // Emit each group at its first member. Extensions can append more members after other groups.
         let mut seen = std::collections::HashSet::new();
         for pd in &def.params {
@@ -136,6 +142,29 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
 
 fn group_key(clip: ClipId, idx: usize, group: &str) -> String {
     format!("group:{}:{idx}:{group}", clip.0)
+}
+
+/// The key under which `expanded_fx` keeps a plug-in instance's Parameters section open.
+fn plugin_params_key(clip: ClipId, idx: usize, effect: &str) -> String {
+    format!("params:{}:{idx}:{effect}", clip.0)
+}
+
+/// Adds the Parameters disclosure of plug-in instance `e` (none without parameters) and says
+/// whether its parameter rows follow.
+fn plugin_params_row(app: &FilmcraftApp, b: &mut RowsBuild, clip: ClipId, idx: usize, e: &EffectInstance, def: &EffectDef) -> bool {
+    if !def.params.iter().any(|p| e.params.contains_key(p.id)) {
+        return false;
+    }
+    let open = app.ui.expanded_fx.contains(&plugin_params_key(clip, idx, &e.effect));
+    let content = RowContent::PluginParams { effect: idx };
+    b.infos.push(
+        PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, None, None, false), tl!("Parameters").to_owned())
+            .depth(1)
+            .automation_key(format!("effectControls.effect.{}.parameters", e.effect)),
+    );
+    b.content.push(content);
+    b.lanes.push(LaneKeys::default());
+    open
 }
 
 /// A word effect `effect` shows: a built-in effect's is translated, while a third-party plug-in's
@@ -187,7 +216,8 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
         RowKind::property(pd.animatable.then_some(animated), (animated && graphable).then_some(open), navigator, mask.is_none()),
         param_label(&e.effect, pd),
     )
-    .depth(if pd.group.is_some() { 2 } else { 1 })
+    // a plug-in's parameters stand inside its Parameters disclosure
+    .depth(if pd.group.is_some() || filmcraft_project::plugin::is_plugin_id(&e.effect) { 2 } else { 1 })
     .enabled(enabled)
     .bounds(craft::timeline::time::TimeRange::new(craft::timeline::time::Tick(it.start.0), craft::timeline::time::Tick(it.duration.0)))
     .automation_key(format!("effectControls.{}.{pkey}", e.effect));
@@ -316,6 +346,18 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                 RowEvent::Pressed => Some(("effects.select", json!({"clip": clip.0, "effect": idx}))),
                 _ => None,
             },
+            RowContent::PluginParams { effect } => {
+                if let RowEvent::Open(open) = event
+                    && let Some(e) = it.effects.get(*effect)
+                {
+                    let key = plugin_params_key(clip, *effect, &e.effect);
+                    app.ui.expanded_fx.retain(|k| k != &key);
+                    if *open {
+                        app.ui.expanded_fx.push(key);
+                    }
+                }
+                None
+            }
             RowContent::ParamGroup { effect, group } => {
                 if let RowEvent::Open(open) = event {
                     let key = group_key(clip, *effect, group);
@@ -497,6 +539,7 @@ mod tests {
         let mut item = session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
         item.effects = vec![def.instance()];
         let mut app = FilmcraftApp::new(session, &ctx);
+        app.ui.expanded_fx.push(plugin_params_key(item.id, 0, def.id));
         let mut rows = RowsBuild::default();
         effect_rows(&mut app, &mut rows, item.id, &item, Tick::ZERO);
         let labels: Vec<&str> = rows.infos.iter().map(|r| r.label.as_str()).collect();

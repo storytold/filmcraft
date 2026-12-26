@@ -51,7 +51,8 @@ Double-click the slot (or choose **Edit…** in its menu) to set its parameters 
 Editor.
 
 On a clip, Effect Controls shows the plug-in's parameters as ordinary controls: numbers, switches
-and lists. They can be keyframed. A plug-in's own editor window is not opened. The names of plug-ins, of their
+and lists, under a **Parameters** section that is closed until you open it. They can be
+keyframed. A plug-in's own editor window is not opened. The names of plug-ins, of their
 parameters and of their choices are the vendor's and are shown as they are, in every interface
 language.
 
