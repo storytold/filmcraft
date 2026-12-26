@@ -42,7 +42,9 @@ fn options() -> Options {
 /// Opens the dialog (Edit ▸ Keyboard Shortcuts…) over copies of the session's keymap and sets.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let (keymap, profiles, builtins) = app.session.shortcuts.editing_copy();
-    let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options()).automation_key("shortcuts");
+    let mut options = options();
+    options.fixed = super::shortcuts_gestures::rows(app, keymap.platform());
+    let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options).automation_key("shortcuts");
     super::dialogs::host(ctx).with(|host| {
         host.open(dialog);
     });
