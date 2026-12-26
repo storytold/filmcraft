@@ -89,7 +89,8 @@ struct Parser<'a> {
     labels: HashMap<String, Node>,
 }
 
-/// Resolves `rel` against `base` (enough for LV2: absolute IRIs, `#frag`, and relative file names).
+/// Resolves `rel` against `base` (enough for LV2: absolute IRIs, `#frag`, network-path and
+/// absolute-path references, and relative file names, with `.` and `..` segments removed).
 pub(crate) fn resolve(base: &str, rel: &str) -> String {
     if let Some(c) = rel.find(':')
         && c > 0
@@ -104,11 +105,51 @@ pub(crate) fn resolve(base: &str, rel: &str) -> String {
         let doc = base.split('#').next().unwrap_or(base);
         return format!("{doc}#{frag}");
     }
-    let dir = match base.rfind('/') {
-        Some(i) => &base[..=i],
-        None => "",
+    let base = base.split('#').next().unwrap_or(base);
+    // `scheme:` and `//authority` of the base, then its path
+    let scheme_end = base.find(':').map_or(0, |c| c + 1);
+    let (root, path) = match base[scheme_end..].strip_prefix("//") {
+        Some(after) => {
+            let end = scheme_end + 2 + after.find('/').unwrap_or(after.len());
+            (&base[..end], &base[end..])
+        }
+        None => (&base[..scheme_end], &base[scheme_end..]),
     };
-    format!("{dir}{rel}")
+    if rel.starts_with("//") {
+        return format!("{}{rel}", &base[..scheme_end]);
+    }
+    let (rel, frag) = match rel.find('#') {
+        Some(i) => (&rel[..i], &rel[i..]),
+        None => (rel, ""),
+    };
+    let merged = if rel.starts_with('/') {
+        rel.to_string()
+    } else {
+        let dir = path.rfind('/').map_or("", |i| &path[..=i]);
+        format!("{dir}{rel}")
+    };
+    format!("{root}{}{frag}", without_dot_segments(&merged))
+}
+
+/// RFC 3986 `remove_dot_segments`, by whole segments.
+fn without_dot_segments(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let segments: Vec<&str> = path.split('/').collect();
+    let last = segments.len() - 1;
+    for (i, seg) in segments.iter().enumerate() {
+        match *seg {
+            "." | ".." => {
+                if *seg == ".." && out.len() > 1 {
+                    out.pop();
+                }
+                if i == last {
+                    out.push(""); // `a/.` and `a/..` keep their trailing slash
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
 }
 
 impl Parser<'_> {
@@ -515,6 +556,19 @@ mod tests {
         \tlv2:scalePoint [ rdfs:label \"Off\" ; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0 ; ], [ rdfs:label \"On\"@en ] .\n\
         <urn:test:gain> a lv2:Plugin ; lv2:binary <Test%20Gain.so> ; lv2:port [ lv2:index 0 ; lv2:symbol \"in\"^^<http://www.w3.org/2001/XMLSchema#string> ] , [ lv2:index 1 ] ;\n\
         lv2:extra ( 1 2 ) ; lv2:flag true .\n";
+
+    #[test]
+    fn references_resolve_as_turtle_resolves_them() {
+        let base = "file:///tmp/Gain.lv2/manifest.ttl";
+        assert_eq!(resolve(base, "dsp.ttl"), "file:///tmp/Gain.lv2/dsp.ttl");
+        assert_eq!(resolve(base, "/tmp/Gain.lv2/dsp.ttl"), "file:///tmp/Gain.lv2/dsp.ttl");
+        assert_eq!(resolve(base, "./sub/../dsp.ttl"), "file:///tmp/Gain.lv2/dsp.ttl");
+        assert_eq!(resolve(base, "../Other.lv2/x.ttl#p"), "file:///tmp/Other.lv2/x.ttl#p");
+        assert_eq!(resolve(base, "#gain"), "file:///tmp/Gain.lv2/manifest.ttl#gain");
+        assert_eq!(resolve(base, "urn:x:y"), "urn:x:y");
+        assert_eq!(resolve("http://h.example/a/b", "//other.example/c"), "http://other.example/c");
+        assert_eq!(resolve("http://h.example/a/b", "/c"), "http://h.example/c");
+    }
 
     #[test]
     fn reads_the_turtle_lv2_bundles_use() {
