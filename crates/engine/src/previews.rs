@@ -758,6 +758,10 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = store.dir().ok_or_else(|| EngineError::Other("render previews are not available here (no preview folder)".into()))?;
     let sr = s.project.sequence(seq).map(|q| q.settings.sample_rate).unwrap_or(48_000) as i64;
     let (a, b) = (range.start.to_units_floor(sr), range.end().to_units_floor(sr));
+    // the hashes name what the plug-ins of this scan make of the mix: a rescan before a segment
+    // is published would save other audio under them (read before the hashes, so a rescan
+    // between the two refuses rather than passes)
+    let generation = filmcraft_project::plugin::generation();
     let todo: Vec<AudioSegment> = store
         .audio_segments(&s.project, seq)
         .iter()
@@ -777,12 +781,17 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
+    let rescanned = move || filmcraft_project::plugin::generation() != generation;
     let run = move || {
         let t0 = web_time::Instant::now();
         let mut bytes = 0u64;
         let mut outcome: std::result::Result<(), String> = Ok(());
         let Some(q) = project.sequence(seq) else { return };
         'segs: for g in &todo {
+            if rescanned() {
+                outcome = Err("the audio plug-ins were rescanned during the render; render the audio again".into());
+                break;
+            }
             // Streamed to the part file one second at a time: the segment's length comes from the
             // project, so it must not size a buffer.
             let Some(header) = u64::try_from(g.samples).ok().and_then(|n| wav_header_f32(n, sr as u32)) else {
@@ -833,6 +842,12 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                     break;
                 }
             };
+            // rendered under another plug-in list: not published under this hash
+            if rescanned() {
+                let _ = std::fs::remove_file(&part);
+                outcome = Err("the audio plug-ins were rescanned during the render; render the audio again".into());
+                break;
+            }
             if let Err(e) = std::fs::rename(&part, &fin) {
                 let _ = std::fs::remove_file(&part);
                 outcome = Err(e.to_string());
