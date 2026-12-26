@@ -1011,14 +1011,22 @@ fn a_scan_waits_for_another_process_saving_and_then_does_not_save_over_it() {
     lock.lock().unwrap();
     let folders = [(PluginFormat::Clap, std::path::PathBuf::from("/plugins/with-gain"))];
     let (done, finished) = std::sync::mpsc::channel();
+    let (started, ready) = std::sync::mpsc::channel();
     let ours = {
         let dir = dir.clone();
         std::thread::spawn(move || {
-            let scan = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
+            // (its progress comes after it read the saved list it replaces)
+            let scan = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| {
+                let _ = started.send(());
+                true
+            })
+            .unwrap();
             done.send(()).unwrap();
             scan
         })
     };
+    // the scan has read the list it replaces before the other process saves
+    ready.recv().unwrap();
     assert!(finished.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "it waits for the lock");
     // the other process saves its list and lets go
     let theirs = crate::audio_plugins::SavedScan { plugins: vec![gain("/elsewhere/gain.clap")], ..Default::default() };
