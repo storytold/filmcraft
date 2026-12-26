@@ -370,7 +370,8 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
                 inst.atoms[i].0.as_mut_ptr().cast()
             }
             PortKind::Cv => {
-                inst._other.push(vec![0.0; max_block]);
+                // an input signal starts at the port's declared default (an output is scratch)
+                inst._other.push(vec![if p.input { p.default } else { 0.0 }; max_block]);
                 let n = inst._other.len() - 1;
                 inst._other[n].as_mut_ptr().cast()
             }

@@ -183,7 +183,7 @@ fn designation(g: &Graph, s: &Node) -> Designation {
 
 fn read_port(g: &Graph, p: &Node) -> Option<Port> {
     let index = number(g, p, &lv2("index"))?;
-    if !(0.0..=4096.0).contains(&index) {
+    if !(0.0..=4096.0).contains(&index) || index.fract() != 0.0 {
         return None;
     }
     let is = |class: &str| g.has(p, ttl::RDF_TYPE, class);
@@ -192,7 +192,11 @@ fn read_port(g: &Graph, p: &Node) -> Option<Port> {
     } else if is(&lv2("ControlPort")) {
         PortKind::Control
     } else if is(ATOM_PORT) {
-        PortKind::Atom
+        // the host gives an atom port an `atom:Sequence`: a port that takes no sequence is of a
+        // type it cannot serve (refused when mandatory, left unconnected when optional)
+        let buffer_type = format!("{ATOM}bufferType");
+        let types: Vec<&str> = g.objects(p, &buffer_type).filter_map(Node::iri).collect();
+        if types.is_empty() || types.iter().any(|t| *t == format!("{ATOM}Sequence")) { PortKind::Atom } else { PortKind::Other }
     } else if is(&lv2("CVPort")) {
         PortKind::Cv
     } else {
@@ -289,7 +293,7 @@ fn writable_params(g: &Graph, p: &Node) -> (Vec<PluginParam>, Vec<(String, Value
         params.push(param(ParamSpec {
             id: id.to_string(),
             name: label,
-            range: (min, max, number(g, prm, &lv2("default")).unwrap_or(min)),
+            range: (min, max, default_of(g, prm, kind == "Bool").unwrap_or(min)),
             toggled: kind == "Bool" || g.has(prm, &lv2("portProperty"), &lv2("toggled")),
             integer: matches!(kind, "Int" | "Long") || g.has(prm, &lv2("portProperty"), &lv2("integer")),
             choices: if g.has(prm, &lv2("portProperty"), &lv2("enumeration")) { scale_points(g, prm) } else { Vec::new() },
@@ -297,6 +301,16 @@ fn writable_params(g: &Graph, p: &Node) -> (Vec<PluginParam>, Vec<(String, Value
         }));
     }
     (params, types)
+}
+
+/// A parameter's `lv2:default`: for a boolean also the Turtle `true` / `false` (1 / 0).
+fn default_of(g: &Graph, prm: &Node, boolean: bool) -> Option<f64> {
+    let d = g.object(prm, &lv2("default"))?;
+    match d.text().map(str::trim) {
+        Some("true") if boolean => Some(1.0),
+        Some("false") if boolean => Some(0.0),
+        _ => d.number(),
+    }
 }
 
 /// Reads a bundle: its manifest, the files it points to, and the plug-ins they describe.
@@ -320,12 +334,20 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
     for p in plugins {
         let Some(uri) = p.iri().map(str::to_string) else { continue };
         let Some(binary) = g.object(&p, &lv2("binary")).and_then(Node::iri).and_then(uri_to_path) else { continue };
-        let mut ports: Vec<Port> = g.objects(&p, &lv2("port")).filter_map(|n| read_port(&g, n)).collect();
+        let port = lv2("port");
+        let declared: Vec<&Node> = g.objects(&p, &port).collect();
+        let mut ports: Vec<Port> = declared.iter().filter_map(|n| read_port(&g, n)).collect();
         ports.sort_by_key(|x| x.index);
-        ports.dedup_by_key(|x| x.index);
         let (params, value_types) = writable_params(&g, &p);
         let mut unsupported: Vec<String> =
             g.objects(&p, &lv2("requiredFeature")).filter_map(Node::iri).filter(|f| !SUPPORTED_FEATURES.contains(f)).map(str::to_string).collect();
+        // every port is connected by its index: a port without a valid index, two ports with one,
+        // or a gap would leave a port the plug-in uses unconnected
+        if ports.len() != declared.len() {
+            unsupported.push("a port without a valid lv2:index".into());
+        } else if ports.iter().enumerate().any(|(i, x)| x.index as usize != i) {
+            unsupported.push("port indexes that are not 0, 1, 2… once each".into());
+        }
         // a port of a type the host cannot give a buffer of the right kind must be optional
         for port in ports.iter().filter(|x| x.kind == PortKind::Other && !x.optional) {
             unsupported.push(format!("port {} ({}) of a type FilmCraft does not support", port.index, port.symbol));
@@ -497,6 +519,59 @@ mod tests {
         assert_eq!((found.len(), refused.len()), (1, 0), "{refused:?}");
         let b = &read_bundle(&dir).unwrap()[0];
         assert_eq!(b.ports.iter().map(|p| p.kind).collect::<Vec<_>>(), vec![PortKind::Audio, PortKind::Audio, PortKind::Cv, PortKind::Other]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ports_without_a_valid_index_sequence_and_atom_ports_of_other_buffers_are_refused() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-indexes-{}", std::process::id()));
+        let dir = root.join("Indexes.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        let scan_with = |third: &str| {
+            let ttl = format!(
+                "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n@prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n\
+                 <urn:test:indexes> a lv2:Plugin ; lv2:binary <i.so> ;\n\
+                 lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol \"in\" ] ,\n\
+                 [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" ] ,\n\
+                 [ a lv2:InputPort , {third} ; lv2:symbol \"third\" ] .\n"
+            );
+            std::fs::write(dir.join("manifest.ttl"), ttl).unwrap();
+            scan(&dir).unwrap()
+        };
+        assert_eq!(scan_with("lv2:ControlPort ; lv2:index 2").0.len(), 1, "0, 1, 2: runs");
+        for (third, why) in [
+            ("lv2:ControlPort", "a port without a valid lv2:index"),
+            ("lv2:ControlPort ; lv2:index 2.5", "a port without a valid lv2:index"),
+            ("lv2:ControlPort ; lv2:index 1", "port indexes"),
+            ("lv2:ControlPort ; lv2:index 3", "port indexes"),
+            ("atom:AtomPort ; lv2:index 2 ; atom:bufferType atom:Double", "port 2 (third)"),
+        ] {
+            let (found, refused) = scan_with(third);
+            assert!(found.is_empty(), "{third}");
+            assert!(refused.len() == 1 && refused[0].contains(why), "{third}: {refused:?}");
+        }
+        let seq = "atom:AtomPort ; lv2:index 2 ; atom:bufferType atom:Sequence";
+        assert_eq!(scan_with(seq).0.len(), 1, "an atom sequence port runs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_boolean_parameter_defaults_to_its_turtle_true() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-bool-{}", std::process::id()));
+        let dir = root.join("Bool.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix atom: <http://lv2plug.in/ns/ext/atom#> . @prefix patch: <http://lv2plug.in/ns/ext/patch#> .\n\
+             <urn:test:bool#on> a lv2:Parameter ; rdfs:label \"On\" ; rdfs:range atom:Bool ; lv2:default true .\n\
+             <urn:test:bool> a lv2:Plugin ; lv2:binary <b.so> ; patch:writable <urn:test:bool#on> ;\n\
+             lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol \"in\" ] ,\n\
+             [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" ] .\n",
+        )
+        .unwrap();
+        let (found, _) = scan(&dir).unwrap();
+        assert_eq!(found[0].param("urn:test:bool#on").map(|p| p.default), Some(1.0));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
