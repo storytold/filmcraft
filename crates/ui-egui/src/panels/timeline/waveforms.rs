@@ -1253,6 +1253,8 @@ mod tests {
         pump_peaks(&mut app, &ctx);
         assert!(app.tl.peaks.request(&app, Some(&ctx), source, 2).is_some(), "the premise: camera 1's list is made");
         assert!(app.tl.peaks.request(&app, Some(&ctx), source, 3).is_some(), "shown while camera 2's is mixed");
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.shown.contains_key(&(source, 3)), "camera 2's own list is made");
         // the monitors play the source with all its tracks: no camera's list is that
         assert!(app.tl.peaks.request(&app, Some(&ctx), source, 0).is_none(), "one camera is not the whole source");
         pump_peaks(&mut app, &ctx);
