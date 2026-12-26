@@ -315,6 +315,34 @@ fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
 }
 
 #[test]
+fn writers_saving_the_scan_at_once_each_leave_a_whole_file() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-writers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let scans: Vec<_> = (0..8)
+        .map(|i| {
+            let mut p = gain("/plugins/gain.clap");
+            p.uid = format!("test.writer-{i}");
+            crate::audio_plugins::SavedScan { plugins: vec![p; 50], ..Default::default() }
+        })
+        .collect();
+    std::thread::scope(|s| {
+        for scan in &scans {
+            let dir = &dir;
+            s.spawn(move || {
+                for _ in 0..10 {
+                    crate::audio_plugins::write_cache(dir, scan).unwrap();
+                }
+            });
+        }
+    });
+    let text = std::fs::read_to_string(dir.join(crate::audio_plugins::CACHE_FILE)).unwrap();
+    let read: crate::audio_plugins::SavedScan = serde_json::from_str(&text).expect("one whole scan");
+    assert_eq!(read.plugins.len(), 50);
+    assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temporary file is left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn export_warnings_say_what_the_render_did_not_what_the_scan_says_afterwards() {
     let _turn = turn();
     let mut s = demo();

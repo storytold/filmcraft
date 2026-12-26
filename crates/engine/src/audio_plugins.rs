@@ -84,12 +84,16 @@ fn publish(scan: SavedScan) {
 }
 
 /// Saves `scan` as `dir`'s `audio-plugins.json`, or says why it could not.
-fn write_cache(dir: &Path, scan: &SavedScan) -> std::result::Result<(), String> {
+pub(crate) fn write_cache(dir: &Path, scan: &SavedScan) -> std::result::Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let path = dir.join(CACHE_FILE);
         let text = serde_json::to_string_pretty(scan).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.tmp");
+        // a name no other writer uses (another FilmCraft process, or a CLI run, may save at once):
+        // each renames a whole file of its own into place, so the file is always one whole scan
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}-{n}.tmp", std::process::id()));
         std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("cannot save {}: {e}", path.display())
