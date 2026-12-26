@@ -136,6 +136,57 @@ fn select_extract_and_lift_by_words() {
     assert!(s.execute("transcript.extract", json!({"from": 99})).is_err());
 }
 
+/// #7200: Text panel Extract closes the selected frames just like Sequence > Extract.
+#[test]
+fn transcript_markers_on_extract_and_lift() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let range = s.execute("transcript.select", json!({"from": 1})).unwrap();
+    s.execute("markers.clearAll", json!({})).unwrap();
+    for key in ["start", "end"] {
+        s.execute("markers.add", json!({"time": range[key]})).unwrap();
+    }
+    let before = s.active_sequence().unwrap().markers.clone();
+    for (command, on) in [("transcript.extract", false), ("transcript.lift", true)] {
+        s.execute("markers.rippleSequenceMarkers", json!({"on": on})).unwrap();
+        s.execute(command, json!({"from": 1})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().markers, before);
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+
+    s.execute("markers.rippleSequenceMarkers", json!({"on": true})).unwrap();
+    s.execute("transcript.extract", json!({"from": 1})).unwrap();
+    let mut at_end = before[1].clone();
+    at_end.start = before[0].start;
+    assert_eq!(s.active_sequence().unwrap().markers, [at_end], "the cut includes its start but excludes its end");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().markers, before);
+}
+
+#[test]
+fn transcript_markers_stay_on_their_words_across_bulk_cuts() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("markers.clearAll", json!({})).unwrap();
+    s.execute("markers.rippleSequenceMarkers", json!({"on": true})).unwrap();
+    // "world." lies between the two cuts and "here." after both.
+    let anchors = |s: &Session| {
+        let words = crate::transcript::sequence_words(s);
+        ["world.", "here."].map(|name| words.iter().find(|word| word.text == name).unwrap().start)
+    };
+    for t in anchors(&s) {
+        s.execute("markers.add", json!({"time": t.0})).unwrap();
+    }
+    let before = s.active_sequence().unwrap().markers.clone();
+    for (command, params, cuts) in [("transcript.removeFillers", json!({"fillers": ["um", "Second"]}), 2), ("transcript.removePauses", json!({}), 1)] {
+        let result = s.execute(command, params).unwrap();
+        assert_eq!(result["removed"], cuts);
+        assert_eq!(s.active_sequence().unwrap().markers.iter().map(|m| m.start).collect::<Vec<_>>(), anchors(&s), "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().markers, before);
+    }
+}
+
 #[test]
 fn remove_fillers_pauses_and_create_captions() {
     let (mut s, item, _) = session();

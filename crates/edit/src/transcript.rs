@@ -376,16 +376,21 @@ pub fn merge_ranges(mut r: Vec<TimeRange>) -> Vec<TimeRange> {
 /// Ripple-delete every range on every unlocked track (and sync-locked caption tracks), right to
 /// left so earlier ranges keep their positions. Returns the total time removed.
 pub fn ripple_delete_ranges(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mut EditCtx) -> Tick {
+    ripple_delete_ranges_with_spans(seq, ranges, ctx).0
+}
+
+/// Like [`ripple_delete_ranges`], also returning the cuts in original timeline order so the
+/// caller can move sequence markers by exactly the gaps that closed.
+pub fn ripple_delete_ranges_with_spans(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mut EditCtx) -> (Tick, Vec<TimeRange>) {
     let tracks: Vec<TrackId> = seq.all_tracks().filter(|t| !t.locked).map(|t| t.id).collect();
+    let mut spans = merge_ranges(ranges);
+    spans.retain(|r| r.duration > Tick::ZERO);
     let mut total = Tick::ZERO;
-    for r in merge_ranges(ranges).into_iter().rev() {
-        if r.duration <= Tick::ZERO {
-            continue;
-        }
+    for &r in spans.iter().rev() {
         crate::extract(seq, &tracks, r, ctx);
         total += r.duration;
     }
-    total
+    (total, spans)
 }
 
 /// Rules for Create Captions from a transcript (Premiere's dialog defaults).
