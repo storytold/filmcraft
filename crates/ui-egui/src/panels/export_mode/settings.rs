@@ -487,7 +487,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
     });
     if let Some((w, h)) = s.frame_size {
         // The fields show the size the file gets, also for an odd size nobody typed here: an odd sequence with Match
-        // Source off, or a size left from a format that stores odd ones. The stored pair stays until a field changes.
+        // Source off, or a size left from a format that stores odd ones. Each stored number stays until its own field changes.
         let shown = s.stored_frame_size(w, h);
         let step = s.frame_size_step();
         let mut typed = shown;
@@ -499,7 +499,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             });
         });
         if typed != shown {
-            s.frame_size = Some(typed);
+            s.frame_size = Some((if typed.0 != shown.0 { typed.0 } else { w }, if typed.1 != shown.1 { typed.1 } else { h }));
         }
     }
     // frame rate

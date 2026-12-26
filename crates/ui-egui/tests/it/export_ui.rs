@@ -917,6 +917,25 @@ fn an_odd_frame_size_shows_the_size_the_file_gets() {
     }
 }
 
+/// An odd size kept from GIF and shown rounded for H.264: typing one side leaves the other's stored number alone, so
+/// GIF gets it back.
+#[test]
+fn typing_one_side_keeps_the_other_odd_size() {
+    use filmcraft_engine::export::Format;
+    let mut d = Driver::new("odd-side");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    for (id, typed, kept) in [("export.video.width", "1280", (1280, 1081)), ("export.video.height", "720", (1921, 720))] {
+        d.app().ui.export.settings.format = Format::H264;
+        d.app().ui.export.settings.frame_size = Some((1921, 1081));
+        d.frames(3);
+        type_into(&mut d, id, typed);
+        d.app().ui.export.settings.format = Format::Gif;
+        d.frames(3);
+        assert_eq!(d.app().ui.export.settings.frame_size, Some(kept), "{id}");
+    }
+}
+
 /// A calculation or a decimal typed into Width gives the nearest whole pixel, then the size the format stores: a
 /// result a hair under 504 is 504, not the size below it.
 #[test]
