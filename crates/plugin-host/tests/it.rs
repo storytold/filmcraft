@@ -59,21 +59,44 @@ fn library() -> &'static Path {
         let lock = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(target.join(".build.lock")).unwrap();
         lock.lock().unwrap();
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let status = std::process::Command::new(cargo)
-            .args(["build", "--quiet", "--manifest-path"])
+        let out = std::process::Command::new(cargo)
+            .args(["build", "--quiet", "--message-format=json", "--manifest-path"])
             .arg(&manifest)
             .arg("--target-dir")
             .arg(&target)
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_TARGET_DIR")
-            .status()
+            .stderr(std::process::Stdio::inherit())
+            .output()
             .unwrap();
-        assert!(status.success(), "building the fixture plug-in failed");
+        assert!(out.status.success(), "building the fixture plug-in failed");
+        // where cargo wrote it (under the selected target's folder when `CARGO_BUILD_TARGET` is set)
+        let built = fixture_artifact(&String::from_utf8_lossy(&out.stdout)).expect("cargo names the fixture library it built");
         // a private copy: the host keeps libraries loaded, and another process may rebuild
         let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("plugin-fixture-{}.so", std::process::id()));
-        std::fs::copy(target.join("debug/libfilmcraft_plugin_fixture.so"), &copy).unwrap();
+        std::fs::copy(built, &copy).unwrap();
         copy
     })
+}
+
+/// The fixture's dynamic library in cargo's `--message-format=json` build output.
+fn fixture_artifact(messages: &str) -> Option<PathBuf> {
+    messages.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find_map(|m| {
+        if m["reason"] != "compiler-artifact" || m["target"]["name"] != "filmcraft_plugin_fixture" {
+            return None;
+        }
+        let files = m["filenames"].as_array()?;
+        files.iter().filter_map(serde_json::Value::as_str).find(|f| f.ends_with(std::env::consts::DLL_SUFFIX)).map(PathBuf::from)
+    })
+}
+
+#[test]
+fn the_fixture_library_is_found_where_cargo_says_it_built_it() {
+    let line = |name: &str, file: &str| serde_json::json!({"reason": "compiler-artifact", "target": {"name": name}, "filenames": [file]}).to_string();
+    let lib = format!("/t/x86_64-unknown-linux-gnu/debug/libfilmcraft_plugin_fixture{}", std::env::consts::DLL_SUFFIX);
+    let out = [line("other", "/t/debug/libother.rlib"), "not json".into(), line("filmcraft_plugin_fixture", &lib)].join("\n");
+    assert_eq!(fixture_artifact(&out), Some(PathBuf::from(&lib)), "the selected target's folder, not target/debug");
+    assert_eq!(fixture_artifact(&line("other", "/t/debug/libother.so")), None);
 }
 
 /// Installs the fixture as the three formats under `root`, each in a vendor sub-folder.
