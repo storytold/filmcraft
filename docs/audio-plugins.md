@@ -90,7 +90,7 @@ and its `plugins.scan` saves there. An export reports every plug-in effect that 
 | `plugins.list` `{}` | The plug-ins found, the formats this build hosts (`available`, `formats`), `scanAtStartup`, and the project's plug-in effects that cannot run here (`missing`, with `reason`). |
 | `effects.list` `{"folder":"Audio Plug-ins"}` | Plug-ins as effects (`plugin:<format>:<id>`), with their parameters (`detail: true`). |
 | `effects.apply` `{"effect":"plugin:lv2:…"\|"<plug-in name>"}` | Applies one to the selected (or given) clips. |
-| `effects.setParam` `{"clip":id,"effect":index,"param":"<id>","value":n}` | Sets a parameter (VST3 / CLAP / Audio Units: its number; LV2: the port symbol or the parameter's URI), in the shown units (see above). |
+| `effects.setParam` `{"clip":id,"effect":index,"param":"<id>","value":v}` | Sets a parameter (VST3 / CLAP / Audio Units: its number; LV2: the port symbol or the parameter's URI). A number takes a number in the shown units (see above); a switch takes `true` or `false`; a choice takes the option's zero-based index in the shown list, or its label (`"value":"Hall"`), not the plug-in's own value for it. |
 
 The setting is `plugins.scanAtStartup`: `prefs.set` `{"key":"plugins.scanAtStartup","value":true}`.
 

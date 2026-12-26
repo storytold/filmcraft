@@ -125,8 +125,10 @@ pub(crate) struct Bundle {
     pub unsupported: Vec<String>,
 }
 
+/// The `file:` URI of `path`, made absolute first (a relative path has no file URI).
 fn file_uri(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/").replace('%', "%25").replace(' ', "%20");
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = abs.to_string_lossy().replace('\\', "/").replace('%', "%25").replace(' ', "%20");
     if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
 }
 
@@ -445,6 +447,13 @@ mod tests {
         let b = &read_bundle(&dir).unwrap()[0];
         assert_eq!(b.binary, dir.join("Test Gain.so"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_relative_path_gets_the_file_uri_of_its_absolute_path() {
+        let uri = file_uri(Path::new("bundle.lv2/manifest.ttl"));
+        let here = std::env::current_dir().unwrap().join("bundle.lv2/manifest.ttl");
+        assert_eq!(uri_to_path(&uri), Some(here), "{uri}");
     }
 
     #[test]

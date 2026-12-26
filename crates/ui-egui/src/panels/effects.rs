@@ -291,13 +291,20 @@ pub(crate) fn poll_plugin_scan(app: &mut FilmcraftApp, ctx: &egui::Context) {
         return;
     }
     let error = progress.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    // a cancelled scan leaves the previous list: it found nothing to report
+    let cancelled = matches!(job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref(), Some(Err(_)));
     app.ui.status = match error {
         Some(e) => tlf!("The plug-in scan failed: {error}", error = e),
+        None if cancelled => tl!("The plug-in scan was cancelled; the plug-in list is unchanged.").to_string(),
         None => {
             let scan = filmcraft_engine::audio_plugins::last_scan();
-            match scan.failures.len() {
+            let found = match scan.failures.len() {
                 0 => tlf!("Audio plug-ins found: {n}.", n = scan.plugins.len()),
                 failed => tlf!("Audio plug-ins found: {n}; {failed} plug-in file(s) could not be read.", n = scan.plugins.len(), failed),
+            };
+            match scan.save_error {
+                Some(e) => format!("{found} {}", tlf!("The list was not saved ({error}): the next start without a scan uses the previous one.", error = e)),
+                None => found,
             }
         }
     };

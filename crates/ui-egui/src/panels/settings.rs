@@ -721,6 +721,9 @@ impl<'a> SettingsModel<'a> {
         if !scan.failures.is_empty() {
             text_line(ui, &tlf!("{n} plug-in file(s) could not be read; see the log for why.", n = scan.failures.len()));
         }
+        if let Some(e) = &scan.save_error {
+            text_line(ui, &tlf!("The list was not saved ({error}): the next start without a scan uses the previous one.", error = e));
+        }
         false
     }
 
