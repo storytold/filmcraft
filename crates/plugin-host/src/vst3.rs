@@ -11,7 +11,13 @@
 //! Only the processing half of a plug-in runs while rendering: the component (`IComponent` and
 //! `IAudioProcessor`) gets parameter changes through `IParameterChanges`, as VST3 hosts send
 //! automation. The edit controller is created only while scanning, to read the parameter list.
-//! Parameter values are VST3's normalized 0–1 values; stepped parameters are toggles or choices.
+//! Parameter values sent to the plug-in are VST3's normalized 0–1 values; stepped parameters are
+//! toggles or choices labelled with the plug-in's own text. For a continuous parameter the scan
+//! reads the plug-in's text (`getParamStringByValue`) at [`DISPLAY_POINTS`] evenly spaced values;
+//! when every text starts with a number and the numbers run one way, FilmCraft shows and stores
+//! those numbers with the text's unit (`−24.0 dB`), else the controller's plain values
+//! (`normalizedParamToPlain`) when they differ from 0–1, else 0–1 itself
+//! ([`filmcraft_project::plugin::PluginParam::display`]).
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
@@ -55,6 +61,65 @@ fn read_c8(s: &[c_char]) -> String {
 fn read_c16(s: &String128) -> String {
     let units: Vec<u16> = s.iter().take_while(|c| **c != 0).copied().collect();
     String::from_utf16_lossy(&units)
+}
+
+/// How many plug-in values a continuous parameter's text is read at.
+const DISPLAY_POINTS: usize = 33;
+
+/// The number a parameter text starts with and the unit after it (`"-24.0 dB"` → −24, `"dB"`;
+/// `"1.2 kHz"` → 1200, `"Hz"`).
+fn text_number(text: &str) -> Option<(f64, String)> {
+    let t = text.trim().replace('\u{2212}', "-");
+    let end = t.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0))).map_or(t.len(), |(i, _)| i);
+    let value: f64 = t.get(..end)?.parse().ok()?;
+    let unit = t.get(end..)?.trim();
+    let (scale, unit) = match unit.strip_prefix('k') {
+        Some(rest) if rest.chars().next().is_some_and(char::is_alphabetic) => (1000.0, rest),
+        _ => (1.0, unit),
+    };
+    (value.is_finite()).then(|| (value * scale, unit.to_string()))
+}
+
+/// Whether `v` runs one way from its first value to a different last one.
+fn monotonic(v: &[f64]) -> bool {
+    let (Some(first), Some(last)) = (v.first(), v.last()) else { return false };
+    first != last && (v.windows(2).all(|w| w[1] >= w[0]) || v.windows(2).all(|w| w[1] <= w[0]))
+}
+
+/// Text is rounded (`"28"` for 28.125): numbers that follow a straight line, or a logarithmic
+/// one, to within the rounding become that exact line, so a value shows as the plug-in means it.
+fn tidy(numbers: Vec<f64>) -> Vec<f64> {
+    let (Some(&a), Some(&b)) = (numbers.first(), numbers.last()) else { return numbers };
+    let n = (numbers.len() - 1).max(1) as f64;
+    let t = |i: usize| i as f64 / n;
+    let tolerance = 0.01 * (b - a).abs();
+    if numbers.iter().enumerate().all(|(i, v)| (v - (a + (b - a) * t(i))).abs() <= tolerance) {
+        return vec![a, b];
+    }
+    if a > 0.0 && b > 0.0 {
+        let (la, lb) = (a.ln(), b.ln());
+        if numbers.iter().enumerate().all(|(i, v)| *v > 0.0 && (v.ln() - (la + (lb - la) * t(i))).abs() <= 0.01) {
+            return (0..numbers.len()).map(|i| (la + (lb - la) * t(i)).exp()).collect();
+        }
+    }
+    numbers
+}
+
+/// The shown numbers and unit of a continuous parameter, from its texts at evenly spaced values
+/// (see the module docs); `None` keeps 0–1.
+fn display_table(texts: &[String], plain: &[f64], units: &str) -> Option<(Vec<f64>, String)> {
+    let read: Option<Vec<(f64, String)>> = texts.iter().map(|t| text_number(t)).collect();
+    if let Some(read) = read {
+        let numbers: Vec<f64> = read.iter().map(|r| r.0).collect();
+        let unit = read.iter().map(|r| r.1.as_str()).find(|u| !u.is_empty()).unwrap_or(units);
+        let one_unit = read.iter().all(|r| r.1.is_empty() || r.1 == unit);
+        if one_unit && monotonic(&numbers) {
+            return Some((tidy(numbers), if unit.is_empty() { units.to_string() } else { unit.to_string() }));
+        }
+    }
+    let n = plain.len().saturating_sub(1).max(1) as f64;
+    let identity = plain.iter().enumerate().all(|(i, p)| (p - i as f64 / n).abs() < 1e-9);
+    (plain.len() >= 2 && !identity && plain.iter().all(|p| p.is_finite()) && monotonic(plain)).then(|| (plain.to_vec(), units.to_string()))
 }
 
 fn tuid_bytes(t: &TUID) -> [u8; 16] {
@@ -675,6 +740,7 @@ fn read_params(module: &Module, component: &ComPtr<IComponent>, host: &ComWrappe
             continue;
         }
         let default = info.defaultNormalizedValue.clamp(0.0, 1.0);
+        let mut display = Vec::new();
         let kind = match info.stepCount {
             1 => PluginParamKind::Toggle,
             steps if (2..=MAX_CHOICES).contains(&steps) => {
@@ -690,9 +756,29 @@ fn read_params(module: &Module, component: &ComPtr<IComponent>, host: &ComWrappe
                     .collect();
                 PluginParamKind::Choice { options }
             }
-            _ => PluginParamKind::Number { unit: String::new(), integer: false },
+            _ => {
+                let points: Vec<f64> = (0..DISPLAY_POINTS).map(|k| k as f64 / (DISPLAY_POINTS - 1) as f64).collect();
+                let texts: Vec<String> = points
+                    .iter()
+                    .map(|&v| {
+                        // SAFETY: plain data; all-zero is valid.
+                        let mut text: String128 = unsafe { std::mem::zeroed() };
+                        // SAFETY: valid controller; `text` is a writable String128.
+                        if ok(unsafe { controller.getParamStringByValue(info.id, v, &mut text) }) { read_c16(&text) } else { String::new() }
+                    })
+                    .collect();
+                // SAFETY: valid controller; plain values in and out.
+                let plain: Vec<f64> = points.iter().map(|&v| unsafe { controller.normalizedParamToPlain(info.id, v) }).collect();
+                match display_table(&texts, &plain, read_c16(&info.units).trim()) {
+                    Some((table, unit)) => {
+                        display = table;
+                        PluginParamKind::Number { unit, integer: false }
+                    }
+                    None => PluginParamKind::Number { unit: String::new(), integer: false },
+                }
+            }
         };
-        out.push(PluginParam { id: info.id.to_string(), name, min: 0.0, max: 1.0, default, kind });
+        out.push(PluginParam { id: info.id.to_string(), name, min: 0.0, max: 1.0, default, kind, display });
     }
     if let Some((a, b)) = &points {
         // SAFETY: connected above.
@@ -982,5 +1068,27 @@ mod tests {
         let cid = [0x5C, 0x0A, 0x1D, 0, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x66, 0x66];
         assert_eq!(parse_hex(&hex(&cid)), Some(cid));
         assert_eq!(parse_hex("xyz"), None);
+    }
+
+    #[test]
+    fn a_parameters_own_text_becomes_its_shown_numbers() {
+        assert_eq!(text_number(" -24.0 dB"), Some((-24.0, "dB".into())));
+        assert_eq!(text_number("\u{2212}3"), Some((-3.0, String::new())));
+        assert_eq!(text_number("1.5 kHz"), Some((1500.0, "Hz".into())));
+        assert_eq!(text_number("-inf dB"), None);
+        let texts: Vec<String> = ["-24.0 dB", "0.0 dB", "+12.0 dB"].iter().map(|s| s.to_string()).collect();
+        let identity = [0.0, 0.5, 1.0];
+        assert_eq!(display_table(&texts, &identity, ""), Some((vec![-24.0, 0.0, 12.0], "dB".into())));
+        // rounded text on a straight line is that line; on a logarithmic one, that curve
+        let rounded: Vec<String> = ["0 %", "33 %", "67 %", "100 %"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(display_table(&rounded, &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], ""), Some((vec![0.0, 100.0], "%".into())));
+        let hz: Vec<String> = ["20 Hz", "632 Hz", "20.0 kHz"].iter().map(|s| s.to_string()).collect();
+        let (table, unit) = display_table(&hz, &identity, "").unwrap();
+        assert_eq!((table.len(), unit.as_str()), (3, "Hz"));
+        assert!((table[1] - 632.456).abs() < 0.01 && (table[2] - 20000.0).abs() < 1e-6);
+        // words, or numbers that do not run one way: the controller's plain values, else 0–1
+        let words: Vec<String> = ["Off", "Half", "Full"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(display_table(&words, &identity, "%"), None);
+        assert_eq!(display_table(&words, &[0.0, 50.0, 100.0], "%"), Some((vec![0.0, 50.0, 100.0], "%".into())));
     }
 }

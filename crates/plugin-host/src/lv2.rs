@@ -235,7 +235,7 @@ fn param(s: ParamSpec) -> PluginParam {
     } else {
         PluginParamKind::Number { unit: s.unit, integer: s.integer }
     };
-    PluginParam { id: s.id, name: s.name, min, max, default: default.clamp(min.min(max), max.max(min)), kind }
+    PluginParam { id: s.id, name: s.name, min, max, default: default.clamp(min.min(max), max.max(min)), kind, display: Vec::new() }
 }
 
 /// The `patch:writable` parameters of plug-in `p`, and the URIs of those that are doubles.

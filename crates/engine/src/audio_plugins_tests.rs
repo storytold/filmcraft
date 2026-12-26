@@ -47,6 +47,7 @@ fn gain(path: &str) -> PluginDescriptor {
             max: 12.0,
             default: 0.0,
             kind: PluginParamKind::Number { unit: "dB".into(), integer: false },
+            display: Vec::new(),
         }],
         inputs: 2,
         outputs: 2,

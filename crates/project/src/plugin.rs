@@ -4,8 +4,11 @@
 //! `filmcraft-plugin-host`) becomes an audio effect with the id `plugin:<format>:<uid>`. Its
 //! definition is built from the descriptor at run time and registered here, so [`crate::find_effect`]
 //! finds it: `effects.apply`, `effects.setParam`, keyframes and Effect Controls treat it as any other
-//! audio effect. The parameters are the plug-in's own, in its own units (VST3: its normalized 0–1
-//! values), stored in the instance's `params` like every effect's, so they take keyframes.
+//! audio effect. The parameters are the plug-in's own, in its own units, stored in the instance's
+//! `params` like every effect's, so they take keyframes. A VST3 parameter's own value is normalized
+//! (0–1); when the plug-in's text for it reads as numbers, the descriptor keeps that text's numbers
+//! ([`PluginParam::display`]) and the project stores and shows the number the plug-in would show
+//! (−24 dB, not 0.0), mapped back to 0–1 for the plug-in.
 //!
 //! An applied instance also keeps a copy of the descriptor ([`crate::EffectInstance::plugin`]): the
 //! project then knows the plug-in's format, id, location, name and parameters on a computer that
@@ -107,13 +110,48 @@ pub struct PluginParam {
     pub max: f64,
     pub default: f64,
     pub kind: PluginParamKind,
+    /// For a number: the value the plug-in shows at evenly spaced plug-in values from `min` to
+    /// `max` (at least two, running one way from the first to a different last), read from its own text at scan time. When
+    /// present, the project value is the shown value, from the first to the last, and [`Self::plain`]
+    /// maps it back to the plug-in's value between the samples.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display: Vec<f64>,
 }
 
 impl PluginParam {
+    /// The [`Self::display`] table, when it is usable.
+    fn curve(&self) -> Option<&[f64]> {
+        let d = self.display.as_slice();
+        let rising = d.windows(2).all(|w| w[1] >= w[0]);
+        let falling = d.windows(2).all(|w| w[1] <= w[0]);
+        let ends_differ = d.first() != d.last();
+        (d.len() >= 2 && ends_differ && d.iter().all(|v| v.is_finite()) && (rising || falling) && self.min.is_finite() && self.max.is_finite()).then_some(d)
+    }
+
+    /// The range of the project value (lowest, highest).
+    pub fn range(&self) -> (f64, f64) {
+        match self.curve() {
+            Some(d) => {
+                let (a, b) = (d[0], d[d.len() - 1]);
+                (a.min(b), a.max(b))
+            }
+            None => (self.min.min(self.max), self.max.max(self.min)),
+        }
+    }
+
+    /// The project value of a number for the plug-in value `plain`.
+    pub fn shown(&self, plain: f64) -> f64 {
+        let Some(d) = self.curve() else { return plain };
+        let span = self.max - self.min;
+        let t = if span == 0.0 { 0.0 } else { ((plain - self.min) / span).clamp(0.0, 1.0) * (d.len() - 1) as f64 };
+        let i = (t.floor() as usize).min(d.len() - 2);
+        d[i] + (d[i + 1] - d[i]) * (t - i as f64)
+    }
+
     /// The project value a new instance starts with.
     pub fn default_value(&self) -> ParamValue {
         match &self.kind {
-            PluginParamKind::Number { .. } => ParamValue::Float(self.default),
+            PluginParamKind::Number { .. } => ParamValue::Float(self.shown(self.default)),
             PluginParamKind::Toggle => ParamValue::Bool(self.default > (self.min + self.max) * 0.5),
             PluginParamKind::Choice { options } => ParamValue::Choice(nearest_option(options, self.default) as u32),
         }
@@ -123,7 +161,19 @@ impl PluginParam {
     /// 0 or 1, a choice its index).
     pub fn plain(&self, project: f64) -> f64 {
         match &self.kind {
-            PluginParamKind::Number { .. } => project.clamp(self.min.min(self.max), self.max.max(self.min)),
+            PluginParamKind::Number { .. } => match self.curve() {
+                None => project.clamp(self.min.min(self.max), self.max.max(self.min)),
+                Some(d) => {
+                    let (lo, hi) = self.range();
+                    let v = project.clamp(lo, hi);
+                    let rising = d[d.len() - 1] > d[0];
+                    // the segment holding `v`, and where in it
+                    let i = (0..d.len() - 1).find(|&i| if rising { v <= d[i + 1] } else { v >= d[i + 1] }).unwrap_or(d.len() - 2);
+                    let width = d[i + 1] - d[i];
+                    let f = if width == 0.0 { 0.0 } else { ((v - d[i]) / width).clamp(0.0, 1.0) };
+                    self.min + (self.max - self.min) * (i as f64 + f) / (d.len() - 1) as f64
+                }
+            },
             PluginParamKind::Toggle => {
                 if project >= 0.5 {
                     self.max
@@ -352,7 +402,7 @@ fn define(d: &PluginDescriptor) -> &'static EffectDef {
         .map(|p| {
             let kind = match &p.kind {
                 PluginParamKind::Number { unit, integer } => {
-                    let (min, max) = (p.min.min(p.max), p.max.max(p.min));
+                    let (min, max) = p.range();
                     let decimals = if *integer {
                         0
                     } else if max - min > 100.0 {
@@ -414,6 +464,7 @@ mod tests {
                     max: 12.0,
                     default: 0.0,
                     kind: PluginParamKind::Number { unit: "dB".into(), integer: false },
+                    display: Vec::new(),
                 },
                 PluginParam {
                     id: "1".into(),
@@ -422,6 +473,7 @@ mod tests {
                     max: 1.0,
                     default: 1.0,
                     kind: PluginParamKind::Choice { options: vec![("Soft".into(), 0.0), ("Hard".into(), 1.0)] },
+                    display: Vec::new(),
                 },
             ],
             inputs: 2,
@@ -455,10 +507,38 @@ mod tests {
         let d = gain("map");
         let mode = d.param("1").unwrap();
         assert!(mode.plain(0.0) < mode.plain(1.0));
-        let toggle = PluginParam { id: "t".into(), name: "On".into(), min: 0.0, max: 1.0, default: 0.0, kind: PluginParamKind::Toggle };
+        let toggle = PluginParam { id: "t".into(), name: "On".into(), min: 0.0, max: 1.0, default: 0.0, kind: PluginParamKind::Toggle, display: Vec::new() };
         assert!(toggle.plain(1.0) > toggle.plain(0.0));
         let n = d.param("0").unwrap();
         assert!(n.plain(100.0) <= n.max, "numbers stay in range");
+    }
+
+    #[test]
+    fn a_normalized_number_with_the_plugins_own_numbers_is_shown_and_stored_in_them() {
+        // a VST3 gain: 0..1 shows as −24..+12 dB, not evenly (0.5 shows 0 dB)
+        let p = PluginParam {
+            id: "7".into(),
+            name: "Output".into(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            kind: PluginParamKind::Number { unit: "dB".into(), integer: false },
+            display: vec![-24.0, -12.0, 0.0, 6.0, 12.0],
+        };
+        assert_eq!(p.range(), (-24.0, 12.0));
+        assert_eq!(p.default_value(), ParamValue::Float(0.0));
+        assert!((p.plain(0.0) - 0.5).abs() < 1e-9);
+        assert!((p.plain(-18.0) - 0.125).abs() < 1e-9);
+        assert!((p.plain(9.0) - 0.875).abs() < 1e-9);
+        assert_eq!((p.plain(-100.0), p.plain(100.0)), (0.0, 1.0));
+        for v in [0.0, 0.1, 0.37, 0.5, 0.9, 1.0] {
+            assert!((p.plain(p.shown(v)) - v).abs() < 1e-9, "{v} round-trips");
+        }
+        // falling numbers work the same way; a table that is not monotonic is ignored
+        let falling = PluginParam { display: vec![10.0, 0.0], ..p.clone() };
+        assert!((falling.plain(2.5) - 0.75).abs() < 1e-9);
+        let broken = PluginParam { display: vec![0.0, 1.0, 0.5], ..p };
+        assert_eq!((broken.range(), broken.plain(0.3)), ((0.0, 1.0), 0.3));
     }
 
     #[test]

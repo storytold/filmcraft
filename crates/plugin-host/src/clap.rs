@@ -221,7 +221,7 @@ impl Plugin {
                 PluginParamKind::Number { unit: String::new(), integer: stepped }
             };
             let default = if info.default_value.is_finite() { info.default_value.clamp(min, max) } else { min };
-            out.push(PluginParam { id: info.id.to_string(), name: read_c8(&info.name), min, max, default, kind });
+            out.push(PluginParam { id: info.id.to_string(), name: read_c8(&info.name), min, max, default, kind, display: Vec::new() });
         }
         out
     }
