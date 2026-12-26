@@ -80,7 +80,7 @@ fn library() -> &'static Path {
 fn install(root: &Path) -> Vec<(PluginFormat, PathBuf)> {
     let lib = library();
     let vst3 = root.join("vst3");
-    let contents = vst3.join("FilmCraft/Test Gain.vst3/Contents/x86_64-linux");
+    let contents = vst3.join(format!("FilmCraft/Test Gain.vst3/Contents/{}-linux", std::env::consts::ARCH));
     std::fs::create_dir_all(&contents).unwrap();
     std::fs::copy(lib, contents.join("Test Gain.so")).unwrap();
     let clap = root.join("clap");

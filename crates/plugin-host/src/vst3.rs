@@ -136,6 +136,11 @@ fn tidy(numbers: Vec<f64>) -> Vec<f64> {
     numbers
 }
 
+/// Whether `v` has two or more values, each above (or each below) the one before.
+fn strictly_monotonic(v: &[f64]) -> bool {
+    v.len() >= 2 && (v.windows(2).all(|w| w[1] > w[0]) || v.windows(2).all(|w| w[1] < w[0]))
+}
+
 /// The shown numbers and unit of a continuous parameter, from its texts at evenly spaced values
 /// (see the module docs); `None` keeps 0–1.
 fn display_table(texts: &[String], plain: &[f64], units: &str) -> Option<(Vec<f64>, String)> {
@@ -144,13 +149,16 @@ fn display_table(texts: &[String], plain: &[f64], units: &str) -> Option<(Vec<f6
         let numbers: Vec<f64> = read.iter().map(|r| r.0).collect();
         let unit = read.iter().map(|r| r.1.as_str()).find(|u| !u.is_empty()).unwrap_or(units);
         let one_unit = read.iter().all(|r| r.1.is_empty() || r.1 == unit);
-        if one_unit && monotonic(&numbers) {
-            return Some((tidy(numbers), if unit.is_empty() { units.to_string() } else { unit.to_string() }));
+        let table = if one_unit && monotonic(&numbers) { tidy(numbers) } else { Vec::new() };
+        // read back exactly: a flat step left after tidying (rounded text that is no line) would map two
+        // plug-in values to one shown number
+        if strictly_monotonic(&table) {
+            return Some((table, if unit.is_empty() { units.to_string() } else { unit.to_string() }));
         }
     }
     let n = plain.len().saturating_sub(1).max(1) as f64;
     let identity = plain.iter().enumerate().all(|(i, p)| (p - i as f64 / n).abs() < 1e-9);
-    (plain.len() >= 2 && !identity && plain.iter().all(|p| p.is_finite()) && monotonic(plain)).then(|| (plain.to_vec(), units.to_string()))
+    (plain.len() >= 2 && !identity && plain.iter().all(|p| p.is_finite()) && strictly_monotonic(plain)).then(|| (plain.to_vec(), units.to_string()))
 }
 
 fn tuid_bytes(t: &TUID) -> [u8; 16] {
@@ -1143,6 +1151,9 @@ mod tests {
         // words, or numbers that do not run one way: the controller's plain values, else 0–1
         let words: Vec<String> = ["Off", "Half", "Full"].iter().map(|s| s.to_string()).collect();
         assert_eq!(display_table(&words, &identity, "%"), None);
+        // rounded text with flat steps that is no straight or log line: not read as numbers
+        let steps: Vec<String> = ["0", "0", "0", "5", "10"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(display_table(&steps, &[0.0, 0.25, 0.5, 0.75, 1.0], ""), None);
         assert_eq!(display_table(&words, &[0.0, 50.0, 100.0], "%"), Some((vec![0.0, 50.0, 100.0], "%".into())));
     }
 }

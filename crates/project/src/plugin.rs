@@ -111,7 +111,7 @@ pub struct PluginParam {
     pub default: f64,
     pub kind: PluginParamKind,
     /// For a number: the value the plug-in shows at evenly spaced plug-in values from `min` to
-    /// `max` (at least two, running one way from the first to a different last), read from its own text at scan time. When
+    /// `max` (at least two, strictly rising or falling), read from its own text at scan time. When
     /// present, the project value is the shown value, from the first to the last, and [`Self::plain`]
     /// maps it back to the plug-in's value between the samples.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -122,10 +122,10 @@ impl PluginParam {
     /// The [`Self::display`] table, when it is usable.
     fn curve(&self) -> Option<&[f64]> {
         let d = self.display.as_slice();
-        let rising = d.windows(2).all(|w| w[1] >= w[0]);
-        let falling = d.windows(2).all(|w| w[1] <= w[0]);
-        let ends_differ = d.first() != d.last();
-        (d.len() >= 2 && ends_differ && d.iter().all(|v| v.is_finite()) && (rising || falling) && self.min.is_finite() && self.max.is_finite()).then_some(d)
+        // strictly one way: a flat step could not be read back (two plug-in values, one shown number)
+        let rising = d.windows(2).all(|w| w[1] > w[0]);
+        let falling = d.windows(2).all(|w| w[1] < w[0]);
+        (d.len() >= 2 && d.iter().all(|v| v.is_finite()) && (rising || falling) && self.min.is_finite() && self.max.is_finite()).then_some(d)
     }
 
     /// The range of the project value (lowest, highest).
@@ -161,19 +161,24 @@ impl PluginParam {
     /// 0 or 1, a choice its index).
     pub fn plain(&self, project: f64) -> f64 {
         match &self.kind {
-            PluginParamKind::Number { .. } => match self.curve() {
-                None => project.clamp(self.min.min(self.max), self.max.max(self.min)),
-                Some(d) => {
-                    let (lo, hi) = self.range();
-                    let v = project.clamp(lo, hi);
-                    let rising = d[d.len() - 1] > d[0];
-                    // the segment holding `v`, and where in it
-                    let i = (0..d.len() - 1).find(|&i| if rising { v <= d[i + 1] } else { v >= d[i + 1] }).unwrap_or(d.len() - 2);
-                    let width = d[i + 1] - d[i];
-                    let f = if width == 0.0 { 0.0 } else { ((v - d[i]) / width).clamp(0.0, 1.0) };
-                    self.min + (self.max - self.min) * (i as f64 + f) / (d.len() - 1) as f64
-                }
-            },
+            PluginParamKind::Number { integer, .. } => {
+                let v = match self.curve() {
+                    None => project.clamp(self.min.min(self.max), self.max.max(self.min)),
+                    Some(d) => {
+                        let (lo, hi) = self.range();
+                        let v = project.clamp(lo, hi);
+                        let rising = d[d.len() - 1] > d[0];
+                        // the segment holding `v`, and where in it
+                        let i = (0..d.len() - 1).find(|&i| if rising { v <= d[i + 1] } else { v >= d[i + 1] }).unwrap_or(d.len() - 2);
+                        let width = d[i + 1] - d[i];
+                        let f = if width == 0.0 { 0.0 } else { ((v - d[i]) / width).clamp(0.0, 1.0) };
+                        self.min + (self.max - self.min) * (i as f64 + f) / (d.len() - 1) as f64
+                    }
+                };
+                // a whole-number parameter takes whole numbers, between keyframes too
+                let (lo, hi) = (self.min.min(self.max).ceil(), self.max.max(self.min).floor());
+                if *integer && lo <= hi { v.round().clamp(lo, hi) } else { v }
+            }
             PluginParamKind::Toggle => {
                 if project >= 0.5 {
                     self.max
@@ -537,8 +542,25 @@ mod tests {
         // falling numbers work the same way; a table that is not monotonic is ignored
         let falling = PluginParam { display: vec![10.0, 0.0], ..p.clone() };
         assert!((falling.plain(2.5) - 0.75).abs() < 1e-9);
-        let broken = PluginParam { display: vec![0.0, 1.0, 0.5], ..p };
+        let broken = PluginParam { display: vec![0.0, 1.0, 0.5], ..p.clone() };
         assert_eq!((broken.range(), broken.plain(0.3)), ((0.0, 1.0), 0.3));
+        // a flat step could not be read back (0.25 would show 0 and go back as 0): it is ignored
+        let flat = PluginParam { display: vec![0.0, 0.0, 1.0, 1.0, 1.0], default: 0.25, ..p };
+        assert_eq!(flat.plain(flat.shown(0.25)), 0.25);
+    }
+
+    #[test]
+    fn whole_number_parameters_take_whole_numbers() {
+        let p = PluginParam {
+            id: "n".into(),
+            name: "Taps".into(),
+            min: 0.0,
+            max: 1000.0,
+            default: 1.0,
+            kind: PluginParamKind::Number { unit: String::new(), integer: true },
+            display: Vec::new(),
+        };
+        assert_eq!((p.plain(12.5), p.plain(12.4), p.plain(2000.0)), (13.0, 12.0, 1000.0));
     }
 
     #[test]

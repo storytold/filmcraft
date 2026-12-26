@@ -329,7 +329,7 @@ impl Parser<'_> {
             None => self.err("unexpected end"),
             Some(b'<') => Ok(Node::Iri(self.iri_ref()?)),
             Some(b'"' | b'\'') => self.literal(),
-            Some(c) if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') && self.s.get(self.i + 1).is_some_and(|d| d.is_ascii_digit()) => Ok(self.number()),
+            Some(c) if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.') && self.digit_follows(self.i + 1, c != b'.') => Ok(self.number()),
             Some(b'_') if self.s.get(self.i + 1) == Some(&b':') => {
                 self.i += 2;
                 let name = self.name();
@@ -380,6 +380,16 @@ impl Parser<'_> {
             self.i += 1;
         }
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Whether a number's digits start at `at`: a digit, or (after a sign, when `point` allows)
+    /// a decimal point and a digit (`-.5`).
+    fn digit_follows(&self, at: usize, point: bool) -> bool {
+        match self.s.get(at) {
+            Some(d) if d.is_ascii_digit() => true,
+            Some(b'.') => point && self.s.get(at + 1).is_some_and(u8::is_ascii_digit),
+            _ => false,
+        }
     }
 
     fn number(&mut self) -> Node {
@@ -510,6 +520,15 @@ mod tests {
         let binary = g.object(&plugin, "http://lv2plug.in/ns/lv2core#binary").and_then(Node::iri).unwrap();
         assert_eq!(percent_decode(binary), "file:///b/x.lv2/Test Gain.so");
         assert_eq!(g.objects(&plugin, "http://lv2plug.in/ns/lv2core#port").count(), 2);
+    }
+
+    #[test]
+    fn signed_decimals_without_a_leading_zero_are_numbers() {
+        let mut g = Graph::default();
+        parse_into(&mut g, "<urn:a> <urn:min> -.5 ; <urn:max> +.25 ; <urn:half> .5 .", "file:///b/x.lv2/dsp.ttl").unwrap();
+        let a = Node::Iri("urn:a".into());
+        let num = |p: &str| g.object(&a, p).and_then(Node::number);
+        assert_eq!((num("urn:min"), num("urn:max"), num("urn:half")), (Some(-0.5), Some(0.25), Some(0.5)));
     }
 
     #[test]

@@ -85,7 +85,7 @@ found.
 | `effects.apply` `{"effect":"plugin:lv2:…"\|"<plug-in name>"}` | Applies one to the selected (or given) clips. |
 | `effects.setParam` `{"clip":id,"effect":index,"param":"<id>","value":n}` | Sets a parameter (VST3 / CLAP / Audio Units: its number; LV2: the port symbol or the parameter's URI), in the shown units (see above). |
 
-The setting is `plugins.scanAtStartup` (`settings.set`).
+The setting is `plugins.scanAtStartup`: `prefs.set` `{"key":"plugins.scanAtStartup","value":true}`.
 
 ## Limits
 
