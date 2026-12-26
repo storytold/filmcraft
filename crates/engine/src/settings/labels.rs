@@ -358,6 +358,39 @@ fn same_preset_file(a: &Path, b: &Path) -> bool {
     a.parent() == b.parent() && a.file_name().zip(b.file_name()).is_some_and(|(x, y)| x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase())
 }
 
+/// Write `preset` to `target` without ever following a link there: the bytes go to a new file in the
+/// same folder that this call creates exclusively (`create_new` refuses any entry already at that name,
+/// a link included), it is synced, and `rename` puts it in place, which replaces the entry at `target`
+/// itself (the file a link there points to is never touched). If anything
+/// fails, the temp file is removed and whatever was at `target`, a link included, is left as it was.
+fn publish_preset(preset: &LabelPreset, target: &Path) -> std::result::Result<(), String> {
+    use std::io::Write as _;
+    let bytes = serde_json::to_vec_pretty(preset).map_err(|e| e.to_string())?;
+    let dir = target.parent().ok_or_else(|| format!("{}: no folder", target.display()))?;
+    let stem = target.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let mut attempt = 0u32;
+    let (tmp, mut file) = loop {
+        let tmp = dir.join(format!(".{stem}.{}.{nanos}.{attempt}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
+            Err(e) => return Err(format!("{}: {e}", tmp.display())),
+        }
+    };
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, target)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", target.display()));
+    }
+    // the rename itself survives a power cut once the folder is synced (best effort, as the shared writer)
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
 /// The file name (without `.json`) of a preset named `name` in the presets folder: letters, digits, spaces and
 /// `-_()`, every other character `_`, so a name never leaves the folder.
 fn preset_file_stem(name: &str) -> String {
@@ -427,15 +460,9 @@ impl Session {
         // write over it, and never remove it afterwards under its other name.
         let new = dir.join(format!("{}.json", preset_file_stem(&p.name)));
         let target = old.iter().find(|file| same_preset_file(file, &new)).cloned().unwrap_or(new);
-        // Writing follows a link and would replace the file it points to, outside the presets folder:
-        // a saved preset that is a link is removed first (only the link; the file it points to stays
-        // as it was), and the imported preset is then written in its place like any other, through
-        // the shared atomic write, which owns its own temp file and syncs the folder. If that write
-        // fails, the link is gone but the file it pointed to is untouched.
-        if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
-            std::fs::remove_file(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-        }
-        p.write(&target)?;
+        // Published without following any link at the final name, so neither a saved preset that is a
+        // link nor one raced in later can make the import write outside the folder.
+        publish_preset(&p, &target)?;
         for file in old.iter().filter(|file| **file != target && !same_preset_file(file, &target)) {
             std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }

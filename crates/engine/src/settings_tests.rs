@@ -1293,6 +1293,31 @@ fn a_label_preset_import_does_not_write_through_a_linked_preset() {
     assert_eq!(names, ["Team.json"], "nothing else is left in the folder");
 }
 
+/// A linked preset whose replacement cannot be written stays the link it was, pointing where it did.
+#[cfg(unix)]
+#[test]
+fn a_failed_import_over_a_linked_preset_keeps_the_link() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tmp_dir("label-preset-import-link-fails");
+    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let folder = dir.join("Label Presets");
+    std::fs::create_dir_all(&folder).unwrap();
+    let outside = dir.join("elsewhere.json");
+    std::fs::write(&outside, preset_json("Team", 16, "#102030")).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("Team.json")).unwrap();
+    let src = dir.join("from someone.json");
+    std::fs::write(&src, preset_json("Team", 16, "#405060")).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = s.import_label_preset(&src);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join("probe")).is_ok() && result.is_ok() {
+        return; // running as root: the folder can't be made read-only
+    }
+    assert!(result.is_err(), "the folder can't take the new file");
+    assert!(std::fs::symlink_metadata(folder.join("Team.json")).unwrap().file_type().is_symlink(), "the link is still there");
+    assert_eq!(std::fs::read_link(folder.join("Team.json")).unwrap(), outside);
+}
+
 /// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
 #[test]
 fn a_new_label_preset_refuses_taken_and_unsafe_names() {
