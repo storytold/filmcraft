@@ -147,7 +147,9 @@ on (it may turn it off).
   whose main input or output is wider than stereo (after FilmCraft asks for mono or stereo) is
   refused, not cut down. CLAP side-chain and other extra ports get buffers of their own width:
   extra inputs are silent, extra outputs are not used. VST3 side-chain and other extra buses are
-  deactivated and handed over with no channels.
+  deactivated and handed over with their declared channel count and a channel-pointer array of
+  null pointers (FilmCraft feeds and reads only the main bus); a bus of more than 64 channels
+  refuses the plug-in.
 - An LV2 bundle whose description names a binary outside the bundle folder (after links) is
   refused, at the scan and when started.
 - LV2 parameters listed as `patch:writable` are offered only when the plug-in has an input atom

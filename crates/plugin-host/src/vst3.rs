@@ -1005,9 +1005,12 @@ struct Vst3Instance {
     in_ptrs: Vec<*mut f32>,
     out_ptrs: Vec<*mut f32>,
     /// One entry per declared audio bus (the SDK wants every bus, inactive ones too): the main
-    /// bus first, the others with no channels.
+    /// bus first, the others with their declared channel count and a pointer array of that
+    /// length (null pointers: FilmCraft feeds and reads only the main bus).
     in_buses: Vec<AudioBusBuffers>,
     out_buses: Vec<AudioBusBuffers>,
+    /// The channel-pointer arrays of the auxiliary buses, per direction, by bus (index 0 unused).
+    aux_ptrs: [Vec<Vec<*mut f32>>; 2],
     context: ProcessContext,
     sample_rate: f64,
     position: i64,
@@ -1057,6 +1060,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     }
     let (c_in, c_out) = (bus_in as usize, bus_out as usize);
     let mut bus_count = [0usize; 2];
+    let mut aux_ptrs: [Vec<Vec<*mut f32>>; 2] = [Vec::new(), Vec::new()];
     for (k, (dir, n)) in [(int(BusDirections_::kInput), bus_in), (int(BusDirections_::kOutput), bus_out)].into_iter().enumerate() {
         // SAFETY: valid component; activating bus 0 when it exists.
         let buses = unsafe { component.getBusCount(int(MediaTypes_::kAudio), dir) };
@@ -1066,9 +1070,23 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
             return Err(format!("it declares {buses} audio buses (FilmCraft supplies up to {MAX_BUSES})"));
         }
         bus_count[k] = buses.max(1) as usize;
+        aux_ptrs[k] = vec![Vec::new(); bus_count[k]];
         for b in 0..buses {
             // SAFETY: an index below the bus count.
             unsafe { component.activateBus(int(MediaTypes_::kAudio), dir, b, u8::from(b == 0 && n > 0)) };
+            if b == 0 {
+                continue;
+            }
+            // SAFETY: plain data; all-zero is a valid `BusInfo` for the call to fill.
+            let mut info: BusInfo = unsafe { std::mem::zeroed() };
+            // SAFETY: valid component; an index below the bus count; `info` lives for the call.
+            let width = if ok(unsafe { component.getBusInfo(int(MediaTypes_::kAudio), dir, b, &mut info) }) { info.channelCount } else { 0 };
+            if !(0..=MAX_AUX_CHANNELS).contains(&width) {
+                // SAFETY: initialised above and not used again.
+                unsafe { component.terminate() };
+                return Err(format!("its audio bus {b} has {width} channels (FilmCraft supplies up to {MAX_AUX_CHANNELS})"));
+            }
+            aux_ptrs[k][b as usize] = vec![std::ptr::null_mut(); width as usize];
         }
     }
     let mut setup = ProcessSetup {
@@ -1114,6 +1132,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         out_ptrs: Vec::new(),
         in_buses: (0..bus_count[0]).map(|_| no_bus()).collect(),
         out_buses: (0..bus_count[1]).map(|_| no_bus()).collect(),
+        aux_ptrs,
         context,
         sample_rate: f64::from(sample_rate),
         position: 0,
@@ -1130,9 +1149,17 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
 /// Most audio buses a component may declare per direction.
 const MAX_BUSES: i32 = 64;
 
-/// The entry of a bus FilmCraft does not feed: no channels.
+/// The entry of a bus FilmCraft does not feed, before it is set up: no channels.
 fn no_bus() -> AudioBusBuffers {
     AudioBusBuffers { numChannels: 0, silenceFlags: 0, __field0: AudioBusBuffers__type0 { channelBuffers32: std::ptr::null_mut() } }
+}
+
+/// Most channels an auxiliary (inactive) bus may declare.
+const MAX_AUX_CHANNELS: i32 = 64;
+
+/// The entry of an auxiliary bus: its declared width, its (null) channel pointers.
+fn aux_bus(ptrs: &mut [*mut f32]) -> AudioBusBuffers {
+    AudioBusBuffers { numChannels: ptrs.len() as i32, silenceFlags: 0, __field0: AudioBusBuffers__type0 { channelBuffers32: ptrs.as_mut_ptr() } }
 }
 
 impl Vst3Instance {
@@ -1164,7 +1191,7 @@ impl Vst3Instance {
                     __field0: AudioBusBuffers__type0 { channelBuffers32: self.in_ptrs.as_mut_ptr() },
                 }
             } else {
-                no_bus()
+                aux_bus(&mut self.aux_ptrs[0][k])
             };
         }
         for (k, b) in self.out_buses.iter_mut().enumerate() {
@@ -1175,7 +1202,7 @@ impl Vst3Instance {
                     __field0: AudioBusBuffers__type0 { channelBuffers32: self.out_ptrs.as_mut_ptr() },
                 }
             } else {
-                no_bus()
+                aux_bus(&mut self.aux_ptrs[1][k])
             };
         }
         self.out_changes.clear();

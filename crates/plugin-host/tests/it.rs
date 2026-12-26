@@ -495,7 +495,7 @@ fn a_vst3_block_that_fails_is_reported_as_passed_through() {
 
 #[test]
 #[allow(unsafe_code)] // the fixture's switch for its buses, through its export
-fn a_vst3_side_chain_bus_gets_an_entry_with_no_channels() {
+fn a_vst3_side_chain_bus_gets_an_entry_of_its_width_with_a_pointer_array() {
     let _turn = turn();
     let (root, report) = scanned("side-chain");
     let d = find(&report, PluginFormat::Vst3).clone();
@@ -505,7 +505,7 @@ fn a_vst3_side_chain_bus_gets_an_entry_with_no_channels() {
     // SAFETY: the fixture's export, of this type.
     let set_buses = unsafe { lib.get::<extern "C" fn(i32)>(b"filmcraft_fixture_vst3_input_buses\0") }.unwrap();
     // the plug-in processes only when given an entry for each of its two input buses, the
-    // side-chain one with no channels
+    // side-chain one with its one channel and a valid (null-filled) pointer array
     set_buses(2);
     filmcraft_project::plugin::set_scanned(report.plugins.clone()); // no idle instance of the old layout
     // (a gain of 0.25 is -12 dB on the -9 dB input sine)

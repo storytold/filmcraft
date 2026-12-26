@@ -374,7 +374,8 @@ impl IAudioProcessorTrait for GainProcessor {
 
         let num_samples = process_data.numSamples as usize;
 
-        // an entry for every bus, inactive ones too (which carry no channels here)
+        // an entry for every bus, inactive ones too: with the bus's declared channel count (the
+        // side-chain bus has one) and a valid channel-pointer array (whose pointers may be null)
         if process_data.numInputs != INPUT_BUSES.load(Ordering::SeqCst) || process_data.numOutputs != 1 {
             return kResultOk;
         }
@@ -383,7 +384,7 @@ impl IAudioProcessorTrait for GainProcessor {
             slice::from_raw_parts(process_data.inputs, process_data.numInputs as usize);
         let output_buses =
             slice::from_raw_parts(process_data.outputs, process_data.numOutputs as usize);
-        if input_buses[1..].iter().any(|b| b.numChannels != 0) {
+        if input_buses[1..].iter().any(|b| b.numChannels != 1 || b.__field0.channelBuffers32.is_null()) {
             return kResultOk;
         }
 
