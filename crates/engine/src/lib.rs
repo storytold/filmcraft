@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod aaf_omf;
+pub mod audio_plugins;
 pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
@@ -980,6 +981,7 @@ impl Session {
         self.export_presets.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
+        audio_plugins::start(&cfg.data_dir, self.prefs.plugins.scan_at_startup);
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
         self.sync_persistence();
         Ok(())
@@ -1897,6 +1899,8 @@ mod animated_image_tests;
 mod audio_effects_tests;
 #[cfg(test)]
 mod audio_placement_tests;
+#[cfg(test)]
+mod audio_plugins_tests;
 #[cfg(test)]
 mod autosave_tests;
 #[cfg(test)]
