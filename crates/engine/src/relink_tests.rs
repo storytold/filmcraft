@@ -873,6 +873,22 @@ fn make_offline_keeps_a_frame_beside_a_first_picture_that_is_a_link() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A sequence imported by a bare file name, as a script in that folder writes it, has its pictures in the working folder.
+#[test]
+fn a_sequence_with_a_bare_first_name_uses_the_pictures_of_the_working_folder() {
+    let root = tmp_dir("relink-bare-first");
+    let frame = numbered_stills(&root);
+    let mut s = Session::default();
+    let item = s.execute("file.importImageSequence", json!({"path": frame(1)})).unwrap()["items"][0].as_u64().unwrap();
+    let name = s.project.item(ItemId(item)).unwrap().name.clone();
+    let media = &mut std::sync::Arc::make_mut(&mut s.project).item_mut(ItemId(item)).unwrap().as_media_mut().unwrap().media;
+    let bare = |n: u32| frame(n).file_name().unwrap().to_str().unwrap().to_owned();
+    *media = filmcraft_project::MediaRef::File { path: bare(1) };
+    let second = std::env::current_dir().unwrap().canonicalize().unwrap().join(bare(2));
+    assert_eq!(crate::relink::OtherUsers::read(&s, &[]).names(&s, &second), [name]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Make Offline lets go of the source the pool holds for each of its items at the moment the flag
 /// moves, before any view asks for a slate: the command may go on to delete the file itself (an
 /// open handle would stop that on Windows), and the file may change unseen while its media is

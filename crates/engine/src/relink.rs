@@ -801,8 +801,10 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted, "kept": kept}))
 }
 
-/// `path` with links and `..` resolved; as written when that fails.
+/// `path` with links and `..` resolved; as written when that fails. The empty path, the folder of a bare file name, is
+/// the working folder.
 fn real_path(path: &Path) -> PathBuf {
+    let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -810,7 +812,7 @@ fn real_path(path: &Path) -> PathBuf {
 /// sequences. Clips in sequences and subclips read their file through such an item, so those of the items made offline
 /// go offline with them.
 #[derive(Default)]
-struct OtherUsers {
+pub(crate) struct OtherUsers {
     /// A media or proxy file (real path) and the items that point to it.
     files: BTreeMap<PathBuf, BTreeSet<ItemId>>,
     /// The folder (real path) of image sequences, with the first picture and item of each.
@@ -819,7 +821,7 @@ struct OtherUsers {
 
 impl OtherUsers {
     /// Read every project item besides `selected`, online or offline.
-    fn read(s: &Session, selected: &[ItemId]) -> Self {
+    pub(crate) fn read(s: &Session, selected: &[ItemId]) -> Self {
         let selected: BTreeSet<ItemId> = selected.iter().copied().collect();
         let mut users = OtherUsers::default();
         // by the key in the item map: a damaged document can write another item's id inside an item
@@ -843,7 +845,7 @@ impl OtherUsers {
 
     /// The names of the items that read `file` (a real path). A sequence's pictures are known by folder and name, so
     /// they count while its first picture is gone, and no folder is listed.
-    fn names(&self, s: &Session, file: &Path) -> Vec<String> {
+    pub(crate) fn names(&self, s: &Session, file: &Path) -> Vec<String> {
         let mut ids = self.files.get(file).cloned().unwrap_or_default();
         if let (Some(folder), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) {
             let sequences = self.sequences.get(folder).into_iter().flatten();
