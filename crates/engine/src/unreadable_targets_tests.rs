@@ -179,3 +179,46 @@ fn clear_poster_frame_names_an_unreadable_item_before_the_selection() {
         other => panic!("expected `item` to be refused, got {other:?}"),
     }
 }
+
+/// Replace From Folder takes the selection, or every clip, when none is named: it refuses a target it cannot read, and
+/// takes `item` as the one clip it names.
+#[test]
+fn replace_from_folder_refuses_an_unreadable_target_instead_of_replacing_every_clip() {
+    use crate::media_test_util::{make_movie, session_with, tmp_dir};
+    use filmcraft_media::DemoScene;
+    let root = tmp_dir("unreadable-replace");
+    let new = root.join("New");
+    std::fs::create_dir_all(&new).unwrap();
+    let old = [root.join("a_r1.mov"), root.join("b_r1.mov")];
+    make_movie(&old[0], DemoScene::Aurora, 160, 90, 12);
+    make_movie(&old[1], DemoScene::CityNight, 160, 90, 12);
+    make_movie(&new.join("a_r2.mov"), DemoScene::Dunes, 160, 90, 12);
+    make_movie(&new.join("b_r2.mov"), DemoScene::Dunes, 160, 90, 12);
+    let (mut s, items, _) = session_with(&[&old[0], &old[1]]);
+    s.state.project_selection.clear();
+    let folder = new.to_string_lossy().into_owned();
+    let id = items[0].0;
+    let before = project(&s);
+    for mut params in [
+        json!({"item": id.to_string()}),
+        json!({"item": null}),
+        json!({"items": id}),
+        json!({"items": null}),
+        json!({"items": []}),
+        json!({"items": [id.to_string()]}),
+        json!({"items": [id, 1.5]}),
+        json!({"item": id, "items": [id]}),
+        json!({"pairs": {"item": id}}),
+        json!({"pairs": null}),
+    ] {
+        params["folder"] = json!(folder);
+        match s.execute("media.replaceFromFolder", params.clone()) {
+            Err(EngineError::BadParams { msg, .. }) if msg.contains('`') => {}
+            other => panic!("{params}: expected a refusal naming the key, got {other:?}"),
+        }
+        assert_eq!(project(&s), before, "{params}: changed the project");
+    }
+    let done = s.execute("media.replaceFromFolder", json!({"item": id, "folder": folder})).unwrap();
+    assert_eq!(done["replaced"].as_array().map(Vec::len), Some(1), "`item` names one clip: {done}");
+    let _ = std::fs::remove_dir_all(&root);
+}

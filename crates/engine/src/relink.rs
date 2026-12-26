@@ -288,7 +288,14 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if c.problems.is_empty() {
         match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
-                let info = src.info().clone();
+                let mut info = src.info().clone();
+                // A still has no rate of its own: it takes the Indeterminate Media Timebase, as an import does, and
+                // two stills are not told apart by it (the setting may have changed since the import).
+                let still = info.kind == filmcraft_media::MediaKind::Still;
+                if still && let Some(v) = info.video.as_mut() {
+                    v.frame_rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
+                }
+                let stills = still && m.info.kind == filmcraft_media::MediaKind::Still;
                 let fd = m.info.frame_rate().frame_duration();
                 if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
                     c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
@@ -298,7 +305,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                 }
                 if o.metadata {
                     if let (Some(a), Some(b)) = (&info.video, &m.info.video)
-                        && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
+                        && ((a.width, a.height) != (b.width, b.height) || (!stills && a.frame_rate != b.frame_rate))
                     {
                         c.problems.push(format!(
                             "video differs ({}×{} {} vs {}×{} {})",
@@ -1022,7 +1029,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Replace From Folder…",
             menu: &["File"],
             shortcut: None,
-            params: r#"{"items":[id]?,"folder":str,"dryRun":bool=false}|{"pairs":[{"item":id,"path":str}]}  (each clip takes the newest re-render of its file: the same name, or a higher version ending such as _r3; without `items`, the selected clips, or every clip when none is selected)"#,
+            params: r#"{"items":[id]?,"item":id?,"folder":str,"dryRun":bool=false}|{"pairs":[{"item":id,"path":str}]}  (each clip takes the newest re-render of its file: the same name, or a higher version ending such as _r3; give `items` or `item`, not both; without either, the selected clips, or every clip when none is selected)"#,
             enabled: |s| {
                 let any = s.project.items.values().any(|i| i.as_media().is_some_and(|m| matches!(m.media, MediaRef::File { .. })));
                 if any { Ok(()) } else { Err("the project has no file-based media".into()) }
