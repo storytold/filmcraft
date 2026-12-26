@@ -89,7 +89,9 @@ Status: ✅ done · 🟡 in progress · ⬜ not started. Estimates are remaining
 
 ## After beta
 
-Plugin hosting (VST3 / AU, then OpenFX; owner decision, [G11](gaps.md#g11-plugin-hosting-is-audio-effects-only)),
+The rest of plugin hosting (VST3, CLAP and LV2 audio effects are hosted, Audio Units compile-checked
+only): running the Audio Units and the Windows / macOS hosts with real plug-ins, editor windows and
+saved plug-in state, then OpenFX; owner decision on ADR 0003, [G11](gaps.md#g11-plugin-hosting-is-audio-effects-only)),
 AI features with openly licensed models ([G12](gaps.md#g12-ai-features)), delivery formats
 ([G13](gaps.md#g13-delivery-formats)), localization ([G14](gaps.md#g14-localization-2-of-the-12-key-languages-missing-arabic-vietnamese)),
 the web app shell ([G20](gaps.md#g20-the-web-app-shell)).

@@ -299,7 +299,7 @@ FilmCraft is young and moving fast. Editing, trimming, multicam, colour, keyfram
 FilmCraft is in **alpha**. We track two numbers ([docs/target-app-parity.md](docs/target-app-parity.md), re-measured 2026-10-10):
 
 - **Feature breadth: ~86%.** Professional NLE menu items, effects, transitions, panels and formats that exist in FilmCraft (menus 92% and effects 100% measured).
-- **Ready for real work: ~56%.** Our honest estimate of how close FilmCraft is to handling full production work on real projects.
+- **Ready for real work: ~57%.** Our honest estimate of how close FilmCraft is to handling full production work on real projects.
 
 The biggest gaps today:
 

@@ -17,10 +17,10 @@ The deep checklists are [file-format-parity.md](file-format-parity.md),
 | | Value | Kind |
 |---|---|---|
 | **Feature breadth** | **~86%** | Partly measured: menus 92% (label diff, below), effects / transitions / audio effects 100% (unit tests); the other areas are estimated |
-| **Ready for real work** | **~56%** (range 51–61%) | Estimated depth per area, combined with written weights ([formula](#three-readiness-numbers)) |
+| **Ready for real work** | **~57%** (range 52–62%) | Estimated depth per area, combined with written weights ([formula](#three-readiness-numbers)) |
 | **Mainstream practitioner** | **~55%** | Weekly editing areas only, with written discounts ([method](#mainstream-practitioner)) |
 | **Essentials user** | **~60%** | Core features at default settings, with written discounts ([method](#essentials-user)) |
-| **Stage** | **alpha** | ~19 points and ~400–700 h from beta, and beta also needs `.prproj` import ([why](#stage)) |
+| **Stage** | **alpha** | ~18 points and ~400–700 h from beta, and beta also needs `.prproj` import ([why](#stage)) |
 | **Remaining to beta** | **~400–700 Opus 5.5 agent-hours** | Estimated, calibrated below |
 | **Remaining to full parity** | **~1,550–2,750 Opus 5.5 agent-hours** (to ~95%: ~1,450–2,600) | Estimated; ~70% parallelizes |
 | Codebase (measured 2026-10-10) | 45 crates + 3 apps, ~343,000 lines of Rust, 2,520 `#[test]` functions, 1,098 commits, 268 merged PRs, 69 authors | `git`, `gh`, `grep` |
@@ -138,7 +138,7 @@ agent-hours to close the area to Premiere, sequential.
 | Platforms | ~60% | 50–90 | [gaps.md](gaps.md#g9-windows-and-linux-at-run-time) |
 | Plugins and ecosystem | ~15% | 170–360 | [gaps.md](gaps.md#g11-plugin-hosting-is-audio-effects-only) |
 | AI features | ~25% | 150–300 | [gaps.md](gaps.md#g12-ai-features) |
-| **Total** | **~56%** | **~1,550–2,750** | |
+| **Total** | **~57%** | **~1,520–2,710** | |
 
 Dimension hours are disjoint (the feature row excludes UI, formats and codecs), so they add up.
 Evidence for the cross-cutting rows:
@@ -178,7 +178,7 @@ Evidence for the cross-cutting rows:
 
 | Audience | Ready % | Opus 5.5 agent wall-clock hours to ~95% | Work that dominates |
 |---|---|---|---|
-| Full target (ready for real work) | ~56% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
+| Full target (ready for real work) | ~57% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
 | Mainstream practitioner | ~55% | ~500–850 (~65% parallelizes) | `.prproj` import (60–120), UI fidelity (120–200), stability and PR CI (40–80), interlaced and 4:4:4 camera decode (not estimated yet), playback / hardware (60–100), import and export gaps (60–100) |
 | Essentials user | ~60% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel graphics and pull-request CI (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
 
@@ -202,8 +202,8 @@ rows, each weight × its percent.
 - Feature areas: 0.20×70 + 0.12×60 + 0.12×60 + 0.10×65 + 0.10×60 + 0.08×70 + 0.08×65 + 0.08×65
   + 0.08×45 + 0.04×65 = **63.1%**, × 0.70 = 44.2 points.
 - Cross-cutting: hardware and performance 10% × 45, stability 8% × 45, platforms 5% × 60,
-  plugins 5% × 5, AI 2% × 25 = 4.5 + 3.6 + 3.0 + 0.25 + 0.5 = **11.9 points**.
-- Total **56.0% ≈ ~56%** (range 51–61%). Earlier in this pass the
+  plugins 5% × 15, AI 2% × 25 = 4.5 + 3.6 + 3.0 + 0.75 + 0.5 = **12.35 points**.
+- Total **56.5% ≈ ~57%** (range 52–62%; ~56% before audio plug-in hosting). Earlier in this pass the
   headline said ~55% (range 50–60%): the same inputs, rounded down by judgement instead of
   computed. Nothing in the evidence changed; the number moved only because the arithmetic is now
   written out. The stage is unaffected (still alpha; beta needs ~75% and `.prproj`).
@@ -305,10 +305,10 @@ niche requests among the bug reports about two to one, and nobody reports having
 ## Stage
 
 **Alpha.** It passes the core-workflow gate ([roadmap.md](roadmap.md#alpha-gate): all six of Premiere's core daily workflows work end to end on macOS and the project saves and reopens). Core workflows run end to end (import, edit, trim, colour, mix, caption, deliver,
-round-trip through XML / AAF), but ready-for-real-work is ~56%, below the ~75% beta bar, and the
+round-trip through XML / AAF), but ready-for-real-work is ~57%, below the ~75% beta bar, and the
 beta condition "opens and saves the target's main format reliably" fails outright:
 FilmCraft cannot open a `.prproj` (it reads Premiere's FCP7 XML / AAF / OTIO exports instead).
-Distance to beta: ~19 points of ready-for-real-work plus `.prproj` import, ~400–700 agent-hours:
+Distance to beta: ~18 points of ready-for-real-work plus `.prproj` import, ~400–700 agent-hours:
 
 | To reach beta | Hours |
 |---|---|
@@ -363,7 +363,7 @@ control surfaces), and validation in Avid Media Composer / Pro Tools.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-26 | minor | Plugins: audio effect hosting (VST3, CLAP, LV2, Audio Units on macOS; #7198), ~5% → ~15% and 200–400 h → 170–360 h as in ROADMAP.md; the weighted totals are not re-computed |
+| 2026-12-26 | minor | Plugins: audio effect hosting (VST3, CLAP, LV2, Audio Units on macOS; #7198), ~5% → ~15% and 200–400 h → 170–360 h as in ROADMAP.md; ready for real work re-computed with it, 56.0% → 56.5% (~57%, range 52–62%), and the dimension total's hours 1,550–2,750 → 1,520–2,710 (the stage table's hours not re-summed) |
 | 2026-10-12 | minor | Outdated entries corrected from merged work: AVI import (#650) and E-AC-3 decode (#647, via #788) removed from the failing lists; VP8 WebM decodes (#432, via #1064); localization "4 of 12" now 9 of 12 (localization-parity.md); scores and hours not re-measured |
 | 2026-10-24 | minor | Performance: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
 | 2026-10-10 | minor | Readiness table: hours to ~95% for each audience (full ~1,450–2,600, mainstream ~500–850, essentials ~180–350); full number confirmed as an additive weighted sum (no change) |
