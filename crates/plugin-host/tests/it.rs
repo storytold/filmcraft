@@ -258,7 +258,8 @@ fn a_library_only_a_project_names_is_never_loaded() {
     assert!(reason.as_deref().is_some_and(|r| r.contains("not in your scanned plug-ins")), "{reason:?}");
     // once the scan knows the plug-in, the scanned library runs, never the project's
     filmcraft_project::plugin::set_scanned(report.plugins.clone());
-    assert!(host.instantiate(&saved, SR as f32, 2, 1024).is_ok());
+    assert!(host.instantiate(&saved, SR as f32, 2, 1024).is_err(), "a descriptor that is not the scan's entry is refused");
+    assert!(running(&e).is_running(), "the project's effect runs the scanned plug-in");
     assert!(!loaded(), "the scanned library ran, not the planted one");
 }
 
@@ -355,4 +356,48 @@ fn every_clap_port_gets_a_buffer_and_wider_main_ports_are_refused() {
     set_ports(2, 1);
     assert!((lowered + 9.03 + 12.0).abs() < 0.5, "the side-chained plug-in ran: {lowered:.2} dB");
     assert!(refused.as_deref().is_some_and(|r| r.contains("6 channels")), "{refused:?}");
+}
+
+#[test]
+fn an_effect_runs_only_the_plugin_its_own_id_names() {
+    let _turn = turn();
+    let (_root, report) = scanned("identity");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // a project names an effect the scan does not know, with the scanned fixture's descriptor inside
+    let mut e = effect(&d, &[("0", -12.0)]);
+    e.effect = "plugin:clap:org.example.not-installed".into();
+    let mut fx = running(&e);
+    assert!(!fx.is_running(), "another plug-in's descriptor does not make it run");
+    let through = level(&mut fx);
+    assert!((through + 9.03).abs() < 0.05, "unchanged: {through:.2} dB");
+    let reason = filmcraft_project::plugin::missing_reason(&e.effect, e.plugin.as_deref());
+    assert!(reason.is_some(), "and it is missing");
+}
+
+#[test]
+fn the_host_refuses_a_descriptor_that_is_not_the_scans_entry() {
+    let _turn = turn();
+    let (_root, report) = scanned("layout");
+    let mut d = find(&report, PluginFormat::Clap).clone();
+    // the caller resolved an older entry, with another parameter layout
+    d.params.reverse();
+    d.params.push(d.params[0].clone());
+    let refused = filmcraft_plugin_host::Host.instantiate(&d, SR as f32, 2, 1024).err();
+    assert_eq!(refused.as_deref(), Some(filmcraft_render::plugins::LIST_CHANGED));
+}
+
+#[test]
+fn project_values_are_read_in_the_units_the_project_saved() {
+    let _turn = turn();
+    let (_root, report) = scanned("units");
+    let d = find(&report, PluginFormat::Clap).clone();
+    let mut e = effect(&d, &[("0", -12.0)]);
+    // the project was saved by a version whose Gain showed 0..1 for -24..12 dB: -12 dB is 1/3
+    let mut saved = d.clone();
+    saved.params[0].display = vec![0.0, 1.0];
+    e.plugin = Some(Box::new(saved));
+    e.params.get_mut("0").unwrap().value = ParamValue::Float(1.0 / 3.0);
+    let unity = level(&mut running(&effect(&d, &[])));
+    let lowered = level(&mut running(&e));
+    assert!((unity - lowered - 12.0).abs() < 0.5, "{unity:.2} dB, then {lowered:.2} dB");
 }

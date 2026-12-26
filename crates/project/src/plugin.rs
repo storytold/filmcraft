@@ -385,7 +385,10 @@ pub fn missing_reason(effect: &str, saved: Option<&PluginDescriptor>) -> Option<
     if is_scanned(effect) {
         return None;
     }
-    let d = saved.cloned().or_else(|| descriptor(effect))?;
+    // a saved copy naming another plug-in says nothing about this one
+    let Some(d) = saved.filter(|d| d.effect_id() == effect).cloned().or_else(|| descriptor(effect)) else {
+        return Some(format!("{effect} is not in your scanned plug-ins"));
+    };
     Some(if d.format != PluginFormat::AudioUnit && !d.path.is_empty() && std::path::Path::new(&d.path).exists() {
         format!("{} ({}) is not in your scanned plug-ins: add its folder and rescan to use it", d.name, d.format.name())
     } else if d.path.is_empty() {
@@ -397,6 +400,11 @@ pub fn missing_reason(effect: &str, saved: Option<&PluginDescriptor>) -> Option<
 
 fn leak(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())
+}
+
+/// The definition of descriptor `d` (one per distinct descriptor, see [`define`]).
+pub fn def_for(d: &PluginDescriptor) -> &'static EffectDef {
+    define(d)
 }
 
 /// Every definition leaked so far, by effect id: a descriptor seen before (two projects that

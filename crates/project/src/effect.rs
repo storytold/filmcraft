@@ -258,7 +258,12 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
 }
 
 impl EffectInstance {
+    /// The definition: for a plug-in effect, the one of the descriptor the instance was saved
+    /// with (its parameters and units, which its values are in), else the effect id's.
     pub fn def(&self) -> Option<&'static EffectDef> {
+        if let Some(d) = self.plugin.as_deref().filter(|d| d.effect_id() == self.effect) {
+            return Some(crate::plugin::def_for(d));
+        }
         find_effect(&self.effect)
     }
     pub fn param(&self, id: &str) -> Option<&Param> {

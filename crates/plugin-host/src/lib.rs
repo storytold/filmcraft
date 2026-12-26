@@ -107,6 +107,11 @@ mod native {
             let Some(local) = filmcraft_project::plugin::scanned_descriptor(&plugin.effect_id()) else {
                 return Err(NOT_SCANNED.into());
             };
+            // the caller's parameter indexes are those of the entry it resolved: a rescan that
+            // replaced it in between must not start a plug-in with another layout
+            if local != *plugin {
+                return Err(filmcraft_render::plugins::LIST_CHANGED.into());
+            }
             let plugin = &local;
             // a library still loaded from an earlier scan must not make an uninstalled plug-in look present
             if plugin.format != PluginFormat::AudioUnit && !Path::new(&plugin.path).exists() {

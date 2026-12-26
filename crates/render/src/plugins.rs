@@ -100,6 +100,9 @@ const POOL_PER_KEY: usize = 4;
 /// The plug-in effect in a chain: an instance, or a pass-through when the plug-in is missing.
 pub struct PluginEffect {
     key: PoolKey,
+    /// Per parameter index of the running plug-in (its scanned layout): how a project value
+    /// becomes the plug-in's value. The project's saved copy of the parameter when it has one
+    /// (the values were set in its units), else the scanned one.
     params: Vec<PluginParam>,
     index: HashMap<String, usize>,
     /// The value last sent per parameter (plug-in units), so unchanged values are not sent again.
@@ -188,62 +191,96 @@ impl AudioEffect for PluginEffect {
     }
 }
 
-/// The descriptor an instance runs: the scanned plug-in (it may have moved or gained parameters
-/// since the project was saved), else the copy the project keeps.
-pub fn descriptor_of(e: &EffectInstance) -> Option<PluginDescriptor> {
-    filmcraft_project::plugin::descriptor(&e.effect)
-        .filter(|_| filmcraft_project::plugin::is_scanned(&e.effect))
-        .or_else(|| e.plugin.as_deref().cloned())
-        .or_else(|| filmcraft_project::plugin::descriptor(&e.effect))
+/// The project's saved descriptor of `e`, when it describes the effect `e` names (a saved copy
+/// naming another plug-in is ignored: it never decides what runs, nor how values read).
+pub fn saved_descriptor(e: &EffectInstance) -> Option<&PluginDescriptor> {
+    e.plugin.as_deref().filter(|d| d.effect_id() == e.effect)
 }
+
+/// The descriptor an instance of `e` runs: only the plug-in the local scan found for the effect
+/// id `e` names (the project's copy is a reference, never authority to run anything).
+pub fn descriptor_of(e: &EffectInstance) -> Option<PluginDescriptor> {
+    filmcraft_project::plugin::scanned_descriptor(&e.effect)
+}
+
+/// Starts `d` through the host. The host starts only the scan's current entry for `d` and refuses
+/// a `d` that no longer is that entry (a rescan in between): then the current entry is resolved
+/// and started once more, so the instance's parameter indexes are always those of `d` returned.
+fn start(
+    h: &dyn PluginHost,
+    e: &EffectInstance,
+    d: PluginDescriptor,
+    sample_rate: u32,
+    channels: usize,
+) -> (PluginDescriptor, Result<Box<dyn PluginInstance>, String>) {
+    let first = h.instantiate(&d, sample_rate as f32, channels, MAX_BLOCK);
+    match first {
+        Err(why) if why == LIST_CHANGED => match descriptor_of(e) {
+            Some(now) => {
+                let again = h.instantiate(&now, sample_rate as f32, channels, MAX_BLOCK);
+                (now, again)
+            }
+            None => (d, Err(why)),
+        },
+        r => (d, r),
+    }
+}
+
+/// What a host answers when the descriptor it was given is no longer the scan's entry.
+pub const LIST_CHANGED: &str = "the plug-in list changed while starting it";
 
 /// The chain effect for a plug-in effect instance: a running instance, or a pass-through that
 /// records why the plug-in could not run.
 pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> PluginEffect {
-    let desc = descriptor_of(e);
-    let params = desc.as_ref().map(|d| d.params.clone()).unwrap_or_default();
+    let exec = descriptor_of(e);
     let generation = filmcraft_project::plugin::generation();
-    let path = desc.as_ref().map(|d| d.path.clone()).unwrap_or_default();
-    let key = (e.effect.clone(), path, sample_rate, channels, generation, layout(&params));
-    let index = params.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
-    let sent = params.iter().map(|p| p.default).collect();
     // reuse only what a fresh start would allow: the plug-in is still scanned and its file is there
-    let reusable = desc
-        .as_ref()
-        .is_some_and(|d| filmcraft_project::plugin::is_scanned(&e.effect) && (d.format == PluginFormat::AudioUnit || std::path::Path::new(&d.path).exists()));
+    let reusable = exec.as_ref().is_some_and(|d| d.format == PluginFormat::AudioUnit || std::path::Path::new(&d.path).exists());
     let (pooled, retired) = {
         let mut p = pool().lock().unwrap_or_else(|x| x.into_inner());
         // instances from before the last rescan are never taken again
         let old: Vec<PoolKey> = p.keys().filter(|k| k.4 != generation).cloned().collect();
         let retired: Vec<Vec<Box<dyn PluginInstance>>> = old.iter().filter_map(|k| p.remove(k)).collect();
-        (if reusable { p.get_mut(&key).and_then(Vec::pop) } else { None }, retired)
+        let pooled = exec.as_ref().filter(|_| reusable).and_then(|d| {
+            let key = (e.effect.clone(), d.path.clone(), sample_rate, channels, generation, layout(&d.params));
+            p.get_mut(&key).and_then(Vec::pop)
+        });
+        (pooled, retired)
     };
     // stopped outside the lock: stopping a plug-in may wait for its main thread
     drop(retired);
-    let instance = match (pooled, &desc) {
-        (Some(inst), _) => Some(inst),
-        (None, None) => {
-            filmcraft_project::plugin::set_failure(&e.effect, Some(format!("{} is not a known plug-in", e.effect)));
-            None
+    let (layout_desc, instance) = match (pooled, exec) {
+        (Some(inst), Some(d)) => (Some(d), Some(inst)),
+        (_, None) => {
+            // not scanned: pass through; the reason comes from `missing_reason`
+            (saved_descriptor(e).cloned().or_else(|| filmcraft_project::plugin::descriptor(&e.effect)), None)
         }
         (None, Some(d)) => match host() {
             None => {
                 filmcraft_project::plugin::set_failure(&e.effect, Some(format!("{} ({}): plug-ins cannot be hosted in this build", d.name, d.format.name())));
-                None
+                (Some(d), None)
             }
-            Some(h) => match h.instantiate(d, sample_rate as f32, channels, MAX_BLOCK) {
-                Ok(inst) => {
+            Some(h) => match start(&*h, e, d, sample_rate, channels) {
+                (d, Ok(inst)) => {
                     filmcraft_project::plugin::set_failure(&e.effect, None);
-                    Some(inst)
+                    (Some(d), Some(inst))
                 }
-                Err(why) => {
+                (d, Err(why)) => {
                     log::warn!("audio plug-in {}: {why}", d.name);
                     filmcraft_project::plugin::set_failure(&e.effect, Some(format!("{} ({}): {why}", d.name, d.format.name())));
-                    None
+                    (Some(d), None)
                 }
             },
         },
     };
+    let layout_params = layout_desc.as_ref().map(|d| d.params.clone()).unwrap_or_default();
+    let path = layout_desc.as_ref().map(|d| d.path.clone()).unwrap_or_default();
+    let key = (e.effect.clone(), path, sample_rate, channels, generation, layout(&layout_params));
+    let index = layout_params.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
+    let sent = layout_params.iter().map(|p| p.default).collect();
+    // values are read in the units the project saved them in
+    let saved = saved_descriptor(e);
+    let params = layout_params.into_iter().map(|p| saved.and_then(|s| s.param(&p.id)).cloned().unwrap_or(p)).collect();
     let mut fx = PluginEffect { key, params, index, sent, instance };
     // a pooled instance holds another clip's values: send every value again
     if let Some(inst) = fx.instance.as_mut() {
