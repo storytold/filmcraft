@@ -410,8 +410,19 @@ fn leak(s: &str) -> &'static str {
 }
 
 /// The definition of descriptor `d` (one per distinct descriptor, see [`define`]).
+///
+/// Unlike [`define`], it leaves the effect id's current definition alone: an instance saved with
+/// an older descriptor reads its own, while new instances keep the scanned one.
 pub fn def_for(d: &PluginDescriptor) -> &'static EffectDef {
-    define(d)
+    {
+        let map = defs().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((known, def)) = map.get(&d.effect_id())
+            && known == d
+        {
+            return def;
+        }
+    }
+    variant(d)
 }
 
 /// Every definition leaked so far, by effect id: a descriptor seen before (two projects that
@@ -430,9 +441,16 @@ fn define(d: &PluginDescriptor) -> &'static EffectDef {
     {
         return def;
     }
+    let def = variant(d);
+    map.insert(id, (d.clone(), def));
+    def
+}
+
+/// The definition of descriptor `d`, made (and leaked) the first time it is seen.
+fn variant(d: &PluginDescriptor) -> &'static EffectDef {
+    let id = d.effect_id();
     let mut seen = variants().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(&(_, def)) = seen.get(&id).and_then(|v| v.iter().find(|(known, _)| known == d)) {
-        map.insert(id, (d.clone(), def));
         return def;
     }
     let params = d
@@ -473,8 +491,7 @@ fn define(d: &PluginDescriptor) -> &'static EffectDef {
         float32: true,
         yuv: false,
     }));
-    seen.entry(id.clone()).or_default().push((d.clone(), def));
-    map.insert(id, (d.clone(), def));
+    seen.entry(id).or_default().push((d.clone(), def));
     def
 }
 
@@ -675,6 +692,24 @@ mod tests {
         set_scanned(vec![d]);
         assert!(crate::effect::find_effect_by_name("Gaussian Reverb").is_none(), "a foreign effect's name selects no plug-in");
         assert!(crate::effect::find_effect_by_name("plugin:clap:named").is_some(), "its own id does");
+        set_scanned(Vec::new());
+    }
+
+    #[test]
+    fn reading_an_instance_saved_with_an_older_descriptor_leaves_the_scanned_definition() {
+        let _turn = turn();
+        let scanned_one = gain("revised");
+        let mut older = scanned_one.clone();
+        older.params.truncate(1);
+        older.params[0].name = "Old Gain".into();
+        set_scanned(vec![scanned_one.clone()]);
+        let id = scanned_one.effect_id();
+        let inst = crate::effect::EffectInstance { plugin: Some(Box::new(older.clone())), ..crate::find_effect(&id).unwrap().instance() };
+        let own = inst.def().unwrap();
+        assert_eq!(own.params[0].label, "Old Gain", "the instance reads its own saved parameters");
+        let current = crate::find_effect(&id).unwrap();
+        assert_eq!(current.params.len(), scanned_one.params.len(), "new instances keep the scanned definition");
+        assert_ne!(current.params[0].label, "Old Gain");
         set_scanned(Vec::new());
     }
 }
