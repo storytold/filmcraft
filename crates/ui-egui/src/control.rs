@@ -576,12 +576,13 @@ fn scroll(ctx: &egui::Context, window: ViewportId, p: &Value) -> Result<(), Stri
 
 /// `ui.elements {prefix?}`: every node the access trees report whose automation key starts with
 /// `prefix`, in tree order: `{id: key, widgetId, rect: [x, y, w, h] | null, label}` (`widgetId` the
-/// node's id as `ui.focus`, `ui.click` and `ui.inspect` name it, decimal), the main window's
-/// first, then those of each floating window in its own OS window, which also carry `window`
-/// (`n` in `panel.float.<n>`) and a rect in that window's coordinates.
+/// node's id as `ui.focus`, `ui.click` and `ui.inspect` name it, decimal). An unmarked rectangle belongs to
+/// the window receiving input. Native Preferences is modal, so only its tree is available while it is open.
+/// In the editor, floating panels carry `window` (`n` in `panel.float.<n>`) and local coordinates.
 fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
     let host = WindowHost::of(ctx);
-    let main = host.access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    let window = input_window(app);
+    let tree = host.access_tree_view(window).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
     let mut rows = Vec::new();
     let mut add = |tree: &craft::ui::runtime::egui::access::AccessTree, window: Option<usize>| {
         // Reading order: the tree walked from its root, then any node no walk reaches.
@@ -609,12 +610,9 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
             rows.push(row);
         }
     };
-    add(&main, None);
-    let settings = input_window(app);
-    if settings != ViewportId::ROOT
-        && let Some(tree) = host.access_tree_view(settings)
-    {
-        add(&tree, None);
+    add(&tree, None);
+    if window != ViewportId::ROOT {
+        return Ok(Value::Array(rows));
     }
     for (panel, viewport) in &app.dock_windows {
         let window = app.ui.dock.floating.iter().position(|window| window.contains(panel));
@@ -676,7 +674,7 @@ fn menu_rows(nodes: &[craft::menu::Node], path: &mut Vec<String>, rows: &mut Vec
 }
 
 /// What a `ui.screenshot` captures, and in which window: `path` and `region` as the framework reads them (of the
-/// main window), or the region of the panel (`panel`) or keyed element (`id`) the request names, in the window that
+/// input window), or the region of the panel (`panel`) or keyed element (`id`) the request names, in the window that
 /// shows it.
 fn screenshot_params(app: &FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(ScreenshotParams, ViewportId), String> {
     let named = match (p.get("panel").and_then(Value::as_str), p.get("id").and_then(Value::as_str)) {
@@ -692,7 +690,7 @@ fn screenshot_params(app: &FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     rest.remove("panel");
     rest.remove("id");
     let mut params = ScreenshotParams::from_params(&Value::Object(rest))?;
-    let mut viewport = ViewportId::ROOT;
+    let mut viewport = input_window(app);
     if let Some(key) = named {
         if params.region.is_some() {
             return Err("`region` and `panel` or `id` exclude each other".into());
@@ -1192,8 +1190,23 @@ mod listener_tests {
 }
 
 #[cfg(test)]
-mod drag_tests {
+mod input_window_tests {
     use super::*;
+
+    #[test]
+    fn a_default_screenshot_follows_the_window_that_receives_input() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let shot = json!({"path":"shot.png", "panel":null});
+        assert_eq!(screenshot_params(&app, &ctx, &shot).unwrap().1, ViewportId::ROOT);
+        crate::panels::settings::open(&mut app, "general").unwrap();
+        let child = ViewportId::from_hash_of("preferences");
+        app.ui.settings.as_mut().unwrap().viewport = child;
+        assert_eq!(screenshot_params(&app, &ctx, &shot).unwrap().1, child);
+        assert_eq!(screenshot_params(&app, &ctx, &json!({})).unwrap().1, child);
+        app.ui.settings = None;
+        assert_eq!(screenshot_params(&app, &ctx, &shot).unwrap().1, ViewportId::ROOT);
+    }
 
     #[test]
     fn a_preferences_drag_stays_in_its_window_after_the_draft_closes() {

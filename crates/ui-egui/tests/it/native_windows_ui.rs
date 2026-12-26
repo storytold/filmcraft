@@ -256,15 +256,19 @@ fn control_reaches_preferences_in_its_own_window() {
     let mut d = Driver::new(5);
     d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     WINDOW.with(|w| w.borrow_mut().focused = true);
-    for action in ["settings.cancel", "settings.ok", "Escape"] {
+    for action in ["settings.cancel", "settings.ok", "Escape", "coordinates"] {
+        assert!(!d.elements("panel.Timeline").is_empty(), "the editor is addressable before opening Preferences");
         d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
         d.frames(4);
         assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_object());
         let (window, place) = WINDOW.with(|w| w.borrow().viewport.expect("Preferences window"));
         assert_ne!(window, egui::ViewportId::ROOT);
         let cancel = rect(&d.element("settings.cancel"));
+        assert!(d.elements("panel.Timeline").is_empty(), "blocked editor rectangles are not Preferences coordinates");
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, place.size()).contains_rect(cancel));
-        if action == "Escape" {
+        if action == "coordinates" {
+            d.ok("ui.click", json!({"x": cancel.center().x, "y": cancel.center().y}));
+        } else if action == "Escape" {
             let (req, reply) = ControlRequest::new("ui.key", json!({"key": action}));
             d.tx.send(req).unwrap();
             assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_null(), "the next request sees the editor");
