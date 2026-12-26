@@ -120,7 +120,7 @@ pub fn prepare(app: &mut FilmcraftApp) {
     let width = f64::from(sequence.settings.width) * crate::panels::monitor_view::pixel_aspect(app, crate::panels::monitor::Which::Program);
     let height = f64::from(sequence.settings.height);
     let frame = rate.frame_at(app.session.playhead());
-    let key = sampling_key(seq, frame, app.session.revision, &armed);
+    let key = sampling_key(seq, frame, app.session.monitor_revision(), &armed);
     let image = app.frames.get(&key);
     if image.is_none() {
         // the effect-off project is copied once per frame asked for: later passes ask again with the same copy, which
@@ -136,7 +136,7 @@ pub fn prepare(app: &mut FilmcraftApp) {
                 {
                     effect.enabled = false;
                 }
-                let project = Arc::new(project);
+                let project = Arc::new(app.session.as_monitored(project));
                 app.eyedropper.snapshot = Some((key, Arc::clone(&project)));
                 project
             }

@@ -39,6 +39,7 @@ fn entries(which: Which) -> Vec<(B, &'static str)> {
     }
     items.extend([(B::ExportFrame, "exportFrame"), (proxy, "media.toggleProxies")]);
     if !source {
+        items.push((B::custom_toggle("effects.muteAll", IconId::new("fx_off"), tl!("Mute All Effects")), "effects.muteAll"));
         items.push((B::Loop, "playback.loop"));
     }
     items
@@ -81,6 +82,7 @@ pub(crate) fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         playing,
         looping: loop_on(app, which),
         proxies: app.session.media.use_proxies(),
+        effects_muted: app.session.effects_muted(),
         saved,
         language: crate::i18n::generation(),
         events: Outbox::new(&mut events),
@@ -108,6 +110,7 @@ struct TransportProps<'a> {
     playing: bool,
     looping: bool,
     proxies: bool,
+    effects_muted: bool,
     saved: &'a [String],
     language: u64,
     events: Outbox<'a, TransportEvent>,
@@ -122,7 +125,12 @@ fn transport(props: &mut TransportProps<'_>, ui: &mut egui::Ui) {
     let ids: Vec<_> = entries.iter().map(|(button, id)| (button.clone(), *id)).collect();
     let mut edited = settings(saved, which);
     let reset = settings(&crate::state::MonitorView::default().transport_hidden, which);
-    let toggled: Vec<_> = entries.iter().filter(|(_, id)| *id == "media.toggleProxies" && props.proxies).map(|(b, _)| b.clone()).collect();
+    let is_on = |id: &str| match id {
+        "media.toggleProxies" => props.proxies,
+        "effects.muteAll" => props.effects_muted,
+        _ => false,
+    };
+    let toggled: Vec<_> = entries.iter().filter(|(_, id)| is_on(id)).map(|(b, _)| b.clone()).collect();
     let output = TransportBar::new(tl!("Transport"), &buttons)
         .settings(Bind::bound(&mut edited))
         .playing(props.playing)
@@ -221,6 +229,7 @@ mod tests {
                     playing: false,
                     looping: false,
                     proxies: false,
+                    effects_muted: false,
                     saved,
                     language: crate::i18n::generation(),
                     events: Outbox::new(&mut sent),

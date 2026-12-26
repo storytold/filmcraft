@@ -70,7 +70,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let frame = rate.frame_at(time);
     let rev = match target {
         Target::Item(i) => app.item_revision(i),
-        _ => app.session.render_revision(),
+        _ => app.session.monitor_revision(),
     };
     let channel = display.is_channel();
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
@@ -111,7 +111,10 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         app.session.prefs.playback.draft_decode && (use_gpu || mv.cpu_preview != craft_preview_policy::Mode::Accuracy),
     );
     let key = FrameKey { target, frame, size: size_key, revision: rev, draft };
-    let project = app.session.project.clone();
+    let project = match target {
+        Target::Item(_) => app.session.project.clone(),
+        _ => app.session.monitor_project(),
+    };
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
     // while playing, which way: frames on the other side of the playhead are not due yet
     let dir = playing.then(|| play_direction(speed));

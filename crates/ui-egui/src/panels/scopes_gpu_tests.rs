@@ -125,7 +125,8 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     app.ui.panels.scopes.shown = vec![ScopeKind::Histogram];
     app.ui.panels.scopes.color_space = ColorSpace::Rec709;
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
-    for frame in [0, 3] {
+    for (frame, muted) in [(0, false), (3, false), (3, true)] {
+        app.session.execute("effects.muteAll", serde_json::json!({"on": muted})).expect("mute effects");
         let time = app.session.sequence_rate().tick_of(frame);
         app.session.execute("playhead.set", serde_json::json!({"time": time.0})).expect("seek");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -137,10 +138,14 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
                 app.dock_area(ui, screen);
                 if let Some(shown) = app.program_picture()
                     && matches!(shown.target, Target::SequencePlan(_, _))
-                    && shown.frame == frame
+                    && (shown.frame, shown.revision) == (frame, app.session.monitor_revision())
                 {
                     let expected = live::trace_key(shown, ColorSpace::Rec709, ScopeKind::Histogram, &app.ui.panels.scopes);
-                    assert_eq!(app.rendered_scope_key("program-histogram"), Some((app.session.document_epoch, expected)), "shown frame {frame}");
+                    assert_eq!(
+                        app.rendered_scope_key("program-histogram"),
+                        Some((app.session.document_epoch, expected)),
+                        "shown frame {frame}, muted: {muted}"
+                    );
                     matched = true;
                 }
             });
@@ -153,6 +158,7 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
         }
     }
 
+    app.session.execute("effects.muteAll", serde_json::json!({"on": false})).expect("effects back on");
     let docked = app.ui.dock.clone();
     check_floating_scopes(app, &ctx, screen);
     app.ui.dock = docked;
