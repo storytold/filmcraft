@@ -30,6 +30,9 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
     for edit in &edits {
         apply_one(app, ctx, edit);
     }
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        app.tl.header_grab = None;
+    }
 }
 
 fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
@@ -94,9 +97,6 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 // that ends where it began keeps the set one.
                 let (set, drawn) = *app.tl.header_grab.get_or_insert((app.ui.timeline.header_w, *before));
                 app.ui.timeline.header_w = if (*w - drawn).abs() < 0.5 { set } else { *w };
-            }
-            if !ctx.input(|i| i.pointer.primary_down()) {
-                app.tl.header_grab = None;
             }
         }
         TimelineEdit::Divider(event) => {

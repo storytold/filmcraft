@@ -734,8 +734,8 @@ fn new_workspace_does_not_replace_a_workspace_saved_after_it_opened() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
-/// A click on the headers' edge leaves the set width alone and Escape during a drag of it puts back the width set before it, also where a narrow panel draws the
-/// headers narrower than that; a drag that is let go sets the width it reached.
+/// A click on the headers' edge leaves the set width alone, and Escape during a drag of it puts back the width set before
+/// it, also where a narrow panel draws the headers narrower than that; a drag that is let go sets the width it reached.
 #[test]
 fn escape_during_a_header_drag_keeps_the_set_header_width() {
     let data = data_dir("timeline-escape");
@@ -782,5 +782,56 @@ fn escape_during_a_header_drag_keeps_the_set_header_width() {
             assert_eq!(kept, dragged, "let go");
         }
     }
+    // the next drag, back to where the last one began, sets the width it reached: nothing is kept from that one
+    let [lanes_x, top, _, _] = d.element("timeline.tracks").unwrap();
+    let [_, first, _, _] = d.element("timeline.track.V2").unwrap();
+    let from = egui::pos2(lanes_x - 4.0, (top + first) / 2.0);
+    let mut send = |event| {
+        d.harness.input_mut().events.push(event);
+        d.harness.step();
+    };
+    send(egui::Event::PointerMoved(from));
+    send(button(from, true));
+    for step in 1..=6 {
+        send(egui::Event::PointerMoved(from + egui::vec2(step as f32 * 10.0, 0.0)));
+    }
+    send(button(from + egui::vec2(60.0, 0.0), false));
+    d.frames(3);
+    let back = d.app().ui.timeline.header_w;
+    assert!((400.0..500.0).contains(&back), "dragged back: {back}");
+    // a cancelled drag keeps nothing either: in a wider window, where the headers stand as set, a drag to the width the
+    // narrow one drew sets that width
+    d.app().ui.timeline.header_w = 1200.0;
+    d.frames(3);
+    let grip = |d: &mut Driver| {
+        let [lanes_x, top, _, _] = d.element("timeline.tracks").unwrap();
+        let [_, first, _, _] = d.element("timeline.track.V2").unwrap();
+        egui::pos2(lanes_x - 4.0, (top + first) / 2.0)
+    };
+    let send = |d: &mut Driver, event| {
+        d.harness.input_mut().events.push(event);
+        d.harness.step();
+    };
+    let narrow = grip(&mut d);
+    send(&mut d, egui::Event::PointerMoved(narrow));
+    send(&mut d, button(narrow, true));
+    send(&mut d, egui::Event::PointerMoved(narrow - egui::vec2(40.0, 0.0)));
+    let drawn = d.app().ui.timeline.header_w + 40.0;
+    send(&mut d, escape(true));
+    send(&mut d, escape(false));
+    send(&mut d, button(narrow - egui::vec2(40.0, 0.0), false));
+    d.harness.set_size(egui::vec2(2400.0, 1600.0));
+    d.frames(4);
+    let wide = grip(&mut d);
+    assert_eq!(d.app().ui.timeline.header_w, 1200.0, "cancelled");
+    let to = wide - egui::vec2(1200.0 - drawn, 0.0);
+    send(&mut d, egui::Event::PointerMoved(wide));
+    send(&mut d, button(wide, true));
+    send(&mut d, egui::Event::PointerMoved(to + egui::vec2(30.0, 0.0)));
+    send(&mut d, egui::Event::PointerMoved(to));
+    send(&mut d, button(to, false));
+    d.frames(3);
+    let narrowed = d.app().ui.timeline.header_w;
+    assert!((narrowed - drawn).abs() < 1.0, "narrowed in the wide window to {drawn}: {narrowed}");
     let _ = std::fs::remove_dir_all(&data);
 }
