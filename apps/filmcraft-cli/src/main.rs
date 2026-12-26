@@ -408,6 +408,8 @@ async fn cli() {
         return;
     }
     register_hardware_decoders();
+    // a project's audio plug-in effects render in exports as they play in the app
+    filmcraft_plugin_host::register();
     register_gpu_frame_renderer();
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
     match cmd {
