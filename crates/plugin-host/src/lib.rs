@@ -6,8 +6,10 @@
 //! engine's `plugins.scan` finds them.
 //!
 //! Plug-ins run in FilmCraft's process: a plug-in that crashes takes FilmCraft with it. Only
-//! effects are listed (instruments are skipped), and only their processing runs: their own editor
-//! windows are not opened; Effect Controls shows their parameters.
+//! effects are listed (instruments are skipped). On Linux with an X11 display the CLAP, VST3 and
+//! LV2 plug-ins' own editor windows open ([`filmcraft_render::plugins::PluginHost::open_editor`]),
+//! each on an instance apart from the ones that process; everywhere else Effect Controls shows
+//! their parameters.
 //!
 //! `unsafe` is denied crate-wide and allowed only in the FFI modules (`vst3`, `clap`, `lv2::ffi`, `au`),
 //! each block with a `// SAFETY:` comment; the public API is safe. On `wasm32` the crate

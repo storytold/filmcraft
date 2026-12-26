@@ -61,6 +61,8 @@ struct Xlib {
     change_property: unsafe extern "C" fn(*mut Display, c_ulong, c_ulong, c_ulong, c_int, c_int, *const u8, c_int) -> c_int,
     set_wm_protocols: unsafe extern "C" fn(*mut Display, c_ulong, *mut c_ulong, c_int) -> c_int,
     select_input: unsafe extern "C" fn(*mut Display, c_ulong, c_long) -> c_int,
+    get_geometry:
+        unsafe extern "C" fn(*mut Display, c_ulong, *mut c_ulong, *mut c_int, *mut c_int, *mut c_uint, *mut c_uint, *mut c_uint, *mut c_uint) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut Event) -> c_int,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
@@ -96,6 +98,7 @@ fn load() -> Option<Xlib> {
         change_property: symbol!(b"XChangeProperty\0"),
         set_wm_protocols: symbol!(b"XSetWMProtocols\0"),
         select_input: symbol!(b"XSelectInput\0"),
+        get_geometry: symbol!(b"XGetGeometry\0"),
         pending: symbol!(b"XPending\0"),
         next_event: symbol!(b"XNextEvent\0"),
         flush: symbol!(b"XFlush\0"),
@@ -175,9 +178,10 @@ impl Window {
         // SAFETY: an open display and its root window.
         let window = unsafe { (x.create_simple_window)(display, (x.default_root_window)(display), 0, 0, w, h, 0, 0, 0) };
         let title = CString::new(title.replace('\0', " ")).unwrap_or_default();
-        // SAFETY (the calls below): an open display, the window just created, NUL-terminated
-        // strings, and a property of `title`'s length in bytes.
-        let atom = |name: &std::ffi::CStr| unsafe { (x.intern_atom)(display, name.as_ptr(), 0) };
+        let atom = |name: &std::ffi::CStr| {
+            // SAFETY: an open display and a NUL-terminated name.
+            unsafe { (x.intern_atom)(display, name.as_ptr(), 0) }
+        };
         let (protocols, delete, net_name, utf8) = (atom(c"WM_PROTOCOLS"), atom(c"WM_DELETE_WINDOW"), atom(c"_NET_WM_NAME"), atom(c"UTF8_STRING"));
         // SAFETY: as above.
         unsafe { (x.store_name)(display, window, title.as_ptr()) };
@@ -211,6 +215,15 @@ impl Window {
         }
     }
 
+    /// The size of another window: a plug-in's editor that did not ask for one.
+    pub(crate) fn size_of(&self, window: c_ulong) -> Option<(u32, u32)> {
+        let (mut root, mut x, mut y, mut width, mut height, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0);
+        // SAFETY: our open display; every out-pointer is writable. A window that does not exist is
+        // an X error, which our handler logs, and a zero status.
+        let ok = unsafe { (self.x.get_geometry)(self.display, window, &mut root, &mut x, &mut y, &mut width, &mut height, &mut border, &mut depth) };
+        (ok != 0 && width > 0 && height > 0).then_some((width, height))
+    }
+
     pub(crate) fn raise(&mut self) {
         if !SHOWN.load(Ordering::Relaxed) {
             return;
@@ -234,15 +247,12 @@ impl Window {
                 CLIENT_MESSAGE => {
                     // SAFETY: the type says which member it is.
                     let m = unsafe { event.client };
-                    if m.message_type == self.protocols && m.data[0] as c_ulong == self.delete {
-                        self.gone = true;
-                    }
+                    self.gone |= m.message_type == self.protocols && m.data[0] as c_ulong == self.delete;
                 }
                 DESTROY_NOTIFY => {
                     // SAFETY: as above.
-                    if unsafe { event.destroy }.window == self.window {
-                        self.gone = true;
-                    }
+                    let destroyed = unsafe { event.destroy };
+                    self.gone |= destroyed.window == self.window;
                 }
                 _ => {}
             }
@@ -313,6 +323,9 @@ mod tests {
         set_shown(false);
         let mut w = Window::create("FilmCraft test é", 200, 100).unwrap();
         assert!(w.pump(), "open");
+        // another connection's window, as a plug-in's editor is, gives its size
+        let other = Window::create("child", 321, 123).unwrap();
+        assert_eq!(w.size_of(other.id()), Some((321, 123)));
         // what a window manager sends when the close button is pressed
         type Send = unsafe extern "C" fn(*mut Display, c_ulong, c_int, c_long, *mut Event) -> c_int;
         // SAFETY: Xlib's function, with its signature.

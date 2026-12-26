@@ -367,6 +367,13 @@ fn open_here(
         _resize: resize,
         _lib: lib,
     };
+    // a UI that asked for no size keeps the one its own window was made with
+    if editor.asked.borrow().resize.is_none()
+        && !widget.is_null()
+        && let Some((w, h)) = editor.window.size_of(widget as usize as std::ffi::c_ulong)
+    {
+        editor.window.resize(w, h);
+    }
     for (index, value) in values.iter().enumerate() {
         editor.set_param(index, *value);
     }

@@ -315,10 +315,8 @@ impl Hosted for Editor {
 impl Drop for Editor {
     fn drop(&mut self) {
         // the plug-in's editor goes before the window it is embedded in (fields drop in order)
-        let destroy = self.created.and_then(|g| {
-            // SAFETY: the extension's struct, valid while the plug-in lives.
-            unsafe { (*g).destroy }
-        });
+        // SAFETY: the extension's struct, valid while the plug-in lives.
+        let destroy = self.created.and_then(|g| unsafe { (*g).destroy });
         if let Some(destroy) = destroy {
             // SAFETY: a created editor, destroyed once, on the main thread.
             unsafe { destroy(self.plugin.plugin) };
@@ -369,8 +367,8 @@ fn open_here(d: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn 
     // SAFETY: the extension's struct, valid while the plug-in (owned by `editor`) lives.
     let g = unsafe { &*gui };
     let (Some(create), Some(set_parent)) = (g.create, g.set_parent) else { return Err("an incomplete editor".into()) };
-    // SAFETY (the calls below): a valid plug-in and its own extension, on the main thread, in the
-    // order the gui extension gives.
+    // the calls below are made on the main thread, in the order the gui extension gives
+    // SAFETY: a valid plug-in and its own extension.
     if !unsafe { create(raw, CLAP_WINDOW_API_X11.as_ptr(), false) } {
         return Err("the editor could not be created".into());
     }
