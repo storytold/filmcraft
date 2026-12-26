@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::panels::folder_walk::{self, Walk};
 
 pub mod columns;
 pub mod entries;
@@ -214,6 +215,17 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::ui::layout_components::Stack;
 
     let ctx = ui.ctx().clone();
+    // The mouse's Back and Forward buttons over the panel.
+    if let Some(walk) = folder_walk::pressed(ui) {
+        let (way, any) = match walk {
+            Walk::Back => ("back", !app.session.browser.back.is_empty()),
+            Walk::Forward => ("forward", !app.session.browser.forward.is_empty()),
+        };
+        if any {
+            exec(app, &ctx, "mediaBrowser.navigate", json!({(way): true}));
+            refresh(&ctx);
+        }
+    }
     let dir = mb::current_dir(&app.session);
     let prefs = app.session.prefs.media_browser.clone();
     // The tree's saved width is a share of the panel's room.
