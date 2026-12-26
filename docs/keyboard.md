@@ -114,8 +114,9 @@ The side buttons of a mouse (usually buttons 4 and 5) walk the folders of the pa
 pointer, whether or not it has the focus:
 
 - **Project panel and bin panels:** Back shows the folder shown before, Forward returns. Each panel
-  keeps its own list of up to 64 folders each way, in memory only; it is gone when the panel closes
-  or another project opens. Deleted bins are passed over.
+  keeps its own list of up to 64 folders each way, in memory only. The Project panel keeps its list
+  while it is closed. Another project starts with empty lists, and so does a new bin tab or bin
+  window, also for a bin whose tab or window you closed before. Deleted bins are passed over.
 - **Media Browser:** the same as its Go Back and Go Forward buttons.
 
 Over other panels, under a menu or a dialog, and with nowhere to go, the buttons do nothing. They
