@@ -795,6 +795,9 @@ pub(crate) fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: 
         }
     }
 
+    crate::warn_saved_fades(tracks.iter().map(|&(kind, idx, _)| &seq.tracks(kind)[idx]), report, opts.edl.effect_names);
+    crate::warn_saved_bars(tracks.iter().map(|&(kind, idx, _)| &seq.tracks(kind)[idx]), report, opts.edl.effect_names);
+    crate::warn_saved_brighter(tracks.iter().map(|&(kind, idx, _)| &seq.tracks(kind)[idx]), report, opts.edl.effect_names);
     for (kind, idx, ch) in tracks {
         let context = TrackExport { kind, index: idx, channel: ch, track: &seq.tracks(kind)[idx], rate };
         events.extend(track_events(&mut x, &context, report));
@@ -981,6 +984,60 @@ AUD 2\n\
         assert!(shared_edl::parse_event_line("* comment").is_none());
         assert!(shared_edl::parse_tc("01;00;00;02").unwrap().df);
     }
+    /// EDL export/read-back with EFFECT NAME on and off, for a saved (pre-flag) and a current
+    /// Exponential Fade. With names on, the name round-trips and the warning is the curve one;
+    /// with names off only `D` is written, so audio reads back Constant Power and video Cross
+    /// Dissolve, and the warning says so instead of promising the current curve.
+    #[test]
+    fn edl_effect_names_on_and_off_round_trip_saved_and_current_fades() {
+        const TWO_CUTS: &str = "TITLE: Fades\nFCM: NON-DROP FRAME\n\
+001  A001     A     C        00:00:00:00 00:00:04:00 01:00:00:00 01:00:04:00\n\
+002  A001     A     C        01:00:03:00 01:00:04:00 01:00:03:00 01:00:04:00\n\
+002  A002     A     D 010    00:00:00:00 00:00:04:00 01:00:04:00 01:00:08:00\n";
+        let (mut imp, _) = crate::import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let seq_id = imp.sequences[0];
+        let seq = imp.project.sequence_mut(seq_id).unwrap();
+        assert_eq!(seq.audio_tracks[0].transitions.len(), 1);
+        let make = |saved: bool| {
+            let mut e = find_effect("exponential_fade").unwrap().instance();
+            if saved {
+                e.params.remove(filmcraft_project::effect::REFERENCE_FADE);
+            }
+            e
+        };
+        let firsts: Vec<(bool, bool)> = vec![(true, true), (true, false), (false, true), (false, false)];
+        for (saved, names) in firsts {
+            let seq = imp.project.sequence_mut(seq_id).unwrap();
+            seq.audio_tracks[0].transitions[0].effect = make(saved);
+            let mut opts = ExportOptions::default();
+            opts.edl.effect_names = names;
+            opts.edl.audio_tracks = vec![0];
+            opts.edl.video_track = None;
+            let (bytes, report) = crate::export(&imp.project, seq_id, Format::Edl, &opts).unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            assert_eq!(text.contains("EFFECT NAME"), names, "saved={saved} names={names}:\n{text}");
+            if names {
+                assert!(text.contains("EFFECT NAME: EXPONENTIAL FADE"), "saved={saved}:\n{text}");
+                if saved {
+                    assert!(report.mentions("gets the current curve"), "saved={saved}: {report:?}");
+                } else {
+                    assert!(!report.mentions("Exponential Fade"), "current fade should not warn: {report:?}");
+                }
+            } else if saved {
+                assert!(report.mentions("reads back as Constant Power on audio"), "saved={saved}: {report:?}");
+                assert!(!report.mentions("gets the current curve"), "saved={saved}: {report:?}");
+            }
+            let (back, _) = crate::import(text.as_bytes(), Format::Edl, None).unwrap();
+            let back_seq = back.project.sequence(back.sequences[0]).unwrap();
+            let got = &back_seq.audio_tracks[0].transitions[0].effect;
+            assert_eq!(got.effect, if names { "exponential_fade" } else { "constant_power" }, "saved={saved} names={names}");
+            if names && saved {
+                // The name is read back, so the current curve flag is applied on import.
+                assert_eq!(got.params.get(filmcraft_project::effect::REFERENCE_FADE).map(|p| &p.value), Some(&ParamValue::Bool(true)));
+            }
+        }
+    }
+
     #[test]
     fn shared_parser_preserves_filmcraft_diagnostic_budget() {
         let text = (0..crate::MAX_REPORT_ENTRIES + 10).map(|i| format!("unrecognized-{i}\n")).collect::<String>();

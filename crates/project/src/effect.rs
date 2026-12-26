@@ -93,6 +93,15 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if has_reference_fade(self.id) {
+            params.insert(REFERENCE_FADE.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if has_reference_bars(self.id) {
+            params.insert(REFERENCE_BARS.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if has_reference_brighter(self.id) {
+            params.insert(REFERENCE_BRIGHTER.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -153,6 +162,48 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect's curve was changed to
+/// match the reference: Exponential Fade's symmetric gains (#6468). [`EffectDef::instance`] writes
+/// it on every new instance of the effects [`has_reference_fade`] names, so every path that
+/// builds an instance from the definition gets it. An instance saved without it keeps the curve it
+/// was made with, so opening a saved project never changes its sound. Like [`REFERENCE_SIGN`] it
+/// is not a declared parameter: no panel shows it, the parameter commands refuse it, and Reset
+/// leaves it as it is.
+pub const REFERENCE_FADE: &str = "reference_fade";
+
+/// Whether new instances of `effect` carry [`REFERENCE_FADE`].
+pub fn has_reference_fade(effect: &str) -> bool {
+    effect == "exponential_fade"
+}
+
+/// Hidden per-instance flag, `true` on an Iris Cross made after it was changed to draw the
+/// reference's bars (#6353): both run the whole frame from the first frame and only thicken.
+/// [`EffectDef::instance`] writes it on every new instance of the effects [`has_reference_bars`]
+/// names, so every path that builds an instance from the definition gets it. An instance saved
+/// without it keeps the cross that grows from the centre, so opening a saved project never changes
+/// its picture. Like [`REFERENCE_SIGN`] it is not a declared parameter: no panel shows it, the
+/// parameter commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_BARS: &str = "reference_bars";
+
+/// Whether new instances of `effect` carry [`REFERENCE_BARS`].
+pub fn has_reference_bars(effect: &str) -> bool {
+    effect == "iris_cross"
+}
+
+/// Hidden per-instance flag, `true` on a Non-Additive Dissolve made after it was changed to keep
+/// the brighter of the two unscaled pictures for the whole transition, as the reference does
+/// (#6357). [`EffectDef::instance`] writes it on every new instance of the effects
+/// [`has_reference_brighter`] names, so every path that builds an instance from the definition
+/// gets it. An instance saved without it keeps fading each side before comparing, so opening a
+/// saved project never changes its picture. Like [`REFERENCE_SIGN`] it is not a declared
+/// parameter: no panel shows it, the parameter commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_BRIGHTER: &str = "reference_brighter";
+
+/// Whether new instances of `effect` carry [`REFERENCE_BRIGHTER`].
+pub fn has_reference_brighter(effect: &str) -> bool {
+    effect == "non_additive_dissolve"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1226,7 +1277,17 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [
+                    REFERENCE_SIGN,
+                    REFERENCE_STEREO,
+                    CONVOLUTION_ROOM_DECAY,
+                    REFERENCE_LIGHT_LEAKS,
+                    FFT_LINEAR_HZ,
+                    REFERENCE_FADE,
+                    REFERENCE_BARS,
+                    REFERENCE_BRIGHTER
+                ]
+                .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
