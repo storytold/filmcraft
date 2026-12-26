@@ -774,6 +774,8 @@ fn language_commands_switch_and_persist_without_a_document() {
     ] {
         switch_and_check(&mut app, &ctx, name, code, own, earlier);
     }
+    switch_and_check(&mut app, &ctx, "mongolian", "mn", "Монгол", Some(("app.language.bosnian", "Bosanski")));
+    assert_labels(&app, &[("file.open", "Төсөл нээх…")]);
     switch(&mut app, &ctx, "app.language.english");
     assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
 }
@@ -798,6 +800,7 @@ fn system_language_preference_uses_the_host_languages() {
         "pt-br" => "pt-BR",
         "sv" => "sv-FI",
         "tr" => "tr_TR.UTF-8",
+        "mn" => "mn-MN",
         "ru" => "ru-RU",
         "uk" => "uk-UA",
         "hi" => "hi_IN.UTF-8",
@@ -980,13 +983,14 @@ fn japanese_needs_an_installed_font() {
 /// Every letter of each Latin and Cyrillic language FilmCraft offers, with its quotation marks,
 /// even ones no catalog row uses yet. CJK languages need an installed face
 /// (`japanese_needs_an_installed_font`, `chinese_switches_and_persists_or_is_refused_without_a_font`).
-const ALPHABETS: [(&str, &str); 12] = [
+const ALPHABETS: [(&str, &str); 13] = [
     ("bs", "ČĆĐŠŽčćđšž„“”"),
     ("cs", "ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž„“‚‘’"),
     ("de", "ÄÖÜäöüß„“‚‘"),
     ("fr", "ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸàâæçéèêëîïôœùûüÿ«»’"),
     ("id", ""),
     ("it", "ÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú"),
+    ("mn", "АБВГДЕЁЖЗИЙКЛМНОӨПРСТУҮФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмноөпрстуүфхцчшщъыьэюя«»"),
     ("pl", "ĄĆĘŁŃÓŚŹŻąćęłńóśźż„”"),
     ("pt-br", "ÁÂÃÀÇÉÊÍÓÔÕÚÜáâãàçéêíóôõúü"),
     ("ru", "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя«»"),

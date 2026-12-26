@@ -55,6 +55,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.portuguese", "Português (Brasil)", ["Edit", "Language"], None),
     uic!("app.language.swedish", "Svenska", ["Edit", "Language"], None),
     uic!("app.language.turkish", "Türkçe", ["Edit", "Language"], None),
+    uic!("app.language.mongolian", "Монгол", ["Edit", "Language"], None),
     uic!("app.language.russian", "Русский", ["Edit", "Language"], None),
     uic!("app.language.ukrainian", "Українська", ["Edit", "Language"], None),
     uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
@@ -239,6 +240,7 @@ pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("app.language.traditionalChinese", "zh-tw"),
     ("app.language.german", "de"),
+    ("app.language.mongolian", "mn"),
     ("app.language.russian", "ru"),
     ("app.language.french", "fr"),
     ("app.language.indonesian", "id"),

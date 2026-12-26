@@ -1,0 +1,8 @@
+asset:        mn.tsv
+title:        Mongolian interface translation catalog
+author:       FilmCraft contributors and craft-i18n Mongolian contributors
+source:       Original work and shared Mongolian wording from craft-i18n@76b59f6e (locales/mn/common.tsv and locales/mn/photocraft.tsv)
+license:      MIT OR Apache-2.0
+license-file: LICENSE-MIT and LICENSE-APACHE
+added:        2026-12-24
+notes:        AI-assisted translations of English FilmCraft strings, shared with craft-i18n. Native-speaker review pending.
