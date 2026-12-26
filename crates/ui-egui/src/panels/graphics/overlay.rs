@@ -271,11 +271,17 @@ pub(super) fn run_actions(app: &mut FilmcraftApp, actions: Vec<(String, Value)>)
             Some(c) => (c.to_string(), true),
             None => (cmd, false),
         };
+        let before = app.session.undo_mark();
         match app.session.execute(&cmd, p) {
             Ok(r) => {
                 if then_edit && let (Some(c), Some(l)) = (r["clip"].as_u64(), r["layer"].as_u64()) {
                     app.ui.focused = crate::dock::PanelKind::Program;
                     super::session::start(app, c, l as usize, craft::text::ui::editor::TextSelection::caret_at(0));
+                    let made = app.session.undo_mark();
+                    let produced = std::sync::Arc::downgrade(&app.session.project);
+                    if let Some(edit) = &mut app.ui.gfx_edit {
+                        edit.created = Some(crate::state::MadeLayer { before, made, after: made, produced });
+                    }
                 }
             }
             Err(e) => app.ui.status = e.to_string(),

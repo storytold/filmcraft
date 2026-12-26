@@ -833,6 +833,33 @@ pub struct UiState {
     pub media_browser: crate::panels::media_browser::MediaBrowserUi,
 }
 
+/// Where the undo history stood around a layer the Type tool made.
+#[derive(Clone, Debug)]
+pub struct MadeLayer {
+    /// Before the layer was made.
+    pub before: filmcraft_engine::UndoMark,
+    /// Right after it was made.
+    pub made: filmcraft_engine::UndoMark,
+    /// After the text session's own last step.
+    pub after: filmcraft_engine::UndoMark,
+    /// The project that step made. Undo and another edit put `after` back on top; only Redo brings this back with it.
+    pub produced: std::sync::Weak<filmcraft_project::Project>,
+}
+
+impl MadeLayer {
+    /// Whether only the session's own steps are on top of the history.
+    pub(crate) fn on_top(&self, session: &filmcraft_engine::Session) -> bool {
+        let top = session.undo_mark();
+        top == self.made || (top == self.after && std::ptr::eq(self.produced.as_ptr(), std::sync::Arc::as_ptr(&session.project)))
+    }
+}
+
+impl PartialEq for MadeLayer {
+    fn eq(&self, other: &Self) -> bool {
+        (self.before, self.made, self.after) == (other.before, other.made, other.after) && self.produced.ptr_eq(&other.produced)
+    }
+}
+
 /// The text layer being edited on the Program monitor: caret and selection anchor are char
 /// offsets into the layer's text.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -865,6 +892,10 @@ pub struct GfxEdit {
     /// same clip and layer ids.
     #[serde(skip)]
     pub epoch: Option<u64>,
+    /// Set for a layer the Type tool made: a session that ends with its text empty takes the layer (and its new clip)
+    /// away again.
+    #[serde(skip)]
+    pub created: Option<MadeLayer>,
 }
 
 fn shown() -> bool {

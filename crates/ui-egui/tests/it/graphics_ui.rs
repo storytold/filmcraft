@@ -129,6 +129,239 @@ fn type_tool_edit_style_and_move() {
     d.shot("shape-layer");
 }
 
+/// A text edit lasts while its graphic plays: once the playhead leaves the clip, before its start or past its end, the
+/// edit ends, the picture has no text box, and typing changes no title that is off screen.
+#[test]
+fn a_text_edit_ends_when_the_playhead_leaves_its_graphic() {
+    for before in [true, false] {
+        let mut d = Driver::demo();
+        let (clip, _) = click_an_empty_title(&mut d);
+        d.ok("ui.type", json!({"text": "Hi"}));
+        d.frames(3);
+        assert!(d.has("program.textEdit"), "the premise: the title is being edited");
+        let (start, end) = clip_span(&mut d, clip);
+        let away = if before { start / 2 } else { end + (end - start) };
+        assert!(away < start || away >= end, "the premise: a time off the clip");
+        d.exec("playhead.set", json!({"time": away}));
+        d.frames(3);
+        assert!(d.app().ui.gfx_edit.is_none(), "the edit ended off the clip (before its start: {before})");
+        assert!(!d.has("program.textEdit"), "no text box on a picture without the text (before its start: {before})");
+        d.ok("ui.type", json!({"text": "ZZ"}));
+        d.frames(2);
+        let after = d.exec("graphics.list", json!({"clip": clip}));
+        assert_eq!(after["layers"][0]["text"], "Hi", "typing off the clip left the title alone (before its start: {before})");
+    }
+}
+
+/// The start and end of clip `clip`, in ticks.
+fn clip_span(d: &mut Driver, clip: u64) -> (i64, i64) {
+    let (_, it) = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap();
+    (it.start.0, it.end().0)
+}
+
+/// The clips on the video tracks, and the undo steps.
+fn clips_and_steps(d: &mut Driver) -> (usize, Vec<Value>) {
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clips = seq["video"].as_array().into_iter().flatten().map(|track| track["items"].as_array().map_or(0, Vec::len)).sum();
+    let hist = d.exec("history.list", json!({}));
+    (clips, hist["undo"].as_array().cloned().unwrap_or_default())
+}
+
+/// A Type tool click on the demo's Program monitor at 2 s: the graphic's clip, and what was there before the click.
+fn click_an_empty_title(d: &mut Driver) -> (u64, (usize, Vec<Value>)) {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let before = clips_and_steps(d);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.4}));
+    d.frames(3);
+    let clip = d.app().ui.gfx_edit.as_ref().expect("the click starts a text edit").clip;
+    (clip, before)
+}
+
+/// The kinds of the layers of graphic clip `clip`.
+fn layer_kinds(d: &mut Driver, clip: u64) -> Vec<String> {
+    let list = d.exec("graphics.list", json!({"clip": clip}));
+    list["layers"].as_array().unwrap().iter().map(|layer| layer["kind"].as_str().unwrap().to_lowercase()).collect()
+}
+
+/// Leaves the Type tool, which ends the text edit.
+fn end_by_tool_change(d: &mut Driver) {
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_none(), "leaving the Type tool ends the edit");
+}
+
+#[test]
+fn a_type_tool_click_with_nothing_typed_leaves_no_graphic_behind() {
+    let mut d = Driver::demo();
+    let (_, before) = click_an_empty_title(&mut d);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert_eq!(clips_and_steps(&mut d), before, "Escape on an empty text leaves no clip and no step");
+    // a second stray click ended by a tool change
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.6, "y": pic[1] + pic[3] * 0.6}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_some(), "the premise: a new title is open");
+    end_by_tool_change(&mut d);
+    assert_eq!(clips_and_steps(&mut d), before, "stray clicks leave no clip and no step");
+    let hist = d.exec("history.list", json!({}));
+    assert!(hist["redo"].as_array().is_none_or(Vec::is_empty), "nothing to redo: {hist}");
+}
+
+/// A layer added while an empty title is being edited stays when the edit ends; only the empty text layer goes.
+#[test]
+fn ending_an_empty_title_keeps_a_rectangle_added_meanwhile() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    d.reveal("graphics.NewRectangle");
+    d.ok("ui.click", json!({"id": "graphics.NewRectangle"}));
+    d.frames(3);
+    assert_eq!(layer_kinds(&mut d, clip).len(), 2, "the premise: the rectangle joined the title");
+    assert!(d.app().ui.gfx_edit.is_some(), "the premise: the title is still being edited");
+    end_by_tool_change(&mut d);
+    assert_eq!(layer_kinds(&mut d, clip), ["rectangle"]);
+    assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
+}
+
+/// Another edit of an empty title's layer is not the session's own: the empty layer goes with its clip as a step of
+/// its own, and the history keeps the other edit.
+#[test]
+fn an_empty_title_changed_meanwhile_is_cleared_as_its_own_step() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"opacity": 50}}));
+    d.frames(2);
+    let steps = clips_and_steps(&mut d).1.len();
+    end_by_tool_change(&mut d);
+    let after = clips_and_steps(&mut d);
+    assert_eq!(after.0, before.0, "the empty title's clip is gone");
+    assert_eq!(after.1.len(), steps + 1, "as one step on top of the other edit");
+}
+
+/// Typing into an empty title and undoing it puts the history back where the typing started. A rectangle added then is
+/// not the title's own step: ending the edit takes only the empty text layer.
+#[test]
+fn a_rectangle_added_after_undoing_the_typing_stays_when_the_edit_ends() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    d.ok("ui.type", json!({"text": "ZZ"}));
+    d.frames(3);
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert!(d.app().ui.gfx_edit.is_some(), "the premise: the title is still being edited");
+    d.reveal("graphics.NewRectangle");
+    d.ok("ui.click", json!({"id": "graphics.NewRectangle"}));
+    d.frames(3);
+    end_by_tool_change(&mut d);
+    assert_eq!(layer_kinds(&mut d, clip), ["rectangle"]);
+    assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
+}
+
+/// Undo and Redo of the typing leave the session's own step on top: emptied then, the title still goes with its steps.
+#[test]
+fn an_emptied_title_leaves_no_step_after_undo_and_redo_of_its_typing() {
+    let mut d = Driver::demo();
+    let (_, before) = click_an_empty_title(&mut d);
+    d.ok("ui.type", json!({"text": "ZZ"}));
+    d.frames(3);
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    d.exec("edit.redo", json!({}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "A", "command": true}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    end_by_tool_change(&mut d);
+    assert_eq!(clips_and_steps(&mut d), before, "no clip and no step left");
+}
+
+/// An empty title goes when the playhead leaves its clip, set there or played there, and leaves no step behind.
+#[test]
+fn an_empty_title_goes_when_the_playhead_leaves_its_clip() {
+    for play in [false, true] {
+        let mut d = Driver::demo();
+        let (clip, before) = click_an_empty_title(&mut d);
+        let end = clip_span(&mut d, clip).1;
+        if play {
+            let frame = d.app().session.sequence_rate().frame_duration();
+            d.exec("playhead.set", json!({"time": end - 3 * frame.0}));
+            d.frames(2);
+            assert!(d.app().ui.gfx_edit.is_some(), "the premise: still inside the clip");
+            d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+            d.wait_until("playback to leave the clip", |d| d.app().ui.gfx_edit.is_none());
+            d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+        } else {
+            d.exec("playhead.set", json!({"time": end}));
+        }
+        d.frames(3);
+        assert!(d.app().ui.gfx_edit.is_none(), "played: {play}");
+        assert_eq!(clips_and_steps(&mut d), before, "no clip and no step is left (played: {play})");
+    }
+}
+
+/// An edit that starts on another layer ends the one before it, so its empty title goes; one that starts again on the
+/// same layer keeps track of the title it made. `ui.set {gfxEdit: null}` ends an edit too.
+#[test]
+fn an_empty_title_goes_when_another_edit_takes_over() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 0, "anchor": 0}}));
+    d.frames(2);
+    d.ok("ui.set", json!({"gfxEdit": null}));
+    d.frames(2);
+    assert_eq!(clips_and_steps(&mut d), before, "started again on its own layer, then ended");
+
+    let (clip, _) = click_an_empty_title(&mut d);
+    d.exec("graphics.newText", json!({"clip": clip, "text": "Other", "position": [200, 200]}));
+    d.frames(2);
+    assert!(d.app().ui.gfx_edit.is_some(), "the premise: the empty title is still being edited");
+    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 1, "caret": 0, "anchor": 0}}));
+    d.frames(2);
+    assert_eq!(layer_kinds(&mut d, clip).len(), 1, "the empty layer went");
+    let edit = d.app().ui.gfx_edit.as_ref().map(|edit| (edit.clip, edit.layer));
+    assert_eq!(edit, Some((clip, 0)), "the new edit follows its layer to its new place");
+}
+
+/// A title emptied at one keyframe still has text at another, so it stays.
+#[test]
+fn a_title_with_text_at_another_keyframe_stays() {
+    let mut d = Driver::demo();
+    let (clip, before) = click_an_empty_title(&mut d);
+    d.ok("ui.type", json!({"text": "Hi"}));
+    d.frames(3);
+    d.exec("effects.toggleAnimation", json!({"clip": clip, "effect": "graphic_text", "param": "text"}));
+    d.exec("playhead.set", json!({"seconds": 3}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "A", "command": true}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert_eq!(d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["text"], "", "the premise: empty here");
+    end_by_tool_change(&mut d);
+    assert_eq!(clips_and_steps(&mut d).0, before.0 + 1, "the graphic stays");
+}
+
+/// A track locked while its empty title is being edited keeps it.
+#[test]
+fn an_empty_title_on_a_track_locked_meanwhile_stays() {
+    let mut d = Driver::demo();
+    let (clip, _) = click_an_empty_title(&mut d);
+    d.reveal("graphics.NewRectangle");
+    d.ok("ui.click", json!({"id": "graphics.NewRectangle"}));
+    d.frames(3);
+    let track = {
+        let sequence = d.app().session.active_sequence().unwrap();
+        sequence.find_item(filmcraft_project::ClipId(clip)).unwrap().0.0
+    };
+    d.exec("timeline.setTrack", json!({"track": track, "locked": true}));
+    d.frames(2);
+    end_by_tool_change(&mut d);
+    assert_eq!(layer_kinds(&mut d, clip).len(), 2, "a locked track is left alone");
+}
+
 /// The value of `param` on the text layer of graphic clip `clip`, at its first frame.
 fn text_param(d: &mut Driver, clip: u64, param: &str) -> Option<filmcraft_project::ParamValue> {
     let s = &d.harness.state().session;
