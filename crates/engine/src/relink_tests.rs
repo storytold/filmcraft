@@ -744,6 +744,80 @@ fn make_offline_delete_only_removes_the_media_the_item_was_linked_to() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Make Offline ▸ delete keeps a file that another project item points to: as its media under any spelling of the path, or
+/// as its proxy. It goes when all of them are taken offline together.
+#[test]
+fn make_offline_keeps_a_file_another_item_still_uses() {
+    let root = tmp_dir("relink-delete-shared");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let offline = |s: &mut Session, items: &[ItemId]| {
+        let items: Vec<u64> = items.iter().map(|i| i.0).collect();
+        s.execute("media.makeOffline", json!({"items": items, "deleteFiles": true})).unwrap()
+    };
+    let respelled = root.join("sub").join("..").join("a.mov");
+    for path in [&a, &respelled] {
+        let (mut s, items, _) = session_with(&[&a, &b]);
+        set_media_path(&mut s, items[1], &path.to_string_lossy());
+        let name = s.project.item(items[1]).unwrap().name.clone();
+        let r = offline(&mut s, &items[..1]);
+        assert!(a.exists(), "{path:?}: deleted while {name} reads it");
+        assert_eq!(r["deleted"], json!([]));
+        assert_eq!(r["kept"], json!([{"path": a, "usedBy": [name]}]), "{path:?}");
+        assert!(s.project.item(items[0]).unwrap().as_media().unwrap().offline, "the item goes offline all the same");
+    }
+
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    s.edit("Attach", |p, _| {
+        let m = p.item_mut(items[1]).and_then(|i| i.as_media_mut()).unwrap();
+        m.proxy = Some(filmcraft_project::MediaRef::File { path: a.to_string_lossy().into_owned() });
+        Ok(())
+    })
+    .unwrap();
+    offline(&mut s, &items[..1]);
+    assert!(a.exists(), "deleted while it is the proxy of another item");
+
+    // two selected items of one file that a third still reads: the file is listed once
+    // copies of one movie, so each item's record matches the file it is pointed at
+    let (c, d) = (root.join("c.mov"), root.join("d.mov"));
+    std::fs::copy(&a, &c).unwrap();
+    std::fs::copy(&a, &d).unwrap();
+    let (mut s, items, _) = session_with(&[&a, &c, &d]);
+    set_media_path(&mut s, items[1], &a.to_string_lossy());
+    set_media_path(&mut s, items[2], &respelled.to_string_lossy());
+    let r = offline(&mut s, &items[..2]);
+    assert_eq!(r["kept"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(a.exists());
+
+    // two items of one file: gone when both go offline
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    set_media_path(&mut s, items[1], &a.to_string_lossy());
+    let r = offline(&mut s, &items);
+    assert_eq!((r["deleted"].as_array().map(Vec::len), r["kept"].clone()), (Some(1), json!([])), "{r}");
+    assert!(!a.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A still that is also a frame of an image sequence item stays on disk.
+#[test]
+fn make_offline_keeps_a_still_that_is_a_frame_of_an_image_sequence() {
+    let root = tmp_dir("relink-delete-frame");
+    std::fs::create_dir_all(&root).unwrap();
+    let frame = |n: u32| root.join(format!("shot_{n:04}.png"));
+    for n in 1..=3 {
+        image::RgbaImage::from_pixel(32, 18, image::Rgba([n as u8 * 40, 9, 7, 255])).save(frame(n)).unwrap();
+    }
+    let mut s = Session::default();
+    s.execute("file.importImageSequence", json!({"path": frame(1)})).unwrap();
+    let still = s.execute("file.import", json!({"paths": [frame(2)]})).unwrap()["items"][0].clone();
+    let r = s.execute("media.makeOffline", json!({"items": [still], "deleteFiles": true})).unwrap();
+    assert!(frame(2).exists(), "{r}");
+    assert_eq!(r["kept"].as_array().map(Vec::len), Some(1), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Make Offline lets go of the source the pool holds for each of its items at the moment the flag
 /// moves, before any view asks for a slate: the command may go on to delete the file itself (an
 /// open handle would stop that on Windows), and the file may change unseen while its media is

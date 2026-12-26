@@ -261,11 +261,31 @@ struct MakeOfflineForm {
 impl super::command_forms::FormOwner for MakeOfflineForm {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> super::command_forms::Accepted {
         let params = json!({"items": self.items, "deleteFiles": result.fields.text("deleteFiles") == Some("delete")});
-        if let Err(error) = app.session.execute("media.makeOffline", params) {
-            app.ui.status = error.to_string();
+        match app.session.execute("media.makeOffline", params) {
+            Ok(done) => {
+                if let Some(kept) = kept_files(&done) {
+                    app.ui.status = kept;
+                }
+            }
+            Err(error) => app.ui.status = error.to_string(),
         }
         super::command_forms::Accepted::Close
     }
+}
+
+/// The message about the files `media.makeOffline` did not delete, and what still uses them; `None` when it kept none.
+fn kept_files(done: &Value) -> Option<String> {
+    let kept = done["kept"].as_array()?;
+    let first = kept.first()?;
+    let path = first["path"].as_str()?;
+    let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned());
+    let user = first["usedBy"][0].as_str()?;
+    Some(match kept.len() {
+        1 => tlf!("{file} was kept on disk: {clip} in the Project panel still uses it.", file = name, clip = user),
+        count => {
+            tlf!("{count} files were kept on disk: other clips in the Project panel still use them, such as {clip} ({file}).", count, clip = user, file = name)
+        }
+    })
 }
 
 struct ProxiesForm {

@@ -754,7 +754,8 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
     recorded.is_some_and(|want| identity_of(&*s.services, path).is_ok_and(|have| have == want))
 }
 
-/// `media.makeOffline {items?, deleteFiles?}`.
+/// `media.makeOffline {items?, deleteFiles?}`. Answers with the files `deleted` and those `kept` because other project
+/// items use them ([`other_users`]).
 pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
     let items = target_items_p(p, "media.makeOffline")?.unwrap_or_else(|| s.state.project_selection.clone());
     let files: Vec<(ItemId, String)> = items
@@ -770,22 +771,58 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
     let delete = bool_p(p, "deleteFiles").unwrap_or(false);
     let ids: Vec<ItemId> = files.iter().map(|(i, _)| *i).collect();
     mark_offline(s, "Make Offline", &ids)?;
-    let mut deleted = Vec::new();
+    let (mut deleted, mut kept) = (Vec::new(), Vec::new());
+    // a kept file is listed once, however many of the items read it
+    let mut listed = BTreeSet::new();
     if delete {
         for (id, path) in &files {
             // Stored paths in an opened document are not authority to delete arbitrary files.
             // Delete only the resolved path that the media pool permits opening, and only when
             // it is a regular media file that is still the one the item was linked to.
-            if let Ok(path) = s.media.follow(path)
-                && deletable_media(s, *id, &path)
-                && std::fs::remove_file(&path).is_ok()
-            {
-                deleted.push(path.clone());
+            let Ok(path) = s.media.follow(path) else { continue };
+            if !deletable_media(s, *id, &path) {
+                continue;
+            }
+            let used_by = other_users(s, &ids, &path);
+            if !used_by.is_empty() {
+                if listed.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path))) {
+                    kept.push(json!({"path": path, "usedBy": used_by}));
+                }
+            } else if std::fs::remove_file(&path).is_ok() {
+                deleted.push(path);
             }
         }
     }
     refresh(s);
-    Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted}))
+    Ok(json!({"offline": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "deleted": deleted, "kept": kept}))
+}
+
+/// The names of the project items besides `items` that point to `file`, under any spelling of its path: as their
+/// media, as their proxy, or as a frame of their image sequence. Clips in sequences and subclips read their file
+/// through such an item, so those of `items` go offline with it.
+fn other_users(s: &Session, items: &[ItemId], file: &str) -> Vec<String> {
+    let real = |path: &str| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let file = real(file);
+    let is_file = |media: &MediaRef| {
+        let MediaRef::File { path } = media else { return false };
+        s.media.follow(path).is_ok_and(|path| real(&path) == file)
+    };
+    let is_named = |path: &str| Path::new(path).file_name().zip(file.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    let is_frame = |m: &filmcraft_project::MediaClip| {
+        let MediaRef::File { path } = &m.media else { return false };
+        // only the frames beside it are read, and only for a sequence in its folder
+        m.info.kind == filmcraft_media::MediaKind::ImageSequence
+            && s.media.follow(path).is_ok_and(|first| {
+                real(&first).parent() == file.parent()
+                    && crate::media_pool::image_sequence_frames(&first, &*s.services)
+                        .is_ok_and(|frames| frames.iter().flatten().any(|frame| is_named(frame) && real(frame) == file))
+            })
+    };
+    let others = s.project.items.values().filter(|item| !items.contains(&item.id));
+    others
+        .filter(|item| item.as_media().is_some_and(|m| is_file(&m.media) || m.proxy.as_ref().is_some_and(is_file) || is_frame(m)))
+        .map(|item| item.name.clone())
+        .collect()
 }
 
 /// Make the media `items` offline on purpose, as one undo step labelled `label`. Like every move
