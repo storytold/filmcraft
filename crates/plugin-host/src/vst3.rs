@@ -86,6 +86,34 @@ fn monotonic(v: &[f64]) -> bool {
     first != last && (v.windows(2).all(|w| w[1] >= w[0]) || v.windows(2).all(|w| w[1] <= w[0]))
 }
 
+/// Words a two-state parameter shows for off and on (lower case).
+const OFF_ON: [(&str, &str); 6] = [("off", "on"), ("0", "1"), ("false", "true"), ("no", "yes"), ("disabled", "enabled"), ("bypassed", "active")];
+
+/// A stepped parameter from its texts at each step (`texts[s]` at `s / steps`): a switch when it
+/// has two steps that read as off and on (or no text), else a choice listing the plug-in's words,
+/// as LV2 enumerations are (a "1 band" / "4 bands" parameter is a list, not a check box).
+fn stepped_kind(texts: &[String]) -> PluginParamKind {
+    let steps = texts.len().saturating_sub(1).max(1);
+    if let [off, on] = texts {
+        let (off, on) = (off.trim().to_lowercase(), on.trim().to_lowercase());
+        if (off.is_empty() && on.is_empty()) || OFF_ON.iter().any(|(a, b)| off == *a && on == *b) {
+            return PluginParamKind::Toggle;
+        }
+    }
+    let options = texts
+        .iter()
+        .enumerate()
+        .map(|(s, t)| {
+            let t = t.trim();
+            (if t.is_empty() { s.to_string() } else { t.to_string() }, s as f64 / steps as f64)
+        })
+        .collect();
+    PluginParamKind::Choice { options }
+}
+
+/// Points of a logarithmic scale's table.
+const LOG_POINTS: usize = 257;
+
 /// Text is rounded (`"28"` for 28.125): numbers that follow a straight line, or a logarithmic
 /// one, to within the rounding become that exact line, so a value shows as the plug-in means it.
 fn tidy(numbers: Vec<f64>) -> Vec<f64> {
@@ -99,7 +127,10 @@ fn tidy(numbers: Vec<f64>) -> Vec<f64> {
     if a > 0.0 && b > 0.0 {
         let (la, lb) = (a.ln(), b.ln());
         if numbers.iter().enumerate().all(|(i, v)| *v > 0.0 && (v.ln() - (la + (lb - la) * t(i))).abs() <= 0.01) {
-            return (0..numbers.len()).map(|i| (la + (lb - la) * t(i)).exp()).collect();
+            // dense enough that reading between two points misses the curve by well under the text's
+            // last digit (33 points put a 120 Hz default at 120.06)
+            let n = (LOG_POINTS - 1) as f64;
+            return (0..LOG_POINTS).map(|i| (la + (lb - la) * i as f64 / n).exp()).collect();
         }
     }
     numbers
@@ -742,19 +773,17 @@ fn read_params(module: &Module, component: &ComPtr<IComponent>, host: &ComWrappe
         let default = info.defaultNormalizedValue.clamp(0.0, 1.0);
         let mut display = Vec::new();
         let kind = match info.stepCount {
-            1 => PluginParamKind::Toggle,
-            steps if (2..=MAX_CHOICES).contains(&steps) => {
-                let options = (0..=steps)
+            steps if (1..=MAX_CHOICES).contains(&steps) => {
+                let texts: Vec<String> = (0..=steps)
                     .map(|s| {
                         let v = f64::from(s) / f64::from(steps);
                         // SAFETY: plain data; all-zero is valid.
                         let mut text: String128 = unsafe { std::mem::zeroed() };
                         // SAFETY: valid controller; `text` is a writable String128.
-                        let label = if ok(unsafe { controller.getParamStringByValue(info.id, v, &mut text) }) { read_c16(&text) } else { String::new() };
-                        (if label.is_empty() { format!("{s}") } else { label }, v)
+                        if ok(unsafe { controller.getParamStringByValue(info.id, v, &mut text) }) { read_c16(&text) } else { String::new() }
                     })
                     .collect();
-                PluginParamKind::Choice { options }
+                stepped_kind(&texts)
             }
             _ => {
                 let points: Vec<f64> = (0..DISPLAY_POINTS).map(|k| k as f64 / (DISPLAY_POINTS - 1) as f64).collect();
@@ -1071,6 +1100,18 @@ mod tests {
     }
 
     #[test]
+    fn stepped_parameters_are_switches_only_when_they_read_off_and_on() {
+        let texts = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(stepped_kind(&texts(&["Off", "On"])), PluginParamKind::Toggle);
+        assert_eq!(stepped_kind(&texts(&["", ""])), PluginParamKind::Toggle);
+        assert_eq!(stepped_kind(&texts(&["1 band", "4 bands"])), PluginParamKind::Choice { options: vec![("1 band".into(), 0.0), ("4 bands".into(), 1.0)] });
+        assert_eq!(
+            stepped_kind(&texts(&["Tube", "", "Fuzz"])),
+            PluginParamKind::Choice { options: vec![("Tube".into(), 0.0), ("1".into(), 0.5), ("Fuzz".into(), 1.0)] }
+        );
+    }
+
+    #[test]
     fn a_parameters_own_text_becomes_its_shown_numbers() {
         assert_eq!(text_number(" -24.0 dB"), Some((-24.0, "dB".into())));
         assert_eq!(text_number("\u{2212}3"), Some((-3.0, String::new())));
@@ -1084,8 +1125,21 @@ mod tests {
         assert_eq!(display_table(&rounded, &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], ""), Some((vec![0.0, 100.0], "%".into())));
         let hz: Vec<String> = ["20 Hz", "632 Hz", "20.0 kHz"].iter().map(|s| s.to_string()).collect();
         let (table, unit) = display_table(&hz, &identity, "").unwrap();
-        assert_eq!((table.len(), unit.as_str()), (3, "Hz"));
-        assert!((table[1] - 632.456).abs() < 0.01 && (table[2] - 20000.0).abs() < 1e-6);
+        assert_eq!((table.len(), unit.as_str()), (LOG_POINTS, "Hz"));
+        assert!((table[LOG_POINTS / 2] - 632.456).abs() < 0.01 && (table[LOG_POINTS - 1] - 20000.0).abs() < 1e-6);
+        // a value between two points reads as the curve does, to the text's precision
+        let p = PluginParam {
+            id: "0".into(),
+            name: "Crossover".into(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.0,
+            kind: PluginParamKind::Number { unit: unit.clone(), integer: false },
+            display: table,
+        };
+        let at = 0.4771;
+        let exact = 20.0 * 1000f64.powf(at);
+        assert!((p.shown(at) - exact).abs() < 0.1, "{} vs {exact}", p.shown(at));
         // words, or numbers that do not run one way: the controller's plain values, else 0–1
         let words: Vec<String> = ["Off", "Half", "Full"].iter().map(|s| s.to_string()).collect();
         assert_eq!(display_table(&words, &identity, "%"), None);
