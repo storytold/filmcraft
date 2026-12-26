@@ -637,9 +637,12 @@ mod tests {
 
     #[test]
     fn a_folder_with_a_hash_in_its_name_keeps_its_bundle_files() {
-        let uri = file_uri(Path::new("/tmp/Audio #1/Gain.lv2/manifest.ttl"));
-        assert_eq!(uri, "file:///tmp/Audio%20%231/Gain.lv2/manifest.ttl");
-        assert_eq!(uri_to_path(&ttl::resolve(&uri, "dsp.ttl")), Some(PathBuf::from("/tmp/Audio #1/Gain.lv2/dsp.ttl")));
+        // an absolute folder of this system (on Windows `/tmp` would gain the current drive)
+        let dir = std::env::temp_dir().join("Audio #1").join("Gain.lv2");
+        let uri = file_uri(&dir.join("manifest.ttl"));
+        assert!(uri.starts_with("file:///") && uri.ends_with("/Audio%20%231/Gain.lv2/manifest.ttl"), "{uri}");
+        assert!(!uri.contains('#'), "{uri}");
+        assert_eq!(uri_to_path(&ttl::resolve(&uri, "dsp.ttl")), Some(dir.join("dsp.ttl")), "{uri}");
     }
 
     #[test]
