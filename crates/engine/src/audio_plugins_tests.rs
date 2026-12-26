@@ -203,8 +203,8 @@ fn an_export_says_which_plugins_did_not_run() {
     s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
     let clip = a1_clip(&s);
     s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
-    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-export-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
     let export = |s: &mut Session, name: &str| {
         let path = dir.join(name).to_string_lossy().into_owned();
         let v = s
@@ -217,7 +217,6 @@ fn an_export_says_which_plugins_did_not_run() {
     s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
     let warnings = export(&mut s, "through.wav");
     assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("Engine Test Gain") && w.contains("did not run"))), "{warnings:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -225,7 +224,8 @@ fn a_scan_whose_list_cannot_be_saved_says_so() {
     let _turn = turn();
     let mut s = demo();
     // the data folder is a file: the list cannot be written there
-    let blocked = std::env::temp_dir().join(format!("filmcraft-plugin-cache-{}", std::process::id()));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let blocked = tmp.path().join("blocked");
     std::fs::write(&blocked, b"not a folder").unwrap();
     s.prefs_path = Some(blocked.join("preferences.json"));
     let found = s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
@@ -233,13 +233,11 @@ fn a_scan_whose_list_cannot_be_saved_says_so() {
     assert!(found["saveError"].as_str().is_some_and(|e| e.contains("audio-plugins.json")), "{found}");
     assert!(crate::audio_plugins::found_text(&crate::audio_plugins::last_scan()).contains("not saved"));
     // a folder that can be written: saved
-    let ok = std::env::temp_dir().join(format!("filmcraft-plugin-cache-ok-{}", std::process::id()));
+    let ok = tmp.path().join("ok");
     std::fs::create_dir_all(&ok).unwrap();
     s.prefs_path = Some(ok.join("preferences.json"));
     let found = s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
     assert_eq!((found["saved"].clone(), found["saveError"].clone()), (json!(true), serde_json::Value::Null), "{found}");
-    let _ = std::fs::remove_file(&blocked);
-    let _ = std::fs::remove_dir_all(&ok);
 }
 
 #[test]
@@ -261,8 +259,8 @@ fn missing_plugins_on_submixes_and_the_mix_are_listed() {
 fn a_cancelled_scan_publishes_and_saves_nothing() {
     let _turn = turn();
     let _s = demo();
-    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-cancel-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
     let folders = [(PluginFormat::Clap, PathBuf::from("/plugins/with-gain"))];
     // stopped before the first folder, and after the last one (before saving)
     for stop_at in [0, 1] {
@@ -272,7 +270,6 @@ fn a_cancelled_scan_publishes_and_saves_nothing() {
         assert!(!dir.join(crate::audio_plugins::CACHE_FILE).exists(), "nothing saved");
     }
     assert!(crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).is_some_and(|f| f.saved));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -303,8 +300,8 @@ fn audio_previews_follow_the_plugins_this_computer_has() {
 fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
     let _turn = turn();
     let _s = demo();
-    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-restore-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
     let real = dir.join("real.clap");
     std::fs::write(&real, b"").unwrap();
     let real = std::fs::canonicalize(&real).unwrap();
@@ -323,13 +320,12 @@ fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
     assert_eq!(crate::audio_plugins::last_scan().failures.len(), 2);
     // the next tests save nowhere, as before
     *crate::audio_plugins::data_dir().lock().unwrap() = None;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn writers_saving_the_scan_at_once_each_leave_a_whole_file() {
-    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-writers-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
     let scans: Vec<_> = (0..8)
         .map(|i| {
             let mut p = gain("/plugins/gain.clap");
@@ -351,7 +347,6 @@ fn writers_saving_the_scan_at_once_each_leave_a_whole_file() {
     let read: crate::audio_plugins::SavedScan = serde_json::from_str(&text).expect("one whole scan");
     assert_eq!(read.plugins.len(), 50);
     assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temporary file is left");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -384,8 +379,8 @@ fn export_warnings_say_what_the_render_did_not_what_the_scan_says_afterwards() {
 fn an_audio_preview_rendered_without_its_plugin_is_not_saved() {
     let _turn = turn();
     let mut s = demo();
-    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-previews-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("previews");
     s.previews.set_dir(Some(dir.clone()));
     s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
     let clip = a1_clip(&s);
@@ -412,7 +407,6 @@ fn an_audio_preview_rendered_without_its_plugin_is_not_saved() {
         std::fs::read_dir(&dir).map_or(true, |d| d.filter_map(std::result::Result::ok).all(|e| !e.file_name().to_string_lossy().ends_with(".part"))),
         "no part file left"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -428,4 +422,39 @@ fn a_start_retried_after_a_rescan_records_what_the_new_entry_did() {
     let reason = filmcraft_project::plugin::missing_reason(&e.effect, None);
     assert!(reason.as_deref().is_some_and(|r| r.contains("not here")), "the current entry's failure is known: {reason:?}");
     drop(s);
+}
+
+#[test]
+fn an_omf_whose_rendered_audio_passed_a_plugin_through_says_so() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    let path = dir.join("mix.omf").to_string_lossy().into_owned();
+    let export = |s: &mut Session| {
+        let r = s.execute("file.exportOmf", json!({"path": path, "renderAudioEffects": true, "handles": 0, "sequence": seq.0})).unwrap();
+        r["report"].as_array().unwrap().iter().filter_map(|w| w.as_str().map(str::to_string)).filter(|w| w.contains("did not run")).collect::<Vec<_>>()
+    };
+    assert!(export(&mut s).is_empty(), "the plug-in ran");
+    REFUSE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let warned = export(&mut s);
+    REFUSE.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(warned.len() == 1 && warned[0].contains("Engine Test Gain"), "{warned:?}");
+}
+
+#[test]
+fn a_plugin_id_is_matched_as_written() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    let other = s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:Test.Engine-Gain"}));
+    assert!(other.is_err(), "another id is not this plug-in: {other:?}");
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    // built-in effects keep their case-insensitive ids
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Amplify"})).unwrap();
 }

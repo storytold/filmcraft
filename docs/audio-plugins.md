@@ -80,10 +80,9 @@ a project file names. An effect whose plug-in the scan did not find is missing (
 scanned plug-ins") even when a file exists at the saved path, and its audio passes through.
 `filmcraft-cli` uses the list the app saved in the data directory (`--data-dir`, else the app's),
 and its `plugins.scan` saves there. A media export reports every plug-in effect that did not run in
-what it rendered in its `warnings`, which the CLI prints, and Render Audio does not save a preview
-whose plug-in did not run. AAF and OMF exports that render audio effects
-(`renderAudioEffects`, or nested sequences) do not report this yet: a missing plug-in leaves that
-audio unprocessed without a warning. A plug-in on a track, submix or the Mix whose reported latency takes
+what it rendered in its `warnings`, which the CLI prints; an AAF or OMF export whose audio essence
+is rendered (`renderAudioEffects`, or nested sequences) reports it in its `report`. Render Audio
+does not save a preview whose plug-in did not run. A plug-in on a track, submix or the Mix whose reported latency takes
 the mix past what it compensates (10 seconds) is bypassed, with the same warning, rather than the
 whole mix going silent.
 

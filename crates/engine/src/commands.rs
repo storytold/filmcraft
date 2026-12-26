@@ -492,7 +492,10 @@ fn resolve_effect_name(s: &Session, p: &Value, name: &str) -> Option<&'static fi
     let n = name.to_ascii_lowercase();
     let cands: Vec<_> = filmcraft_project::effect_defs().iter().filter(|e| e.name.to_ascii_lowercase() == n).collect();
     if cands.len() <= 1 {
-        return cands.first().copied().or_else(|| filmcraft_project::find_effect(&n)).or_else(|| filmcraft_project::plugin::find_def_by_name(name));
+        // the lower-cased id only for a built-in effect: a plug-in id is matched as written, so a
+        // caller naming another id never gets this one
+        let builtin_id = || filmcraft_project::find_effect(&n).filter(|d| !filmcraft_project::plugin::is_plugin_id(d.id));
+        return cands.first().copied().or_else(builtin_id).or_else(|| filmcraft_project::plugin::find_def_by_name(name));
     }
     let on_audio = s.active_sequence().is_some_and(|q| {
         let clips = clips_p(s, p);
