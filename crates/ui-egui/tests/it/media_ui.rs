@@ -629,6 +629,33 @@ fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// With a bin selected beside two file clips, Make Offline counts only the clips it takes offline: a bin has no file.
+#[test]
+fn make_offline_counts_only_file_clips() {
+    let root = tmp_dir("make-offline-count");
+    let files = [root.join("A.mov"), root.join("B.mov")];
+    for file in &files {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let mut selected: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    selected.push(s.execute("file.newBin", json!({"name": "Selects"})).unwrap()["bin"].as_u64().unwrap());
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": selected}));
+    d.ok("ui.menu.invoke", json!({"id": "media.makeOffline"}));
+    d.frames(3);
+    assert!(d.dialog_id("makeOffline").is_some(), "Make Offline is open");
+    let line = d.find_element("makeOffline.count").expect("the count line");
+    let text = format!("{} {}", line["label"].as_str().unwrap_or_default(), line["value"].as_str().unwrap_or_default());
+    let counted: usize = text.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse().ok()).expect("a count");
+    d.click("makeOffline.ok");
+    let offline = d.app().session.project.items.values().filter(|i| i.as_media().is_some_and(|m| m.offline)).count();
+    assert_eq!(counted, offline, "the dialog counts the clips that go offline: {text}");
+    assert!(counted < selected.len(), "the bin is not counted: {text}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// #111: Link Media ▸ Locate… relinks the selected clip instead of importing it.
 #[test]
 fn locate_relinks_instead_of_importing() {
