@@ -174,20 +174,29 @@ pub struct Saves {
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
-    /// Failed saves of a file the host sent newer bytes for, taken out of the retry queue while
-    /// that open runs: dropped if it opens, put back for retry if it is refused. Only saves made
-    /// before the host's bytes arrived are held; a Save after them is delivered as usual.
-    held: Rc<RefCell<Vec<HeldSaves>>>,
+    /// The host's project opens still running, each with the write order its bytes arrived at:
+    /// a failed save of that file written before it is not handed over while the open runs, and
+    /// is dropped once an open of it succeeds.
+    opens: Rc<RefCell<Vec<HostOpen>>>,
+    /// The id the next host open gets.
+    next_open: Rc<std::cell::Cell<u64>>,
     /// The next write's place in the write order ([`PendingSave::seq`]).
     next_seq: Rc<std::cell::Cell<u64>>,
 }
 
-/// The failed saves of `path` written before the host's newer bytes for it arrived (`seq` below
-/// `before`), held while that open runs.
-struct HeldSaves {
-    path: String,
+/// A host open of the project named `name` (the name the host knows it by), whose bytes arrived
+/// when the next write was to get place `before` in the write order.
+struct HostOpen {
+    id: u64,
+    name: String,
     before: u64,
-    saves: Vec<PendingSave>,
+}
+
+impl HostOpen {
+    /// Whether `save` is a save of this file written before the host's bytes arrived.
+    fn covers(&self, save: &PendingSave) -> bool {
+        base_name(&save.path) == self.name && save.seq < self.before
+    }
 }
 
 impl Bridge {
@@ -223,29 +232,29 @@ impl Bridge {
         *self.saves.host_document.borrow_mut() = Some(path.to_string());
     }
 
-    /// The host sent newer bytes for `path`: the failed saves of it made until now are held out of
-    /// the retry queue while the open runs, so no flush in between can hand their older bytes over
-    /// the newer project. Saves made after this point are not held.
-    fn superseded_by_host(&self, path: &str) {
-        let mut pending = self.saves.pending.borrow_mut();
-        let (older, rest): (VecDeque<PendingSave>, VecDeque<PendingSave>) = pending.drain(..).partition(|save| save.path == path);
-        *pending = rest;
+    /// The host sent newer bytes for `path`: until the open ends, a failed save of that file
+    /// written before now is not handed over, so its older bytes can't land on the newer project.
+    /// Returns the open's id for [`Self::settled_host_open`].
+    fn superseded_by_host(&self, path: &str) -> u64 {
+        let id = self.saves.next_open.get();
+        self.saves.next_open.set(id.wrapping_add(1));
         let before = self.saves.next_seq.get();
-        self.saves.held.borrow_mut().push(HeldSaves { path: path.to_string(), before, saves: older.into_iter().collect() });
+        self.saves.opens.borrow_mut().push(HostOpen { id, name: base_name(path).to_string(), before });
+        id
     }
 
-    /// The open of the host's bytes for `path` ended. Opened, the held saves are older than the
-    /// project now open, so they are dropped instead of retried over it; refused, they go back to
-    /// the front of the retry queue as before. Saves made during the open are untouched.
-    fn settled_host_open(&self, path: &str, opened: bool) {
-        let mut held = self.saves.held.borrow_mut();
-        let Some(at) = held.iter().position(|h| h.path == path) else { return };
-        let HeldSaves { saves, .. } = held.remove(at);
-        if !opened {
-            let mut pending = self.saves.pending.borrow_mut();
-            for save in saves.into_iter().rev() {
-                pending.push_front(save);
-            }
+    /// Host open `id` ended. Opened, the failed saves of that file written before its bytes arrived
+    /// are older than the project now open: they are dropped instead of retried over it. Refused,
+    /// they stay queued for retry, unless another open of the same file covers them. Saves written
+    /// after the bytes arrived are never touched.
+    fn settled_host_open(&self, id: u64, opened: bool) {
+        let open = {
+            let mut opens = self.saves.opens.borrow_mut();
+            let Some(at) = opens.iter().position(|o| o.id == id) else { return };
+            opens.remove(at)
+        };
+        if opened {
+            self.saves.pending.borrow_mut().retain(|save| !open.covers(save));
         }
     }
 
@@ -308,6 +317,13 @@ impl Saves {
             let path = save.path.clone();
             let bytes = save.bytes.clone();
             let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
+            // The host's newer bytes for this file are being opened (also by a listener during
+            // this flush): a save written before they arrived waits, neither sent nor dropped.
+            if self.opens.borrow().iter().any(|open| open.covers(&save)) {
+                pending_bytes = pending_bytes.saturating_add(bytes.len());
+                retained.push_back(save);
+                continue;
+            }
             if dropped_media.iter().any(|media| is_caption_sidecar_of(&path, media)) {
                 log::error!("couldn't hand {name} to the host: its media was not kept for retry");
                 continue;
@@ -366,29 +382,9 @@ impl Saves {
                 failed_media.retain(|media| media != &path);
                 dropped_media.retain(|media| media != &path);
                 retire_older_saves(&mut retained, &path, &mut pending_bytes);
-                // A held save of the same file is older than the one the host just accepted, so a
-                // refused open must not put it back over it.
-                for held in self.held.borrow_mut().iter_mut() {
-                    let mut unused = 0usize;
-                    let mut saves = VecDeque::from(std::mem::take(&mut held.saves));
-                    retire_older_saves(&mut saves, &path, &mut unused);
-                    held.saves = saves.into();
-                }
             }
         }
-        // A host listener may open a file while this flush runs (page mode reacts to a save
-        // synchronously): the saves of it this flush still carries that were written before those
-        // bytes arrived join the ones held for that open. A save written after them, even one
-        // whose hand-over just failed, stays queued for retry.
-        let mut held = self.held.borrow_mut();
-        let mut kept = VecDeque::new();
-        for save in retained {
-            match held.iter_mut().find(|h| h.path == save.path && save.seq < h.before) {
-                Some(h) => h.saves.push(save),
-                None => kept.push_back(save),
-            }
-        }
-        self.pending.borrow_mut().extend(kept);
+        self.pending.borrow_mut().extend(retained);
     }
 }
 
@@ -412,18 +408,18 @@ fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
         }
         let bytes = array.to_vec();
         let path = format!("/projects/{name}");
-        bridge.superseded_by_host(&path);
+        let open = bridge.superseded_by_host(&path);
         let opened = bridge.clone();
         wasm_bindgen_futures::spawn_local(async move {
             match crate::import::open_project_bytes(path.clone(), bytes).await {
                 // The host has this file as the document now: a Save of it goes out under its
                 // own name (`saveAs: false`).
                 Ok(_) => {
-                    opened.settled_host_open(&path, true);
+                    opened.settled_host_open(open, true);
                     opened.opened_document(&path);
                 }
                 Err(e) => {
-                    opened.settled_host_open(&path, false);
+                    opened.settled_host_open(open, false);
                     crate::post(move |w, _| w.app.status(e));
                 }
             }
@@ -456,7 +452,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Arc;
 
-    use super::{PendingSave, is_caption_sidecar_of, is_media_dependency, retire_older_saves};
+    use super::{HostOpen, PendingSave, is_caption_sidecar_of, is_media_dependency, retire_older_saves};
 
     #[test]
     fn a_delivered_save_retires_older_retries_for_its_path() {
@@ -482,6 +478,16 @@ mod tests {
         assert_eq!(retained.len(), 1, "the host stores both as reel.mov, so the older one is stale");
         assert_eq!(retained[0].path, "/exports/a/reel.srt");
         assert_eq!(pending_bytes, 1);
+    }
+
+    #[test]
+    fn a_host_open_covers_only_saves_of_its_file_written_before_its_bytes() {
+        let open = HostOpen { id: 0, name: "reel.fcproj".to_string(), before: 5 };
+        let save = |path: &str, seq| PendingSave { path: path.to_string(), bytes: Arc::from(&[1u8][..]), seq };
+        assert!(open.covers(&save("/projects/reel.fcproj", 4)));
+        assert!(open.covers(&save("/projects/old/reel.fcproj", 0)), "the host knows the file by its name");
+        assert!(!open.covers(&save("/projects/reel.fcproj", 5)), "a save written after the bytes arrived");
+        assert!(!open.covers(&save("/projects/other.fcproj", 1)));
     }
 
     #[test]
