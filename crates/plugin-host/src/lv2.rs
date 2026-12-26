@@ -128,7 +128,8 @@ pub(crate) struct Bundle {
 /// The `file:` URI of `path`, made absolute first (a relative path has no file URI).
 fn file_uri(path: &Path) -> String {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = abs.to_string_lossy().replace('\\', "/").replace('%', "%25").replace(' ', "%20");
+    // `#` and `?` would start a fragment or query in the URI (a folder named `Audio #1`)
+    let s = abs.to_string_lossy().replace('\\', "/").replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
     if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
 }
 
@@ -497,6 +498,13 @@ mod tests {
         let b = &read_bundle(&dir).unwrap()[0];
         assert_eq!(b.binary, dir.join("Test Gain.so"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_with_a_hash_in_its_name_keeps_its_bundle_files() {
+        let uri = file_uri(Path::new("/tmp/Audio #1/Gain.lv2/manifest.ttl"));
+        assert_eq!(uri, "file:///tmp/Audio%20%231/Gain.lv2/manifest.ttl");
+        assert_eq!(uri_to_path(&ttl::resolve(&uri, "dsp.ttl")), Some(PathBuf::from("/tmp/Audio #1/Gain.lv2/dsp.ttl")));
     }
 
     #[test]

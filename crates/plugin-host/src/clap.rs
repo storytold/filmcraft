@@ -787,6 +787,14 @@ impl PluginInstance for ClapInstance {
         }
     }
 
+    /// A restart asked for during the settling block runs now, so the latency the renderer reads
+    /// next is the restarted one.
+    fn refresh_latency(&mut self) {
+        if self.plugin.as_ref().is_some_and(|pl| pl.host.restart.swap(false, Ordering::AcqRel)) {
+            self.restart();
+        }
+    }
+
     fn latency(&self) -> usize {
         self.latency
     }

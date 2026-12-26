@@ -72,6 +72,12 @@ fn record(call: usize) {
     CALLED_ON[call].store(unsafe { pthread_self() }, Ordering::SeqCst);
 }
 
+/// For the host's tests: forgets the recorded threads.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_clear_threads() {
+    CALLED_ON.iter().for_each(|c| c.store(0, Ordering::SeqCst));
+}
+
 /// For the host's tests: the thread (`pthread_self`) of the last call of kind `call` (0 init,
 /// 1 activate, 2 on_main_thread, 3 deactivate, 4 destroy), 0 when there was none.
 #[no_mangle]
@@ -147,6 +153,23 @@ unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -
         if data.audio_inputs_count != INPUT_PORTS.load(Ordering::SeqCst) || data.audio_outputs_count != 1 {
             return CLAP_PROCESS_ERROR;
         }
+        // ... each with its declared width and a buffer for every channel, which is read (a
+        // side-chain's too)
+        let frames = data.frames_count as usize;
+        let main = MAIN_CHANNELS.load(Ordering::SeqCst);
+        let ports = std::slice::from_raw_parts(data.audio_inputs, data.audio_inputs_count as usize).iter().chain([&*data.audio_outputs]);
+        for (i, port) in ports.enumerate() {
+            let width = if i == 0 || i == data.audio_inputs_count as usize { main } else { 1 };
+            if port.channel_count != width || port.data32.is_null() {
+                return CLAP_PROCESS_ERROR;
+            }
+            for ch in 0..width as usize {
+                let buf = *port.data32.add(ch);
+                if buf.is_null() || !std::slice::from_raw_parts(buf, frames).iter().all(|x| x.is_finite()) {
+                    return CLAP_PROCESS_ERROR;
+                }
+            }
+        }
         let events = &*data.in_events;
         let n = (events.size.unwrap())(events);
         for i in 0..n {
@@ -159,7 +182,6 @@ unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -
             }
         }
         let k = crate::db(f32::from_bits(g.gain_db.load(Ordering::Relaxed)));
-        let frames = data.frames_count as usize;
         let input = &*data.audio_inputs;
         let output = &*data.audio_outputs;
         for ch in 0..2 {

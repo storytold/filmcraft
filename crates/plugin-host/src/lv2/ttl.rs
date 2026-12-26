@@ -399,9 +399,11 @@ impl Parser<'_> {
         }
     }
 
+    /// A prefix or blank-node label: name characters, with `.` inside (`fx.v1`) but not last (a
+    /// final `.` ends the statement).
     fn name(&mut self) -> String {
         let start = self.i;
-        while self.peek().is_some_and(is_name_char) {
+        while self.peek().is_some_and(|c| is_name_char(c) || (c == b'.' && self.s.get(self.i + 1).is_some_and(|n| is_name_char(*n)))) {
             self.i += 1;
         }
         String::from_utf8_lossy(&self.s[start..self.i]).into_owned()
@@ -556,6 +558,13 @@ mod tests {
         \tlv2:scalePoint [ rdfs:label \"Off\" ; <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0 ; ], [ rdfs:label \"On\"@en ] .\n\
         <urn:test:gain> a lv2:Plugin ; lv2:binary <Test%20Gain.so> ; lv2:port [ lv2:index 0 ; lv2:symbol \"in\"^^<http://www.w3.org/2001/XMLSchema#string> ] , [ lv2:index 1 ] ;\n\
         lv2:extra ( 1 2 ) ; lv2:flag true .\n";
+
+    #[test]
+    fn a_prefix_with_a_dot_inside_is_one_name() {
+        let mut g = Graph::default();
+        parse_into(&mut g, "@prefix fx.v1: <urn:fx:> .\nfx.v1:gain <urn:p> 1 .\n_:b.1 <urn:p> 2 .\n", "file:///x.ttl").unwrap();
+        assert_eq!(g.object(&Node::Iri("urn:fx:gain".into()), "urn:p").and_then(Node::number), Some(1.0));
+    }
 
     #[test]
     fn references_resolve_as_turtle_resolves_them() {

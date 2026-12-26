@@ -307,14 +307,19 @@ fn clap_main_thread_calls_run_on_one_thread_and_requested_callbacks_arrive() {
     let _turn = turn();
     let (root, report) = scanned("threads");
     let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's exports, of these types.
+    let thread_of = unsafe { lib.get::<extern "C" fn(u32) -> usize>(b"filmcraft_fixture_clap_thread\0") }.unwrap();
+    // SAFETY: as above.
+    let clear = unsafe { lib.get::<extern "C" fn()>(b"filmcraft_fixture_clap_clear_threads\0") }.unwrap();
+    // the scan and earlier tests left records: only this playback instance's calls count
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // no idle instance from before
+    clear();
     drop(running(&effect(&d, &[])));
     // an idle instance waits in the pool: a rescan retires it, and the next start drops it
     filmcraft_project::plugin::set_scanned(report.plugins.clone());
     drop(running(&effect(&d, &[])));
-    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
-    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
-    // SAFETY: the fixture's export, of this type.
-    let thread_of = unsafe { lib.get::<extern "C" fn(u32) -> usize>(b"filmcraft_fixture_clap_thread\0") }.unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while thread_of(2) == 0 || thread_of(3) == 0 || thread_of(4) == 0 {
         assert!(
