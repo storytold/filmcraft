@@ -335,7 +335,14 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
         let Some(uri) = p.iri().map(str::to_string) else { continue };
         let Some(binary) = g.object(&p, &lv2("binary")).and_then(Node::iri).and_then(uri_to_path) else { continue };
         let port = lv2("port");
-        let declared: Vec<&Node> = g.objects(&p, &port).collect();
+        // a repeated `lv2:port <x>` triple is one port (an RDF graph is a set): only distinct
+        // port nodes count, so two different ones sharing an index are still refused
+        let mut declared: Vec<&Node> = Vec::new();
+        for n in g.objects(&p, &port) {
+            if !declared.contains(&n) {
+                declared.push(n);
+            }
+        }
         let mut ports: Vec<Port> = declared.iter().filter_map(|n| read_port(&g, n)).collect();
         ports.sort_by_key(|x| x.index);
         let (params, value_types) = writable_params(&g, &p);
@@ -573,6 +580,18 @@ mod tests {
         }
         let seq = "atom:AtomPort ; lv2:index 2 ; atom:bufferType atom:Sequence";
         assert_eq!(scan_with(seq).0.len(), 1, "an atom sequence port runs");
+        // the same port node listed twice is one port (an RDF graph is a set of triples)
+        std::fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+             <urn:test:in> a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol \"in\" .\n\
+             <urn:test:out> a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" .\n\
+             <urn:test:indexes> a lv2:Plugin ; lv2:binary <i.so> ; lv2:port <urn:test:in> , <urn:test:out> .\n\
+             <urn:test:indexes> lv2:port <urn:test:in> .\n",
+        )
+        .unwrap();
+        let (found, refused) = scan(&dir).unwrap();
+        assert_eq!((found.len(), refused.len()), (1, 0), "{refused:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
