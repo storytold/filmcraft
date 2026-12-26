@@ -111,6 +111,25 @@ fn redo_gives_the_patch_back_even_after_targets_were_changed() {
 }
 
 #[test]
+fn the_source_toggles_keep_the_patch_while_the_sequence_has_no_tracks() {
+    let mut s = setup();
+    s.execute("file.newSequence", json!({"name":"No tracks","width":1280,"height":720,"fps":24,"video":0,"audio":0})).unwrap();
+    add(&mut s, 1, 1);
+    let (v, a) = (last(&s, TrackKind::Video), last(&s, TrackKind::Audio));
+    patch(&mut s, v, true);
+    patch(&mut s, a, true);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(clips(&s).iter().all(Vec::is_empty), "premise: no track is left");
+    s.execute("timeline.toggleAllSourceVideo", json!({})).unwrap();
+    s.execute("timeline.toggleAllSourceAudio", json!({})).unwrap();
+    let tg = s.targeting();
+    assert_eq!((tg.video_dest, tg.audio_dest), (None, None));
+    s.execute("edit.redo", json!({})).unwrap();
+    let tg = s.targeting();
+    assert_eq!((tg.video_dest.map(|t| t.0), tg.audio_dest.map(|t| t.0)), (Some(v), Some(a)));
+}
+
+#[test]
 fn the_patch_shown_after_an_undo_can_be_switched_off() {
     let mut s = setup();
     add(&mut s, 1, 1);

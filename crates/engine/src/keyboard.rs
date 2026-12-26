@@ -339,7 +339,10 @@ fn toggle_all_source(s: &mut Session, kind: TrackKind) -> Result<Value> {
     let patched = if kind == TrackKind::Video { shown.video_dest } else { shown.audio_dest };
     let mut tg = s.stored_targeting();
     let slot = if kind == TrackKind::Video { &mut tg.video_dest } else { &mut tg.audio_dest };
-    *slot = if patched.is_some() { None } else { first };
+    // With no track of this kind there is nothing to switch, and the stored patch waits for Redo to bring its track back.
+    if first.is_some() {
+        *slot = if patched.is_some() { None } else { first };
+    }
     set_targeting(s, tg)
 }
 
