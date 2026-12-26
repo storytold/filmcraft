@@ -77,6 +77,41 @@ pub trait PluginHost: Send + Sync {
     fn executable_identity(&self, _plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
         None
     }
+    /// Whether `plugin` has an editor window of its own that this host can open here. Cheap after
+    /// the first call for a plug-in (the UI asks every frame).
+    fn has_editor(&self, _plugin: &PluginDescriptor) -> bool {
+        false
+    }
+    /// Opens `plugin`'s own editor in a window titled `title`, showing `values` (in the plug-in's
+    /// units, by parameter index of `plugin`). The editor runs an instance of its own, never one
+    /// that processes audio. Edits made in it are told to `events`; dropping the window closes it.
+    /// The same trust rules as [`Self::instantiate`] apply.
+    fn open_editor(&self, _plugin: &PluginDescriptor, _title: &str, _values: &[f64], _events: Arc<dyn EditorEvents>) -> Result<Box<dyn EditorWindow>, String> {
+        Err("this plug-in has no editor here".into())
+    }
+}
+
+/// What a plug-in's own editor window reports, by the descriptor's parameter index; values are in
+/// the plug-in's units, as [`PluginInstance::set_param`] takes them.
+///
+/// Called on the host's editor thread while the app may be waiting on that thread: implementations
+/// only queue what they are told and wake the app.
+pub trait EditorEvents: Send + Sync {
+    /// The user started a gesture on a parameter (a knob was pressed).
+    fn begin(&self, index: usize);
+    fn value(&self, index: usize, value: f64);
+    /// The gesture ended.
+    fn end(&self, index: usize);
+    /// The window was closed by the user or the plug-in (not by dropping it).
+    fn closed(&self);
+}
+
+/// An open editor window. None of its methods wait for the editor thread.
+pub trait EditorWindow: Send {
+    /// A value changed elsewhere (undo, keyframes, the Parameters rows): show it.
+    fn set_param(&mut self, index: usize, value: f64);
+    fn is_open(&self) -> bool;
+    fn raise(&mut self);
 }
 
 /// A running plug-in instance. Values are in the plug-in's units ([`PluginParam::plain`]).

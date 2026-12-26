@@ -150,10 +150,16 @@ impl PluginParam {
 
     /// The project value a new instance starts with.
     pub fn default_value(&self) -> ParamValue {
+        self.project_value(self.default)
+    }
+
+    /// The project value for the plug-in value `plain`, the reverse of [`Self::plain`]: what an edit
+    /// made in the plug-in's own editor becomes.
+    pub fn project_value(&self, plain: f64) -> ParamValue {
         match &self.kind {
-            PluginParamKind::Number { .. } => ParamValue::Float(self.shown(self.default)),
-            PluginParamKind::Toggle => ParamValue::Bool(self.default > (self.min + self.max) * 0.5),
-            PluginParamKind::Choice { options } => ParamValue::Choice(nearest_option(options, self.default) as u32),
+            PluginParamKind::Number { .. } => ParamValue::Float(self.shown(plain)),
+            PluginParamKind::Toggle => ParamValue::Bool(plain > (self.min + self.max) * 0.5),
+            PluginParamKind::Choice { options } => ParamValue::Choice(nearest_option(options, plain) as u32),
         }
     }
 
