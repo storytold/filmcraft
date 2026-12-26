@@ -25,6 +25,7 @@ pub mod mask;
 pub mod mixer;
 pub mod multicam;
 pub mod narration;
+pub mod plugin;
 pub mod script;
 pub mod transcript;
 pub mod vtransition;

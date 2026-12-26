@@ -830,6 +830,45 @@ fn a_graph_with_absurd_latency_is_refused_not_allocated() {
 }
 
 #[test]
+fn muted_strips_past_the_latency_limit_do_not_silence_the_mix() {
+    let mut r = Rig::new(&[dc, impulse]);
+    let mut lim = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+    lim.param_mut("max").unwrap().value = ParamValue::Float(0.0);
+    // A2 through hundreds of look-ahead limiters (past 10 s), every one of them on a muted submix
+    let chain: Vec<_> = (0..600).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    for (i, id) in chain.iter().enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(lim.clone());
+        }
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+        r.submix(*id).muted = true;
+    }
+    r.track(1).mixer.output = Some(chain[0]);
+    assert!(close(level(&r), 0.5, 1e-6), "A1 is heard");
+    // unmuted, the same graph is past the limit (and built again, not taken from the cache)
+    for id in &chain {
+        r.submix(*id).muted = false;
+    }
+    assert_eq!(graph_latency(r.p.sequence(r.seq).unwrap()), 0);
+    let [l, _] = r.mix(0, 1_000);
+    assert!(l.iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn an_unmuted_strip_gets_its_inserts_back() {
+    let mut r = Rig::new(&[dc, dc]);
+    let mut amp = filmcraft_project::find_effect("amplify").unwrap().instance();
+    amp.param_mut("gain").unwrap().value = ParamValue::Float(-6.0);
+    r.track(1).effects.push(amp);
+    r.track(1).muted = true;
+    assert!(close(r.mix(0, 1_000)[0][500], 0.5, 1e-6), "A2 is muted");
+    // the graph built while A2 was muted has no inserts for it: unmuted, the next block (which
+    // would continue that graph) is mixed by one built again
+    r.track(1).muted = false;
+    assert!(close(r.mix(1_000, 64)[0][10], 0.5 + 0.5 * 10f32.powf(-6.0 / 20.0), 1e-5), "A2 through its insert");
+}
+
+#[test]
 fn a_refused_51_graph_returns_six_channels_of_silence() {
     let mut r = Rig::new(&[dc]);
     set_master_51(&mut r);
@@ -1057,4 +1096,99 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     let mut both = stretched_clip(0x1684_0502, 1.5, false);
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
+}
+
+#[test]
+fn a_clip_whose_built_in_effects_alone_pass_the_latency_limit_is_silent() {
+    let pitch = filmcraft_project::find_effect("pitch_shifter").unwrap().instance();
+    let mut probe = crate::audio_fx::configured(&pitch, Tick::ZERO, SR as u32).unwrap();
+    probe.reset();
+    let each = probe.latency().max(1);
+    let past = (SR as usize * mixer::MAX_GRAPH_LATENCY_S) / each + 1;
+    let mut r = Rig::new(&[dc]);
+    r.track(0).items[0].effects.push(pitch.clone());
+    let [one, _] = r.mix(SR, 256);
+    assert!(one.iter().any(|v| v.abs() > 1e-3), "one runs");
+    r.track(0).items[0].effects = vec![pitch; past];
+    // refused before any read-ahead is sized for it, the same again from the remembered refusal
+    for _ in 0..2 {
+        let [l, rr] = r.mix(SR, 256);
+        assert!(l.iter().chain(&rr).all(|v| *v == 0.0), "{past} of them: silent");
+    }
+}
+
+/// A render that records what it is told of its plug-ins.
+struct Told<'a>(&'a SourceMap, std::sync::Mutex<Vec<(String, String)>>);
+
+impl crate::SourceProvider for Told<'_> {
+    fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        crate::SourceProvider::source(self.0, item)
+    }
+    fn plugin_passed_through(&self, effect: &str, why: &str) {
+        self.1.lock().unwrap().push((effect.into(), why.into()));
+    }
+}
+
+/// A plug-in effect this computer does not have (no host, not scanned).
+fn absent_plugin(uid: &str) -> filmcraft_project::EffectInstance {
+    let d = filmcraft_project::plugin::PluginDescriptor {
+        format: filmcraft_project::plugin::PluginFormat::Clap,
+        uid: uid.into(),
+        name: "Absent".into(),
+        vendor: String::new(),
+        version: String::new(),
+        path: "/nonexistent/absent.clap".into(),
+        params: Vec::new(),
+        inputs: 2,
+        outputs: 2,
+        native_layout: String::new(),
+    };
+    filmcraft_project::plugin::remember(&d);
+    let mut e = filmcraft_project::find_effect(&d.effect_id()).unwrap().instance();
+    e.plugin = Some(Box::new(d));
+    e
+}
+
+#[test]
+fn a_refused_clip_chain_tells_the_render_of_its_plugin_fresh_and_remembered() {
+    let pitch = filmcraft_project::find_effect("pitch_shifter").unwrap().instance();
+    let mut probe = crate::audio_fx::configured(&pitch, Tick::ZERO, SR as u32).unwrap();
+    probe.reset();
+    let past = (SR as usize * mixer::MAX_GRAPH_LATENCY_S) / probe.latency().max(1) + 1;
+    let mut r = Rig::new(&[dc]);
+    let absent = absent_plugin("render.refused.clip");
+    let mut fx = vec![pitch; past];
+    fx.push(absent.clone());
+    r.track(0).items[0].effects = fx;
+    for round in 0..2 {
+        let told = Told(&r.map, Default::default());
+        let b = mix_graph(&r.p, r.p.sequence(r.seq).unwrap(), SR, 256, &told, None);
+        assert!(b.channels.iter().flatten().all(|v| *v == 0.0), "silent");
+        let told = told.1.into_inner().unwrap();
+        assert!(told.iter().any(|(e, _)| *e == absent.effect), "round {round}: the plug-in is reported: {told:?}");
+    }
+}
+
+#[test]
+fn a_refused_graph_tells_the_render_of_its_plugin_inserts_fresh_and_remembered() {
+    let mut r = Rig::new(&[dc]);
+    let mut lim = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+    lim.param_mut("max").unwrap().value = ParamValue::Float(0.0);
+    let chain: Vec<_> = (0..600).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    for (i, id) in chain.iter().enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(lim.clone());
+        }
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+    }
+    r.track(0).mixer.output = Some(chain[0]);
+    let absent = absent_plugin("render.refused.graph");
+    r.track(0).effects.push(absent.clone());
+    for round in 0..2 {
+        let told = Told(&r.map, Default::default());
+        let b = mix_graph(&r.p, r.p.sequence(r.seq).unwrap(), round * 1_000, 1_000, &told, None);
+        assert!(b.channels.iter().flatten().all(|v| *v == 0.0), "silent");
+        let told = told.1.into_inner().unwrap();
+        assert!(told.iter().any(|(e, why)| *e == absent.effect && why.contains("latency")), "round {round}: {told:?}");
+    }
 }

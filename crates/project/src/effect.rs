@@ -112,6 +112,9 @@ impl EffectDef {
             essential: false,
             layer: None,
             analysis: None,
+            // the descriptor this definition was made from: a rescan meanwhile may have published
+            // another, with other ranges than the defaults above
+            plugin: crate::plugin::descriptor_of_def(self).map(Box::new),
         }
     }
 }
@@ -178,6 +181,13 @@ pub struct EffectInstance {
     /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<StabilizerAnalysis>,
+    /// Third-party audio plug-ins only: the plug-in this instance runs (format, id, location, name
+    /// and parameters), so a project opened where the plug-in is missing still shows it
+    /// ([`crate::plugin`]). An optional field, so no schema step. Reading it remembers the
+    /// descriptor ([`crate::plugin::remember`]), so the effect has a definition wherever the
+    /// project (or an undo state, or a pasted clip) is read.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::plugin::read_saved")]
+    pub plugin: Option<Box<crate::plugin::PluginDescriptor>>,
 }
 
 /// A stored Warp Stabilizer analysis (see [`EffectInstance::analysis`]).
@@ -250,7 +260,12 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
 }
 
 impl EffectInstance {
+    /// The definition: for a plug-in effect, the one of the descriptor the instance was saved
+    /// with (its parameters and units, which its values are in), else the effect id's.
     pub fn def(&self) -> Option<&'static EffectDef> {
+        if let Some(d) = self.plugin.as_deref().filter(|d| d.effect_id() == self.effect) {
+            return Some(crate::plugin::def_for(d));
+        }
         find_effect(&self.effect)
     }
     pub fn param(&self, id: &str) -> Option<&Param> {
@@ -1135,10 +1150,12 @@ pub fn effect_defs() -> &'static [EffectDef] {
 }
 
 pub fn find_effect(id: &str) -> Option<&'static EffectDef> {
-    effect_defs().iter().find(|e| e.id == id)
+    effect_defs().iter().find(|e| e.id == id).or_else(|| crate::plugin::find_def(id))
 }
 
-/// Case-insensitive lookup by id or display name.
+/// Case-insensitive lookup by id or display name. A plug-in effect is found only by its own id
+/// (`plugin:<format>:<id>`), never by its display name: an imported file naming a foreign effect
+/// must not select a plug-in that happens to share the name (the import skips it, with a warning).
 pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     let n = name.to_ascii_lowercase();
     // Old human-readable names are import/automation aliases, never display labels.
@@ -1146,7 +1163,10 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
         "lumetri" | "lumetri color" | "color grade" => Some("lumetri"),
         _ => None,
     };
-    legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+    legacy_id
+        .and_then(find_effect)
+        .or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+        .or_else(|| crate::plugin::find_def(name))
 }
 
 /// Names a user may type into the Effects panel search for an effect whose display label

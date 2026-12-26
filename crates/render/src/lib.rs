@@ -29,6 +29,7 @@ pub mod mixer;
 pub mod multicam;
 pub mod offline;
 pub mod plan;
+pub mod plugins;
 pub mod preview;
 pub mod remix;
 pub mod scene;
@@ -52,6 +53,10 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// Told by the render it serves, for every block of audio a plug-in effect passed through
+    /// unprocessed (missing, or not started), with why: what this render did, whichever chain
+    /// (cached by another render or not) it ran. Called from render workers: keep it cheap.
+    fn plugin_passed_through(&self, _effect: &str, _why: &str) {}
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {

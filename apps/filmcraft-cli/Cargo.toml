@@ -28,6 +28,7 @@ filmcraft-gpu = { workspace = true }
 filmcraft-media = { workspace = true }
 filmcraft-codecs = { workspace = true }
 filmcraft-platform = { workspace = true }
+filmcraft-plugin-host = { workspace = true }
 craft-media = { workspace = true, features = ["mpegts", "mxf", "ogg"] }
 filmcraft-automation = { workspace = true }
 serde_json = { workspace = true }

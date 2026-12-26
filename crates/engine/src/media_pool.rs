@@ -1081,12 +1081,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None, passed: Mutex::default() }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None, passed: Mutex::default() }
     }
 }
 
@@ -1116,6 +1116,9 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// The plug-in effects whose audio passed through unprocessed in what this provider served,
+    /// with why (the first reason each): this render's own record, whatever other renders did.
+    passed: Mutex<BTreeMap<String, String>>,
 }
 
 impl PoolProvider {
@@ -1159,6 +1162,17 @@ impl PoolProvider {
         copy
     }
 
+    /// The plug-in effects that passed audio through in what this provider served, by id, with
+    /// why ([`filmcraft_render::SourceProvider::plugin_passed_through`]).
+    pub fn plugins_passed_through(&self) -> Vec<(String, String)> {
+        self.passed.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// Forgets [`Self::plugins_passed_through`] (a job checks one part at a time).
+    pub fn clear_plugins_passed_through(&self) {
+        self.passed.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
     /// item order (subclips count as their media). Empty when not recording. What this provider
     /// read decides, not what the item became since: its own copy of a file says itself whether it
@@ -1187,6 +1201,13 @@ impl PoolProvider {
 }
 
 impl filmcraft_render::SourceProvider for PoolProvider {
+    fn plugin_passed_through(&self, effect: &str, why: &str) {
+        let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        // allocates only the first time per effect
+        if !passed.contains_key(effect) {
+            passed.insert(effect.to_string(), why.to_string());
+        }
+    }
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         let media = self.project.resolve_media(item).map(|(media, _, _)| media);
         let own = media.and_then(|media| self.own_copy(media));

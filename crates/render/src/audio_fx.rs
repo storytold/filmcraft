@@ -36,7 +36,35 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
 // (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
 const GAIN_PREROLL_S: f64 = 0.020;
 
+/// The `dsp` of plug-in effects: their processor comes from [`crate::plugins`], not the DSP registry.
+pub(crate) const PLUGIN_DSP: &str = "plugin";
+
+/// A new processor for `e` (mapped by `m`): the DSP registry's, or a hosted plug-in's.
+pub(crate) fn create(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels: usize) -> Option<Box<dyn AudioEffect>> {
+    if m.dsp == PLUGIN_DSP {
+        return Some(Box::new(crate::plugins::instantiate(e, sample_rate, channels)));
+    }
+    filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels)
+}
+
+/// [`create`] with the project's values at `t` already in effect, so its latency (read for
+/// compensation right after) is the one of those values, not of the defaults.
+pub(crate) fn create_at(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels: usize, t: Tick) -> Option<Box<dyn AudioEffect>> {
+    if m.dsp == PLUGIN_DSP {
+        let mut fx = crate::plugins::instantiate(e, sample_rate, channels);
+        (m.apply)(&mut fx, e, t);
+        fx.settle();
+        return Some(Box::new(fx));
+    }
+    let mut fx = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels)?;
+    (m.apply)(fx.as_mut(), e, t);
+    Some(fx)
+}
+
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
+    if filmcraft_project::plugin::is_plugin_id(id) {
+        return Some(Mapping { dsp: PLUGIN_DSP, preroll: |_, _| crate::plugins::PREROLL_S, apply: crate::plugins::apply });
+    }
     Some(match id {
         "amplify" => Mapping { dsp: "amplify", preroll: |_, _| GAIN_PREROLL_S, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
         "dynamics" => Mapping {
@@ -295,14 +323,15 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
     let m = mapping(&e.effect)?;
-    let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
+    let mut d = create(e, &m, sample_rate, 2)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
 }
 
 /// Processing latency (samples) of a project audio effect at `sample_rate`.
 pub fn latency(effect_id: &str, sample_rate: u32) -> usize {
-    mapping(effect_id).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
+    // a plug-in's latency is known once an instance runs; the chain reads it from there
+    mapping(effect_id).filter(|m| m.dsp != PLUGIN_DSP).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
 }
 
 fn shelf(d: &mut dyn AudioEffect, kind: f32, freq: f32, gain: f32) {
@@ -335,8 +364,29 @@ pub fn has_effects(item: &TrackItem) -> bool {
 struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
     latency: usize,
+    /// Each effect's latency as built (they sum to `latency`): an effect's values are read that
+    /// far behind the ones ahead of it.
+    each: Vec<usize>,
     /// Next timeline sample this chain will output.
     next_out: i64,
+    /// Set when a plug-in was bypassed for its latency: the values that decided it
+    /// ([`values_key`]). Other values may fit, so the chain continues only while they hold.
+    bypassed_for: Option<Option<u64>>,
+}
+
+/// The item's effect values at media time `t`, hashed; `None` when one is keyframed.
+fn values_key(item: &TrackItem, t: Tick) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (e, _) in active(item) {
+        for (id, p) in &e.params {
+            if !p.keyframes.is_empty() {
+                return None;
+            }
+            (id, p.f64_at(t).to_bits()).hash(&mut h);
+        }
+    }
+    Some(h.finish())
 }
 
 /// Retain the allocation identity without keeping the media source itself alive.
@@ -370,6 +420,12 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        if filmcraft_project::plugin::is_plugin_id(&e.effect) {
+            // a rescan may install or remove the plug-in: the chain is built again; so does
+            // another saved copy of it (other units for its values)
+            filmcraft_project::plugin::generation().hash(&mut h);
+            crate::plugins::conversion_hash(e).hash(&mut h);
+        }
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
         }
@@ -383,32 +439,51 @@ fn structure_hash(item: &TrackItem) -> u64 {
 const BLOCK: usize = 256;
 
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
-/// chain, setting keyframed parameters per block.
-fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
+/// chain, setting keyframed parameters per block. True when an effect's latency differed from the
+/// one it was built for after any block (one changed and changed back counts: the blocks between
+/// were not compensated for it; so do two that changed and kept the total: the times read
+/// behind them moved).
+fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) -> bool {
+    let mut changed = false;
     let act = active(item);
     let n = input[0].len();
+    // an effect after ones with latency hears audio that much older: its values are those of
+    // the time it hears (as built, the latency the chain is compensated for)
+    let mut behind = Vec::with_capacity(chain.fx.len());
+    let mut sum = 0usize;
+    for l in &chain.each {
+        behind.push(sum as i64);
+        sum += l;
+    }
+    let b = BLOCK as i64;
     let mut i = 0;
     while i < n {
-        // absolute block grid: parameters update at the same samples however requests are cut
+        // absolute block grid, in each effect's own time (what it hears): its parameters update
+        // at the same samples however requests are cut, and whatever latency is ahead of it; a
+        // piece ends where any effect's block does
         let pos = in0 + i as i64;
-        let end = (((pos.div_euclid(BLOCK as i64) + 1) * BLOCK as i64 - in0) as usize).min(n);
-        let mt = item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64));
-        for ((e, m), d) in act.iter().zip(chain.fx.iter_mut()) {
-            (m.apply)(d.as_mut(), e, mt);
+        let end = behind.iter().map(|back| (((pos - back).div_euclid(b) + 1) * b + back - in0) as usize).min().unwrap_or(n).min(n);
+        for (((e, m), d), back) in act.iter().zip(chain.fx.iter_mut()).zip(&behind) {
+            if i == 0 || (pos - back).rem_euclid(b) == 0 {
+                let mt = item.source_time_at(Tick::from_units((pos - back).div_euclid(b) * b, sr as i64));
+                (m.apply)(d.as_mut(), e, mt);
+            }
         }
         let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
         for d in chain.fx.iter_mut() {
             d.process(&mut chans);
         }
+        changed |= chain.fx.iter().zip(&chain.each).any(|(d, l)| d.latency() != *l);
         i = end;
     }
+    changed
 }
 
 /// Process the item's audio for timeline samples `[a0, a0 + n)`. `read(x0, len)` returns the clip's
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, None, &|_| None)
 }
 
 pub(crate) fn process_for_source(
@@ -418,13 +493,81 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    sources: &dyn crate::SourceProvider,
 ) -> Vec<Vec<f32>> {
+    process_try(item, a0, n, sr, read, source, sources, true)
+}
+
+/// [`process_for_source`]. A plug-in whose latency changed during the request left its output
+/// offset from the timeline: the request is processed again (once) by a chain built for the new
+/// total. What the render is told about plug-ins comes from the attempt whose audio is returned;
+/// when the latency changed in the second attempt too, the plug-ins are reported out of sync.
+#[allow(clippy::too_many_arguments)]
+fn process_try(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+    sources: &dyn crate::SourceProvider,
+    continue_cached: bool,
+) -> Vec<Vec<f32>> {
+    if !continue_cached {
+        // (a second attempt always returns its audio)
+        return process_once(item, a0, n, sr, read, source, sources, false).unwrap_or_default();
+    }
+    let held = crate::plugins::Deferred::new(sources);
+    match process_once(item, a0, n, sr, read, source, &held, true) {
+        Some(out) => {
+            held.commit();
+            out
+        }
+        None => process_try(item, a0, n, sr, read, source, sources, false),
+    }
+}
+
+/// Chains [`process_once`] refused (built-in effects past the latency limit), by
+/// [`refusal_key`]: not built again for every request.
+fn refused_chains() -> &'static Mutex<std::collections::HashSet<u64>> {
+    static R: std::sync::OnceLock<Mutex<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// The key a refused chain is remembered under: its structure and its values at `t` (`None` when
+/// keyframed: the refusal may not hold at another time).
+fn refusal_key(item: &TrackItem, sr: u32, width: usize, t: Tick) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (item.id.0, structure_hash(item), sr, width, values_key(item, t)?).hash(&mut h);
+    Some(h.finish())
+}
+
+/// One attempt of [`process_try`]; `continue_cached`: a cached chain may continue the request
+/// (false: a chain is built for it). `None`: a latency changed during this first attempt, which
+/// is to be processed again.
+#[allow(clippy::too_many_arguments)]
+fn process_once(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+    sources: &dyn crate::SourceProvider,
+    continue_cached: bool,
+) -> Option<Vec<Vec<f32>>> {
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    let taken = {
+    let taken = if !continue_cached {
+        None
+    } else {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
     };
+    // a chain that bypassed a plug-in for its latency continues only while the values it decided
+    // on hold: another setting may fit, and the plug-in then runs again
+    let taken = taken.filter(|ch| ch.bypassed_for.is_none_or(|v| v.is_some() && v == values_key(item, item.source_time_at(Tick::from_units(a0, sr as i64)))));
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
             let l = chain.latency as i64;
@@ -433,24 +576,80 @@ pub(crate) fn process_for_source(
         None => {
             let act = active(item);
             let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
+            // built-in effects past the limit by themselves: refused, as the mixer refuses such a
+            // graph (silence), before any read-ahead is sized for them
+            let refusal = refusal_key(item, sr, width, mt);
+            let refused = || vec![vec![0.0f32; n]; width];
+            if refusal.is_some_and(|k| refused_chains().lock().unwrap_or_else(|e| e.into_inner()).contains(&k)) {
+                crate::plugins::report_refused(act.iter().map(|(e, _)| e.effect.as_str()), sources);
+                return Some(refused());
+            }
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
-            let pre = (pre_s * sr as f64).ceil() as usize;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
-            for (_, m) in &act {
-                if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
+            for (e, m) in &act {
+                if let Some(d) = create_at(e, m, sr, width, mt) {
                     fx.push(d);
                 }
             }
+            // a chain past the latency the mix compensates (which its read-ahead would also have
+            // to hold) bypasses its hosted plug-ins, the one with the most latency first
+            let limit = (sr as usize).saturating_mul(crate::mixer::MAX_GRAPH_LATENCY_S);
+            let mut bypassed_for = None;
+            while fx.iter().map(|d| d.latency()).sum::<usize>() > limit {
+                let largest = fx.iter_mut().filter(|d| d.id() == "plugin" && d.passing_through().is_none() && d.latency() > 0).max_by_key(|d| d.latency());
+                let Some(d) = largest else { break };
+                crate::mixer::bypass_for_latency(d.as_mut(), sr);
+                bypassed_for = Some(values_key(item, mt));
+            }
+            // a plug-in its values refused (a latency this width cannot have): built again when
+            // they change
+            if fx.iter().any(|d| d.refused_for_values()) {
+                bypassed_for = Some(values_key(item, mt));
+            }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
+            if latency > limit {
+                log::warn!(
+                    "a clip's audio effects add {latency} samples of latency, more than the {} s compensated: the clip is silent",
+                    crate::mixer::MAX_GRAPH_LATENCY_S
+                );
+                if let Some(k) = refusal {
+                    let mut r = refused_chains().lock().unwrap_or_else(|e| e.into_inner());
+                    if r.len() >= 64 {
+                        r.clear();
+                    }
+                    r.insert(k);
+                }
+                // (a plug-in that did not start says why first)
+                crate::plugins::report_pass_throughs(&mut fx, sources);
+                crate::plugins::report_refused(act.iter().map(|(e, _)| e.effect.as_str()), sources);
+                return Some(refused());
+            }
+            // at least the chain's latency: the samples it holds back at the start are from
+            // before `a0`, not the opening of the request (a plug-in may report more than the
+            // effects' pre-roll)
+            let pre = ((pre_s * sr as f64).ceil() as usize).max(latency);
+            let each = fx.iter().map(|d| d.latency()).collect();
+            let chain = Chain { fx, latency, each, next_out: a0 - pre as i64, bypassed_for };
             let x0 = a0 - pre as i64;
             (chain, read(x0 + latency as i64, pre + n), pre)
         }
     };
     let in0 = chain.next_out + chain.latency as i64;
-    run(&mut chain, item, in0, &mut input, sr);
+    let latency_changed = run(&mut chain, item, in0, &mut input, sr);
+    crate::plugins::report_pass_throughs(&mut chain.fx, sources);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    // a plug-in whose latency changed (a setting, a restart) during the request left its output
+    // offset from the timeline: the request is processed again (once) by a chain built, and read
+    // ahead, for the new total; that chain serves the next request
+    if latency_changed {
+        if continue_cached {
+            return None;
+        }
+        // changed again in the attempt made for it: returned, but said to be out of sync
+        crate::plugins::report_out_of_sync(&chain.fx, sources);
+        return Some(out);
+    }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
@@ -460,14 +659,57 @@ pub(crate) fn process_for_source(
     if c.len() > 256 {
         c.clear();
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use filmcraft_audio_dsp::Unit;
     use filmcraft_project::{EffectKind, ParamKind, effect_defs};
+
+    /// An effect whose latency is `before` until it processes, then `after`.
+    pub(crate) struct Shifts(pub usize, pub usize, pub bool);
+
+    impl AudioEffect for Shifts {
+        fn id(&self) -> &'static str {
+            "plugin"
+        }
+        fn params(&self) -> &'static [filmcraft_audio_dsp::ParamSpec] {
+            &[]
+        }
+        fn set_param(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn param(&self, _: &str) -> Option<f32> {
+            None
+        }
+        fn reset(&mut self) {}
+        fn process(&mut self, _: &mut [&mut [f32]]) {
+            self.2 = true;
+        }
+        fn latency(&self) -> usize {
+            if self.2 { self.1 } else { self.0 }
+        }
+    }
+
+    #[test]
+    fn two_effects_trading_latency_count_as_a_change_though_the_total_holds() {
+        let item: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 1, "item": 2, "name": "m", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(1.0).0, "source_in": 0,
+            "speed": 1.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        // (0, 16) becomes (16, 0): still 16 in all, but the second one's values were read 0 behind
+        let fx: Vec<Box<dyn AudioEffect>> = vec![Box::new(Shifts(0, 16, false)), Box::new(Shifts(16, 0, false))];
+        let mut chain = Chain { fx, latency: 16, each: vec![0, 16], next_out: 0, bypassed_for: None };
+        let mut input = vec![vec![0.0f32; 512]; 2];
+        assert!(run(&mut chain, &item, 0, &mut input, 48_000), "the change is reported");
+        // unchanged: not
+        let fx: Vec<Box<dyn AudioEffect>> = vec![Box::new(Shifts(0, 0, false)), Box::new(Shifts(16, 16, false))];
+        let mut chain = Chain { fx, latency: 16, each: vec![0, 16], next_out: 0, bypassed_for: None };
+        assert!(!run(&mut chain, &item, 0, &mut input, 48_000));
+    }
 
     #[test]
     fn every_audio_effect_has_dsp() {

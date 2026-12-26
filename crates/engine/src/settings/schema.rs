@@ -582,7 +582,10 @@ pub(super) static CATEGORIES: &[Category] = &[
         columns: Columns::Stacked,
         rows: &[
             Row::Group("Plugins", &[b("plugins.developerMode", "Enable developer mode", false)]),
-            Row::Note("No plugins are installed. Changes will take effect the next time you start FilmCraft."),
+            Row::Group("Audio Plug-ins", &[b("plugins.scanAtStartup", "Scan the plug-in folders at every startup", true), Row::Custom("audioPluginScan")]),
+            Row::Note(
+                "Audio effects in the VST3, CLAP and LV2 formats (and Audio Units on macOS) are found in the standard plug-in folders and listed in the Effects panel under Audio Plug-ins. Their own editor windows are not opened: Effect Controls shows their parameters.",
+            ),
         ],
     },
     Category {

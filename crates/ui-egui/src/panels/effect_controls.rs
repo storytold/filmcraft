@@ -402,6 +402,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     rows::custom_setup_row(app, ui, *clip, *effect, &e.effect);
                                 }
                             }
+                            rows::RowContent::PluginMissing { effect } if matches!(cell, Cell::Content) => {
+                                if let Some(e) = item.effects.get(*effect) {
+                                    rows::plugin_missing_cell(ui, e);
+                                }
+                            }
                             rows::RowContent::MaskTools { .. } | rows::RowContent::MaskInverted { .. } if matches!(cell, Cell::Content) => {
                                 crate::panels::masks::mask_cell(app, ui, *clip, content);
                             }

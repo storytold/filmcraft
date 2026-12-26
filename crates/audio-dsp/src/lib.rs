@@ -128,6 +128,36 @@ pub trait AudioEffect: Send {
     /// Set a parameter by id; the value is clamped to its range. Returns `false` for unknown ids.
     /// Takes effect smoothly from the next processed sample.
     fn set_param(&mut self, id: &str, value: f32) -> bool;
+    /// [`Self::set_param`] with the project's full precision, for effects whose values need it
+    /// (a hosted plug-in's stepped parameter with a large range); the others take it as `f32`.
+    fn set_param_f64(&mut self, id: &str, value: f64) -> bool {
+        self.set_param(id, value as f32)
+    }
+    /// For a hosted plug-in that could not run (its audio passes through unprocessed): its
+    /// effect id and why. `None` for every effect that processes.
+    fn passing_through(&self) -> Option<(&str, &str)> {
+        None
+    }
+    /// For a hosted plug-in that left a block's audio unprocessed since it was last asked (the
+    /// plug-in failed that block, not for good): its effect id and why, once. `None` otherwise.
+    fn take_dry_block(&mut self) -> Option<(&str, &str)> {
+        None
+    }
+    /// For a hosted plug-in that passes through because of what its values make it (a latency
+    /// its audio's width cannot be compensated for): a chain or mix built with it is built again
+    /// when those values change, rather than kept. False otherwise.
+    fn refused_for_values(&self) -> bool {
+        false
+    }
+    /// For a hosted plug-in: its effect id (whether it runs or not). `None` for built-in effects.
+    fn hosted_effect(&self) -> Option<&str> {
+        None
+    }
+    /// Stops processing (a hosted plug-in the mix cannot compensate): its audio passes through
+    /// from now on, and [`Self::passing_through`] says `why`. False for an effect that cannot.
+    fn bypass(&mut self, _why: &str) -> bool {
+        false
+    }
     /// Current (target) value of a parameter.
     fn param(&self, id: &str) -> Option<f32>;
     /// Clear all internal state (delay lines, envelopes, filter memories); smoothed parameters

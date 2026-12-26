@@ -71,6 +71,11 @@ pub struct SettingsDraft {
     /// script, not the person. OK then saves everything else and puts those values back.
     #[serde(default)]
     pub agents_by_control: bool,
+    /// The startup scan's value in the draft was last set by control input (an edit of it, or a
+    /// reset of its page), not by the person: OK then saves everything else and turns it off again
+    /// ([`person_only_scan_at_startup`]). The person's own edit of it clears this.
+    #[serde(default)]
+    pub scan_at_startup_by_control: bool,
     /// The last OK's save failed: the session already holds those values, so the next OK writes the
     /// preferences again even when the draft no longer differs from them.
     #[serde(default)]
@@ -201,6 +206,11 @@ pub fn patch(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
         && m.keys().any(|k| ptr(k).split('/').nth(1) == Some(AGENTS))
     {
         return Err(tl!("Only you can change AI Integrations: control input can't set its values.").to_string());
+    }
+    if let Some(m) = p.get("values").and_then(Value::as_object)
+        && m.iter().any(|(k, v)| (ptr(k) == ptr(SCAN_AT_STARTUP) && v != &json!(false)) || ptr(k) == "/plugins")
+    {
+        return Err(tl!("Only you can turn on the startup plug-in scan: control input can't set it.").to_string());
     }
     if let Some(page) = p.get("page").and_then(Value::as_str) {
         d.page = settings::category(page).ok_or_else(|| format!("unknown settings category `{page}`"))?.id.into();
@@ -415,6 +425,10 @@ impl<'a> SettingsModel<'a> {
 
     /// Writes `value` at `key`, in the shape the schema stores it.
     fn store(&mut self, key: &str, value: PrefValue) {
+        // where the value now comes from: control input marks it, the person's own edit clears it
+        if key == SCAN_AT_STARTUP {
+            self.draft.scan_at_startup_by_control = self.app.synthetic_pass;
+        }
         let current = get(&self.draft.values, key);
         let frames = |values: &Value| match settings::field(key).map(|f| f.kind) {
             Some(Kind::Duration { unit_key }) => get(values, unit_key).as_str() == Some("frames"),
@@ -670,6 +684,63 @@ impl<'a> SettingsModel<'a> {
         false
     }
 
+    /// Rescan beside "Scan the plug-in folders at every startup", and what the last scan found.
+    fn audio_plugin_scan(&mut self, ui: &mut Ui) -> bool {
+        if !filmcraft_engine::audio_plugins::available() {
+            text_line(ui, tl!("Audio plug-ins cannot be hosted in this build."));
+            return false;
+        }
+        let mut clicked = false;
+        let scanning = filmcraft_engine::audio_plugins::scanning();
+        // the row's caption names the button, so it starts with the button's text (AGENTS.md rule 21); while a scan
+        // runs the button is off and the line below says so
+        craft::ui::form::Field::new(UiLabel::from(tl!("Rescan plug-in folders").to_string())).show(ui, |ui, _| {
+            clicked = Button::new(UiLabel::from(tl!("Rescan").to_string())).enabled(!scanning).automation_key("settings.plugins.rescan").show(ui).clicked();
+        });
+        if clicked {
+            crate::panels::effects::rescan_plugins(self.app);
+        }
+        if scanning {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            text_line(ui, tl!("Scanning the audio plug-in folders…"));
+            return false;
+        }
+        let found = filmcraft_project::plugin::scanned();
+        let scan = filmcraft_engine::audio_plugins::last_scan();
+        if scan.scanned_at == 0 && found.is_empty() {
+            text_line(ui, tl!("The plug-in folders have not been scanned yet."));
+            return false;
+        }
+        let count = |f: filmcraft_project::plugin::PluginFormat| found.iter().filter(|d| d.format == f).count();
+        use filmcraft_project::plugin::PluginFormat as F;
+        let line = if filmcraft_engine::audio_plugins::formats().contains(&F::AudioUnit) {
+            tlf!(
+                "Audio plug-ins found: {total} (VST3 {vst3}, CLAP {clap}, LV2 {lv2}, Audio Units {au}).",
+                total = found.len(),
+                vst3 = count(F::Vst3),
+                clap = count(F::Clap),
+                lv2 = count(F::Lv2),
+                au = count(F::AudioUnit)
+            )
+        } else {
+            tlf!(
+                "Audio plug-ins found: {total} (VST3 {vst3}, CLAP {clap}, LV2 {lv2}).",
+                total = found.len(),
+                vst3 = count(F::Vst3),
+                clap = count(F::Clap),
+                lv2 = count(F::Lv2)
+            )
+        };
+        text_line(ui, &line);
+        if !scan.failures.is_empty() {
+            text_line(ui, &tlf!("{n} plug-in file(s) could not be read; see the log for why.", n = scan.failures.len()));
+        }
+        if let Some(e) = &scan.save_error {
+            text_line(ui, &tlf!("The list was not saved ({error}): the next start without a scan uses the previous one.", error = e));
+        }
+        false
+    }
+
     /// The chosen speech model on this computer, with a way to remove it (G19).
     fn speech_model_info(&mut self, ui: &mut Ui) -> bool {
         let id = choice_text(get(&self.draft.values, "mediaAnalysis.whisperModel"));
@@ -833,6 +904,7 @@ impl PreferencesModel for SettingsModel<'_> {
             "appearanceModes" => self.appearance(ui),
             "agents" => self.agents_page(ui),
             "speechModelInfo" => self.speech_model_info(ui),
+            "audioPluginScan" => self.audio_plugin_scan(ui),
             "memoryInfo" | "mediaCacheInfo" | "outputMapping" | "autoSaveStatus" => {
                 self.info(ui, key);
                 false
@@ -873,6 +945,9 @@ impl PreferencesModel for SettingsModel<'_> {
         }
         if page == AGENTS && self.app.synthetic_pass {
             self.draft.agents_by_control = true;
+        }
+        if page == "plugins" && self.app.synthetic_pass {
+            self.draft.scan_at_startup_by_control = true;
         }
     }
 
@@ -1007,7 +1082,8 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     // shows: the trash can on the card (`home.hideDemoProject`), `prefs.set` and a reset of all settings change it.
     changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
     person_only_agent_settings(app, d, &mut changes)?;
-    let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
+    person_only_scan_at_startup(app, d, &mut changes)?;
+    let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| apply_scan_at_startup(app, &mut changes)).and_then(|()| {
         if !changes.is_empty() {
             app.session.execute("prefs.set", json!({ "values": changes })).map(drop).map_err(|e| e.to_string())
         } else if d.save_pending {
@@ -1033,6 +1109,33 @@ fn person_only_agent_settings(app: &FilmcraftApp, d: &mut SettingsDraft, changes
     changes.retain(|key, _| key != AGENTS && !key.starts_with("integrations."));
     Err(tl!("Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.")
         .to_string())
+}
+
+/// Settings › Audio Plug-ins' startup scan (a scan at every start loads whatever plug-ins the
+/// folders then hold).
+const SCAN_AT_STARTUP: &str = "plugins.scanAtStartup";
+
+/// OK, before the startup scan setting is saved: only the person turns it on. Turned on by control
+/// input, or with OK clicked by control input, it goes back to the saved value, and the window
+/// stays open and says why. Turning it off is anyone's.
+fn person_only_scan_at_startup(app: &FilmcraftApp, d: &mut SettingsDraft, changes: &mut Map<String, Value>) -> Result<(), String> {
+    let on = changes.get(SCAN_AT_STARTUP).is_some_and(|v| v == &json!(true));
+    if !on || !(d.scan_at_startup_by_control || app.synthetic_pass) {
+        return Ok(());
+    }
+    put(&mut d.values, SCAN_AT_STARTUP, json!(app.session.prefs.plugins.scan_at_startup));
+    d.scan_at_startup_by_control = false;
+    changes.remove(SCAN_AT_STARTUP);
+    Err(tl!("Only you can turn on the startup plug-in scan: it was turned on by an agent or a script, so it was put back. Turn it on yourself and click OK.")
+        .to_string())
+}
+
+/// OK: the startup scan setting goes through
+/// [`filmcraft_engine::Session::set_plugin_scan_at_startup`], since `prefs.set` refuses to turn it
+/// on; the rest of `changes` stays for `prefs.set`.
+fn apply_scan_at_startup(app: &mut FilmcraftApp, changes: &mut Map<String, Value>) -> Result<(), String> {
+    let Some(v) = changes.remove(SCAN_AT_STARTUP) else { return Ok(()) };
+    app.session.set_plugin_scan_at_startup(v.as_bool().unwrap_or(false)).map_err(|e| format!("saving preferences: {e}"))
 }
 
 /// OK: the agent settings go through [`filmcraft_engine::Session::set_agent_settings`], since no
@@ -1188,6 +1291,58 @@ mod tests {
         person_only_agent_settings(&app, &mut d, &mut changes).unwrap();
         apply_agent_settings(&mut app, &d.values, &mut changes).unwrap();
         assert_eq!(app.session.prefs.integrations.read_root, "/mine");
+    }
+
+    /// Settings › Audio Plug-ins' startup scan: the person's OK turns it on (though `prefs.set`
+    /// refuses to); control input can't, by patching the draft, clicking it, or clicking OK.
+    #[test]
+    fn only_the_person_turns_the_startup_scan_on() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        open(&mut app, "plugins").unwrap();
+        assert!(patch(&mut app, &json!({"values": {"plugins.scanAtStartup": true}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"plugins": {"scanAtStartup": true}}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"plugins/scanAtStartup": true}})).is_err());
+        let mut d = app.ui.settings.take().unwrap();
+        assert_eq!(get(&d.values, SCAN_AT_STARTUP), &json!(false));
+        // turned on by the person, OK clicked by control input: put back
+        put(&mut d.values, SCAN_AT_STARTUP, json!(true));
+        app.synthetic_pass = true;
+        assert!(save(&mut app, &mut d).is_err());
+        assert!(!app.session.prefs.plugins.scan_at_startup);
+        assert_eq!(get(&d.values, SCAN_AT_STARTUP), &json!(false), "put back");
+        // turned on by control input earlier, OK clicked by the person: still not saved
+        put(&mut d.values, SCAN_AT_STARTUP, json!(true));
+        d.scan_at_startup_by_control = true;
+        app.synthetic_pass = false;
+        assert!(save(&mut app, &mut d).is_err());
+        assert!(!app.session.prefs.plugins.scan_at_startup);
+        // the person's own change and OK: saved, with the other changes
+        put(&mut d.values, SCAN_AT_STARTUP, json!(true));
+        put(&mut d.values, "autoSave.maxVersions", json!(9));
+        save(&mut app, &mut d).unwrap();
+        assert!(app.session.prefs.plugins.scan_at_startup);
+        assert_eq!(app.session.prefs.to_value()["autoSave"]["maxVersions"], json!(9));
+        // automation still can't turn it on; anyone may turn it off
+        assert!(app.session.execute("prefs.set", json!({"key": "plugins.scanAtStartup", "value": false})).is_ok());
+        assert!(app.session.execute("prefs.set", json!({"key": "plugins.scanAtStartup", "value": true})).is_err());
+        assert!(!app.session.prefs.plugins.scan_at_startup);
+    }
+
+    /// Control input that reset the page earlier does not keep the person's own tick from saving.
+    #[test]
+    fn the_persons_tick_after_a_control_input_reset_saves() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        open(&mut app, "plugins").unwrap();
+        let d = app.ui.settings.take().unwrap();
+        let mut model = SettingsModel::new(&mut app, egui::Context::default(), d);
+        model.app.synthetic_pass = true;
+        model.reset_page("plugins");
+        model.app.synthetic_pass = false;
+        model.set(SCAN_AT_STARTUP, PrefValue::Bool(true));
+        let mut d = model.draft;
+        assert!(!d.scan_at_startup_by_control, "the value is the person's");
+        save(&mut app, &mut d).unwrap();
+        assert!(app.session.prefs.plugins.scan_at_startup);
     }
 
     /// A save that failed after the session took the values is tried again by the next OK, instead

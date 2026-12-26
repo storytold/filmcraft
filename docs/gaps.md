@@ -26,7 +26,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | G8 | UI fidelity: monitor handles, Effect Controls, docking | UI / UX | partly | 120–200 h |
 | G9 | Windows and Linux at run time | platforms | partly | 50–90 h |
 | G10 | Container and codec gaps on import | file format, codec | partly | 120–200 h |
-| G11 | No plugin hosting | ecosystem | no | 200–400 h |
+| G11 | Plugin hosting is audio effects only | ecosystem | no | 170–360 h |
 | G12 | AI features | AI | no | 150–300 h |
 | G13 | Delivery formats | file format | no | 60–110 h |
 | G14 | Localization: 3 of the 12 key languages missing | localization | no | 150–230 h |
@@ -254,12 +254,21 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Have:** AVI / OpenDML import (#598; Motion JPEG, H.264, HEVC, uncompressed video; PCM, MP3,
   MP2, AC-3 audio) and FLAC audio in MP4 / MOV (#603; the decoder gets its STREAMINFO from `dfLa`).
 
-## G11. No plugin hosting
+## G11. Plugin hosting is audio effects only
 
-- **Missing:** VST3 / Audio Units, OpenFX, Premiere / After Effects plug-in APIs, UXP panels
-  (#325).
+- **Have:** VST3, CLAP and LV2 audio effects on clips, in playback and export, and Audio Units
+  on macOS (compile-checked, not yet run): found in the standard plug-in folders (Settings ▸
+  Plugins: scan at every startup, off by default, and Rescan, in the background), listed in the
+  Effects panel under Audio Plug-ins, parameters in Effect Controls in the plug-in's own units and
+  words (keyframeable), saved in the project, and shown as missing (audio passing through) where
+  the plug-in is not installed; `plugins.scan` / `plugins.list` (#1699, #5411;
+  [audio-plugins.md](audio-plugins.md), [ADR 0003](adr/0003-audio-plugin-ffi.md)).
+- **Missing:** a run of the Audio Units and the Windows / macOS hosts with real plug-ins, plug-in
+  editor windows and saved plug-in state, out-of-process
+  scanning (a crashing plug-in takes FilmCraft with it), plug-ins in the Audio Track Mixer's insert
+  UI, OpenFX, Premiere / After Effects plug-in APIs, UXP panels (#325). VST2 cannot be licensed.
 - **Impact:** many professional editors depend on third-party effects and audio plug-ins.
-- **Needs:** an owner decision (FFI under the `unsafe` rule, AGENTS.md rule 13, `unsafe`). **200–400 h.**
+- **Needs:** the owner's decision on ADR 0003 (plug-in FFI in `crates/plugin-host` under the `unsafe` rule, AGENTS.md rule 13). **170–360 h** for the rest.
 
 ## G12. AI features
 
@@ -411,6 +420,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | G11: VST3, CLAP and LV2 audio effects (and Audio Units on macOS, compile-checked) are hosted (#7198); renamed from "No plugin hosting" (links updated); left: editor windows, saved plug-in state, out-of-process scanning, OpenFX and the Adobe plug-in APIs; estimate 200–400 h to 170–360 h |
 | 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
 | 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |

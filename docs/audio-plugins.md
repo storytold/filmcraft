@@ -1,0 +1,169 @@
+# Audio plug-ins
+
+FilmCraft runs third-party audio effects in the **VST3**, **CLAP** and **LV2** formats, and on
+macOS **Audio Units**, on clips, in playback and in export. They are not available in the web
+build. The host is tested on Linux (real plug-ins and the test plug-in); on Windows and macOS it is
+compile-checked but not yet run with plug-ins, so Audio Units have not been run at all yet.
+How the hosting is built and why it may use `unsafe`: [ADR 0003](adr/0003-audio-plugin-ffi.md).
+
+## Where FilmCraft looks
+
+FilmCraft scans the standard folders of each format, including the vendor sub-folders installers
+create inside them:
+
+| Format | Linux | Windows | macOS |
+|---|---|---|---|
+| VST3 | `~/.vst3`, `/usr/local/lib/vst3`, `/usr/lib/vst3` | `%LOCALAPPDATA%\Programs\Common\VST3`, `%COMMONPROGRAMFILES%\VST3` | `~/Library/Audio/Plug-Ins/VST3`, `/Library/Audio/Plug-Ins/VST3` |
+| CLAP | `~/.clap`, `/usr/local/lib/clap`, `/usr/lib/clap` | `%LOCALAPPDATA%\Programs\Common\CLAP`, `%COMMONPROGRAMFILES%\CLAP` | `~/Library/Audio/Plug-Ins/CLAP`, `/Library/Audio/Plug-Ins/CLAP` |
+| LV2 | `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`, `/usr/lib64/lv2` | `%APPDATA%\LV2`, `%COMMONPROGRAMFILES%\LV2` | `~/.lv2`, `~/Library/Audio/Plug-Ins/LV2`, `/Library/Audio/Plug-Ins/LV2` |
+
+`VST3_PATH` and `CLAP_PATH` (lists of folders, `:`-separated, `;` on Windows) add folders in front
+of these; `LV2_PATH` replaces the LV2 list, as other LV2 hosts do.
+
+Audio Units are not looked for in folders: macOS registers every unit installed in
+`~/Library/Audio/Plug-Ins/Components` and `/Library/Audio/Plug-Ins/Components` (and Apple's own),
+and FilmCraft lists the effect units (`aufx`, `aumf`) the system knows.
+
+## Scanning
+
+**Settings ▸ Plugins ▸ Audio Plug-ins**:
+
+- **Scan the plug-in folders at every startup** (off by default): with it on, every start scans
+  the folders again in the background and updates the list. With it off, FilmCraft uses the list
+  of the last scan, saved as `audio-plugins.json` in its data folder.
+- **Rescan**, next to it, scans the folders again. The scan runs in the background, a format at a
+  time, as a job (it shows with the other background jobs): the window keeps working, the status
+  line says it is scanning, and when it ends the lists update and the status line says how many
+  plug-ins it found. Below the button, the number of plug-ins found per format, and how many files
+  could not be read (the log says why). One scan runs at a time.
+
+The Effects panel's **Audio Plug-ins** folder has the same **Rescan Plug-in Folders** row.
+
+## Using a plug-in
+
+The Effects panel lists the plug-ins found under **Audio Plug-ins**, one sub-folder per format
+(only formats with plug-ins found appear). Apply one like a built-in audio effect: drag it onto an
+audio clip, or select clips and double-click it. Search finds plug-ins by name or vendor.
+
+Effect Controls shows the plug-in's parameters as ordinary controls: numbers, switches and lists.
+They can be keyframed. A plug-in's own editor window is not opened. The names of plug-ins, of their
+parameters and of their choices are the vendor's and are shown as they are, in every interface
+language.
+
+Values are shown in the plug-in's own units:
+
+- LV2, CLAP and Audio Units parameters have their range in their units (for example −24 to +12 dB),
+  and FilmCraft stores and shows those numbers.
+- VST3 plug-ins exchange every parameter as 0 to 1. When scanning, FilmCraft reads the text the
+  plug-in shows for a parameter at 33 evenly spaced values. If every text starts with a number in
+  one unit and the numbers run one way, that is the scale shown and stored: a VST3 "Output" shows
+  −24 to +12 dB and is set in dB, and FilmCraft turns the number back into 0 to 1 for the plug-in
+  (between the 33 readings it interpolates; rounded text that follows a straight or logarithmic
+  line is taken as that line). Otherwise it uses the controller's plain values when they differ
+  from 0 to 1, and otherwise 0 to 1 itself (for example a parameter whose text is words, or one
+  that shows "-inf"). Choices and switches always show the plug-in's own labels.
+- The scale is saved with the project's copy of the plug-in, so a project shows the same numbers
+  on a computer without the plug-in. Keyframes are in these numbers, so a ramp in dB is linear in
+  dB.
+
+## Projects
+
+The project saves each plug-in effect with its format, its identifier, where it was found, its
+parameters and their values (and keyframes). Opened on a computer where the plug-in is missing,
+the effect keeps its parameters and values, Effect Controls shows it as **missing** with the
+reason, and its audio passes through unchanged until the plug-in is installed and the folders are
+rescanned.
+
+The project's copy is only a reference: FilmCraft loads a plug-in's code only from what the scan
+of this computer's plug-in folders found (matched by format and identifier), never from the path
+a project file names. An effect whose plug-in the scan did not find is missing ("not in your
+scanned plug-ins") even when a file exists at the saved path, and its audio passes through.
+`filmcraft-cli` uses the list the app saved in the data directory (`--data-dir`, else the app's),
+and its `plugins.scan` saves there. A media export reports every plug-in effect that did not run in
+what it rendered in its `warnings`, which the CLI prints; an AAF or OMF export whose audio essence
+is rendered (`renderAudioEffects`, or nested sequences) reports it in its `report`. Render Audio
+does not save a preview whose plug-in did not run. A plug-in whose reported latency takes a clip's
+chain, or the mix of a track, submix or the Mix, past what is compensated (10 seconds) is
+bypassed, with the same warning, rather than the whole mix going silent; it runs again once its
+settings bring it within. A clip whose built-in effects alone add more latency than that is
+silent, as such a track mix is. A plug-in that stops working while it runs (a CLAP restart, a VST3
+reset that fails, or a VST3 block that fails, `kResultFalse` included) passes its audio through
+from then on and is reported the same way. A block a plug-in fails to process for now (a CLAP
+`start_processing` or `process` that fails, an Audio Unit render error) passes through and is
+reported the same way, so Render Audio does not save that part either; the next blocks run. A
+latency that changes during a render (a setting, a restart) is compensated in the request it
+changed in: that request is rendered again, once, for the new latency, and only what that second
+attempt found is reported. When the latency changes again during that second attempt, its audio
+is kept but may be out of sync: the export warns of it and Render Audio does not save it.
+
+An effect after a plug-in with latency (on a clip or a track) hears audio that much older; its
+automation is read at the time it hears, so a keyframe lands on the sound it was set on.
+
+A plug-in binary replaced on disk while FilmCraft runs (an update) is not loaded again (plug-in
+code is never unloaded): FilmCraft asks to "restart FilmCraft to use the new version". For VST3
+and CLAP a rescan says so; for LV2, whose rescan reads only the bundle's description, the
+plug-in says so when it is next started (it is then reported as not run). A replaced binary is
+recognised by its size and modification time: an update that keeps both is not noticed, and
+Audio Units (which the system loads) are not watched at all. So restart FilmCraft after updating
+a plug-in, an Audio Unit included, even when no warning appears. The audio previews of a
+mix with plug-ins are keyed on each plug-in's executable as this run of FilmCraft runs it (the
+copy loaded, else the file on disk: its size and time) and on the bundle's other files (at most
+64 of them), so a preview an old version made is not taken for the new one's (also by the same project
+snapshot, and by a render that loads a file updated after its keys were chosen: that render is
+not saved). That leaves an
+update that only changes a bundle file past those 64 (a resource the plug-in reads, say) with the
+same key, and Audio Units, which the system resolves, so only what the unit says of itself (its
+version among it) is in the key. After such an update, delete the audio previews of the
+sequences that use the plug-in, so they are rendered again.
+
+The app and `filmcraft-cli` save the plug-in list to the same data folder. A scan that finds the
+list saved by another of them while it ran does not save over it: it uses its own list in this
+run, and says the list was not saved. The processes take turns on a lock file
+(`audio-plugins.lock`, next to the list) for that check and the replacement, so it holds even
+when two scans end at once.
+
+## Automation
+
+| Command | Does |
+|---|---|
+| `plugins.scan` `{"folders":[{"format":"vst3"\|"clap"\|"lv2"\|"au","path":str}]?,"background":bool?}` | Scans the standard folders (or the given ones), saves the list and returns it: `plugins`, `failures`, `folders`, `formats`, and `saved` (false with `saveError` when the list could not be saved: the next start without a scan restores the previous one). It waits for the scan (and for one already running); with `"background": true` it returns `{"job": id}` at once and the job (`jobs.list`) ends with the count found; cancelled (`jobs.cancel`, between formats) it keeps the previous list. `failures` also names plug-in folders that exist but cannot be read. |
+| `plugins.list` `{}` | The plug-ins found, the formats this build hosts (`available`, `formats`), `scanAtStartup`, and the project's plug-in effects that cannot run here (`missing`, with `reason`). |
+| `effects.list` `{"folder":"Audio Plug-ins"}` | Plug-ins as effects (`plugin:<format>:<id>`), with their parameters (`detail: true`). |
+| `effects.apply` `{"effect":"plugin:lv2:…"\|"<plug-in name>"}` | Applies one to the selected (or given) clips. A name is looked up among the built-in effects first, so a plug-in named like one (Reverb, Compressor) is applied by its `plugin:…` id. |
+| `effects.setParam` `{"clip":id,"effect":index,"param":"<id>","value":v}` | Sets a parameter (VST3 / CLAP / Audio Units: its number; LV2: the port symbol or the parameter's URI). A number takes a number in the shown units (see above); a switch takes `true` or `false`; a choice takes the option's zero-based index in the shown list, or its label (`"value":"Hall"`), not the plug-in's own value for it. |
+
+The setting is `plugins.scanAtStartup`. A scan at startup loads whatever plug-ins the folders hold
+then, so only the person turns it on, in Settings ▸ Audio Plug-ins: `prefs.set` refuses to turn it
+on (it may turn it off).
+
+## Limits
+
+- Plug-ins run inside FilmCraft: a plug-in that crashes takes FilmCraft with it, scans included.
+- Only effects with audio in and out are listed; instruments are not.
+- Plug-in editor windows are not opened; plug-in presets and saved plug-in state (beyond the
+  parameter values) are not kept yet.
+- A plug-in gets at most two channels: a mono plug-in fills both channels of a stereo pair, and the
+  channels past a plug-in's own (the surrounds of a 5.1 clip) pass through unchanged. A plug-in
+  with latency on audio wider than it writes would leave those channels out of sync: its audio
+  passes through instead, with the reason. A plug-in
+  whose main input or output is wider than stereo (after FilmCraft asks for mono or stereo) is
+  refused, not cut down. CLAP side-chain and other extra ports get buffers of their own width:
+  extra inputs are silent, extra outputs are not used. VST3 side-chain and other extra buses are
+  deactivated and handed over with their declared channel count and a channel-pointer array of
+  null pointers (FilmCraft feeds and reads only the main bus); a bus of more than 64 channels
+  refuses the plug-in.
+- An LV2 bundle whose description names a binary outside the bundle folder (after links) is
+  refused, at the scan and when started.
+- LV2 parameters listed as `patch:writable` are offered only when the plug-in has an input atom
+  port to send them on. An LV2 toggle (a toggled control port or a boolean `patch:writable`) is
+  off at 0 and on at 1 whatever its declared range, as LV2 reads it (nonpositive off, positive
+  on). An atom port whose `rsz:minimumSize` is over 64 MiB refuses the plug-in.
+- CLAP: the calls CLAP reserves for the main thread (creating, activating, deactivating and
+  destroying a plug-in, its port and parameter queries, and the `on_main_thread` callbacks it asks
+  for) run on one dedicated thread FilmCraft treats as the plug-ins' main thread; processing runs on
+  the renderer's threads. With no editor windows, no plug-in needs the app's own UI thread.
+- Audio Units: version 2 units that open synchronously; version 3 units that only open
+  asynchronously are skipped. They are compile-checked for macOS (x86_64 and arm64) but have not
+  been run yet.
+- VST2 is not supported: Steinberg no longer licenses the VST2 SDK, and there is no free
+  replacement FilmCraft could ship.

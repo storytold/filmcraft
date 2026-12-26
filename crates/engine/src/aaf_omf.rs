@@ -15,6 +15,7 @@
 //!
 //! `file.importAaf {path, bin?}` (also `file.import` of `.aaf` / `.omf` files).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -175,7 +176,9 @@ fn decode(s: &Session, need: &AudioNeed, sample_rate: u32) -> Result<Vec<Vec<f32
 
 /// Render one clip (with its effects, gain and volume) over a media range, through the export
 /// pipeline's audio mixer.
-fn render_clip(s: &Session, seq: ItemId, need: &AudioNeed, sample_rate: u32, bits: u16) -> Result<Vec<Vec<f32>>> {
+/// Also adds to `passed` (by effect id) every plug-in effect whose audio passed through unprocessed
+/// in this render.
+fn render_clip(s: &Session, seq: ItemId, need: &AudioNeed, sample_rate: u32, bits: u16, passed: &mut BTreeMap<String, String>) -> Result<Vec<Vec<f32>>> {
     let EssenceKey::Clip(clip_id) = need.key else { return decode(s, need, sample_rate) };
     let (q, track, c) = audio_clip(&s.project, seq, clip_id).ok_or_else(|| EngineError::Other("clip not found".into()))?;
     let c = c.clone();
@@ -218,6 +221,7 @@ fn render_clip(s: &Session, seq: ItemId, need: &AudioNeed, sample_rate: u32, bit
     let project = Arc::new(p);
     let provider = s.media.full_res_provider(project.clone(), s.services.clone());
     filmcraft_export::export(&project, rs, &settings, &provider, &Default::default()).map_err(|e| EngineError::Other(e.to_string()))?;
+    passed.extend(provider.plugins_passed_through());
     let wav = std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()));
     let (pcm, ch, _, b) = filmcraft_interchange::wav::parse_wav(&wav).ok_or_else(|| EngineError::Other("audio render produced no WAVE data".into()))?;
     Ok(dequantize(&pcm, ch as usize, b))
@@ -263,6 +267,18 @@ fn check_linked_streams(s: &Session, seq: ItemId, plan: &AudioPlan) -> Result<()
 
 /// Prepare the audio essence of an export; returns the essence and the files written.
 pub fn prepare_audio(s: &Session, seq: ItemId, plan: &AudioPlan, media_dir: &str) -> Result<(Vec<AudioEssence>, Vec<String>)> {
+    prepare_audio_reporting(s, seq, plan, media_dir, &mut BTreeMap::new())
+}
+
+/// [`prepare_audio`], adding to `passed` the plug-in effects whose audio passed through
+/// unprocessed in the rendered essence (by effect id, with why).
+fn prepare_audio_reporting(
+    s: &Session,
+    seq: ItemId,
+    plan: &AudioPlan,
+    media_dir: &str,
+    passed: &mut BTreeMap<String, String>,
+) -> Result<(Vec<AudioEssence>, Vec<String>)> {
     check_linked_streams(s, seq, plan)?;
     if plan.mode == AudioMode::Linked && !plan.trim && !plan.render_effects {
         return Ok((Vec::new(), Vec::new()));
@@ -278,7 +294,8 @@ pub fn prepare_audio(s: &Session, seq: ItemId, plan: &AudioPlan, media_dir: &str
     for need in &needs {
         // a nested sequence has no file to read: its sound is mixed, with what is on the clip
         let nest = s.project.sequence(need.item).is_some();
-        let planar = if plan.render_effects || nest { render_clip(s, seq, need, plan.sample_rate, plan.bits)? } else { decode(s, need, plan.sample_rate)? };
+        let planar =
+            if plan.render_effects || nest { render_clip(s, seq, need, plan.sample_rate, plan.bits, passed)? } else { decode(s, need, plan.sample_rate)? };
         let frames = planar.first().map_or(0, Vec::len) as u64;
         let groups: Vec<(Option<u32>, Vec<&Vec<f32>>)> =
             if plan.breakout { planar.iter().enumerate().map(|(c, x)| (Some(c as u32), vec![x])).collect() } else { vec![(None, planar.iter().collect())] };
@@ -392,6 +409,14 @@ fn mixdown(s: &Session, seq: ItemId, path: &str) -> Result<MixdownVideo> {
     Ok(MixdownVideo { path: path.to_string(), start: Tick::ZERO, duration: dur, width: q.settings.width, height: q.settings.height })
 }
 
+/// The rendered essence's plug-in effects that did not run, as the media exports report them.
+fn warn_passed_through(report: &mut filmcraft_interchange::Report, passed: &BTreeMap<String, String>) {
+    let passed: Vec<(String, String)> = passed.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for w in crate::audio_plugins::export_warnings(&passed) {
+        report.warn(w);
+    }
+}
+
 fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
     r.entries.iter().map(|e| if e.count > 1 { format!("{} (×{})", e.message, e.count) } else { e.message.clone() }).collect()
 }
@@ -420,7 +445,8 @@ pub fn export_aaf(s: &mut Session, p: &Value) -> Result<Value> {
     if plan.mode != AudioMode::Embedded || bool_p(p, "mixdownVideo").unwrap_or(false) {
         ensure_dir(s, &media_dir);
     }
-    let (essence, written) = prepare_audio(s, seq, &plan, &media_dir)?;
+    let mut passed = BTreeMap::new();
+    let (essence, written) = prepare_audio_reporting(s, seq, &plan, &media_dir, &mut passed)?;
     files.extend(written);
     let mixdown_video = if bool_p(p, "mixdownVideo").unwrap_or(false) {
         let ext = if str_p(p, "mixdownFormat") == Some("mxf") { "mxf" } else { "mov" };
@@ -435,7 +461,8 @@ pub fn export_aaf(s: &mut Session, p: &Value) -> Result<Value> {
         media: MediaOptions { breakout_to_mono: plan.breakout, audio_only: false, essence, mixdown_video },
         small_sectors: bool_p(p, "smallSectors").unwrap_or(false),
     };
-    let (bytes, report) = filmcraft_interchange::aaf::export(&s.project, seq, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    let (bytes, mut report) = filmcraft_interchange::aaf::export(&s.project, seq, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    warn_passed_through(&mut report, &passed);
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "mediaFiles": files, "report": report_json(&report)}))
 }
@@ -451,12 +478,14 @@ pub fn export_omf(s: &mut Session, p: &Value) -> Result<Value> {
     if plan.mode == AudioMode::Separate {
         ensure_dir(s, &media_dir);
     }
-    let (essence, files) = prepare_audio(s, seq, &plan, &media_dir)?;
+    let mut passed = BTreeMap::new();
+    let (essence, files) = prepare_audio_reporting(s, seq, &plan, &media_dir, &mut passed)?;
     let opts = filmcraft_interchange::omf::OmfOptions {
         name: str_p(p, "title").map(str::to_string).or_else(|| s.project.item(seq).map(|i| i.name.clone())),
         media: MediaOptions { breakout_to_mono: plan.breakout, audio_only: true, essence, mixdown_video: None },
     };
-    let (bytes, report) = filmcraft_interchange::omf::export(&s.project, seq, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    let (bytes, mut report) = filmcraft_interchange::omf::export(&s.project, seq, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    warn_passed_through(&mut report, &passed);
     if bytes.len() as u64 > i32::MAX as u64 {
         return Err(EngineError::Other("the OMF file would exceed 2 GB; use separate audio files or trim the audio".into()));
     }

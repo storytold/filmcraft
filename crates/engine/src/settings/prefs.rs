@@ -459,6 +459,8 @@ impl TimelinePrefs {
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginPrefs {
     pub developer_mode: bool,
+    /// Scan the audio plug-in folders at every startup (off: use the last scan's list).
+    pub scan_at_startup: bool,
 }
 
 /// Indeterminate Media Timebase choices → frame rates.

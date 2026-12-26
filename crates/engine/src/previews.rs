@@ -83,7 +83,11 @@ impl RenderMode {
 }
 
 type Memo = (Arc<Project>, ItemId, Arc<Vec<Segment>>);
-type AudioMemo = (Arc<Project>, ItemId, Arc<Vec<AudioSegment>>);
+/// The executables of the project's plug-in effects ([`filmcraft_render::preview::plugin_executables`]).
+pub type Executables = Vec<(String, Option<(String, u64, u128)>)>;
+/// A snapshot, a sequence, the plug-in scan generation and the plug-in executables the segments
+/// were hashed under, and them.
+type AudioMemo = (Arc<Project>, ItemId, u64, Executables, Arc<Vec<AudioSegment>>);
 
 /// Preview files of one project, plus memoized segments for the latest project snapshots.
 #[derive(Default)]
@@ -374,11 +378,15 @@ impl PreviewStore {
     /// Audio segments of `seq` in this project snapshot (memoized per snapshot).
     pub fn audio_segments(&self, project: &Arc<Project>, seq: ItemId) -> Arc<Vec<AudioSegment>> {
         let mut memo = self.audio_memo.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, s)) = memo.iter().find(|(p, q, _)| Arc::ptr_eq(p, project) && *q == seq) {
+        // a rescan, or another executable of a plug-in (updated on disk, not loaded yet), changes
+        // what the plug-in effects sound like: hash again
+        let generation = filmcraft_project::plugin::generation();
+        let exes = filmcraft_render::preview::plugin_executables(project);
+        if let Some((_, _, _, _, s)) = memo.iter().find(|(p, q, g, x, _)| Arc::ptr_eq(p, project) && *q == seq && *g == generation && *x == exes) {
             return s.clone();
         }
         let segs = Arc::new(filmcraft_render::preview::audio_segments(project, seq));
-        memo.push((project.clone(), seq, segs.clone()));
+        memo.push((project.clone(), seq, generation, exes, segs.clone()));
         if memo.len() > 4 {
             memo.remove(0);
         }
@@ -755,6 +763,13 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = store.dir().ok_or_else(|| EngineError::Other("render previews are not available here (no preview folder)".into()))?;
     let sr = s.project.sequence(seq).map(|q| q.settings.sample_rate).unwrap_or(48_000) as i64;
     let (a, b) = (range.start.to_units_floor(sr), range.end().to_units_floor(sr));
+    // the hashes name what the plug-ins of this scan make of the mix: a rescan before a segment
+    // is published would save other audio under them (read before the hashes, so a rescan
+    // between the two refuses rather than passes)
+    let generation = filmcraft_project::plugin::generation();
+    // and the plug-in executables they name: a plug-in updated on disk and loaded for this render
+    // (its first start) would make other audio than they were hashed for
+    let hashed_for = filmcraft_render::preview::plugin_executables(&s.project);
     let todo: Vec<AudioSegment> = store
         .audio_segments(&s.project, seq)
         .iter()
@@ -774,12 +789,17 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
+    let rescanned = move || filmcraft_project::plugin::generation() != generation;
     let run = move || {
         let t0 = web_time::Instant::now();
         let mut bytes = 0u64;
         let mut outcome: std::result::Result<(), String> = Ok(());
         let Some(q) = project.sequence(seq) else { return };
         'segs: for g in &todo {
+            if rescanned() {
+                outcome = Err("the audio plug-ins were rescanned during the render; render the audio again".into());
+                break;
+            }
             // Streamed to the part file one second at a time: the segment's length comes from the
             // project, so it must not size a buffer.
             let Some(header) = u64::try_from(g.samples).ok().and_then(|n| wav_header_f32(n, sr as u32)) else {
@@ -790,6 +810,8 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
             static PART: AtomicU64 = AtomicU64::new(0);
             let part = dir.join(format!("{}.wav.{}-{}.part", g.hash, std::process::id(), PART.fetch_add(1, Ordering::Relaxed)));
             let fin = dir.join(audio_name(&g.hash));
+            // what this segment's render did, not the segments before it
+            provider.clear_plugins_passed_through();
             let written = (|| -> std::io::Result<Option<u64>> {
                 use std::io::Write;
                 let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
@@ -830,6 +852,27 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                     break;
                 }
             };
+            // a plug-in of the mix did not run in this render (what its own provider was told): the
+            // dry audio is never kept under the hash of the processed mix
+            let passed = provider.plugins_passed_through();
+            if !passed.is_empty() {
+                let _ = std::fs::remove_file(&part);
+                let why: Vec<String> = passed.into_iter().map(|(_, why)| why).collect();
+                outcome = Err(format!("an audio plug-in did not run (or not in sync), so this audio was not saved as a preview: {}", why.join("; ")));
+                break;
+            }
+            // rendered by other plug-in executables than the hash names: not published under it
+            if filmcraft_render::preview::plugin_executables(&project) != hashed_for {
+                let _ = std::fs::remove_file(&part);
+                outcome = Err("an audio plug-in's file changed during the render; render the audio again".into());
+                break;
+            }
+            // rendered under another plug-in list: not published under this hash
+            if rescanned() {
+                let _ = std::fs::remove_file(&part);
+                outcome = Err("the audio plug-ins were rescanned during the render; render the audio again".into());
+                break;
+            }
             if let Err(e) = std::fs::rename(&part, &fin) {
                 let _ = std::fs::remove_file(&part);
                 outcome = Err(e.to_string());
