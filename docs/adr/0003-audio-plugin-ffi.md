@@ -42,6 +42,10 @@ job: hosting third-party audio effect plug-ins. The containment rules are ADR 00
 5. The crate compiles on every target: the bindings are dependencies only off `wasm32`, where
    `register()` does nothing and the Effects panel shows no plug-in folder.
 
+The tests' fixture plug-in, `crates/plugin-host/tests/fixture`, is not covered by these rules: it
+is a test-only `cdylib` outside the workspace (its own `[workspace]`), never shipped, whose whole
+job is to export the three C ABIs. The host's tests build it and load it.
+
 The renderer reaches plug-ins only through the `PluginHost` trait in `filmcraft-render` (L3); the
 apps call `filmcraft_plugin_host::register()` at start-up, as they call
 `filmcraft_platform::register()`. So nothing below L5 depends on the FFI, and the engine and the

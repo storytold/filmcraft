@@ -1,7 +1,9 @@
 # Audio plug-ins
 
 FilmCraft runs third-party audio effects in the **VST3**, **CLAP** and **LV2** formats on clips,
-in playback and in export, on Windows, macOS and Linux. They are not available in the web build.
+in playback and in export. They are not available in the web build. The host is tested on Linux
+(real plug-ins and the test plug-in); on Windows it is built but not yet tested with plug-ins, and
+on macOS it has not been built yet.
 How the hosting is built and why it may use `unsafe`: [ADR 0003](adr/0003-audio-plugin-ffi.md).
 
 ## Where FilmCraft looks
