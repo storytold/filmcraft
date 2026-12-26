@@ -159,17 +159,35 @@ impl Driver {
         }
     }
 
-    fn ok(&mut self, method: &str, params: Value) -> Value {
+    fn open_demo_sequence(&mut self) {
+        let main = self
+            .app()
+            .session
+            .project
+            .items
+            .values()
+            .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+            .map(|item| item.id.0)
+            .expect("the demo sequence");
+        self.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
         let (req, reply) = ControlRequest::new(method, params.clone());
         self.tx.send(req).unwrap();
         for _ in 0..600 {
             self.frames(1);
             if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
+                return v;
             }
         }
         panic!("no reply to {method} {params}");
+    }
+
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        let v = self.call(method, params.clone());
+        assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
+        v["result"].clone()
     }
 
     /// Float `panel` into its own OS window at `rect` on the desktop.
@@ -248,6 +266,31 @@ impl egui::DroppedFile for OsDrop {
 fn rect(element: &Value) -> egui::Rect {
     let r: Vec<f32> = element["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
     egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn timeline_coordinates_are_unavailable_while_preferences_owns_input() {
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    d.open_demo_sequence();
+    d.ok("ui.set", json!({"timeline": {"fit": true}}));
+    d.frames(30);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let at = d.ok("ui.timeline.locate", json!({"clip": clip}));
+    assert_eq!(d.ok("ui.timeline.hit", at.clone())["clip"], clip);
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+    d.frames(4);
+    let locate = d.call("ui.timeline.locate", json!({"clip": clip}));
+    let hit = d.call("ui.timeline.hit", at);
+    for reply in [&locate, &hit] {
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("Preferences")), "locate: {locate}, hit: {hit}");
+    }
+    d.ok("ui.click", json!({"id": "settings.cancel"}));
+    d.frames(4);
+    let at = d.ok("ui.timeline.locate", json!({"clip": clip}));
+    assert_eq!(d.ok("ui.timeline.hit", at)["clip"], clip);
 }
 
 #[cfg(target_os = "macos")]
@@ -556,16 +599,7 @@ fn assert_key(d: &mut Driver, undock: bool, key: egui::Key, replay: bool) {
 fn floating_timeline_keys_run_their_commands_once() {
     let keys = [egui::Key::J, egui::Key::K, egui::Key::L, egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight];
     let mut d = Driver::new(5);
-    let main = d
-        .app()
-        .session
-        .project
-        .items
-        .values()
-        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
-        .map(|item| item.id.0)
-        .expect("the demo sequence");
-    d.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+    d.open_demo_sequence();
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.frames(2);
     for key in keys {

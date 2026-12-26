@@ -1037,6 +1037,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),
         },
+        "ui.timeline.hit" | "ui.timeline.locate" if input_window(app) != ViewportId::ROOT => err("the Timeline is unavailable while Preferences is open"),
         "ui.timeline.hit" => match point(ctx, ViewportId::ROOT, p) {
             Ok(pos) => ok(crate::panels::timeline::hit_json(app, ctx, pos, modifiers(p))),
             Err(e) => err(e),
