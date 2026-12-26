@@ -330,6 +330,13 @@ pub fn descriptor(effect: &str) -> Option<PluginDescriptor> {
     known.or_else(|| defs().lock().unwrap_or_else(|e| e.into_inner()).get(effect).map(|(d, _)| d.clone()))
 }
 
+/// The plug-in the last scan found for this effect id: the only descriptor whose code may be
+/// loaded. A project's saved descriptor is a portable reference (name, parameters, where it was
+/// found on the computer that saved it), never authority to load a library from its path.
+pub fn scanned_descriptor(effect: &str) -> Option<PluginDescriptor> {
+    registry().read().unwrap_or_else(|e| e.into_inner()).scanned.iter().find(|p| p.effect_id() == effect).cloned()
+}
+
 /// Whether the last scan found this plug-in.
 pub fn is_scanned(effect: &str) -> bool {
     registry().read().unwrap_or_else(|e| e.into_inner()).scanned.iter().any(|p| p.effect_id() == effect)
@@ -369,7 +376,8 @@ pub fn set_failure(effect: &str, reason: Option<String>) {
 }
 
 /// Why this plug-in effect cannot run here, `None` when it can (as far as is known before it runs):
-/// the host failed to load it, or the last scan did not find it and its file is gone.
+/// the host failed to load it, or the last scan did not find it. Only scanned plug-ins run, so a
+/// file at the path a project saved is not enough (see [`scanned_descriptor`]).
 pub fn missing_reason(effect: &str, saved: Option<&PluginDescriptor>) -> Option<String> {
     if let Some(r) = failures().lock().unwrap_or_else(|e| e.into_inner()).get(effect) {
         return Some(r.clone());
@@ -378,10 +386,9 @@ pub fn missing_reason(effect: &str, saved: Option<&PluginDescriptor>) -> Option<
         return None;
     }
     let d = saved.cloned().or_else(|| descriptor(effect))?;
-    if d.format != PluginFormat::AudioUnit && !d.path.is_empty() && std::path::Path::new(&d.path).exists() {
-        return None;
-    }
-    Some(if d.path.is_empty() {
+    Some(if d.format != PluginFormat::AudioUnit && !d.path.is_empty() && std::path::Path::new(&d.path).exists() {
+        format!("{} ({}) is not in your scanned plug-ins: add its folder and rescan to use it", d.name, d.format.name())
+    } else if d.path.is_empty() {
         format!("{} ({}) is not installed on this computer", d.name, d.format.name())
     } else {
         format!("{} ({}) was not found at {}", d.name, d.format.name(), d.path)

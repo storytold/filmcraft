@@ -26,6 +26,9 @@ mod native {
     /// The host [`register`] installs.
     pub struct Host;
 
+    /// Why a plug-in the local scan does not know is not started.
+    const NOT_SCANNED: &str = "not in your scanned plug-ins: add its folder and rescan to use it";
+
     /// Scans one bundle, catching a panic in our own code (a plug-in that crashes is not caught).
     fn scan_one(format: PluginFormat, path: &Path) -> Result<Vec<PluginDescriptor>, String> {
         let run = || match format {
@@ -93,6 +96,13 @@ mod native {
             if !(sample_rate.is_finite() && sample_rate > 0.0) || channels == 0 || max_block == 0 {
                 return Err("bad processing set-up".into());
             }
+            // Native code is loaded only from what the local scan found (the user's plug-in folders):
+            // the caller's descriptor may come from a project file, whose path is a reference, not
+            // authority to load a library from it.
+            let Some(local) = filmcraft_project::plugin::scanned_descriptor(&plugin.effect_id()) else {
+                return Err(NOT_SCANNED.into());
+            };
+            let plugin = &local;
             // a library still loaded from an earlier scan must not make an uninstalled plug-in look present
             if plugin.format != PluginFormat::AudioUnit && !Path::new(&plugin.path).exists() {
                 return Err(format!("not found at {}", plugin.path));

@@ -39,6 +39,9 @@ pub trait PluginHost: Send + Sync {
     /// Finds the plug-ins in `folders` (Audio Units come from the system's registry whatever the folders).
     fn scan(&self, folders: &[(PluginFormat, PathBuf)]) -> ScanReport;
     /// Starts an instance of `plugin` for `channels` channels, processing at most `max_block` frames a call.
+    /// Only a plug-in the local scan found is started, and from the scanned library: `plugin` may be a
+    /// project's saved reference, whose path must never be loaded on its own authority
+    /// ([`filmcraft_project::plugin::scanned_descriptor`]).
     fn instantiate(&self, plugin: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String>;
 }
 
@@ -77,9 +80,12 @@ pub const MAX_BLOCK: usize = 1024;
 /// Pre-roll for a fresh chain, in seconds: plug-ins don't say how long their tails are.
 pub const PREROLL_S: f64 = 0.5;
 
-type PoolKey = (String, String, u32, usize);
+/// Plug-in, path, sample rate, channel count, the scan's generation and the parameter layout.
+type PoolKey = (String, String, u32, usize, u64, u64);
 
-/// Idle instances by plug-in, path, sample rate and channel count.
+/// Idle instances by [`PoolKey`]: an instance is reused only for the scan it was started under (a
+/// rescan may have removed the plug-in or changed its parameters) and the same parameter layout
+/// (indexes mean the same parameters).
 fn pool() -> &'static Mutex<HashMap<PoolKey, Vec<Box<dyn PluginInstance>>>> {
     static P: OnceLock<Mutex<HashMap<PoolKey, Vec<Box<dyn PluginInstance>>>>> = OnceLock::new();
     P.get_or_init(Default::default)
@@ -179,10 +185,24 @@ pub fn descriptor_of(e: &EffectInstance) -> Option<PluginDescriptor> {
 pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> PluginEffect {
     let desc = descriptor_of(e);
     let params = desc.as_ref().map(|d| d.params.clone()).unwrap_or_default();
-    let key = (e.effect.clone(), desc.as_ref().map(|d| d.path.clone()).unwrap_or_default(), sample_rate, channels);
+    let generation = filmcraft_project::plugin::generation();
+    let path = desc.as_ref().map(|d| d.path.clone()).unwrap_or_default();
+    let key = (e.effect.clone(), path, sample_rate, channels, generation, layout(&params));
     let index = params.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
     let sent = params.iter().map(|p| p.default).collect();
-    let pooled = pool().lock().unwrap_or_else(|x| x.into_inner()).get_mut(&key).and_then(Vec::pop);
+    // reuse only what a fresh start would allow: the plug-in is still scanned and its file is there
+    let reusable = desc
+        .as_ref()
+        .is_some_and(|d| filmcraft_project::plugin::is_scanned(&e.effect) && (d.format == PluginFormat::AudioUnit || std::path::Path::new(&d.path).exists()));
+    let (pooled, retired) = {
+        let mut p = pool().lock().unwrap_or_else(|x| x.into_inner());
+        // instances from before the last rescan are never taken again
+        let old: Vec<PoolKey> = p.keys().filter(|k| k.4 != generation).cloned().collect();
+        let retired: Vec<Vec<Box<dyn PluginInstance>>> = old.iter().filter_map(|k| p.remove(k)).collect();
+        (if reusable { p.get_mut(&key).and_then(Vec::pop) } else { None }, retired)
+    };
+    // stopped outside the lock: stopping a plug-in may wait for its main thread
+    drop(retired);
     let instance = match (pooled, &desc) {
         (Some(inst), _) => Some(inst),
         (None, None) => {
@@ -215,6 +235,16 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
         }
     }
     fx
+}
+
+/// The parameter layout an instance's indexes refer to.
+fn layout(params: &[PluginParam]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in params {
+        (&p.id, p.min.to_bits(), p.max.to_bits()).hash(&mut h);
+    }
+    h.finish()
 }
 
 /// Sets every parameter from the (keyframed) project values at media time `t`.

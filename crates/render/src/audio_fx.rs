@@ -385,6 +385,10 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        if filmcraft_project::plugin::is_plugin_id(&e.effect) {
+            // a rescan may install or remove the plug-in: the chain is built again
+            filmcraft_project::plugin::generation().hash(&mut h);
+        }
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
         }

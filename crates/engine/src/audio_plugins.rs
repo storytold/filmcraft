@@ -35,6 +35,13 @@ pub struct SavedScan {
     pub folders: Vec<(PluginFormat, String)>,
     /// Seconds since the Unix epoch.
     pub scanned_at: u64,
+    /// Whether this scan was saved to `audio-plugins.json` (not saved: the next start without a
+    /// scan restores the previous list).
+    #[serde(skip)]
+    pub saved: bool,
+    /// Why saving it failed.
+    #[serde(skip)]
+    pub save_error: Option<String>,
 }
 
 impl SavedScan {
@@ -45,6 +52,8 @@ impl SavedScan {
             failures: r.failures.into_iter().map(|(p, why)| (p.to_string_lossy().into_owned(), why)).collect(),
             folders: r.folders.into_iter().map(|(f, p)| (f, p.to_string_lossy().into_owned())).collect(),
             scanned_at: now,
+            saved: false,
+            save_error: None,
         }
     }
 }
@@ -74,21 +83,23 @@ fn publish(scan: SavedScan) {
     *last().lock().unwrap_or_else(|e| e.into_inner()) = scan;
 }
 
-fn write_cache(dir: &Path, scan: &SavedScan) {
+/// Saves `scan` as `dir`'s `audio-plugins.json`, or says why it could not.
+fn write_cache(dir: &Path, scan: &SavedScan) -> std::result::Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let path = dir.join(CACHE_FILE);
-        let text = match serde_json::to_string_pretty(scan) {
-            Ok(t) => t,
-            Err(e) => return log::warn!("audio plug-ins: {e}"),
-        };
+        let text = serde_json::to_string_pretty(scan).map_err(|e| e.to_string())?;
         let tmp = path.with_extension("json.tmp");
-        if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
-            log::warn!("audio plug-ins: cannot save {}: {e}", path.display());
-        }
+        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot save {}: {e}", path.display())
+        })
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (dir, scan);
+    {
+        let _ = (dir, scan);
+        Ok(())
+    }
 }
 
 /// Largest saved scan read.
@@ -113,12 +124,12 @@ pub fn scanning() -> bool {
 }
 
 /// Holds [`SCANNING`] for one scan.
-struct ScanTurn;
+pub(crate) struct ScanTurn;
 
 impl ScanTurn {
-    fn take() -> Option<ScanTurn> {
+    pub(crate) fn take() -> Option<ScanTurn> {
         use std::sync::atomic::Ordering;
-        SCANNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok().then_some(ScanTurn)
+        SCANNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok().then(|| ScanTurn)
     }
 }
 
@@ -152,9 +163,15 @@ fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn
         }
         report.failures.extend(part.failures);
     }
-    let scan = SavedScan::from_report(report);
+    let mut scan = SavedScan::from_report(report);
     if let Some(dir) = dir {
-        write_cache(dir, &scan);
+        match write_cache(dir, &scan) {
+            Ok(()) => scan.saved = true,
+            Err(e) => {
+                log::warn!("audio plug-ins: {e}");
+                scan.save_error = Some(e);
+            }
+        }
     }
     publish(scan.clone());
     scan
@@ -172,13 +189,32 @@ pub fn scan(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>) -> SavedSca
     scan_with(folders, dir, &|_, _, _| {})
 }
 
+/// The data directory scans are saved in, when no session's preferences name one (the CLI).
+fn data_dir() -> &'static std::sync::Mutex<Option<PathBuf>> {
+    static D: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> = std::sync::OnceLock::new();
+    D.get_or_init(Default::default)
+}
+
+/// Uses the plug-ins last scanned into `dir` without scanning (the CLI, which has no start-up
+/// scan): only scanned plug-ins run, so without this a project's plug-ins would pass through.
+/// Later `plugins.scan` calls save there.
+pub fn use_saved(dir: &Path) {
+    if !available() {
+        return;
+    }
+    *data_dir().lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+    if let Some(saved) = read_cache(dir) {
+        publish(SavedScan { saved: true, ..saved });
+    }
+}
+
 /// At start-up: the saved list, then (when `rescan`) a fresh scan on a background thread.
 pub(crate) fn start(dir: &Path, rescan: bool) {
     if !available() {
         return;
     }
     if let Some(saved) = read_cache(dir) {
-        publish(saved);
+        publish(SavedScan { saved: true, ..saved });
     }
     if rescan {
         #[cfg(not(target_arch = "wasm32"))]
@@ -221,6 +257,9 @@ fn scan_json(scan: &SavedScan) -> Value {
         "failures": scan.failures.iter().map(|(path, why)| json!({"path": path, "error": why})).collect::<Vec<_>>(),
         "folders": scan.folders.iter().map(|(f, p)| json!({"format": f.key(), "path": p})).collect::<Vec<_>>(),
         "scannedAt": scan.scanned_at,
+        // whether the next start restores this list (false: not saved, see `saveError`)
+        "saved": scan.saved,
+        "saveError": scan.save_error,
     })
 }
 
@@ -231,8 +270,8 @@ fn missing_in_project(s: &Session) -> Vec<Value> {
     for item in s.project.sequences() {
         let Some(q) = item.as_sequence() else { continue };
         let clip_fx = q.all_tracks().flat_map(|t| t.items.iter()).flat_map(|c| c.effects.iter());
-        let track_fx = q.all_tracks().flat_map(|t| t.effects.iter());
-        for e in clip_fx.chain(track_fx) {
+        let track_fx = q.all_tracks().chain(&q.submix_tracks).flat_map(|t| t.effects.iter());
+        for e in clip_fx.chain(track_fx).chain(&q.master_effects) {
             if !plugin::is_plugin_id(&e.effect) || !seen.insert(e.effect.clone()) {
                 continue;
             }
@@ -265,7 +304,7 @@ fn run_scan(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("plugins.scan", "this build cannot host audio plug-ins"));
     }
     let folders = parse_folders(p)?;
-    let dir = s.prefs_path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+    let dir = s.prefs_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| data_dir().lock().unwrap_or_else(|e| e.into_inner()).clone());
     if p.get("background").and_then(Value::as_bool) == Some(true) {
         return start_job(s, folders, dir);
     }
@@ -275,10 +314,43 @@ fn run_scan(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What a finished scan job says.
 pub fn found_text(scan: &SavedScan) -> String {
-    match scan.failures.len() {
+    let found = match scan.failures.len() {
         0 => format!("Audio plug-ins found: {}.", scan.plugins.len()),
         n => format!("Audio plug-ins found: {}; {n} plug-in file(s) could not be read.", scan.plugins.len()),
+    };
+    match &scan.save_error {
+        Some(e) => format!("{found} The list was not saved ({e}): the next start without a scan uses the previous one."),
+        None => found,
     }
+}
+
+/// What an export should say about its plug-in effects that did not run (missing, or the host
+/// could not start them): their audio passed through unprocessed. Read after the render, so a
+/// plug-in that failed to start during it is included. Covers the sequence, its submixes and Mix,
+/// and the sequences nested in it.
+pub fn export_warnings(project: &filmcraft_project::Project, seq: filmcraft_project::ItemId) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen_fx = std::collections::HashSet::new();
+    let mut seen_seq = std::collections::HashSet::new();
+    let mut todo = vec![seq];
+    while let Some(id) = todo.pop() {
+        if !seen_seq.insert(id) {
+            continue;
+        }
+        let Some(q) = project.sequence(id) else { continue };
+        todo.extend(q.all_tracks().flat_map(|t| t.items.iter()).map(|c| c.item));
+        let clip_fx = q.all_tracks().flat_map(|t| t.items.iter()).filter(|c| c.enabled).flat_map(|c| c.effects.iter());
+        let track_fx = q.all_tracks().chain(&q.submix_tracks).flat_map(|t| t.effects.iter());
+        for e in clip_fx.chain(track_fx).chain(&q.master_effects) {
+            if !e.enabled || !plugin::is_plugin_id(&e.effect) || !seen_fx.insert(e.effect.clone()) {
+                continue;
+            }
+            if let Some(reason) = plugin::missing_reason(&e.effect, e.plugin.as_deref()) {
+                out.push(format!("an audio plug-in did not run, its audio passed through unprocessed: {reason}"));
+            }
+        }
+    }
+    out
 }
 
 /// Starts the scan as a job on its own thread (`{"job": id}`).
@@ -305,7 +377,8 @@ fn start_job(s: &mut Session, folders: Vec<(PluginFormat, PathBuf)>, dir: Option
             });
             progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
             *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = found_text(&found);
-            *worker.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(Default::default()));
+            let warnings = found.save_error.iter().map(|e| format!("the plug-in list was not saved: {e}")).collect();
+            *worker.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(filmcraft_export::Report { warnings, ..Default::default() }));
             progress.finished.store(true, Ordering::Release);
         });
         std::thread::Builder::new().name("audio-plugin-scan".into()).spawn(run).map_err(|e| bad("plugins.scan", e.to_string()))?;

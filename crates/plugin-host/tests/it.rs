@@ -230,3 +230,48 @@ fn a_missing_plugin_passes_the_audio_through_and_says_why() {
     let through = level(&mut fx);
     assert!((through + 9.03).abs() < 0.05, "unchanged: {through:.2} dB");
 }
+
+#[test]
+fn a_library_only_a_project_names_is_never_loaded() {
+    let _turn = turn();
+    let (root, report) = scanned("authority");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // a project names the plug-in at a library the scan never found
+    let planted = root.join("elsewhere/planted-by-a-project.clap");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::copy(library(), &planted).unwrap();
+    let saved = PluginDescriptor { path: planted.to_string_lossy().into_owned(), ..d.clone() };
+    let loaded = || std::fs::read_to_string("/proc/self/maps").unwrap().contains("planted-by-a-project");
+    let host = filmcraft_plugin_host::Host;
+    filmcraft_project::plugin::set_scanned(Vec::new());
+    let refused = host.instantiate(&saved, SR as f32, 2, 1024).err();
+    assert!(refused.as_deref().is_some_and(|r| r.contains("not in your scanned plug-ins")), "{refused:?}");
+    assert!(!loaded(), "the library was not opened");
+    // in a project the effect passes its audio through and says why
+    let mut e = effect(&d, &[("0", -12.0)]);
+    e.plugin = Some(Box::new(saved.clone()));
+    let mut fx = running(&e);
+    assert!(!fx.is_running());
+    let through = level(&mut fx);
+    assert!((through + 9.03).abs() < 0.05, "unchanged: {through:.2} dB");
+    let reason = filmcraft_project::plugin::missing_reason(&e.effect, e.plugin.as_deref());
+    assert!(reason.as_deref().is_some_and(|r| r.contains("not in your scanned plug-ins")), "{reason:?}");
+    // once the scan knows the plug-in, the scanned library runs, never the project's
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    assert!(host.instantiate(&saved, SR as f32, 2, 1024).is_ok());
+    assert!(!loaded(), "the scanned library ran, not the planted one");
+}
+
+#[test]
+fn a_rescan_that_removes_a_plugin_stops_reusing_its_idle_instances() {
+    let _turn = turn();
+    let (_root, report) = scanned("pool");
+    let d = find(&report, PluginFormat::Clap).clone();
+    let e = effect(&d, &[]);
+    // an instance used once and returned to the pool
+    drop(running(&e));
+    filmcraft_project::plugin::set_scanned(Vec::new());
+    assert!(!running(&e).is_running(), "an idle instance from before the rescan is not taken");
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    assert!(running(&e).is_running());
+}

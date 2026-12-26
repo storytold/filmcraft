@@ -205,6 +205,8 @@ impl Backend {
         // user export presets (and other per-user libraries) from the data directory
         if let Some(dir) = a.opt("--data-dir").map(std::path::PathBuf::from).or_else(filmcraft_engine::autosave::default_data_dir) {
             s.export_presets.set_dir(&dir);
+            // the audio plug-ins the app (or `plugins.scan` here) found: only those run
+            filmcraft_engine::audio_plugins::use_saved(&dir);
         }
         if let Some(p) = a.opt("--project") {
             if let Err(e) = s.execute("file.open", json!({"path": p})) {
@@ -720,6 +722,7 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
         Box::new(move || {
             let mut s = Session::default();
             s.export_presets.set_dir(&presets);
+            filmcraft_engine::audio_plugins::use_saved(&presets);
             Ok(s)
         }),
     );

@@ -72,14 +72,21 @@ The project saves each plug-in effect with its format, its identifier, where it 
 parameters and their values (and keyframes). Opened on a computer where the plug-in is missing,
 the effect keeps its parameters and values, Effect Controls shows it as **missing** with the
 reason, and its audio passes through unchanged until the plug-in is installed and the folders are
-rescanned. Exports from `filmcraft-cli` run the plug-ins the project names from where they were
-found.
+rescanned.
+
+The project's copy is only a reference: FilmCraft loads a plug-in's code only from what the scan
+of this computer's plug-in folders found (matched by format and identifier), never from the path
+a project file names. An effect whose plug-in the scan did not find is missing ("not in your
+scanned plug-ins") even when a file exists at the saved path, and its audio passes through.
+`filmcraft-cli` uses the list the app saved in the data directory (`--data-dir`, else the app's),
+and its `plugins.scan` saves there. An export reports every plug-in effect that did not run in its
+`warnings`, which the CLI prints.
 
 ## Automation
 
 | Command | Does |
 |---|---|
-| `plugins.scan` `{"folders":[{"format":"vst3"\|"clap"\|"lv2"\|"au","path":str}]?,"background":bool?}` | Scans the standard folders (or the given ones), saves the list and returns it: `plugins`, `failures`, `folders`, `formats`. It waits for the scan (and for one already running); with `"background": true` it returns `{"job": id}` at once and the job (`jobs.list`) ends with the count found. |
+| `plugins.scan` `{"folders":[{"format":"vst3"\|"clap"\|"lv2"\|"au","path":str}]?,"background":bool?}` | Scans the standard folders (or the given ones), saves the list and returns it: `plugins`, `failures`, `folders`, `formats`, and `saved` (false with `saveError` when the list could not be saved: the next start without a scan restores the previous one). It waits for the scan (and for one already running); with `"background": true` it returns `{"job": id}` at once and the job (`jobs.list`) ends with the count found. |
 | `plugins.list` `{}` | The plug-ins found, the formats this build hosts (`available`, `formats`), `scanAtStartup`, and the project's plug-in effects that cannot run here (`missing`, with `reason`). |
 | `effects.list` `{"folder":"Audio Plug-ins"}` | Plug-ins as effects (`plugin:<format>:<id>`), with their parameters (`detail: true`). |
 | `effects.apply` `{"effect":"plugin:lv2:…"\|"<plug-in name>"}` | Applies one to the selected (or given) clips. |

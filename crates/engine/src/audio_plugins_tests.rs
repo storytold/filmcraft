@@ -173,3 +173,74 @@ fn a_background_scan_is_a_job_that_lists_what_it_found_when_it_ends() {
     }
     assert!(s.execute("plugins.scan", json!({"folders": [], "background": false})).is_ok(), "a waiting scan runs after it");
 }
+
+#[test]
+fn a_scan_that_cannot_have_the_turn_leaves_the_running_scan_its_turn() {
+    let _turn = turn();
+    let held = crate::audio_plugins::ScanTurn::take().expect("no scan runs");
+    assert!(crate::audio_plugins::ScanTurn::take().is_none(), "one scan at a time");
+    assert!(crate::audio_plugins::scanning(), "a refused second scan must not end the first one's turn");
+    drop(held);
+    assert!(!crate::audio_plugins::scanning());
+}
+
+#[test]
+fn an_export_says_which_plugins_did_not_run() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let export = |s: &mut Session, name: &str| {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        let v = s
+            .execute("file.exportMedia", json!({"path": path, "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "wait": true}))
+            .unwrap();
+        v["result"]["warnings"].as_array().cloned().unwrap_or_default()
+    };
+    assert!(export(&mut s, "ran.wav").is_empty(), "the plug-in ran: nothing to say");
+    // the plug-in is gone from this computer: the export still writes, and says so
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
+    let warnings = export(&mut s, "through.wav");
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("Engine Test Gain") && w.contains("did not run"))), "{warnings:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_scan_whose_list_cannot_be_saved_says_so() {
+    let _turn = turn();
+    let mut s = demo();
+    // the data folder is a file: the list cannot be written there
+    let blocked = std::env::temp_dir().join(format!("filmcraft-plugin-cache-{}", std::process::id()));
+    std::fs::write(&blocked, b"not a folder").unwrap();
+    s.prefs_path = Some(blocked.join("preferences.json"));
+    let found = s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    assert_eq!(found["saved"], false, "{found}");
+    assert!(found["saveError"].as_str().is_some_and(|e| e.contains("audio-plugins.json")), "{found}");
+    assert!(crate::audio_plugins::found_text(&crate::audio_plugins::last_scan()).contains("not saved"));
+    // a folder that can be written: saved
+    let ok = std::env::temp_dir().join(format!("filmcraft-plugin-cache-ok-{}", std::process::id()));
+    std::fs::create_dir_all(&ok).unwrap();
+    s.prefs_path = Some(ok.join("preferences.json"));
+    let found = s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    assert_eq!((found["saved"].clone(), found["saveError"].clone()), (json!(true), serde_json::Value::Null), "{found}");
+    let _ = std::fs::remove_file(&blocked);
+    let _ = std::fs::remove_dir_all(&ok);
+}
+
+#[test]
+fn missing_plugins_on_submixes_and_the_mix_are_listed() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let e = filmcraft_project::find_effect("plugin:clap:test.engine-gain").unwrap().instance();
+    let seq = s.state.active_sequence.unwrap();
+    let mut p = (*s.project).clone();
+    p.sequence_mut(seq).unwrap().master_effects.push(e);
+    s.project = Arc::new(p);
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
+    let listed = s.execute("plugins.list", json!({})).unwrap();
+    assert_eq!(listed["missing"][0]["effect"], "plugin:clap:test.engine-gain", "{listed}");
+}

@@ -495,6 +495,10 @@ impl<'a> Plan<'a> {
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    if filmcraft_project::plugin::is_plugin_id(&i.effect.effect) {
+                        // a rescan may install or remove the plug-in: the graph is built again
+                        filmcraft_project::plugin::generation().hash(&mut h);
+                    }
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
                     }
