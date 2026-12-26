@@ -588,6 +588,9 @@ struct StripState {
     in_lat: usize,
     /// Compensation delay per outgoing route (same order as the plan's routes from this strip).
     delays: Vec<DelayLine>,
+    /// An insert's latency differed from `lat_pre` / `lat_post` after a block of this request
+    /// (also when it changed back by the end: the blocks between were not compensated for it).
+    drifted: bool,
 }
 
 struct GraphState {
@@ -615,7 +618,7 @@ fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
             let (pre, post) = if s.silent { (Vec::new(), Vec::new()) } else { (mk(&s.pre, s.width), mk(&s.post, s.width)) };
             let lat_pre = pre.iter().map(|d| d.latency()).sum();
             let lat_post = post.iter().map(|d| d.latency()).sum();
-            StripState { pre, post, lat_pre, lat_post, in_lat: 0, delays: Vec::new() }
+            StripState { pre, post, lat_pre, lat_post, in_lat: 0, delays: Vec::new(), drifted: false }
         })
         .collect();
     // a hosted plug-in whose latency takes the graph past the limits is bypassed (and says so,
@@ -755,10 +758,12 @@ fn convert_width(buf: &Bus, layout: Layout, to: usize) -> Bus {
 
 /// Run `chain` over `buf` (input-time samples from `x0`) with parameters at content time
 /// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid.
-fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
+/// True when the chain's latency differed from `built` (what it is compensated for) after a block.
+fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32, built: usize) -> bool {
     if chain.is_empty() {
-        return;
+        return false;
     }
+    let mut drifted = false;
     let n = buf[0].len();
     // Reapply constant settings once per request (so live edits are picked up), not at every
     // 64-sample boundary. Animated inserts keep the absolute-grid evaluation below.
@@ -783,8 +788,10 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
         for d in chain.iter_mut() {
             d.process(&mut ch);
         }
+        drifted |= chain.iter().map(|d| d.latency()).sum::<usize>() != built;
         i = end;
     }
+    drifted
 }
 
 /// Multiply by a per-sample (or constant) gain pair.
@@ -909,7 +916,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
         }
     }
     let lat_a = st.in_lat;
-    run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr);
+    st.drifted |= run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr, st.lat_pre);
     crate::plugins::report_pass_throughs(&mut st.pre, sources);
     let lat_b = st.in_lat + st.lat_pre;
     let c_b = x0 - lat_b as i64;
@@ -951,7 +958,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     let g = vol.fill(c_b, sr, &mut scratch, db_gain);
     apply_gain(&mut buf, g, &scratch);
     let meter: Vec<f32> = buf.iter().map(|c| c[skip.min(n)..].iter().fold(0f32, |a, x| a.max(x.abs()))).collect();
-    run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr);
+    st.drifted |= run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr, st.lat_post);
     crate::plugins::report_pass_throughs(&mut st.post, sources);
     let lat_c = lat_b + st.lat_post;
     let c_c = x0 - lat_c as i64;
@@ -1170,17 +1177,14 @@ fn mix_graph_once(
     // an insert whose latency changed (a setting, a restart) is compensated anew: the request is
     // mixed again (once) and the graph is built again, with routes and read-ahead for the new
     // latencies
-    let latency_changed = st
-        .strips
-        .iter()
-        .any(|s| s.pre.iter().map(|d| d.latency()).sum::<usize>() != s.lat_pre || s.post.iter().map(|d| d.latency()).sum::<usize>() != s.lat_post);
+    let latency_changed = st.strips.iter().any(|s| s.drifted);
     if latency_changed && continue_cached {
         return None;
     }
     if latency_changed {
         // changed again in the attempt made for it: returned, but said to be out of sync
         for s in &st.strips {
-            if s.pre.iter().map(|d| d.latency()).sum::<usize>() != s.lat_pre || s.post.iter().map(|d| d.latency()).sum::<usize>() != s.lat_post {
+            if s.drifted {
                 crate::plugins::report_out_of_sync(&s.pre, sources);
                 crate::plugins::report_out_of_sync(&s.post, sources);
             }
@@ -1311,7 +1315,7 @@ mod refusal_tests {
         let mut strips: Vec<super::StripState> = plan
             .strips
             .iter()
-            .map(|_| super::StripState { pre: Vec::new(), post: Vec::new(), lat_pre: 0, lat_post: 0, in_lat: 0, delays: Vec::new() })
+            .map(|_| super::StripState { pre: Vec::new(), post: Vec::new(), lat_pre: 0, lat_post: 0, in_lat: 0, delays: Vec::new(), drifted: false })
             .collect();
         // eleven seconds on A1 (past the ten the mix compensates), a millisecond on A2
         strips[0].pre.push(Box::new(Late(11 * sr as usize, None)));

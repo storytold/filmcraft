@@ -436,8 +436,11 @@ fn structure_hash(item: &TrackItem) -> u64 {
 const BLOCK: usize = 256;
 
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
-/// chain, setting keyframed parameters per block.
-fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
+/// chain, setting keyframed parameters per block. True when the chain's latency differed from the
+/// one it was built for after any block (one changed and changed back counts: the blocks between
+/// were not compensated for it).
+fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) -> bool {
+    let mut changed = false;
     let act = active(item);
     let n = input[0].len();
     let mut i = 0;
@@ -453,8 +456,10 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
         for d in chain.fx.iter_mut() {
             d.process(&mut chans);
         }
+        changed |= chain.fx.iter().map(|d| d.latency()).sum::<usize>() != chain.latency;
         i = end;
     }
+    changed
 }
 
 /// Process the item's audio for timeline samples `[a0, a0 + n)`. `read(x0, len)` returns the clip's
@@ -608,14 +613,14 @@ fn process_once(
         }
     };
     let in0 = chain.next_out + chain.latency as i64;
-    run(&mut chain, item, in0, &mut input, sr);
+    let latency_changed = run(&mut chain, item, in0, &mut input, sr);
     crate::plugins::report_pass_throughs(&mut chain.fx, sources);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
     // a plug-in whose latency changed (a setting, a restart) during the request left its output
     // offset from the timeline: the request is processed again (once) by a chain built, and read
     // ahead, for the new total; that chain serves the next request
-    if chain.fx.iter().map(|d| d.latency()).sum::<usize>() != chain.latency {
+    if latency_changed {
         if continue_cached {
             return None;
         }
