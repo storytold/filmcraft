@@ -200,7 +200,7 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (half, step) = [(1.0, 0.25), (0.5, 0.125), (0.15, 0.05)][chv(e, "preset").min(2) as usize];
     let subject = match cx.env {
         Some(env) => {
-            let key = env.clip_key();
+            let key = env.picture_key();
             let fps = env.frame_rate().max(1.0);
             let mut acc = (0.0f64, 0.0f64, 0.0f64);
             let mut k = -half;
@@ -211,6 +211,11 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                     let cached = centroid_cache().lock().ok().and_then(|c| c.get(&(key, id)).copied());
                     let c = cached.or_else(|| {
                         let f = env.source_frame(id as f64 / fps - cx.seconds, (160.0 / env.source_size().0.max(1) as f32).min(1.0))?;
+                        // a stopped job (and media still loading) leaves a nested sequence's picture empty or half
+                        // drawn: its centroid is not the subject's, and the cache would hand it to the export
+                        if filmcraft_media::cancel::cancelled() || filmcraft_media::pending::is_set() {
+                            return None;
+                        }
                         let c = saliency_centroid(&f);
                         if let Ok(mut m) = centroid_cache().lock() {
                             if m.len() > 100_000 {

@@ -1814,6 +1814,37 @@ fn auto_reframe_follows_the_subject() {
     assert_eq!(img.px, raw.px);
 }
 
+/// A monitor frame stopped halfway leaves a nested sequence's picture empty. Auto Reframe keeps no subject position
+/// of it: the next render, and the export, look again.
+#[test]
+fn a_cancelled_auto_reframe_keeps_no_subject_position() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CANCEL: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    /// The picture of a read during which the job is stopped: nothing was drawn.
+    fn stopped(_x: f64, _y: f64, _t: f64) -> [f32; 3] {
+        CANCEL.get_or_init(Default::default).store(true, Ordering::Relaxed);
+        [0.0; 3]
+    }
+    fn subject(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 130.0).powi(2) + (y - 45.0).powi(2) < 400.0 { texture(x, y) } else { [0.2, 0.2, 0.2] }
+    }
+    let reframed = |pic: fn(f64, f64, f64) -> [f32; 3], key: u64| {
+        let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic };
+        let mut img = Image::filled(160, 90, [0.0, 0.0, 0.0, 1.0]);
+        for (k, p) in img.px.chunks_mut(4).enumerate() {
+            let c = subject((k % 160) as f64 + 0.5, (k / 160) as f64 + 0.5, 0.5);
+            p[..3].copy_from_slice(&c);
+        }
+        crate::effects::apply(&mut img, &inst("auto_reframe"), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+        img
+    };
+    let cancel = CANCEL.get_or_init(Default::default);
+    filmcraft_media::cancel::with_cancel(cancel, || reframed(stopped, 0xCA11_0001));
+    assert!(cancel.load(Ordering::Relaxed), "fixture: the job was stopped during a read");
+    assert_eq!(reframed(subject, 0xCA11_0001).px, reframed(subject, 0xCA11_0002).px, "as with nothing kept for the clip");
+}
+
 /// Auto Reframe with a mask over the whole of a 160 x 90 layer (the mask itself is applied by the
 /// compositor; here it only marks the effect as masked).
 fn masked_reframe() -> EffectInstance {

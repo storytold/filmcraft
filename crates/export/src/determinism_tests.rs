@@ -293,6 +293,10 @@ impl<'a> Flaky<'a> {
 }
 
 impl SourceProvider for Flaky<'_> {
+    fn stamp(&self, item: ItemId) -> u64 {
+        self.inner.stamp(item)
+    }
+
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         if n >= self.panic_from.load(Ordering::SeqCst) {
@@ -390,6 +394,10 @@ impl<'a> Noting<'a> {
 }
 
 impl SourceProvider for Noting<'_> {
+    fn stamp(&self, item: ItemId) -> u64 {
+        self.inner.stamp(item)
+    }
+
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.most.fetch_max(rayon::current_num_threads(), Ordering::SeqCst);
         self.threads.lock().unwrap().insert(std::thread::current().id());

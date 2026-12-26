@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use filmcraft_media::{DemoScene, SharedSource};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, Project, SequenceSettings, TrackKind};
 use filmcraft_render::SourceProvider;
+use filmcraft_time::{Tick, TimeRange};
 use serde_json::json;
 
 use crate::media_test_util::{frame_rgba, make_movie, psnr, session_with, tmp_dir};
@@ -483,4 +484,199 @@ fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_an
     assert!(s.undo().is_some(), "Make Offline is taken back");
     assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the change the look found is read once the media is back: the look left its stamp unspent");
     assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
+}
+
+/// Auto Reframe keeps where it found the subject. A file rendered again may show it elsewhere: the framing is then
+/// that of a session that never saw the old picture.
+#[test]
+fn auto_reframe_looks_again_when_the_file_changes() {
+    // a white square on black, on one side of a 320 x 180 picture
+    let draw = |path: &std::path::Path, x: u32| {
+        let square = |px: u32, py: u32| (x..x + 50).contains(&px) && (65..115).contains(&py);
+        image::RgbaImage::from_fn(320, 180, |px, py| image::Rgba(if square(px, py) { [255; 4] } else { [0, 0, 0, 255] })).save(path).unwrap();
+    };
+    let portrait = |path: &std::path::Path| {
+        let (mut s, items, _) = session_with(&[path]);
+        let mut p = (*s.project).clone();
+        let rate = s.sequence_rate();
+        let seq = p.new_sequence("Portrait", SequenceSettings { width: 180, height: 320, frame_rate: rate, ..Default::default() }, 1, 1, None);
+        let range = TimeRange::new(Tick::ZERO, rate.tick_of(10));
+        let mut vi = p.make_track_item(items[0], TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+        for e in &mut vi.effects {
+            filmcraft_project::resolve_auto_points(e, (180, 320), (320, 180));
+        }
+        let clip = vi.id.0;
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(vi);
+        s.project = Arc::new(p);
+        s.state.active_sequence = Some(seq);
+        s.state.open_sequences = vec![seq];
+        s.execute("effects.apply", json!({"clips": [clip], "effect": "auto_reframe"})).unwrap();
+        s
+    };
+    let root = tmp_dir("watch-reframe");
+    let a = root.join("a.png");
+    draw(&a, 10);
+    let mut s = portrait(&a);
+    refresh(&mut s);
+    let before = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(before.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count() > 1000, "premise: the square is in the frame");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    draw(&a, 260);
+    assert_eq!(refresh(&mut s)["refreshed"].as_array().unwrap().len(), 1);
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    let fresh = tmp_dir("watch-reframe-ref").join("a.png");
+    draw(&fresh, 260);
+    let reference = frame_rgba(&mut portrait(&fresh), 3, 1.0).2;
+    let lit = |f: &[u8]| f.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count();
+    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square: {}", lit(&reference));
+    assert!(psnr(&after, &reference) > 40.0, "framed as the new picture alone would be");
+}
+
+/// A white square on black, `x` pixels from the left of a 320 x 180 picture.
+fn square_at(path: &std::path::Path, x: u32) {
+    let square = |px: u32, py: u32| (x..x + 50).contains(&px) && (65..115).contains(&py);
+    image::RgbaImage::from_fn(320, 180, |px, py| image::Rgba(if square(px, py) { [255; 4] } else { [0, 0, 0, 255] })).save(path).unwrap();
+}
+
+/// How many of `frame`'s pixels show the square.
+fn lit(frame: &[u8]) -> usize {
+    frame.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count()
+}
+
+/// A portrait sequence that Auto Reframes its one clip: the picture at `paths`, or with two the nest of them, the
+/// second above the first. Returns the session and the nest.
+fn portrait(paths: &[&std::path::Path]) -> (Session, Option<ItemId>) {
+    let (mut s, items, _) = session_with(paths);
+    let mut p = (*s.project).clone();
+    let rate = s.sequence_rate();
+    let range = TimeRange::new(Tick::ZERO, rate.tick_of(10));
+    let nest = (items.len() > 1).then(|| {
+        let inner = p.new_sequence("Inner", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 2, 1, None);
+        for (track, item) in items.iter().enumerate() {
+            let mut v = p.make_track_item(*item, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+            for e in &mut v.effects {
+                filmcraft_project::resolve_auto_points(e, (320, 180), (320, 180));
+            }
+            p.sequence_mut(inner).unwrap().video_tracks[track].items.push(v);
+        }
+        inner
+    });
+    let seq = p.new_sequence("Portrait", SequenceSettings { width: 180, height: 320, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let mut v = p.make_track_item(nest.unwrap_or(items[0]), TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+    for e in &mut v.effects {
+        filmcraft_project::resolve_auto_points(e, (180, 320), (320, 180));
+    }
+    let clip = v.id.0;
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    s.project = Arc::new(p);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "auto_reframe"})).unwrap();
+    (s, nest)
+}
+
+/// Item ids and clip ranges are the same in a copy of a project with other footage.
+#[test]
+fn auto_reframe_frames_another_project_by_its_own_picture() {
+    let root = tmp_dir("watch-reframe-projects");
+    let (a, b) = (root.join("a.png"), root.join("b.png"));
+    square_at(&a, 10);
+    square_at(&b, 260);
+    let (first, second) = (root.join("first.fcproj"), root.join("second.fcproj"));
+    let (mut other, _) = portrait(&[&b]);
+    other.execute("file.saveAs", json!({"path": second.to_string_lossy()})).unwrap();
+    let reference = frame_rgba(&mut other, 3, 1.0).2;
+    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square");
+    let (mut s, _) = portrait(&[&a]);
+    s.execute("file.saveAs", json!({"path": first.to_string_lossy()})).unwrap();
+    assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the first project is framed");
+    s.execute("file.open", json!({"path": second.to_string_lossy()})).unwrap();
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(psnr(&after, &reference) > 40.0, "framed by its own picture: {} lit pixels", lit(&after));
+}
+
+/// Write a movie that shows the square of [`square_at`] and put it in `path`'s place, as a render app does: whoever
+/// has the old file open goes on reading the old one.
+fn square_movie(path: &std::path::Path, x: u32) {
+    let still = path.with_extension("png");
+    square_at(&still, x);
+    let (s, _, seq) = session_with(&[&still]);
+    let settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::ProRes,
+        path: path.with_extension("new.mov").to_string_lossy().into_owned(),
+        include_audio: false,
+        ..Default::default()
+    };
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    filmcraft_export::export(&s.project, seq, &settings, &provider, &Default::default()).unwrap();
+    std::fs::rename(path.with_extension("new.mov"), path).unwrap();
+}
+
+/// An export or preview render reads its own copy of each file, and goes on with it when the file changes.
+#[test]
+fn auto_reframe_of_a_job_on_the_old_file_does_not_frame_the_new_one() {
+    let root = tmp_dir("watch-reframe-job");
+    let (a, fresh) = (root.join("a.mov"), root.join("fresh.mov"));
+    square_movie(&a, 10);
+    square_movie(&fresh, 260);
+    let reference = frame_rgba(&mut portrait(&[&fresh]).0, 7, 1.0).2;
+    let old = frame_rgba(&mut portrait(&[&a]).0, 7, 1.0).2;
+    let (mut s, _) = portrait(&[&a]);
+    refresh(&mut s);
+    let (project, seq) = (s.project.clone(), s.state.active_sequence.unwrap());
+    let job = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
+    let job_frame = |frame: i64| {
+        let t = project.sequence(seq).unwrap().settings.frame_rate.tick_of(frame);
+        filmcraft_render::render_sequence_rgba8(&project, seq, t, Default::default(), &job).2
+    };
+    assert!(lit(&job_frame(1)) > 1000, "premise: the job reads the old picture");
+    square_movie(&a, 260);
+    assert_eq!(refresh(&mut s)["refreshed"].as_array().unwrap().len(), 1);
+    assert!(psnr(&job_frame(7), &old) > 40.0, "premise: the job goes on with the old picture");
+    let after = frame_rgba(&mut s, 7, 1.0).2;
+    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square");
+    assert!(psnr(&after, &reference) > 40.0, "framed by the new picture: {} lit pixels", lit(&after));
+}
+
+/// An export opens each file anew, also one replaced on disk that no look has seen yet: it frames what it reads.
+#[test]
+fn auto_reframe_of_a_job_frames_a_file_replaced_before_any_refresh() {
+    let root = tmp_dir("watch-reframe-unseen");
+    let (a, fresh) = (root.join("a.mov"), root.join("fresh.mov"));
+    square_movie(&a, 10);
+    square_movie(&fresh, 260);
+    let reference = frame_rgba(&mut portrait(&[&fresh]).0, 3, 1.0).2;
+    assert!(lit(&reference) > 1000, "premise: a fresh look finds the square");
+    let (mut s, _) = portrait(&[&a]);
+    refresh(&mut s);
+    assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the old picture is framed");
+    square_movie(&a, 260);
+    let (project, seq) = (s.project.clone(), s.state.active_sequence.unwrap());
+    let job = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
+    let t = project.sequence(seq).unwrap().settings.frame_rate.tick_of(3);
+    let frame = filmcraft_render::render_sequence_rgba8(&project, seq, t, Default::default(), &job).2;
+    assert!(psnr(&frame, &reference) > 40.0, "framed by the new picture: {} lit pixels", lit(&frame));
+}
+
+#[test]
+fn auto_reframe_of_a_nest_looks_again_after_an_edit_inside_it() {
+    let root = tmp_dir("watch-reframe-nest");
+    let (a, b) = (root.join("a.png"), root.join("b.png"));
+    square_at(&a, 10);
+    square_at(&b, 260);
+    let switch_off_the_upper = |s: &mut Session, nest: ItemId| {
+        let mut p = (*s.project).clone();
+        p.sequence_mut(nest).unwrap().video_tracks[1].items[0].enabled = false;
+        s.project = Arc::new(p);
+    };
+    let (mut fresh, nest) = portrait(&[&a, &b]);
+    switch_off_the_upper(&mut fresh, nest.unwrap());
+    let reference = frame_rgba(&mut fresh, 3, 1.0).2;
+    assert!(lit(&reference) > 1000, "premise: a fresh look finds the lower square");
+    let (mut s, nest) = portrait(&[&a, &b]);
+    assert!(lit(&frame_rgba(&mut s, 3, 1.0).2) > 1000, "premise: the upper square is framed");
+    switch_off_the_upper(&mut s, nest.unwrap());
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(psnr(&after, &reference) > 40.0, "framed by what the nest shows now: {} lit pixels", lit(&after));
 }

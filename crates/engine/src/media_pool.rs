@@ -253,6 +253,8 @@ struct PictureContent {
 }
 
 pub struct MediaPool {
+    /// Tells this pool's sources from those of another pool: see [`PoolProvider`]'s `stamp`.
+    serial: u64,
     /// The cached sources and their generations ([`Sources`]). The pool is the only strong owner:
     /// a wrapper cached in this table holds it back through a [`Weak`] handle
     /// ([`UnsupportedAsSlate::sources`]) — a strong one on both sides is a cycle, and a pool that
@@ -272,10 +274,17 @@ pub struct MediaPool {
     picture_content: Mutex<PictureContent>,
 }
 
+/// A number no other call gets.
+fn unique_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Default for MediaPool {
     /// A pool with the built-in container/codec openers registered.
     fn default() -> Self {
         Self {
+            serial: unique_number(),
             sources: Arc::default(),
             proxies: RwLock::new(HashMap::new()),
             offline: Arc::new(RwLock::new(HashMap::new())),
@@ -1034,7 +1043,8 @@ impl MediaPool {
         let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
-        Some(OwnCopy { source, state })
+        // the file is opened anew and may hold what no look has seen yet: its bytes go by no generation of the pool's
+        Some(OwnCopy { source, state, read: unique_number() })
     }
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
@@ -1187,6 +1197,16 @@ impl PoolProvider {
 }
 
 impl filmcraft_render::SourceProvider for PoolProvider {
+    fn stamp(&self, item: ItemId) -> u64 {
+        let Some((media, m, _)) = self.project.resolve_media(item) else { return 0 };
+        // a copy's own number, or the generation of what the pool reads, told apart by the flag
+        let read = self.own_copy(media).map_or_else(|| (false, self.pool.generation(media)), |copy| (true, copy.read));
+        let proxy = proxy_in_use(m, !self.full_res && self.pool.use_proxies());
+        let mut h = DefaultHasher::new();
+        (self.pool.serial, media, read, self.pool.content_hash(&self.project, media, m), proxy).hash(&mut h);
+        h.finish()
+    }
+
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         let media = self.project.resolve_media(item).map(|(media, _, _)| media);
         let own = media.and_then(|media| self.own_copy(media));
@@ -1308,6 +1328,8 @@ impl Default for SourceState {
 struct OwnCopy {
     source: SharedSource,
     state: Arc<SourceState>,
+    /// Which opening of the file this is: every one gets its own number.
+    read: u64,
 }
 
 impl UnsupportedAsSlate {
