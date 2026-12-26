@@ -13,6 +13,7 @@ use crate::{Services, Session};
 #[derive(Default)]
 struct FakeFs {
     dirs: Vec<String>,
+    drive_mask: Option<u32>,
     /// Folders that are listed in their parent but cannot be listed themselves.
     denied: Vec<String>,
     files: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -37,6 +38,7 @@ impl FakeFs {
         }
         files.insert("/Volumes/Card/DCIM/take1.wav".into(), wav);
         FakeFs {
+            drive_mask: None,
             dirs: ["/", "/home", "/home/me", "/home/me/Movies", "/home/me/Movies/Selects", "/Volumes", "/Volumes/Card", "/Volumes/Card/DCIM"]
                 .iter()
                 .map(|d| d.to_string())
@@ -80,6 +82,9 @@ impl Services for FakeFs {
         self.list_entries(dir).map(|r| r.map(|v| v.into_iter().map(|e| e.name).collect()))
     }
     fn volumes(&self) -> Vec<Volume> {
+        if let Some(mask) = self.drive_mask {
+            return media_browser::windows_volumes(mask);
+        }
         vec![
             Volume { name: "Macintosh HD".into(), path: "/".into(), kind: VolumeKind::Local },
             Volume { name: "Card".into(), path: "/Volumes/Card".into(), kind: VolumeKind::Local },
@@ -87,7 +92,7 @@ impl Services for FakeFs {
         ]
     }
     fn home_dir(&self) -> Option<String> {
-        Some("/home/me".into())
+        self.drive_mask.is_none().then(|| "/home/me".into())
     }
 }
 
@@ -158,6 +163,45 @@ fn column_widths_persist_clamped() {
     assert!(s.execute("mediaBrowser.settings", json!({"columnWidths": {"Colour": 100}})).is_err());
     assert!(s.execute("mediaBrowser.settings", json!({"columnWidths": {"Name": "wide"}})).is_err());
     assert_eq!(s.prefs.media_browser.column_widths.len(), 3);
+}
+
+#[test]
+fn windows_roots_show_assigned_letters_even_when_a_drive_has_no_media() {
+    // A: is an empty reader, C: and Z: can be opened. Bits above Z: are not drives.
+    let mask = 1 | (1 << 2) | (1 << 25) | (1 << 31);
+    let fs = FakeFs { dirs: vec!["C:\\".into(), "Z:\\".into()], drive_mask: Some(mask), ..Default::default() };
+    let mut s = Session::new(Arc::new(fs));
+    #[cfg(not(windows))]
+    assert_eq!(media_browser::current_dir(&s), "A:\\");
+    let roots = s.execute("mediaBrowser.roots", json!({})).unwrap();
+    assert_eq!(
+        roots["localDrives"],
+        json!([
+            {"name": "(A:)", "path": "A:\\", "kind": "local"},
+            {"name": "(C:)", "path": "C:\\", "kind": "local"},
+            {"name": "(Z:)", "path": "Z:\\", "kind": "local"}
+        ])
+    );
+    s.execute("mediaBrowser.navigate", json!({"path": "Z:\\"})).unwrap();
+    assert!(s.execute("mediaBrowser.navigate", json!({"path": "A:\\"})).is_err());
+    assert_eq!(media_browser::current_dir(&s), "Z:\\");
+    assert!(media_browser::windows_volumes(0).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn without_a_home_navigation_remembers_the_drive_of_the_starting_folder() {
+    let cwd = std::env::current_dir().unwrap();
+    let root = cwd.ancestors().last().unwrap();
+    let child = root.join("Users").to_string_lossy().into_owned();
+    let fs = FakeFs { dirs: vec![child.clone()], drive_mask: Some(1), ..Default::default() };
+    let mut s = Session::new(Arc::new(fs));
+    let start = media_browser::current_dir(&s);
+    assert_eq!(std::path::Path::new(&start), root);
+    s.execute("mediaBrowser.navigate", json!({"path": media_browser::join(&start, "Users")})).unwrap();
+    assert_eq!(s.prefs.media_browser.last_dir, child);
+    s.browser.dir.clear();
+    assert_eq!(media_browser::current_dir(&s), child);
 }
 
 #[test]
