@@ -85,10 +85,21 @@ is rendered (`renderAudioEffects`, or nested sequences) reports it in its `repor
 does not save a preview whose plug-in did not run. A plug-in whose reported latency takes a clip's
 chain, or the mix of a track, submix or the Mix, past what is compensated (10 seconds) is
 bypassed, with the same warning, rather than the whole mix going silent; it runs again once its
-settings bring it within. A plug-in that stops working while it runs (a CLAP restart or a VST3
-reset that fails) passes its audio through from then on and is reported the same way. A latency
-that changes during a render (a setting, a restart) is compensated in the request it changed in:
-that request is rendered again for the new latency.
+settings bring it within. A clip whose built-in effects alone add more latency than that is
+silent, as such a track mix is. A plug-in that stops working while it runs (a CLAP restart, a VST3
+reset that fails, or a VST3 block that fails, `kResultFalse` included) passes its audio through
+from then on and is reported the same way. A block a plug-in fails to process for now (a CLAP
+`start_processing` or `process` that fails, an Audio Unit render error) passes through and is
+reported the same way, so Render Audio does not save that part either; the next blocks run. A
+latency that changes during a render (a setting, a restart) is compensated in the request it
+changed in: that request is rendered again, once, for the new latency, and only what that second
+attempt found is reported. When the latency changes again during that second attempt, its audio
+is kept but may be out of sync: the export warns of it and Render Audio does not save it.
+
+A plug-in binary replaced on disk while FilmCraft runs (an update) is not loaded again (plug-in
+code is never unloaded): a rescan reports it with "restart FilmCraft to use the new version". The
+audio previews of a mix with plug-ins also follow the plug-ins' files (their sizes and times), so
+a preview an old version made is not taken for the new one's.
 
 ## Automation
 
@@ -110,6 +121,8 @@ The setting is `plugins.scanAtStartup`: `prefs.set` `{"key":"plugins.scanAtStart
   parameter values) are not kept yet.
 - A plug-in gets at most two channels: a mono plug-in fills both channels of a stereo pair, and the
   channels past a plug-in's own (the surrounds of a 5.1 clip) pass through unchanged. A plug-in
+  with latency on audio wider than it writes would leave those channels out of sync: its audio
+  passes through instead, with the reason. A plug-in
   whose main input or output is wider than stereo (after FilmCraft asks for mono or stereo) is
   refused, not cut down. CLAP side-chain and other extra ports get buffers of their own width:
   extra inputs are silent, extra outputs are not used. VST3 side-chain and other extra buses are

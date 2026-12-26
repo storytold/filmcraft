@@ -850,7 +850,7 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
             if !passed.is_empty() {
                 let _ = std::fs::remove_file(&part);
                 let why: Vec<String> = passed.into_iter().map(|(_, why)| why).collect();
-                outcome = Err(format!("an audio plug-in did not run, so this audio was not saved as a preview: {}", why.join("; ")));
+                outcome = Err(format!("an audio plug-in did not run (or not in sync), so this audio was not saved as a preview: {}", why.join("; ")));
                 break;
             }
             // rendered under another plug-in list: not published under this hash

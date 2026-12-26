@@ -71,16 +71,22 @@ pub fn last_scan() -> SavedScan {
     last().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// What each finished scan job found, by job id, until [`take_job_scan`] takes it.
-fn job_scans() -> &'static std::sync::Mutex<std::collections::HashMap<u64, SavedScan>> {
-    static J: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, SavedScan>>> = std::sync::OnceLock::new();
+/// Finished scan jobs' results until [`take_job_scan`] takes them, each with its job's progress
+/// (the job itself, in any session: job ids are only unique within one), oldest first.
+type JobScans = Vec<(std::sync::Weak<filmcraft_export::Progress>, SavedScan)>;
+
+fn job_scans() -> &'static std::sync::Mutex<JobScans> {
+    static J: std::sync::OnceLock<std::sync::Mutex<JobScans>> = std::sync::OnceLock::new();
     J.get_or_init(Default::default)
 }
 
-/// What the scan job `id` found (once it has finished; taken, so asked once): its own result, not
-/// [`last_scan`], which a later scan may have replaced meanwhile.
-pub fn take_job_scan(id: u64) -> Option<SavedScan> {
-    job_scans().lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+/// What the scan job with this progress found (once it has finished; taken, so asked once): its
+/// own result, not [`last_scan`], which a later scan may have replaced meanwhile. `None` when it
+/// is not kept (taken already, or dropped as one of the oldest of many nobody asked for).
+pub fn take_job_scan(progress: &std::sync::Arc<filmcraft_export::Progress>) -> Option<SavedScan> {
+    let mut j = job_scans().lock().unwrap_or_else(|e| e.into_inner());
+    let at = j.iter().position(|(p, _)| std::ptr::eq(p.as_ptr(), std::sync::Arc::as_ptr(progress)) && p.strong_count() > 0)?;
+    Some(j.remove(at).1)
 }
 
 /// Whether this build can host plug-ins (an app installed a host).
@@ -383,7 +389,16 @@ pub fn found_text(scan: &SavedScan) -> String {
 /// told while it rendered ([`crate::media_pool::PoolProvider::plugins_passed_through`]), not from
 /// the scan as it is afterwards, nor from what other renders running at the same time did.
 pub fn export_warnings(passed: &[(String, String)]) -> Vec<String> {
-    passed.iter().map(|(_, reason)| format!("an audio plug-in did not run, its audio passed through unprocessed: {reason}")).collect()
+    passed
+        .iter()
+        .map(|(effect, reason)| {
+            if effect.starts_with(filmcraft_render::plugins::OUT_OF_SYNC) {
+                format!("an audio plug-in's latency kept changing while it rendered, so part of its audio may be out of sync: {reason}")
+            } else {
+                format!("an audio plug-in did not run, its audio passed through unprocessed: {reason}")
+            }
+        })
+        .collect()
 }
 
 /// Starts the scan as a job on its own thread (`{"job": id}`).
@@ -425,10 +440,12 @@ fn start_job(s: &mut Session, folders: Vec<(PluginFormat, PathBuf)>, dir: Option
             *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = found_text(&found);
             {
                 let mut j = job_scans().lock().unwrap_or_else(|e| e.into_inner());
+                // results nobody can ask for any more (their job is gone), then the oldest past 16
+                j.retain(|(p, _)| p.strong_count() > 0);
                 if j.len() >= 16 {
-                    j.clear(); // results nobody asked for
+                    j.remove(0);
                 }
-                j.insert(id, found.clone());
+                j.push((std::sync::Arc::downgrade(progress), found.clone()));
             }
             let warnings = found.save_error.iter().map(|e| format!("the plug-in list was not saved: {e}")).collect();
             *worker.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(filmcraft_export::Report { warnings, ..Default::default() }));

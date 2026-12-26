@@ -25,15 +25,26 @@ struct StandIn;
 static LATENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// When set, the next block a stand-in gain processes changes its latency to this (a setting the
-/// plug-in took during a render).
+/// plug-in took during a render), and instances started afterwards have it too.
 static CHANGE_LATENCY_TO: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-struct Gain(f32, Vec<std::collections::VecDeque<f32>>);
+/// While above zero, each stand-in gain adds 480 samples to its latency once, in a block after
+/// its settling one, and takes one off this.
+static GROW_LATENCY_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// While set, stand-in gains leave their blocks unprocessed (failed blocks, not for good).
+static DRY_BLOCKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// When set, the next block a stand-in gain processes makes it fail for good (only that instance).
+static FAIL_NEXT_BLOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Gain (dB), delay lines (the latency), failed, blocks processed, grown, last block dry.
+struct Gain(f32, Vec<std::collections::VecDeque<f32>>, bool, u32, bool, bool);
 
 impl Gain {
     fn new() -> Self {
         let lat = LATENCY.load(std::sync::atomic::Ordering::SeqCst);
-        Gain(0.0, (0..2).map(|_| std::iter::repeat_n(0.0, lat).collect()).collect())
+        Gain(0.0, (0..2).map(|_| std::iter::repeat_n(0.0, lat).collect()).collect(), false, 0, false, false)
     }
 }
 
@@ -48,6 +59,23 @@ impl PluginInstance for Gain {
         let to = CHANGE_LATENCY_TO.swap(0, std::sync::atomic::Ordering::SeqCst);
         if to > 0 {
             self.1.iter_mut().for_each(|l| l.resize(to, 0.0));
+            LATENCY.store(to, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.3 += 1;
+        if self.3 >= 2
+            && !self.4
+            && GROW_LATENCY_BLOCKS.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+        {
+            let to = self.latency() + 480;
+            self.1.iter_mut().for_each(|l| l.resize(to, 0.0));
+            self.4 = true;
+        }
+        if FAIL_NEXT_BLOCK.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.2 = true;
+        }
+        self.5 = DRY_BLOCKS.load(std::sync::atomic::Ordering::SeqCst);
+        if self.2 || self.5 {
+            return;
         }
         for (c, line) in channels.iter_mut().zip(self.1.iter_mut()) {
             for v in c.iter_mut() {
@@ -59,6 +87,12 @@ impl PluginInstance for Gain {
     fn reset(&mut self) {}
     fn latency(&self) -> usize {
         self.1.first().map_or(0, std::collections::VecDeque::len)
+    }
+    fn failure(&self) -> Option<&str> {
+        self.2.then_some("it failed in this test")
+    }
+    fn block_failure(&self) -> Option<&str> {
+        self.5.then_some("a block failed in this test")
     }
 }
 
@@ -209,8 +243,8 @@ fn a_background_scan_is_a_job_that_lists_what_it_found_when_it_ends() {
     assert!(s.execute("plugins.scan", json!({"folders": [], "background": false})).is_ok(), "a waiting scan runs after it");
     // that later scan (no folders, nothing found) replaced the last result, not the job's own
     assert_eq!(crate::audio_plugins::last_scan().plugins.len(), 0);
-    assert_eq!(crate::audio_plugins::take_job_scan(id).map(|f| f.plugins.len()), Some(1), "what the job found");
-    assert!(crate::audio_plugins::take_job_scan(id).is_none(), "taken once");
+    assert_eq!(crate::audio_plugins::take_job_scan(&job.progress).map(|f| f.plugins.len()), Some(1), "what the job found");
+    assert!(crate::audio_plugins::take_job_scan(&job.progress).is_none(), "taken once");
 }
 
 #[test]
@@ -437,6 +471,40 @@ fn an_audio_preview_rendered_without_its_plugin_is_not_saved() {
 }
 
 #[test]
+fn an_audio_preview_with_a_block_its_plugin_failed_is_not_saved() {
+    let _turn = turn();
+    let mut s = demo();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("previews");
+    s.previews.set_dir(Some(dir.clone()));
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    // only the start of A1's clip
+    let start = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.start;
+    s.edit_sequence("marks", |q, _, _| {
+        q.mark_in = Some(start);
+        q.mark_out = Some(start + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND / 2));
+        Ok(())
+    })
+    .unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    // the plug-in starts, but leaves its blocks unprocessed (it is not failed for good)
+    DRY_BLOCKS.store(true, std::sync::atomic::Ordering::SeqCst);
+    let v = s.execute("sequence.renderAudio", json!({"wait": true}));
+    DRY_BLOCKS.store(false, std::sync::atomic::Ordering::SeqCst);
+    let v = v.unwrap();
+    let id = v["job"].as_u64().expect("a job");
+    let j = s.jobs.iter().find(|j| j.id == id).unwrap().to_json();
+    assert!(j["result"]["error"].as_str().is_some_and(|e| e.contains("did not run") && e.contains("a block failed")), "{j}");
+    assert!(!s.previews.audio_segments(&s.project, seq).iter().any(|g| s.previews.has_audio(&g.hash)), "nothing saved under the hash");
+    assert!(
+        std::fs::read_dir(&dir).map_or(true, |d| d.filter_map(std::result::Result::ok).all(|e| !e.file_name().to_string_lossy().ends_with(".part"))),
+        "no part file left"
+    );
+}
+
+#[test]
 fn a_start_retried_after_a_rescan_records_what_the_new_entry_did() {
     let _turn = turn();
     let s = demo();
@@ -509,12 +577,14 @@ fn a_latency_change_during_a_request_does_not_misalign_it() {
     let mut s = demo();
     s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
     let id = "plugin:clap:test.engine-gain";
-    // on a clip (its own chain) and on a track (the mixer's graph)
+    let seq = s.state.active_sequence.unwrap();
+    // on a clip (its own chain) and on a track (the mixer's graph), at -6 dB: a bypass that
+    // passed the audio through dry would not match
     for on_track in [false, true] {
         let mut p = (*s.project).clone();
-        let seq = s.state.active_sequence.unwrap();
         let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
-        let fx = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut fx = filmcraft_project::find_effect(id).unwrap().instance();
+        fx.params.get_mut("0").unwrap().value = filmcraft_project::ParamValue::Float(-6.0);
         if on_track {
             t.effects.push(fx);
         } else {
@@ -522,20 +592,64 @@ fn a_latency_change_during_a_request_does_not_misalign_it() {
         }
         let project = Arc::new(p);
         let q = project.sequence(seq).unwrap();
-        let provider = s.media.provider(project.clone(), s.services.clone());
+        let provider = s.media.provider(project.clone(), s.services.clone()).recording();
         let mix = |start: i64| filmcraft_render::audio::mix_sequence(&project, q, start, 4_096, &provider).channels;
-        // the plug-in is a unity gain: the mix is the same whatever its latency, when compensated
+        // compensated, the mix is the same whatever the plug-in's latency
         let reference: Vec<_> = (0..3).map(|k| mix(48_000 + k * 4_096)).collect();
         let first = mix(48_000);
+        // from the next block on, 4,800 samples, for the instance running and those started after
         CHANGE_LATENCY_TO.store(4_800, std::sync::atomic::Ordering::SeqCst);
         let changed = mix(48_000 + 4_096);
         let after = mix(48_000 + 2 * 4_096);
         CHANGE_LATENCY_TO.store(0, std::sync::atomic::Ordering::SeqCst);
+        LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
         let same = |a: &Vec<Vec<f32>>, b: &Vec<Vec<f32>>| a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-4);
         assert!(same(&first, &reference[0]), "on_track {on_track}: before");
         assert!(same(&changed, &reference[1]), "on_track {on_track}: the request during which the latency changed");
         assert!(same(&after, &reference[2]), "on_track {on_track}: after");
         assert!(reference[1].iter().flatten().any(|v| v.abs() > 1e-3), "the demo has sound there");
+        assert!(provider.plugins_passed_through().is_empty(), "on_track {on_track}: nothing to report");
+    }
+}
+
+#[test]
+fn a_retry_that_recovers_reports_nothing_of_the_attempt_it_replaced() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let id = "plugin:clap:test.engine-gain";
+    let seq = s.state.active_sequence.unwrap();
+    for on_track in [false, true] {
+        let mut p = (*s.project).clone();
+        let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+        let mut fx = filmcraft_project::find_effect(id).unwrap().instance();
+        fx.params.get_mut("0").unwrap().value = filmcraft_project::ParamValue::Float(-6.0);
+        if on_track {
+            t.effects.push(fx);
+        } else {
+            t.items[0].effects.push(fx);
+        }
+        let project = Arc::new(p);
+        let q = project.sequence(seq).unwrap();
+        // a latency, which a failing instance loses (its audio passes through, undelayed)
+        LATENCY.store(480, std::sync::atomic::Ordering::SeqCst);
+        let reference = {
+            let provider = s.media.provider(project.clone(), s.services.clone());
+            filmcraft_render::audio::mix_sequence(&project, q, 96_000, 4_096, &provider).channels
+        };
+        let provider = s.media.provider(project.clone(), s.services.clone()).recording();
+        let mix = |start: i64| filmcraft_render::audio::mix_sequence(&project, q, start, 4_096, &provider).channels;
+        let _ = mix(96_000 - 4_096);
+        // the running instance fails in this block: the request is rendered again by a new one,
+        // which runs
+        FAIL_NEXT_BLOCK.store(true, std::sync::atomic::Ordering::SeqCst);
+        let kept = mix(96_000);
+        FAIL_NEXT_BLOCK.store(false, std::sync::atomic::Ordering::SeqCst);
+        LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
+        let same = kept.iter().flatten().zip(reference.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-4);
+        assert!(same, "on_track {on_track}: the new instance's audio");
+        let told = provider.plugins_passed_through();
+        assert!(told.is_empty(), "on_track {on_track}: the replaced attempt's failure is not reported: {told:?}");
     }
 }
 
@@ -632,4 +746,36 @@ fn a_clip_plugin_past_the_latency_limit_is_bypassed_and_said_to() {
     LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
     let told = provider.plugins_passed_through();
     assert!(told.len() == 1 && told[0].1.contains("bypassed"), "{told:?}");
+}
+
+#[test]
+fn a_latency_that_changes_again_in_the_retry_is_reported_out_of_sync() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let id = "plugin:clap:test.engine-gain";
+    let seq = s.state.active_sequence.unwrap();
+    for on_track in [false, true] {
+        let mut p = (*s.project).clone();
+        let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+        let fx = filmcraft_project::find_effect(id).unwrap().instance();
+        if on_track {
+            t.effects.push(fx);
+        } else {
+            t.items[0].effects.push(fx);
+        }
+        let project = Arc::new(p);
+        let q = project.sequence(seq).unwrap();
+        let provider = s.media.provider(project.clone(), s.services.clone()).recording();
+        let mix = |start: i64| filmcraft_render::audio::mix_sequence(&project, q, start, 4_096, &provider).channels;
+        let _ = mix(48_000);
+        // the latency changes in the request, and again in the one rendered again for it
+        GROW_LATENCY_BLOCKS.store(2, std::sync::atomic::Ordering::SeqCst);
+        let _ = mix(48_000 + 4_096);
+        GROW_LATENCY_BLOCKS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let told = provider.plugins_passed_through();
+        assert!(told.iter().any(|(k, w)| k.starts_with(filmcraft_render::plugins::OUT_OF_SYNC) && w.contains("out of sync")), "on_track {on_track}: {told:?}");
+        let warnings = crate::audio_plugins::export_warnings(&told);
+        assert!(warnings.iter().any(|w| w.contains("out of sync") && !w.contains("did not run")), "{warnings:?}");
+    }
 }

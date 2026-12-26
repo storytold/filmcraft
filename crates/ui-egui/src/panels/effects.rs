@@ -296,9 +296,12 @@ pub(crate) fn poll_plugin_scan(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.ui.status = match error {
         Some(e) => tlf!("The plug-in scan failed: {error}", error = e),
         None if cancelled => tl!("The plug-in scan was cancelled; the plug-in list is unchanged.").to_string(),
-        None => {
-            // this job's own result (another scan may have finished since)
-            let scan = filmcraft_engine::audio_plugins::take_job_scan(id).unwrap_or_else(filmcraft_engine::audio_plugins::last_scan);
+        None => 'own: {
+            // this job's own result (another scan may have finished since); when it is no longer
+            // kept, the job's own closing line, never another scan's result
+            let Some(scan) = filmcraft_engine::audio_plugins::take_job_scan(progress) else {
+                break 'own progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            };
             let found = match scan.failures.len() {
                 0 => tlf!("Audio plug-ins found: {n}.", n = scan.plugins.len()),
                 failed => tlf!("Audio plug-ins found: {n}; {failed} plug-in file(s) could not be read.", n = scan.plugins.len(), failed),
