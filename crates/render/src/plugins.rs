@@ -291,8 +291,10 @@ pub fn passed_through_since(mark: u64) -> Vec<(String, String)> {
 /// The chain effect for a plug-in effect instance: a running instance, or a pass-through that
 /// records why the plug-in could not run.
 pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> PluginEffect {
-    let exec = descriptor_of(e);
+    // the list this start is made under, read before its entry: what is learned about the entry
+    // is recorded only while that list is still the current one
     let generation = filmcraft_project::plugin::generation();
+    let exec = descriptor_of(e);
     // reuse only what a fresh start would allow: the plug-in is still scanned and its file is there
     let reusable = exec.as_ref().is_some_and(|d| d.format == PluginFormat::AudioUnit || std::path::Path::new(&d.path).exists());
     let (pooled, retired) = {
@@ -321,19 +323,19 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
             None => {
                 let why = format!("{} ({}): plug-ins cannot be hosted in this build", d.name, d.format.name());
                 passed_through(&e.effect, why.clone());
-                filmcraft_project::plugin::set_failure(&e.effect, Some(why));
+                filmcraft_project::plugin::set_failure_at(&e.effect, generation, Some(why));
                 (Some(d), None)
             }
             Some(h) => match start(&*h, e, d, sample_rate, channels) {
                 (d, Ok(inst)) => {
-                    filmcraft_project::plugin::set_failure(&e.effect, None);
+                    filmcraft_project::plugin::set_failure_at(&e.effect, generation, None);
                     (Some(d), Some(inst))
                 }
                 (d, Err(why)) => {
                     log::warn!("audio plug-in {}: {why}", d.name);
                     let why = format!("{} ({}): {why}", d.name, d.format.name());
                     passed_through(&e.effect, why.clone());
-                    filmcraft_project::plugin::set_failure(&e.effect, Some(why));
+                    filmcraft_project::plugin::set_failure_at(&e.effect, generation, Some(why));
                     (Some(d), None)
                 }
             },

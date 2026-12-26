@@ -382,6 +382,18 @@ pub fn set_failure(effect: &str, reason: Option<String>) {
     }
 }
 
+/// [`set_failure`] for a start made under scan `generation` ([`generation`]): ignored when the
+/// list changed since, so a late answer about a retired entry never overwrites (or clears) what
+/// is known of its replacement.
+pub fn set_failure_at(effect: &str, generation: u64, reason: Option<String>) {
+    // the registry lock is held while the failure is written: a scan, which clears the failures
+    // under it, comes wholly before or after
+    let r = registry().read().unwrap_or_else(|e| e.into_inner());
+    if r.generation == generation {
+        set_failure(effect, reason);
+    }
+}
+
 /// Why this plug-in effect cannot run here, `None` when it can (as far as is known before it runs):
 /// the host failed to load it, or the last scan did not find it. Only scanned plug-ins run, so a
 /// file at the path a project saved is not enough (see [`scanned_descriptor`]).
@@ -710,6 +722,20 @@ mod tests {
         let current = crate::find_effect(&id).unwrap();
         assert_eq!(current.params.len(), scanned_one.params.len(), "new instances keep the scanned definition");
         assert_ne!(current.params[0].label, "Old Gain");
+        set_scanned(Vec::new());
+    }
+
+    #[test]
+    fn a_start_answered_after_a_rescan_says_nothing_about_the_new_entry() {
+        let _turn = turn();
+        set_scanned(vec![gain("late")]);
+        let tried = generation();
+        let id = gain("late").effect_id();
+        set_scanned(vec![gain("late")]); // a rescan while the start was in flight
+        set_failure_at(&id, tried, Some("the old entry did not start".into()));
+        assert!(missing_reason(&id, None).is_none(), "the new entry is not marked failed");
+        set_failure_at(&id, generation(), Some("it did not start".into()));
+        assert!(missing_reason(&id, None).is_some(), "a start under the current list is recorded");
         set_scanned(Vec::new());
     }
 }
