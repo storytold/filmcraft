@@ -56,7 +56,7 @@ pub mod autosave;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod project_folder;
 
-use filmcraft_project::{Project, ProjectView};
+use filmcraft_project::{ItemId, Project, ProjectView};
 #[cfg(test)]
 use serde_json::Value;
 
@@ -79,6 +79,9 @@ pub struct Loaded {
     /// What was open when the file was saved (sequence tabs and how each was shown), when the
     /// file records it and it can be read.
     pub view: Option<ProjectView>,
+    /// The item creation stamps the loader rewrote to keep them in a safe ordered range: the
+    /// original stamp of each normalized item, by item id.
+    pub normalized_created: std::collections::BTreeMap<ItemId, u64>,
 }
 
 impl Loaded {
@@ -95,7 +98,7 @@ pub fn generator() -> String {
 
 fn loaded(env: craft_fcproj_format::EnvelopeIn<Project>, schema_version: u32) -> Loaded {
     let view = env.view.and_then(|v| serde_json::from_value(v).ok());
-    Loaded { project: env.project, schema_version, generator: env.generator, view }
+    Loaded { project: env.project, schema_version, generator: env.generator, view, normalized_created: std::collections::BTreeMap::new() }
 }
 
 /// Serialize a project in the current schema. `pretty` = indented (human-diffable; used for the
@@ -214,6 +217,28 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
                 }
             }
         }
+    }
+    let max_created = loaded.project.items.values().map(|item| item.created).max().unwrap_or(0);
+    if max_created > Project::MAX_CREATED / 2 {
+        // A saved stamp near the counter limit must not seed the process-wide allocator past
+        // what this loader accepts: compress distinct stamps into a safe ordered range.
+        let mut values: Vec<u64> = loaded.project.items.values().map(|item| item.created).collect();
+        values.sort_unstable();
+        values.dedup();
+        let base = Project::MAX_CREATED / 2;
+        let remap: std::collections::HashMap<u64, u64> =
+            values.into_iter().enumerate().map(|(rank, value)| (value, base.saturating_add(rank as u64))).collect();
+        for item in loaded.project.items.values_mut() {
+            if let Some(&created) = remap.get(&item.created)
+                && item.created != created
+            {
+                loaded.normalized_created.insert(item.id, item.created);
+                item.created = created;
+            }
+        }
+    }
+    if let Some(item) = loaded.project.items.values().find(|item| item.created > Project::MAX_CREATED) {
+        return Err(FormatError::Corrupt(format!("project creation counter exhausted (item {} has created {})", item.id.0, item.created)));
     }
     let next_id = next_id(&loaded.project)?;
     if next_id > loaded.project.next_id {

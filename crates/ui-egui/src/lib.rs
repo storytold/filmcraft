@@ -310,6 +310,8 @@ pub struct FilmcraftApp {
     // Kept for readers not yet migrated: app.auto; remove when they migrate
     pub auto: automation::Registry,
     pub frames: Arc<FrameServer>,
+    /// The window's context, to arm a repaint when a command queues a loading retry.
+    pub(crate) repaint_context: egui::Context,
     /// Video Scopes signals and images, computed off the UI pass.
     pub scope_worker: scope_worker::ScopeWorker,
     pub playback: Playback,
@@ -329,8 +331,10 @@ pub struct FilmcraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
+    /// Commands whose media was still loading, run again each frame ([`Self::execute_when_loaded`]).
+    loading_retries: Vec<app::loading_retry::LoadingRetry>,
     /// Named textures (monitors, thumbnails) with the key they show.
-    textures: HashMap<String, (FrameKey, TextureHandle)>,
+    textures: HashMap<String, (FrameKey, u64, TextureHandle, bool)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
     /// [`MAX_THUMB_TEXTURES`] are freed, least recently used first (#1682).
     thumb_used: HashMap<String, u64>,
@@ -409,6 +413,15 @@ pub struct FilmcraftApp {
     pub(crate) loudness: Option<(filmcraft_audio_dsp::LoudnessMeter, i64)>,
     /// Status message last shown and when it first appeared (messages expire after a few seconds).
     status_seen: (String, f64),
+    /// The loading retry that currently owns the status message, when one does.
+    loading_status_owner: Option<u64>,
+    /// The loading status owners the user dismissed from the status bar: their retries keep
+    /// running without restoring their messages until they finish.
+    dismissed_loading_status: std::collections::HashSet<u64>,
+    /// Next identifier for a loading retry's status message.
+    next_loading_status_owner: u64,
+    /// Generation of the latest Media Properties pick, so an older deferred read is ignored.
+    media_properties_request: u64,
     /// A paused monitor drew a stand-in (nearest cached) picture last frame: its exact frame is
     /// still decoding.
     pub(crate) monitor_inexact: bool,
@@ -492,6 +505,8 @@ pub struct GpuState {
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
     pub last_key: Option<FrameKey>,
+    /// Presentation identity of the result `last_key` was composited from.
+    pub last_presentation: u64,
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,

@@ -119,6 +119,13 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
                 .map(|dv| dv.label(|base| crate::i18n::t(base).to_owned()))
                 .unwrap_or_default();
             line("dolbyVision", dolby_vision, |value| tlf!("Dolby Vision: {value}", value));
+            let scan = match video["fieldOrder"].as_str() {
+                Some("progressive") => tl!("Progressive"),
+                Some("upperFirst") => tl!("Upper First"),
+                Some("lowerFirst") => tl!("Lower First"),
+                _ => tl!("Unknown"),
+            };
+            line("fieldOrder", scan.to_string(), |value| tlf!("Field Order: {value}", value));
         }
         if file["audio"].is_object() {
             let audio = &file["audio"];

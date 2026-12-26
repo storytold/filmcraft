@@ -630,6 +630,12 @@ pub fn export_edl_per_track(project: &Project, sequence: ItemId, opts: &ExportOp
 /// fragment's root children go into `bin` (or the root). Returns the new ids of the fragment's
 /// top-level sequences.
 pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) -> Vec<ItemId> {
+    merge_into_with_bins(target, fragment, bin).0
+}
+
+/// [`merge_into`], also returning the new ids of the fragment's bins (including search bins)
+/// merged into the destination.
+pub fn merge_into_with_bins(target: &mut Project, fragment: Imported, bin: Option<BinId>) -> (Vec<ItemId>, Vec<BinId>) {
     let Imported { project: frag, sequences } = fragment;
     for color in &frag.custom_colors {
         if !target.custom_colors.contains(color) {
@@ -642,16 +648,18 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
             target.custom_color_names.entry(*color).or_insert_with(|| name.clone());
         }
     }
-    let mut ids = FragmentIds { items: frag.items.keys().map(|&id| (id, ItemId(target.alloc_id()))).collect(), luts: HashMap::new() };
+    let mut ids = FragmentIds { items: frag.items.keys().map(|&id| (id, ItemId(target.alloc_id()))).collect(), luts: HashMap::new(), bins: Vec::new() };
     for mut lut in frag.luts {
         lut.id = ids.lut(target, &lut.id).to_string();
         target.luts.push(lut);
     }
 
     let mut new_items = BTreeMap::new();
+    let mut created = target.next_created_batch(frag.items.len());
     for (old, mut it) in frag.items {
         it.id = ids.item(target, old);
-        it.created = it.id.0;
+        it.created = created;
+        created = created.saturating_add(1);
         if let Some(stack) = it.metadata.get_mut(filmcraft_project::FREEFORM_STACK)
             && let Ok(old) = stack.parse()
         {
@@ -692,6 +700,7 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
     }
     for mut search in frag.search_bins {
         search.id = BinId(target.alloc_id());
+        ids.bins.push(search.id);
         target.search_bins.push(search);
     }
     let dest = match bin.and_then(|b| target.root.find_bin_mut(b)) {
@@ -699,12 +708,14 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
         None => &mut target.root,
     };
     dest.children.extend(root.children);
-    sequences.iter().filter_map(|s| ids.items.get(s).copied()).filter(|s| target.sequence(*s).is_some()).collect()
+    let merged_sequences = sequences.iter().filter_map(|s| ids.items.get(s).copied()).filter(|s| target.sequence(*s).is_some()).collect();
+    (merged_sequences, ids.bins)
 }
 
 struct FragmentIds {
     items: HashMap<ItemId, ItemId>,
     luts: HashMap<String, String>,
+    bins: Vec<BinId>,
 }
 
 impl FragmentIds {
@@ -805,6 +816,7 @@ impl FragmentIds {
                 BinEntry::Item(id) => *id = self.item(target, *id),
                 BinEntry::Bin(sub) => {
                     sub.id = BinId(target.alloc_id());
+                    self.bins.push(sub.id);
                     self.bin(target, sub);
                 }
             }

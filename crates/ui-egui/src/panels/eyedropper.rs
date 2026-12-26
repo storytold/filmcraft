@@ -121,7 +121,12 @@ pub fn prepare(app: &mut FilmcraftApp) {
     let height = f64::from(sequence.settings.height);
     let frame = rate.frame_at(app.session.playhead());
     let key = sampling_key(seq, frame, app.session.revision, &armed);
-    let image = app.frames.get(&key);
+    // A transient frame is a spatial fallback that will be replaced: do not sample it or finish a
+    // waiting click with it.
+    let image = match app.frames.get_with_presentation_settled(&key) {
+        Some((image, _, true)) => Some(image),
+        _ => None,
+    };
     if image.is_none() {
         // the effect-off project is copied once per frame asked for: later passes ask again with the same copy, which
         // the frame server takes as the same request (and queues again if it failed)

@@ -6,29 +6,63 @@ impl FilmcraftApp {
     /// Upload a rendered frame into a named texture (only when the key changed), opaque: the
     /// picture over black.
     pub fn texture_for(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, false)
+        self.upload_frame(ctx, name, key, img, false, (0, true))
+    }
+
+    /// [`Self::texture_for`] with the presentation identity read together with `img`.
+    pub fn texture_for_with_presentation(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, presentation: u64) -> egui::TextureId {
+        self.upload_frame(ctx, name, key, img, false, (presentation, true))
+    }
+
+    /// Upload a thumbnail texture, recording whether the picture is settled or a transient
+    /// fallback that must still be replaced when its neighbours arrive.
+    fn texture_for_thumbnail(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: FrameKey,
+        img: &frames::Rgba,
+        presentation: u64,
+        settled: bool,
+    ) -> egui::TextureId {
+        self.upload_frame(ctx, name, key, img, false, (presentation, settled))
     }
 
     /// Like [`Self::texture_for`], keeping the frame's alpha, so what is painted under the
     /// texture (the monitors' Transparency Grid) shows through its transparent areas.
     pub fn texture_with_alpha(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, true)
+        self.upload_frame(ctx, name, key, img, true, (0, true))
     }
 
-    /// Fetch or create the named texture and upload only when `key` changed; `alpha` selects
-    /// transparent or opaque conversion. Returns the texture's stable id.
-    fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool) -> egui::TextureId {
+    /// [`Self::texture_with_alpha`] with the presentation identity read together with `img`.
+    pub fn texture_with_alpha_with_presentation(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: FrameKey,
+        img: &frames::Rgba,
+        presentation: u64,
+    ) -> egui::TextureId {
+        self.upload_frame(ctx, name, key, img, true, (presentation, true))
+    }
+
+    /// Fetch or create the named texture and upload only when `key` or its presentation identity
+    /// changed; `alpha` selects transparent or opaque conversion. Returns the texture's stable id.
+    fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool, meta: (u64, bool)) -> egui::TextureId {
+        let (presentation, settled) = meta;
         let image = || img.color_image(alpha);
-        if let Some((k, tex)) = self.textures.get_mut(name) {
-            if *k != key {
+        if let Some((k, p, tex, s)) = self.textures.get_mut(name) {
+            if *k != key || *p != presentation {
                 tex.set(image(), TextureOptions::LINEAR);
                 *k = key;
+                *p = presentation;
             }
+            *s = settled;
             return tex.id();
         }
         let tex = ctx.load_texture(name, image(), TextureOptions::LINEAR);
         let id = tex.id();
-        self.textures.insert(name.to_string(), (key, tex));
+        self.textures.insert(name.to_string(), (key, presentation, tex, settled));
         id
     }
 
@@ -41,28 +75,64 @@ impl FilmcraftApp {
         img: &frames::Rgba,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
-        if let Some((k, tex)) = self.textures.get_mut(name) {
-            if *k != key {
+        self.upload_mapped(ctx, name, key, img, 0, map)
+    }
+
+    /// [`Self::texture_for_mapped`] with the presentation identity read together with `img`.
+    pub fn texture_for_mapped_with_presentation(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: FrameKey,
+        img: &frames::Rgba,
+        presentation: u64,
+        map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
+    ) -> egui::TextureId {
+        self.upload_mapped(ctx, name, key, img, presentation, map)
+    }
+
+    fn upload_mapped(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: FrameKey,
+        img: &frames::Rgba,
+        presentation: u64,
+        map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
+    ) -> egui::TextureId {
+        if let Some((k, p, tex, _)) = self.textures.get_mut(name) {
+            if *k != key || *p != presentation {
                 let m = map(img);
                 tex.set(egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
                 *k = key;
+                *p = presentation;
             }
             return tex.id();
         }
         let m = map(img);
         let tex = ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
         let id = tex.id();
-        self.textures.insert(name.to_string(), (key, tex));
+        self.textures.insert(name.to_string(), (key, presentation, tex, true));
         id
     }
 
     pub fn texture_existing(&self, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
-        self.textures.get(name).map(|(_, t)| (t.id(), t.size_vec2()))
+        self.textures.get(name).map(|(_, _, t, _)| (t.id(), t.size_vec2()))
     }
 
     /// The frame a named texture shows.
     pub fn texture_key(&self, name: &str) -> Option<FrameKey> {
-        self.textures.get(name).map(|(k, _)| *k)
+        self.textures.get(name).map(|(k, _, _, _)| *k)
+    }
+
+    /// The presentation identity a named texture shows.
+    pub fn texture_presentation(&self, name: &str) -> Option<u64> {
+        self.textures.get(name).map(|(_, p, _, _)| *p)
+    }
+
+    /// Whether a named texture holds a settled picture, not a transient fallback.
+    fn texture_settled(&self, name: &str) -> bool {
+        self.textures.get(name).is_some_and(|(_, _, _, settled)| *settled)
     }
 
     /// The frame whose picture the Program monitor drew last: the frame due at the playhead, or
@@ -106,9 +176,15 @@ impl FilmcraftApp {
         let name = format!("thumb-{}-{}-{}", item.0, frame, width);
         // The texture may outlive the decoded image. Reusing the exact upload
         // avoids scheduling another decode after eviction from the frame cache.
-        if self.texture_key(&name) == Some(key) {
-            self.thumb_touched(ctx, &name);
-            return self.texture_existing(&name);
+        if self.texture_key(&name) == Some(key) && self.texture_settled(&name) {
+            let unchanged = match self.frames.presentation_id(&key) {
+                Some(presentation) => self.texture_presentation(&name) == Some(presentation),
+                None => true,
+            };
+            if unchanged {
+                self.thumb_touched(ctx, &name);
+                return self.texture_existing(&name);
+            }
         }
         // Keep decode and upload work out of a live scrub. The release
         // event repaints and requests only the final visible set of tiles.
@@ -118,10 +194,12 @@ impl FilmcraftApp {
         {
             return self.thumbnail_stale(ctx, &name);
         }
-        if let Some(img) = self.frames.get(&key) {
-            let id = self.texture_for(ctx, &name, key, &img);
+        if let Some((img, presentation, settled)) = self.frames.get_with_presentation_settled(&key) {
+            let id = self.texture_for_thumbnail(ctx, &name, key, &img, presentation, settled);
             self.thumb_touched(ctx, &name);
-            return Some((id, egui::vec2(img.w as f32, img.h as f32)));
+            if settled {
+                return Some((id, egui::vec2(img.w as f32, img.h as f32)));
+            }
         }
         let scale = width as f32 / src_w.max(1) as f32;
         if let Some(wait) = self.frames.thumbnail_wait() {
@@ -131,7 +209,7 @@ impl FilmcraftApp {
             ctx.request_repaint_after(wait);
             return self.thumbnail_stale(ctx, &name);
         }
-        self.frames.request(key, rate.tick_of(frame), scale, &project, 50);
+        self.frames.request_thumbnail(key, rate.tick_of(frame), scale, &project);
         self.thumbnail_stale(ctx, &name)
     }
 

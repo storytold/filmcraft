@@ -512,6 +512,7 @@ fn from_bin(bin: &shared::Bin) -> film::Bin {
                 shared::BinEntry::Bin(b) => film::BinEntry::Bin(from_bin(b)),
             })
             .collect(),
+        ..Default::default()
     }
 }
 fn to_project(project: &film::Project, root: film::ItemId) -> Result<shared::Project, serde_json::Error> {

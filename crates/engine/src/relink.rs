@@ -12,12 +12,12 @@
 //!   prefix → the new one) and applies it to every other missing file, checking each one.
 //! - **Search.** [`search`] walks a folder for files named like the missing ones.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, ParamValue, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, ParamValue, Project, ScriptTakeId};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -237,9 +237,200 @@ impl Candidate {
     }
 }
 
-/// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
-/// timecode and metadata) is skipped when a cheap check already failed.
+/// What one candidate check depended on: its item's media binding, the old and candidate paths,
+/// the match options and the document generation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CheckKey {
+    item: ItemId,
+    old: String,
+    path: String,
+    binding: Option<u64>,
+    options: u8,
+    allow_identity_loading: bool,
+}
+
+/// A Script take a same-footage confirmation covers: its Script item and its take id.
+type ScriptTakeKey = (ItemId, ScriptTakeId);
+
+/// The Script takes confirmed for one relink request, and the candidate identity reviewed.
+struct ScriptConfirmation {
+    takes: Vec<ScriptTakeKey>,
+    identity: Option<Option<MediaIdentity>>,
+}
+
+/// Completed candidate checks, kept while a relink retries for bytes still loading.
+#[derive(Default)]
+pub(crate) struct RelinkChecks {
+    epoch: u64,
+    checks: HashMap<CheckKey, Candidate>,
+    confirmations: HashMap<(ItemId, String), ScriptConfirmation>,
+}
+
+fn options_bits(o: &MatchOptions) -> u8 {
+    u8::from(o.file_name)
+        | (u8::from(o.extension) << 1)
+        | (u8::from(o.clip_id) << 2)
+        | (u8::from(o.duration) << 3)
+        | (u8::from(o.media_start) << 4)
+        | (u8::from(o.metadata) << 5)
+}
+
+fn check_key(s: &Session, item: ItemId, path: &str, o: &MatchOptions, allow_identity_loading: bool) -> Option<CheckKey> {
+    let MediaRef::File { path: old } = s.project.item(item).and_then(|i| i.as_media()).map(|m| m.media.clone())? else {
+        return None;
+    };
+    Some(CheckKey { item, old, path: path.to_string(), binding: s.media.binding_key(&s.project, item), options: options_bits(o), allow_identity_loading })
+}
+
+fn cached_check(s: &Session, key: &CheckKey) -> Option<Candidate> {
+    let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.epoch != s.document_epoch {
+        cache.epoch = s.document_epoch;
+        cache.checks.clear();
+        cache.confirmations.clear();
+    }
+    cache.checks.get(key).cloned()
+}
+
+fn cache_check(s: &Session, key: CheckKey, c: &Candidate) {
+    if c.ok {
+        let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.epoch == s.document_epoch {
+            cache.checks.insert(key, c.clone());
+        }
+    }
+}
+
+/// The unverified marked takes a same-footage confirmation would cover for `media`.
+fn unverified_marked_takes(s: &Session, media: ItemId, identity: Option<MediaIdentity>) -> Vec<ScriptTakeKey> {
+    let users = script_users(s, media);
+    let mut out = Vec::new();
+    for (id, item) in &s.project.items {
+        let Some(doc) = item.as_script() else { continue };
+        for take in doc.slates.iter().flat_map(|slate| &slate.takes) {
+            if take.source.is_some_and(|source| users.contains(&source))
+                && !take.marks.is_empty()
+                && (take.source_identity.is_none() || take.source_identity != identity)
+            {
+                out.push((*id, take.id));
+            }
+        }
+    }
+    out
+}
+
+/// The Script takes confirmed for `item` → `path` while this batch retries, recorded on the
+/// first confirmed attempt so a later Script edit that adds another marked take still needs review.
+fn confirmed_takes(s: &Session, item: ItemId, path: &str, current: Vec<ScriptTakeKey>) -> Vec<ScriptTakeKey> {
+    let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.epoch != s.document_epoch {
+        cache.epoch = s.document_epoch;
+        cache.checks.clear();
+        cache.confirmations.clear();
+    }
+    cache.confirmations.entry((item, path.to_string())).or_insert_with(|| ScriptConfirmation { takes: current, identity: None }).takes.clone()
+}
+
+/// Binds the candidate identity on the first confirmed attempt and returns the identity the
+/// confirmation covers on later retries, so a changed candidate needs review again. The other
+/// value says whether this is that first attempt, so two unknown identities are not treated as
+/// equal across retries.
+fn confirmed_identity(s: &Session, item: ItemId, path: &str, identity: Option<MediaIdentity>) -> Option<(bool, Option<MediaIdentity>)> {
+    let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = cache.confirmations.get_mut(&(item, path.to_string()))?;
+    if let Some(recorded) = entry.identity {
+        return Some((false, recorded));
+    }
+    entry.identity = Some(identity);
+    Some((true, identity))
+}
+
+/// Keep only the selected folder candidate in the retry cache; discarded alternatives must not
+/// retain decoded still frames while waiting for a deferred read.
+fn cache_selected_check(s: &Session, key: CheckKey, c: &Candidate) {
+    if !c.ok {
+        return;
+    }
+    let item = key.item;
+    let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.epoch != s.document_epoch {
+        cache.epoch = s.document_epoch;
+        cache.checks.clear();
+        cache.confirmations.clear();
+    }
+    cache.checks.retain(|k, _| k.item != item || k == &key);
+    cache.checks.insert(key, c.clone());
+}
+
+fn drop_cached_check(s: &Session, key: &CheckKey) {
+    let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.epoch == s.document_epoch {
+        cache.checks.remove(key);
+    }
+}
+
+/// Whether the file at `path` is still the one `c` read. A cached candidate is only reusable while
+/// its record (stamp and identity) still describes the current file; a changed or missing file
+/// makes the cache entry stale. A read that defers leaves the check loading for the next retry.
+fn cached_check_current(s: &Session, path: &str, c: &Candidate) -> Result<bool> {
+    let Some(record) = &c.record else { return Ok(false) };
+    // A forced relink can retain a candidate whose fingerprint was still loading. It cannot prove
+    // the file is unchanged, and a required read would only block it again, so reopen it.
+    if record.identity.is_none() {
+        return Ok(false);
+    }
+    let (now, deferred) = crate::media_pool::deferring(|| crate::media_pool::read_record(path, &*s.services, crate::media_pool::Identify::Required));
+    match now {
+        Ok(now) => Ok(record.describes(&now)),
+        Err(_) if deferred => Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
+        Err(_) => Ok(false),
+    }
+}
+
+/// [`check_candidate_with`] through the session's cache of completed checks. A document change
+/// clears it, and the key holds the item's media binding so a relinked or replaced target starts
+/// a fresh check.
+fn check_candidate_cached(s: &Session, item: ItemId, path: &str, o: &MatchOptions, allow_identity_loading: bool) -> Result<Candidate> {
+    let Some(key) = check_key(s, item, path, o, allow_identity_loading) else {
+        return check_candidate_with(s, item, path, o, allow_identity_loading);
+    };
+    if let Some(c) = cached_check(s, &key) {
+        if cached_check_current(s, path, &c)? {
+            return Ok(c);
+        }
+        drop_cached_check(s, &key);
+    }
+    let c = check_candidate_with(s, item, path, o, allow_identity_loading)?;
+    // A failed check may change after the user replaces the file: only successful checks are
+    // retained for retrying a deferred batch.
+    cache_check(s, key, &c);
+    Ok(c)
+}
+
+/// Drops the completed candidate checks retained while a relink retries for loading bytes.
+pub fn clear_relink_checks(s: &Session) {
+    let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.checks.clear();
+}
+
+/// Drops the same-footage review record of one relink request.
+pub fn clear_relink_confirmation(s: &Session, item: ItemId, path: &str) {
+    let mut cache = s.relink_checks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.epoch == s.document_epoch {
+        cache.confirmations.remove(&(item, path.to_string()));
+    }
+}
+
+/// Check `path` as the new file of media item `item`. The file's identity is still read for search
+/// diagnostics, but opening its media (needed for duration, timecode and metadata) is skipped when a
+/// cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
+    check_candidate_with(s, item, path, o, false)
+}
+
+/// [`check_candidate`], optionally letting a forced relink continue when only the fingerprint is
+/// still loading: the media header can be readable while the read of the file's ends is deferred.
+fn check_candidate_with(s: &Session, item: ItemId, path: &str, o: &MatchOptions, allow_identity_loading: bool) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
     let old = match &m.media {
@@ -257,68 +448,130 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if o.extension && !ext_ok {
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
-    // one open of the file gives its identity for the check, its record and, past the checks, the
-    // source the item reads
-    let read = crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)));
-    let input = match read {
-        Ok((record, input)) => {
-            if let (Some(want), Some(id)) = (m.identity, record.identity) {
-                let same = want == id;
-                c.identity_match = Some(same);
-                if o.clip_id && !same {
-                    c.problems.push(if want.size != id.size {
-                        format!("not the same file: {} bytes, the original had {}", id.size, want.size)
-                    } else {
-                        "not the same file: the content fingerprint differs".to_string()
-                    });
-                }
-            }
-            c.record = Some(record);
-            input
-        }
+    let cheap_failed = !c.problems.is_empty();
+    if cheap_failed {
+        c.score = u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
+    }
+    let still_loading = || EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING));
+    // One open of the file gives its identity for the check, its record and, past the checks, the
+    // source the item reads. A deferred header read is loading, whatever words the reader's error
+    // uses, with the pending flag left set, and the command runs again once the bytes are there. A
+    // cheap check that already failed only wants the identity, so a deferred read does not block a
+    // search. A forced relink may open the media without the fingerprint: the Script review still
+    // asks for confirmation when the identity cannot be confirmed.
+    let (input, open_deferred) = crate::media_pool::deferring(|| crate::media_pool::Input::open(path, &*s.services));
+    let input = match input {
+        Err(_) if open_deferred && cheap_failed => return Ok(c),
+        Err(_) if open_deferred => return Err(still_loading()),
+        Ok(input) => input,
         Err(e) => {
+            if cheap_failed {
+                return Ok(c);
+            }
             c.problems.push(format!("can't read {path}: {e}"));
             return Ok(c);
         }
     };
-    if c.problems.is_empty() {
-        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
-            Ok(src) => {
-                let info = src.info().clone();
-                let fd = m.info.frame_rate().frame_duration();
-                if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
-                    c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
-                }
-                if o.media_start && info.start_timecode != m.info.start_timecode {
-                    c.problems.push(format!("media start differs ({:?} vs {:?})", info.start_timecode, m.info.start_timecode));
-                }
-                if o.metadata {
-                    if let (Some(a), Some(b)) = (&info.video, &m.info.video)
-                        && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
-                    {
-                        c.problems.push(format!(
-                            "video differs ({}×{} {} vs {}×{} {})",
-                            a.width,
-                            a.height,
-                            a.frame_rate.label(),
-                            b.width,
-                            b.height,
-                            b.frame_rate.label()
-                        ));
-                    }
-                    if info.video.is_some() != m.info.video.is_some() {
-                        c.problems.push("video stream presence differs".into());
-                    }
-                    if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
-                        && a.channels != b.channels
-                    {
-                        c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
-                    }
-                }
-                c.info = Some(info);
-                c.source = Some(src);
+    let identify = if allow_identity_loading { crate::media_pool::Identify::IfReadable } else { crate::media_pool::Identify::Required };
+    let mut earlier_pending = Some(filmcraft_media::pending::save());
+    let (record, record_deferred) = crate::media_pool::deferring(|| input.record(identify));
+    let record = match record {
+        Ok(record) => {
+            if record_deferred && !allow_identity_loading {
+                return Err(still_loading());
             }
-            Err(e) => c.problems.push(format!("can't open {path}: {e}")),
+            // An optional fingerprint deferral is dropped here, while the caller's own pending
+            // state is kept; a header read below signals loading on its own.
+            if let Some(saved) = earlier_pending.take() {
+                filmcraft_media::pending::restore(saved);
+            }
+            record
+        }
+        Err(_) if record_deferred && cheap_failed => {
+            if let Some(saved) = earlier_pending.take() {
+                filmcraft_media::pending::restore(saved);
+            }
+            return Ok(c);
+        }
+        Err(_) if record_deferred => return Err(still_loading()),
+        Err(e) => {
+            if let Some(saved) = earlier_pending.take() {
+                filmcraft_media::pending::restore(saved);
+            }
+            if cheap_failed {
+                return Ok(c);
+            }
+            c.problems.push(format!("can't read {path}: {e}"));
+            return Ok(c);
+        }
+    };
+    if let (Some(want), Some(id)) = (m.identity, record.identity) {
+        let same = want == id;
+        c.identity_match = Some(same);
+        if o.clip_id && !same {
+            c.problems.push(if want.size != id.size {
+                format!("not the same file: {} bytes, the original had {}", id.size, want.size)
+            } else {
+                "not the same file: the content fingerprint differs".to_string()
+            });
+        }
+    }
+    c.record = Some(record);
+    if cheap_failed {
+        c.score = u32::from(c.identity_match == Some(true)) * 8 + u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
+        return Ok(c);
+    }
+    if c.problems.is_empty() {
+        let (opened, deferred) = crate::media_pool::deferring(|| s.media.open_input(path, input));
+        let src = match opened {
+            Err(_) if deferred => return Err(still_loading()),
+            Err(e) => {
+                c.problems.push(format!("can't open {path}: {e}"));
+                None
+            }
+            Ok(_) if deferred => return Err(still_loading()),
+            Ok(src) => match crate::dolby_vision::showable(src) {
+                Ok(src) => Some(src),
+                Err(e) => {
+                    c.problems.push(format!("can't open {path}: {e}"));
+                    None
+                }
+            },
+        };
+        if let Some(src) = src {
+            let info = src.info().clone();
+            let fd = m.info.frame_rate().frame_duration();
+            if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
+                c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
+            }
+            if o.media_start && info.start_timecode != m.info.start_timecode {
+                c.problems.push(format!("media start differs ({:?} vs {:?})", info.start_timecode, m.info.start_timecode));
+            }
+            if o.metadata {
+                if let (Some(a), Some(b)) = (&info.video, &m.info.video)
+                    && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
+                {
+                    c.problems.push(format!(
+                        "video differs ({}×{} {} vs {}×{} {})",
+                        a.width,
+                        a.height,
+                        a.frame_rate.label(),
+                        b.width,
+                        b.height,
+                        b.frame_rate.label()
+                    ));
+                }
+                if info.video.is_some() != m.info.video.is_some() {
+                    c.problems.push("video stream presence differs".into());
+                }
+                if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
+                    && a.channels != b.channels
+                {
+                    c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
+                }
+            }
+            c.info = Some(info);
+            c.source = Some(src);
         }
     }
     c.ok = c.problems.is_empty();
@@ -539,14 +792,16 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     Ok(rows)
 }
 
-/// Other missing items that the remap (or the new file's folder) finds, checked.
-fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
+/// Other missing items that the remap (or the new file's folder) finds, checked. A loading
+/// candidate is held as a retryable error so ready siblings can still be applied.
+fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions, exclude: &[ItemId]) -> Result<(Vec<Plan>, Option<EngineError>)> {
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
     let mut out = Vec::new();
+    let mut loading_error = None;
     for m in scan(&s.project, &s.media, &*s.services) {
         let id = ItemId(m.item);
-        if id == skip || m.status != "missing" {
+        if id == skip || exclude.contains(&id) || m.status != "missing" {
             continue;
         }
         let mut tries = Vec::new();
@@ -558,23 +813,47 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
         if let Some(d) = &new_dir {
             tries.push(d.join(&m.file_name).to_string_lossy().into_owned());
         }
+        let mut loading = None;
+        let mut found = false;
         for p in tries {
             if s.services.file_size(&p).is_err() {
                 continue;
             }
-            if let Ok(c) = check_candidate(s, id, &p, o)
-                && c.ok
-            {
-                out.push(Plan { item: id, cand: c });
-                break;
+            match check_candidate_cached(s, id, &p, o, false) {
+                Ok(c) if c.ok => {
+                    out.push(Plan { item: id, cand: c });
+                    found = true;
+                    break;
+                }
+                Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => {
+                    // Clear this candidate's deferral so later candidates read independently; it is
+                    // marked again once the ready plans have been applied.
+                    let _ = filmcraft_media::pending::take();
+                    if loading.is_none() {
+                        loading = Some(e);
+                    }
+                }
+                _ => {}
             }
         }
+        if !found
+            && loading_error.is_none()
+            && let Some(e) = loading
+        {
+            loading_error = Some(e);
+        }
     }
-    out
+    Ok((out, loading_error))
 }
 
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
 pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
+    let confirmation = u64_p(p, "item").zip(str_p(p, "path")).map(|(item, path)| (ItemId(item), path.to_string()));
+    let result = relink_impl(s, p);
+    finish_relink(s, confirmation, result)
+}
+
+fn relink_impl(s: &mut Session, p: &Value) -> Result<Value> {
     let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.relink", "need `item`"))?;
     let path = str_p(p, "path").ok_or_else(|| bad("media.relink", "need `path`"))?.to_string();
     let force = bool_p(p, "force").unwrap_or(false);
@@ -583,7 +862,24 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         Some(MediaRef::File { path }) => path,
         _ => return Err(bad("media.relink", format!("item {} is not file media", item.0))),
     };
-    let mut c = check_candidate(s, item, &path, &o)?;
+    let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
+    // Capture the marked takes before any candidate read can defer, so a take marked while the
+    // file is still loading is not silently covered by the first confirmation. The candidate
+    // identity is applied when the current takes are compared below, so identity-confirmed relinks
+    // still need no review.
+    let confirmation = confirmed_item.map(|_| confirmed_takes(s, item, &path, unverified_marked_takes(s, item, None)));
+    let mut c = match check_candidate_cached(s, item, &path, &o, force) {
+        Ok(c) => c,
+        Err(e) if confirmed_item.is_some() && e.to_string().contains(crate::media_pool::STILL_LOADING) => {
+            return Err(bad(
+                "media.relink",
+                format!(
+                    "{SCRIPT_MARKS_RELINK_REVIEW}: the candidate file's identity was not readable when the same-footage confirmation was given; review it before relinking"
+                ),
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     if !c.ok && !force {
         return Err(EngineError::Other(format!("{} doesn't match {}: {}", file_name(&path), file_name(&old), c.problems.join("; "))));
     }
@@ -591,22 +887,72 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's, and
         // what that open read as its record. A file FilmCraft can't show is refused as the check
-        // refuses it, saying why.
-        let (src, record) = s
-            .media
-            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
-            .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
-            .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
+        // refuses it, saying why. A read still being fetched is loading, not a terminal failure.
+        let mut earlier_pending = Some(filmcraft_media::pending::save());
+        let (opened, deferred) = crate::media_pool::deferring(|| s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable));
+        let (src, record) = match opened {
+            Err(_) if deferred => {
+                // Bind the confirmation before waiting, even if the candidate has no identity yet:
+                // a later readable fingerprint must not become the first binding without review.
+                if confirmed_item.is_some() {
+                    confirmed_identity(s, item, &path, c.identity());
+                }
+                return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING)));
+            }
+            Err(e) => {
+                if let Some(saved) = earlier_pending.take() {
+                    filmcraft_media::pending::restore(saved);
+                }
+                return Err(EngineError::Other(format!("{path} can't be opened: {e}")));
+            }
+            Ok(pair) => {
+                // The optional fingerprint deferral is not a deferred header: restore the caller's
+                // pending state before the format check, which must report a readable unsupported
+                // file as a format error, while a deferred header above stays loading.
+                if let Some(saved) = earlier_pending.take() {
+                    filmcraft_media::pending::restore(saved);
+                }
+                pair
+            }
+        };
+        let src = crate::dolby_vision::showable(src).map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
         c.info = Some(src.info().clone());
         c.source = Some(src);
         c.record = Some(record);
     }
     #[cfg(test)]
     crate::media_pool::run_seam(&CANDIDATE_OPENED);
+    let candidate_identity = c.identity();
+    if let (Some(_), Some(confirmed)) = (confirmed_item, &confirmation) {
+        if let Some((first, recorded)) = confirmed_identity(s, item, &path, candidate_identity)
+            && !first
+        {
+            let same = matches!((recorded, candidate_identity), (Some(a), Some(b)) if a == b);
+            if !same {
+                return Err(bad(
+                    "media.relink",
+                    format!(
+                        "{SCRIPT_MARKS_RELINK_REVIEW}: the candidate file changed or its identity cannot be confirmed since the same-footage confirmation; review it before relinking"
+                    ),
+                ));
+            }
+        }
+        let current = unverified_marked_takes(s, item, candidate_identity);
+        if current.iter().any(|take| !confirmed.contains(take)) {
+            return Err(bad(
+                "media.relink",
+                format!("{SCRIPT_MARKS_RELINK_REVIEW}: a Script take was marked since the same-footage confirmation; review it before relinking"),
+            ));
+        }
+    }
     let mut plans = vec![Plan { item, cand: c }];
     let mut needs_review = Vec::new();
+    let mut deferred_loading = None;
+    let exclude: Vec<ItemId> = p.get("excludeItems").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(ItemId).collect();
     if o.relink_others {
-        for plan in others(s, item, &old, &path, &o) {
+        let (siblings, loading) = others(s, item, &old, &path, &o, &exclude)?;
+        deferred_loading = loading;
+        for plan in siblings {
             if needs_script_review(s, plan.item, plan.cand.identity()) {
                 needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
             } else {
@@ -614,13 +960,40 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
+    // A loading companion keeps the whole relink pending: apply nothing yet so a retry with the
+    // original binding guard re-runs the complete request once the companion is readable.
+    if let Some(e) = deferred_loading {
+        filmcraft_media::pending::mark();
+        return Err(e);
+    }
     let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
     Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
 /// `media.autoRelink`: `{from, to}` remaps a folder prefix; `{folder}` searches a folder tree.
 pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
+    let result = auto_relink_impl(s, p);
+    finish_relink(s, None, result)
+}
+
+/// Successful checks are only useful while a loading operation is still retrying; a terminal result
+/// clears them so a later request reopens the candidate file, and clears only that request's
+/// Script-marks review record so other queued relinks keep theirs.
+fn finish_relink<T>(s: &Session, confirmation: Option<(ItemId, String)>, result: Result<T>) -> Result<T> {
+    let terminal = match &result {
+        Ok(_) => true,
+        Err(e) => !e.to_string().contains(crate::media_pool::STILL_LOADING),
+    };
+    if terminal {
+        clear_relink_checks(s);
+        if let Some((item, path)) = confirmation {
+            clear_relink_confirmation(s, item, &path);
+        }
+    }
+    result
+}
+
+fn auto_relink_impl(s: &mut Session, p: &Value) -> Result<Value> {
     let o = MatchOptions::from_params(p);
     let missing: Vec<Missing> = scan(&s.project, &s.media, &*s.services).into_iter().filter(|m| m.status == "missing").collect();
     let mut plans = Vec::new();
@@ -628,9 +1001,13 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
     if let (Some(from), Some(to)) = (str_p(p, "from"), str_p(p, "to")) {
         for m in &missing {
             let Some(np) = apply_remap(&m.path, from, to) else { continue };
-            match check_candidate(s, ItemId(m.item), &np, &o) {
+            match check_candidate_cached(s, ItemId(m.item), &np, &o, false) {
                 Ok(c) if c.ok => plans.push(Plan { item: ItemId(m.item), cand: c }),
                 Ok(c) => failed.push(json!({"item": m.item, "path": np, "problems": c.problems})),
+                Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => {
+                    let _ = filmcraft_media::pending::take();
+                    failed.push(json!({"item": m.item, "path": np, "problems": [e.to_string()]}));
+                }
                 Err(e) => failed.push(json!({"item": m.item, "path": np, "problems": [e.to_string()]})),
             }
         }
@@ -638,17 +1015,48 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
         let index = index_folder(Path::new(folder), 20_000);
         for m in &missing {
             let key = m.file_name.to_ascii_lowercase();
+            let id = ItemId(m.item);
             let mut best: Option<Candidate> = None;
+            let mut best_key: Option<CheckKey> = None;
+            let mut loading = None;
             for cand in index.get(&key).into_iter().flatten() {
-                if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
-                    && c.ok
-                    && best.as_ref().is_none_or(|b| c.score > b.score)
-                {
-                    best = Some(c);
+                let path = cand.to_string_lossy();
+                let check_key = check_key(s, id, &path, &o, false);
+                let checked = match check_key.as_ref().and_then(|key| cached_check(s, key)) {
+                    Some(c) => match cached_check_current(s, &path, &c) {
+                        Ok(true) => Ok(c),
+                        Ok(false) => {
+                            if let Some(key) = &check_key {
+                                drop_cached_check(s, key);
+                            }
+                            check_candidate_with(s, id, &path, &o, false)
+                        }
+                        Err(e) => Err(e),
+                    },
+                    None => check_candidate_with(s, id, &path, &o, false),
+                };
+                match checked {
+                    Ok(c) if c.ok && best.as_ref().is_none_or(|b| c.score > b.score) => {
+                        best = Some(c);
+                        best_key = check_key;
+                    }
+                    Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => {
+                        let _ = filmcraft_media::pending::take();
+                        if loading.is_none() {
+                            loading = Some(e);
+                        }
+                    }
+                    _ => {}
                 }
             }
             match best {
-                Some(c) => plans.push(Plan { item: ItemId(m.item), cand: c }),
+                Some(c) => {
+                    if let Some(key) = best_key {
+                        cache_selected_check(s, key, &c);
+                    }
+                    plans.push(Plan { item: id, cand: c });
+                }
+                None if let Some(e) = loading => failed.push(json!({"item": m.item, "path": m.path, "problems": [e.to_string()]})),
                 None => failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]})),
             }
         }
@@ -725,6 +1133,10 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 continue;
             }
             for f in paths {
+                let earlier_pending = filmcraft_media::pending::save();
+                // Search lists the ready candidates; a candidate whose header is still loading
+                // is skipped like any other unreadable candidate and can be found by a later
+                // search once its bytes arrive.
                 if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
                     // results are listed, not played: holding every candidate's decoder (and a
                     // decoded still for each alias of one image) kept them all in memory;
@@ -732,6 +1144,7 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                     c.source = None;
                     cands.push(c);
                 }
+                filmcraft_media::pending::restore(earlier_pending);
             }
         }
         cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.path.cmp(&b.path)));

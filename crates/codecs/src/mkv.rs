@@ -617,6 +617,7 @@ impl MkvSource {
                 // tracks that hold no blocks
                 dolby_vision: t.dolby_vision,
                 dolby_vision_switches: false,
+                field_order: crate::video::matroska_field_order(v.flag_interlaced, v.field_order),
             })
         });
         let video = video.transpose()?;

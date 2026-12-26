@@ -456,7 +456,7 @@ fn new_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| q.rows.iter().find(|r| !r.text.is_empty()).map(|r| r.text.clone()).unwrap_or_default());
     let b = s.edit("New Search Bin", |pr, _| {
         let id = filmcraft_project::BinId(pr.alloc_id());
-        let b = SearchBin { id, name, query: q };
+        let b = SearchBin { id, name, query: q, ..Default::default() };
         pr.search_bins.push(b.clone());
         Ok(b)
     })?;
@@ -912,6 +912,7 @@ pub fn info_json(name: &str, path: Option<&str>, info: &filmcraft_media::MediaIn
             "codec": vs.codec, "width": vs.width, "height": vs.height, "frameRate": vs.frame_rate.as_f64(), "frameRateLabel": vs.frame_rate.label(),
             "pixelAspectRatio": format!("{}:{}", vs.par.0, vs.par.1), "pixelFormat": vs.pixel_format, "alpha": vs.has_alpha,
             "bitrate": vs.bitrate, "color": format!("{:?} / {:?} / {:?}", vs.color.primaries, vs.color.transfer, vs.color.matrix),
+            "fieldOrder": vs.field_order.map(|f| f.name()),
         });
         // The configuration, from which a dialog builds its translated label, and craft-media's
         // English label of it, as `frameRate` and `frameRateLabel`.
@@ -944,7 +945,13 @@ fn media_properties(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn media_properties_file(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.mediaPropertiesFile", "need `path`"))?;
-    let src = s.media.open_file(path, &*s.services)?;
+    let (src, deferred) = crate::media_pool::deferring(|| s.media.open_file(path, &*s.services));
+    // A header still being fetched (the web build) is reported as such, with the pending flag left set:
+    // the caller runs the command again once the bytes are there.
+    let src = match src {
+        Err(_) if deferred => return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
+        other => other?,
+    };
     let name = std::path::Path::new(path).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     Ok(info_json(&name, Some(path), src.info()))
 }

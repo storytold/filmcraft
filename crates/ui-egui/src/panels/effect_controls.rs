@@ -424,13 +424,30 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead));
+                                        let at = effect_time_now(item, playhead);
+                                        let value = if mask.is_none() && filmcraft_project::graphic::is_layer(e) {
+                                            let graphic_at = filmcraft_render::graphic_clip::graphic_time(item, at).0;
+                                            p.value_at(graphic_at)
+                                        } else if mask.is_none() && !pd.animatable {
+                                            p.value.clone()
+                                        } else {
+                                            p.value_at(at)
+                                        };
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
                                     let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
                                     graphs::show(app, ui, cell, at, *speed);
                                 }
+                            }
+                            rows::RowContent::Note { note, .. } if matches!(cell, Cell::Content) => {
+                                // the name column cuts a long note: the whole explanation is the button's name and tooltip
+                                let text = rows::note_text(*note);
+                                IconButton::new(IconId::new("info"))
+                                    .label(text.clone())
+                                    .tooltip(text)
+                                    .automation_key(format!("effectControls.deinterlace.noteInfo.{}", key.0))
+                                    .show(ui);
                             }
                             _ => {}
                         }
@@ -906,8 +923,8 @@ mod uniform_scale_tests {
     }
 
     /// Uniform Scale is read as the render reads it, so Scale Width is greyed out exactly when the
-    /// render ignores it: Motion and Transform read the stored value even when `effects.addKeyframe`
-    /// gave Uniform Scale a keyframe that differs from it, graphic layers read the keyframe; a
+    /// render ignores it: Motion and Transform read the stored value even when a project holds a
+    /// keyframe on Uniform Scale that differs from it, graphic layers read the keyframe; a
     /// missing or non-boolean Uniform Scale (an older or damaged project) counts as each reads it.
     #[test]
     fn uniform_scale_counts_as_the_render_reads_it() {
@@ -917,18 +934,19 @@ mod uniform_scale_tests {
             let it = &s.active_sequence().unwrap().video_tracks[0].items[0];
             (it.id, it.start)
         };
-        // Motion's Uniform Scale on, with a keyframe that says off (the command allows it)
-        let added = s.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "uniform_scale", "time": start.0})).unwrap();
-        let mt = Tick(added["mediaTime"].as_i64().unwrap());
-        s.execute("effects.setKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "uniform_scale", "mediaTime": mt.0, "value": false})).unwrap();
         let seq = s.active_sequence().unwrap().clone();
-        let it = seq.find_item(clip).unwrap().1.clone();
+        let mut it = seq.find_item(clip).unwrap().1.clone();
         let motion = it.effects.iter().position(|e| e.effect == "motion").unwrap();
+        // Motion's Uniform Scale on, with a keyframe that says off (a project from before the commands
+        // refused keyframes on a parameter that can't be animated can hold one)
+        let mt = it.effect_time_at(start);
+        let p = it.effects[motion].params.get_mut("uniform_scale").unwrap();
+        p.add_keyframe(mt);
+        p.keyframes[0].value = ParamValue::Bool(false);
         let uniform = |it: &TrackItem, idx: usize| it.effects[idx].params["uniform_scale"].clone();
         assert_eq!(uniform(&it, motion).value, ParamValue::Bool(true));
         assert_eq!(uniform(&it, motion).value_at(mt), ParamValue::Bool(false), "the keyframe differs from the stored value");
         // the same on a graphic layer and on Transform, each also with Uniform Scale missing and non-boolean
-        let mut it = it;
         it.effects.push(filmcraft_project::graphic::new_text_layer("A", Default::default(), 20.0));
         it.effects.push(filmcraft_project::find_effect("transform").unwrap().instance());
         let (layer, transform) = (it.effects.len() - 2, it.effects.len() - 1);

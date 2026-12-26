@@ -26,7 +26,7 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     let key = FrameKey { target, frame: 5, revision: app.session.render_revision(), size: 250, draft: false };
     let plan = FramePlan::Image(filmcraft_render::Image::new(64, 32));
     let prepared = filmcraft_gpu::prepare(&plan);
-    let (monitor, _) = app.gpu_present(key, &GpuPlan { plan, prepared }).expect("resident monitor picture");
+    let (monitor, _) = app.gpu_present(key, &GpuPlan { plan, prepared }, 0).expect("resident monitor picture");
     app.program_shown = Some(key);
     app.program_plan_requested = Some(key.frame);
 

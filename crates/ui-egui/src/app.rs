@@ -11,6 +11,7 @@ mod gpu;
 pub(crate) mod gpu_scopes;
 mod input;
 mod keys;
+pub(crate) mod loading_retry;
 mod playback;
 mod prefs;
 mod textures;
@@ -47,6 +48,7 @@ impl FilmcraftApp {
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
         Self {
             session,
+            repaint_context: ctx.clone(),
             script_practice: None,
             fired: Vec::new(),
             cut_chords: [false; 2],
@@ -108,6 +110,7 @@ impl FilmcraftApp {
             system_info: None,
             updates_rt: Default::default(),
             native_dialog: None,
+            loading_retries: Vec::new(),
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -138,6 +141,10 @@ impl FilmcraftApp {
             test_now: None,
             loudness: None,
             status_seen: (String::new(), 0.0),
+            loading_status_owner: None,
+            dismissed_loading_status: Default::default(),
+            next_loading_status_owner: 1,
+            media_properties_request: 0,
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
@@ -459,6 +466,8 @@ impl FilmcraftApp {
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
+        // commands whose media was still loading run again, before the control channel's turn
+        self.poll_loading_retries(ctx);
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);

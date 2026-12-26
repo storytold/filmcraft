@@ -27,6 +27,12 @@ pub const FRAME_LAYOUTS: &[&str] = &["Monoscopic", "Stereoscopic - Over/Under", 
 /// Easing for the animated Transform presets (Grow, Shrink, Move, Spin).
 pub const EASINGS: &[&str] = &["Linear", "Ease In", "Ease Out", "Ease In and Out"];
 pub const ECHO_OPERATORS: &[&str] = &["Add", "Maximum", "Minimum", "Screen", "Composite In Back", "Composite In Front", "Blend"];
+/// Deinterlace's field-order choices: indices 1 and 2 are the explicit orders; 0 reads the media.
+pub const DEINTERLACE_ORDERS: &[&str] = &["Auto", "Upper First", "Lower First"];
+/// Deinterlace's methods, in the order of the Method choice.
+pub const DEINTERLACE_METHODS: &[&str] = &["Line Doubling", "Field Blend", "Edge Interpolation", "Motion Adaptive"];
+/// Deinterlace's output rates.
+pub const DEINTERLACE_OUTPUTS: &[&str] = &["Frame Rate", "Field Rate"];
 pub const SIMPLE_BLEND: &[&str] = &["Normal", "Add", "Screen", "Multiply", "Overlay"];
 
 /// Color, longitude and latitude IDs in point order. Inactive points retain their keys.
@@ -849,6 +855,19 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 txt("prefix", "Prefix"),
             ],
         ),
+        // FilmCraft's own: works on the clip's decoded source frames (`filmcraft_render::deinterlace`),
+        // so none of its parameters is animated.
+        video(
+            "deinterlace",
+            "Deinterlace",
+            VIDEO,
+            vec![
+                ch("field_order", "Field Order", DEINTERLACE_ORDERS, 0),
+                ch("mode", "Method", DEINTERLACE_METHODS, 2),
+                ParamDef { animatable: false, ..fs("threshold", "Motion Threshold", 10.0, (0.0, 100.0), (0.0, 50.0), "", 1) },
+                ch("output", "Output", DEINTERLACE_OUTPUTS, 0),
+            ],
+        ),
         // ---- Obsolete (still render in old projects) ----
         video(
             "echo",
@@ -1197,12 +1216,14 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "spin"
                 | "wiggle"
                 | "proc_amp"
+                | "deinterlace"
         ) || folder == "Lights & Glows";
-        let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte");
+        let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte" | "deinterlace");
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke" | "fill"),
+            // Clone, Stroke and Fill run on the CPU, and so does Deinterlace (on the decoded source frame)
+            _ => !matches!(id, "clone" | "stroke" | "fill" | "deinterlace"),
         };
         e.accelerated = accel;
         e.float32 = a32;
@@ -1281,6 +1302,9 @@ mod tests {
         ("Video", &["Metadata & Timecode Burn-in"]),
     ];
 
+    /// FilmCraft's own effects in the current folders: not in Premiere 26's list above.
+    const FILMCRAFT_ADDITIONS: &[(&str, &[&str])] = &[("Video", &["Deinterlace"])];
+
     const LEGACY_NAMES: &[&str] = &[
         "Alpha Glow",
         "Block Dissolve",
@@ -1323,8 +1347,20 @@ mod tests {
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
-            assert!(listed, "{} in {f} is not in Premiere's list", d.name);
+            let premiere = CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let ours = FILMCRAFT_ADDITIONS.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || premiere || ours;
+            assert!(listed, "{} in {f} is neither in Premiere's list nor FilmCraft's own", d.name);
+        }
+        // FilmCraft's additions are counted apart from Premiere's 93; Deinterlace runs on the CPU
+        for (folder, names) in FILMCRAFT_ADDITIONS {
+            for name in *names {
+                let d = find_effect_by_name(name).unwrap_or_else(|| panic!("missing {name}"));
+                assert_eq!(d.kind, EffectKind::Video, "{name}");
+                assert_eq!(d.category, &["Video Effects", *folder], "{name} folder");
+                assert!(!CATALOGUE.iter().any(|(_, premiere)| premiere.contains(name)), "{name} is FilmCraft's own, not Premiere's");
+                assert!(!d.accelerated, "{name} is not GPU accelerated");
+            }
         }
         for name in LEGACY_NAMES {
             let d = find_effect_by_name(name).unwrap_or_else(|| panic!("missing legacy {name}"));

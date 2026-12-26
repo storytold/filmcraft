@@ -131,6 +131,116 @@ fn embedded_aaf_and_omf_import_leave_existing_media_files_intact() {
     }
 }
 
+/// The `.wav` files under `dir` (the audio is written in a folder beside the document), by name.
+fn wavs(dir: &std::path::Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_dir() {
+            names.extend(wavs(&path));
+        } else if path.extension().is_some_and(|e| e == "wav") {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names
+}
+
+/// A document with embedded audio and a media file whose bytes are still loading (the browser) fails
+/// the import before it writes the audio: imported again once they are there, the audio is written
+/// once, under its own name and not as a numbered copy of the first attempt's.
+#[test]
+fn embedded_audio_is_not_written_while_linked_media_is_loading() {
+    let (mut s, _items, seq, dir) = setup("embedded-media-loading");
+    let path = dir.join("cut.aaf");
+    s.execute("file.exportAaf", json!({"path": path.to_string_lossy(), "audio": "embedded", "sequence": seq.0})).unwrap();
+    assert!(wavs(&dir).is_empty(), "setup: no audio file yet");
+    s.services = Arc::new(crate::relink_tests::OpenLoadingOnce::new(".mov"));
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("file.import", json!({"paths": [path.to_string_lossy()]}));
+    assert!(filmcraft_media::pending::take(), "the media's read was still loading: {first:?}");
+    let error = first.expect_err("the import waits for the media").to_string();
+    assert!(error.contains("still loading"), "{error}");
+    assert!(wavs(&dir).is_empty(), "no audio written while the import waits");
+
+    s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+    let written = wavs(&dir);
+    assert!(!written.is_empty(), "the audio is written once the import goes through");
+    assert!(written.iter().all(|n| !n.contains(" (2)")), "not as copies of an earlier attempt's: {written:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A browser's cache that holds one file's header at a time: the first read of a `.mov` that is not
+/// the resident one is still loading, and makes it the resident one, evicting the other.
+struct Evicting(Arc<std::sync::Mutex<Option<String>>>);
+
+impl crate::Services for Evicting {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file_new(path, data)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let opened = crate::FsServices.reader(path)?;
+        let cache = path.ends_with(".mov").then(|| (self.0.clone(), path.to_owned()));
+        Some(opened.map(|r| Arc::new(EvictingReader(r, cache)) as filmcraft_media::SharedReader))
+    }
+}
+
+struct EvictingReader(filmcraft_media::SharedReader, Option<(Arc<std::sync::Mutex<Option<String>>>, String)>);
+
+impl filmcraft_media::ByteReader for EvictingReader {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if let Some((resident, path)) = &self.1 {
+            let mut resident = resident.lock().unwrap();
+            if resident.as_deref() != Some(path) {
+                *resident = Some(path.clone());
+                return Err(filmcraft_media::pending::would_block());
+            }
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.0.modified()
+    }
+}
+
+/// An import that waited for one file keeps the files it already opened: with a cache that holds one
+/// file's header at a time, opening the second evicts the first, and reading every file again at each
+/// attempt would never get through. The kept files are dropped once the import is done.
+#[test]
+fn an_import_keeps_the_files_it_opened_while_another_loads() {
+    let (mut s, _items, seq, dir) = setup("preflight-kept");
+    let path = dir.join("linked.aaf");
+    s.execute("file.exportAaf", json!({"path": path.to_string_lossy(), "audio": "linked", "sequence": seq.0})).unwrap();
+    s.services = Arc::new(Evicting(Arc::default()));
+
+    let mut done = None;
+    for attempt in 1..=6 {
+        let _ = filmcraft_media::pending::take();
+        match s.execute("file.import", json!({"paths": [path.to_string_lossy()]})) {
+            Ok(v) => {
+                done = Some((attempt, v));
+                break;
+            }
+            Err(e) => assert!(e.to_string().contains("still loading"), "{e}"),
+        }
+    }
+    let (attempt, result) = done.expect("the import goes through while files are evicted");
+    assert_eq!(attempt, 3, "one file per attempt, none read twice");
+    assert_eq!(result["documents"][0]["linkedMedia"], 2, "{result}");
+    assert!(s.interchange_preflight.is_none(), "nothing is kept once the import is done");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn aaf_separate_aiff_breakout_and_linked() {
     let (mut s, items, seq, dir) = setup("aaf-separate");
