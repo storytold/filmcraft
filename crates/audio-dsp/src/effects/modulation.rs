@@ -359,11 +359,11 @@ impl AnalogDelay {
     pub const MAX_MS: f32 = 8000.0;
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("mode", "Mode", ANALOG_MODES, 0),
-        ParamSpec::new("dry", "Dry Out", 0.0, 100.0, 100.0, Unit::Percent),
-        ParamSpec::new("wet", "Wet Out", 0.0, 100.0, 40.0, Unit::Percent),
-        ParamSpec::log("delay", "Delay", 5.0, 8000.0, 250.0, Unit::Milliseconds),
-        ParamSpec::new("feedback", "Feedback", 0.0, 200.0, 40.0, Unit::Percent),
-        ParamSpec::new("trash", "Trash", 0.0, 200.0, 0.0, Unit::Percent),
+        ParamSpec::new("dry", "Dry Out", 0.0, 100.0, 70.0, Unit::Percent),
+        ParamSpec::new("wet", "Wet Out", 0.0, 100.0, 30.0, Unit::Percent),
+        ParamSpec::log("delay", "Delay", 5.0, 8000.0, 200.0, Unit::Milliseconds),
+        ParamSpec::new("feedback", "Feedback", 0.0, 200.0, 20.0, Unit::Percent),
+        ParamSpec::new("trash", "Trash", 0.0, 200.0, 25.0, Unit::Percent),
         ParamSpec::new("spread", "Spread", 0.0, 200.0, 0.0, Unit::Percent),
     ];
 
@@ -376,14 +376,20 @@ impl AnalogDelay {
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch],
             lp: vec![OnePole::default(); ch],
-            time: Smoothed::with_ms(1.0, sample_rate, 100.0),
+            // Smoothers start from the pre-#6342 defaults (dry 100, wet 40, delay 250 ms,
+            // feedback 40, trash 0), as on main. configured() then ramps them to the
+            // instance's saved or new values; only the values at the new PARAMS defaults
+            // are skipped by direct(), which is why the smoothers keep the old seeds.
+            time: Smoothed::with_ms(250.0 * 0.001 * sample_rate, sample_rate, 100.0),
             dry: sm(1.0),
-            wet: sm(0.0),
-            fb: sm(0.0),
+            wet: sm(0.4),
+            fb: sm(0.4),
             drive: sm(1.0),
             spread: sm(0.0),
         };
-        s.apply_params(true);
+        // Set the new targets without snapping: the smoothers stay at the old
+        // seeds and configured() ramps from them to the instance's values.
+        s.apply_params(false);
         s
     }
 
@@ -463,18 +469,18 @@ pub struct MultitapDelay {
 impl MultitapDelay {
     pub const MAX_MS: f32 = 4000.0;
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::log("delay1", "Delay 1", 1.0, 4000.0, 250.0, Unit::Milliseconds),
+        ParamSpec::log("delay1", "Delay 1", 1.0, 4000.0, 500.0, Unit::Milliseconds),
         ParamSpec::new("feedback1", "Feedback 1", 0.0, 95.0, 0.0, Unit::Percent),
         ParamSpec::new("level1", "Level 1", -96.0, 0.0, -6.0, Unit::Decibels),
-        ParamSpec::log("delay2", "Delay 2", 1.0, 4000.0, 500.0, Unit::Milliseconds),
+        ParamSpec::log("delay2", "Delay 2", 1.0, 4000.0, 800.0, Unit::Milliseconds),
         ParamSpec::new("feedback2", "Feedback 2", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level2", "Level 2", -96.0, 0.0, -9.0, Unit::Decibels),
-        ParamSpec::log("delay3", "Delay 3", 1.0, 4000.0, 750.0, Unit::Milliseconds),
+        ParamSpec::new("level2", "Level 2", -96.0, 0.0, -6.0, Unit::Decibels),
+        ParamSpec::log("delay3", "Delay 3", 1.0, 4000.0, 1200.0, Unit::Milliseconds),
         ParamSpec::new("feedback3", "Feedback 3", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level3", "Level 3", -96.0, 0.0, -12.0, Unit::Decibels),
-        ParamSpec::log("delay4", "Delay 4", 1.0, 4000.0, 1000.0, Unit::Milliseconds),
+        ParamSpec::new("level3", "Level 3", -96.0, 0.0, -6.0, Unit::Decibels),
+        ParamSpec::log("delay4", "Delay 4", 1.0, 4000.0, 1500.0, Unit::Milliseconds),
         ParamSpec::new("feedback4", "Feedback 4", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level4", "Level 4", -96.0, 0.0, -15.0, Unit::Decibels),
+        ParamSpec::new("level4", "Level 4", -96.0, 0.0, -6.0, Unit::Decibels),
         ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
     ];
 
@@ -487,12 +493,24 @@ impl MultitapDelay {
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch * TAPS],
+            // Smoothers start from the pre-#6342 defaults (delays 250/500/750/1000 ms,
+            // levels -6/-9/-12/-15 dB, mix 50%), as on main. configured() then ramps them
+            // to the instance's saved or new values; only the values at the new PARAMS
+            // defaults are skipped by direct(), which is why the smoothers keep the old
+            // seeds while apply_params(true) sets the new targets.
             time: [tm(), tm(), tm(), tm()],
             fb: [sm(0.0), sm(0.0), sm(0.0), sm(0.0)],
-            level: [sm(0.0), sm(0.0), sm(0.0), sm(0.0)],
-            mix: sm(0.0),
+            level: [sm(db_to_gain(-6.0)), sm(db_to_gain(-9.0)), sm(db_to_gain(-12.0)), sm(db_to_gain(-15.0))],
+            mix: sm(0.5),
         };
-        s.apply_params(true);
+        // Snap the delay times to the old seeds, then set the new targets without
+        // snapping: the smoothers stay at the old seeds and configured() ramps
+        // from them to the instance's values.
+        for (k, ms) in [250.0, 500.0, 750.0, 1000.0].into_iter().enumerate() {
+            s.time[k].set(ms * 0.001 * sample_rate);
+        }
+        s.snap();
+        s.apply_params(false);
         s
     }
 
