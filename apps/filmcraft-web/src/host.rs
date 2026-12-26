@@ -108,6 +108,9 @@ pub struct Bridge {
 struct PendingSave {
     path: String,
     bytes: Arc<[u8]>,
+    /// When the file was written, in this page's write order: a host open holds only the saves
+    /// written before its bytes arrived.
+    seq: u64,
 }
 
 /// Most bytes of failed hand-overs kept for retry in this page. Past it, the save is logged and
@@ -131,8 +134,9 @@ fn file_ext(path: &str) -> Option<String> {
 /// their share of the pending byte budget.
 fn retire_older_saves(retained: &mut VecDeque<PendingSave>, path: &str, pending_bytes: &mut usize) {
     let mut removed = 0usize;
+    let name = base_name(path);
     retained.retain(|older| {
-        if older.path == path {
+        if base_name(&older.path) == name {
             removed = removed.saturating_add(older.bytes.len());
             false
         } else {
@@ -140,6 +144,12 @@ fn retire_older_saves(retained: &mut VecDeque<PendingSave>, path: &str, pending_
         }
     });
     *pending_bytes = pending_bytes.saturating_sub(removed);
+}
+
+/// The last component of `path`, the name the host receives for it: two saves with the same
+/// name are the same file to the host, whatever folder they were written in.
+fn base_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Whether `path` is a caption sidecar next to `media`: the same folder and stem with a caption
@@ -167,7 +177,17 @@ pub struct Saves {
     /// Failed saves of a file the host sent newer bytes for, taken out of the retry queue while
     /// that open runs: dropped if it opens, put back for retry if it is refused. Only saves made
     /// before the host's bytes arrived are held; a Save after them is delivered as usual.
-    held: Rc<RefCell<Vec<(String, Vec<PendingSave>)>>>,
+    held: Rc<RefCell<Vec<HeldSaves>>>,
+    /// The next write's place in the write order ([`PendingSave::seq`]).
+    next_seq: Rc<std::cell::Cell<u64>>,
+}
+
+/// The failed saves of `path` written before the host's newer bytes for it arrived (`seq` below
+/// `before`), held while that open runs.
+struct HeldSaves {
+    path: String,
+    before: u64,
+    saves: Vec<PendingSave>,
 }
 
 impl Bridge {
@@ -210,7 +230,8 @@ impl Bridge {
         let mut pending = self.saves.pending.borrow_mut();
         let (older, rest): (VecDeque<PendingSave>, VecDeque<PendingSave>) = pending.drain(..).partition(|save| save.path == path);
         *pending = rest;
-        self.saves.held.borrow_mut().push((path.to_string(), older.into_iter().collect()));
+        let before = self.saves.next_seq.get();
+        self.saves.held.borrow_mut().push(HeldSaves { path: path.to_string(), before, saves: older.into_iter().collect() });
     }
 
     /// The open of the host's bytes for `path` ended. Opened, the held saves are older than the
@@ -218,8 +239,8 @@ impl Bridge {
     /// the front of the retry queue as before. Saves made during the open are untouched.
     fn settled_host_open(&self, path: &str, opened: bool) {
         let mut held = self.saves.held.borrow_mut();
-        let Some(at) = held.iter().position(|(p, _)| p == path) else { return };
-        let (_, saves) = held.remove(at);
+        let Some(at) = held.iter().position(|h| h.path == path) else { return };
+        let HeldSaves { saves, .. } = held.remove(at);
         if !opened {
             let mut pending = self.saves.pending.borrow_mut();
             for save in saves.into_iter().rev() {
@@ -274,7 +295,9 @@ impl Saves {
                 log::warn!("host save {path}: the written bytes are gone");
                 continue;
             };
-            queue.push_back(PendingSave { path, bytes });
+            let seq = self.next_seq.get();
+            self.next_seq.set(seq.wrapping_add(1));
+            queue.push_back(PendingSave { path, bytes, seq });
         }
         let current = session.path.clone();
         let mut retained: VecDeque<PendingSave> = VecDeque::new();
@@ -343,16 +366,25 @@ impl Saves {
                 failed_media.retain(|media| media != &path);
                 dropped_media.retain(|media| media != &path);
                 retire_older_saves(&mut retained, &path, &mut pending_bytes);
+                // A held save of the same file is older than the one the host just accepted, so a
+                // refused open must not put it back over it.
+                for held in self.held.borrow_mut().iter_mut() {
+                    let mut unused = 0usize;
+                    let mut saves = VecDeque::from(std::mem::take(&mut held.saves));
+                    retire_older_saves(&mut saves, &path, &mut unused);
+                    held.saves = saves.into();
+                }
             }
         }
         // A host listener may open a file while this flush runs (page mode reacts to a save
-        // synchronously): the saves of it this flush still carries were made before those bytes
-        // arrived, so they join the ones held for that open.
+        // synchronously): the saves of it this flush still carries that were written before those
+        // bytes arrived join the ones held for that open. A save written after them, even one
+        // whose hand-over just failed, stays queued for retry.
         let mut held = self.held.borrow_mut();
         let mut kept = VecDeque::new();
         for save in retained {
-            match held.iter_mut().find(|(p, _)| *p == save.path) {
-                Some((_, saves)) => saves.push(save),
+            match held.iter_mut().find(|h| h.path == save.path && save.seq < h.before) {
+                Some(h) => h.saves.push(save),
                 None => kept.push_back(save),
             }
         }
@@ -429,13 +461,26 @@ mod tests {
     #[test]
     fn a_delivered_save_retires_older_retries_for_its_path() {
         let mut retained = VecDeque::from([
-            PendingSave { path: "/projects/reel.fcproj".to_string(), bytes: Arc::from(&[1u8, 2u8, 3u8][..]) },
-            PendingSave { path: "/exports/reel.mov".to_string(), bytes: Arc::from(&[4u8][..]) },
+            PendingSave { path: "/projects/reel.fcproj".to_string(), bytes: Arc::from(&[1u8, 2u8, 3u8][..]), seq: 0 },
+            PendingSave { path: "/exports/reel.mov".to_string(), bytes: Arc::from(&[4u8][..]), seq: 1 },
         ]);
         let mut pending_bytes = retained.iter().map(|save| save.bytes.len()).sum();
         retire_older_saves(&mut retained, "/projects/reel.fcproj", &mut pending_bytes);
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].path, "/exports/reel.mov");
+        assert_eq!(pending_bytes, 1);
+    }
+
+    #[test]
+    fn a_delivered_save_retires_older_retries_with_the_name_the_host_receives() {
+        let mut retained = VecDeque::from([
+            PendingSave { path: "/exports/a/reel.mov".to_string(), bytes: Arc::from(&[1u8, 2u8][..]), seq: 0 },
+            PendingSave { path: "/exports/a/reel.srt".to_string(), bytes: Arc::from(&[3u8][..]), seq: 1 },
+        ]);
+        let mut pending_bytes = retained.iter().map(|save| save.bytes.len()).sum();
+        retire_older_saves(&mut retained, "/exports/b/reel.mov", &mut pending_bytes);
+        assert_eq!(retained.len(), 1, "the host stores both as reel.mov, so the older one is stale");
+        assert_eq!(retained[0].path, "/exports/a/reel.srt");
         assert_eq!(pending_bytes, 1);
     }
 
