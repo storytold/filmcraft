@@ -231,8 +231,9 @@ unsafe impl Send for Module {}
 // SAFETY: as above; `ComPtr` calls go through the plug-in's own thread-safe factory.
 unsafe impl Sync for Module {}
 
-fn modules() -> &'static Mutex<Vec<(PathBuf, Arc<Module>)>> {
-    static M: OnceLock<Mutex<Vec<(PathBuf, Arc<Module>)>>> = OnceLock::new();
+/// With the identity of each binary as it was loaded ([`crate::folders::identity`]).
+fn modules() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>, Arc<Module>)>> {
+    static M: OnceLock<Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>, Arc<Module>)>>> = OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -386,10 +387,15 @@ fn module_exit(lib: &libloading::Library) {
 
 fn load(bundle: &Path) -> Result<Arc<Module>, String> {
     let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, m)) = list.iter().find(|(p, _)| p == bundle) {
+    let exe = binary_of(bundle);
+    if let Some((_, loaded, m)) = list.iter().find(|(p, _, _)| p == bundle) {
+        // the module loaded is the one on disk now: never an old binary read as the new version
+        if *loaded != crate::folders::identity(&exe) {
+            return Err(crate::folders::changed_since_loaded(&exe));
+        }
         return Ok(Arc::clone(m));
     }
-    let exe = binary_of(bundle);
+    let loaded = crate::folders::identity(&exe);
     if !exe.exists() {
         return Err(format!("no module binary at {}", exe.display()));
     }
@@ -403,7 +409,7 @@ fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         }
     };
     let module = Arc::new(Module { factory, _lib: lib });
-    list.push((bundle.to_path_buf(), Arc::clone(&module)));
+    list.push((bundle.to_path_buf(), loaded, Arc::clone(&module)));
     Ok(module)
 }
 
@@ -1193,7 +1199,9 @@ impl Vst3Instance {
         self.position += n as i64;
         if r != kResultOk {
             // the plug-in failed this block (kResultFalse included: the SDK does not say the
-            // output was written): leave the input as it was
+            // output was written): the input is left as it was, and from now on (its state after
+            // a failed block is unknown), so the render reports it and it is not pooled
+            self.broken = Some(if r == kResultFalse { "it could not process a block (kResultFalse)" } else { "it could not process a block" });
             return delivered;
         }
         let outs = self.outs.len();
@@ -1277,6 +1285,14 @@ impl PluginInstance for Vst3Instance {
         self.parts = again.map(|(parts, _)| parts);
         self.position = 0;
         // values sent before stay in effect: the plug-in keeps its parameters across activation
+    }
+
+    fn output_channels(&self) -> usize {
+        // a mono plug-in fills a stereo pair
+        match self.outs.len() {
+            1 => 2,
+            n => n,
+        }
     }
 
     fn latency(&self) -> usize {

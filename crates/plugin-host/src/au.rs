@@ -864,6 +864,8 @@ struct AuInstance {
     latency: usize,
     /// A parameter changed since the latency was read: read it again after the next render.
     latency_stale: bool,
+    /// The last render failed (its input was left as it was).
+    dry: bool,
 }
 
 impl PluginInstance for AuInstance {
@@ -892,6 +894,7 @@ impl PluginInstance for AuInstance {
             }
         }
         let rendered = self.unit.render(n);
+        self.dry = !rendered;
         // a setting may bring latency (a look-ahead): what the renderer reads after this block
         if std::mem::take(&mut self.latency_stale) {
             self.latency = self.unit.latency();
@@ -915,6 +918,18 @@ impl PluginInstance for AuInstance {
         self.unit.reset();
     }
 
+    fn block_failure(&self) -> Option<&str> {
+        self.dry.then_some("it could not render a block")
+    }
+
+    fn output_channels(&self) -> usize {
+        // a mono unit fills a stereo pair
+        match self.unit.channels {
+            1 => 2,
+            n => n,
+        }
+    }
+
     fn latency(&self) -> usize {
         self.latency
     }
@@ -927,7 +942,7 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
     unit.configure(f64::from(sample_rate), max_block, channels)?;
     let latency = unit.latency();
     let ids = d.params.iter().map(|p| p.id.parse::<u32>().ok()).collect();
-    Ok(Box::new(AuInstance { unit, ids, latency, latency_stale: false }))
+    Ok(Box::new(AuInstance { unit, ids, latency, latency_stale: false, dry: false }))
 }
 
 #[cfg(test)]

@@ -57,7 +57,8 @@ mod native {
 
         fn scan(&self, folders: &[(PluginFormat, PathBuf)]) -> ScanReport {
             let mut report = ScanReport { folders: folders.to_vec(), ..ScanReport::default() };
-            let mut seen: Vec<PathBuf> = Vec::new();
+            // by format too: one library may be both a `.clap` and a `.vst3` (links to one file)
+            let mut seen: Vec<(PluginFormat, PathBuf)> = Vec::new();
             for (format, folder) in folders {
                 if *format == PluginFormat::AudioUnit {
                     continue;
@@ -68,10 +69,10 @@ mod native {
                     report.failures.push((dir, why));
                 }
                 for bundle in bundles {
-                    if seen.contains(&bundle) {
+                    if seen.iter().any(|(f, b)| f == format && *b == bundle) {
                         continue;
                     }
-                    seen.push(bundle.clone());
+                    seen.push((*format, bundle.clone()));
                     match scan_one(*format, &bundle) {
                         Ok((found, refused)) => {
                             report.plugins.extend(found);

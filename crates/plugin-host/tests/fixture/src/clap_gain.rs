@@ -135,11 +135,32 @@ unsafe extern "C" fn deactivate(_p: *const clap_plugin) {
     ACTIVE.store(false, Ordering::SeqCst);
 }
 unsafe extern "C" fn nothing(_p: *const clap_plugin) {}
+/// `start_processing` fails while set.
+static FAIL_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the host's tests: makes `start_processing` fail (or work again).
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_fail_start(fail: bool) {
+    FAIL_START.store(fail, Ordering::SeqCst);
+}
+
 unsafe extern "C" fn start(_p: *const clap_plugin) -> bool {
-    true
+    !FAIL_START.load(Ordering::SeqCst)
+}
+
+/// Blocks fail (`CLAP_PROCESS_ERROR`) while set.
+static FAIL_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the host's tests: makes `process` fail (or work again).
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_fail_process(fail: bool) {
+    FAIL_PROCESS.store(fail, Ordering::SeqCst);
 }
 
 unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -> clap_process_status {
+    if FAIL_PROCESS.load(Ordering::SeqCst) {
+        return CLAP_PROCESS_ERROR;
+    }
     unsafe {
         let g = gain(p);
         let to = RESTART_TO.swap(0, Ordering::SeqCst);

@@ -174,8 +174,9 @@ unsafe impl Send for Module {}
 unsafe impl Sync for Module {}
 
 /// Loaded modules, never unloaded (`deinit` is not called: instances may still run).
-fn modules() -> &'static Mutex<Vec<(PathBuf, Arc<Module>)>> {
-    static M: OnceLock<Mutex<Vec<(PathBuf, Arc<Module>)>>> = OnceLock::new();
+/// With the identity of each binary as it was loaded ([`crate::folders::identity`]).
+fn modules() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>, Arc<Module>)>> {
+    static M: OnceLock<Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>, Arc<Module>)>>> = OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -190,10 +191,15 @@ fn binary_of(path: &Path) -> PathBuf {
 
 fn load(path: &Path) -> Result<Arc<Module>, String> {
     let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, m)) = list.iter().find(|(p, _)| p == path) {
+    let exe = binary_of(path);
+    if let Some((_, loaded, m)) = list.iter().find(|(p, _, _)| p == path) {
+        // the module loaded is the one on disk now: never an old binary read as the new version
+        if *loaded != crate::folders::identity(&exe) {
+            return Err(crate::folders::changed_since_loaded(&exe));
+        }
         return Ok(Arc::clone(m));
     }
-    let exe = binary_of(path);
+    let loaded = crate::folders::identity(&exe);
     // SAFETY: loading a shared library runs its static initialisers. That is inherent to
     // hosting plug-ins; we only load files the scan found in the user's plug-in folders (`Host::instantiate`).
     let lib = unsafe { libloading::Library::new(&exe) }.map_err(|e| e.to_string())?;
@@ -221,7 +227,7 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
         return Err("the module has no plug-in factory".into());
     }
     let module = Arc::new(Module { factory, _lib: lib });
-    list.push((path.to_path_buf(), Arc::clone(&module)));
+    list.push((path.to_path_buf(), loaded, Arc::clone(&module)));
     Ok(module)
 }
 
@@ -569,6 +575,9 @@ struct ClapInstance {
     /// A restart failed (or its new layout cannot run): the audio passes through. Why, for
     /// [`PluginInstance::failure`].
     broken: Option<&'static str>,
+    /// Why the last block was not processed (start or process failed), for
+    /// [`PluginInstance::block_failure`].
+    dry: Option<&'static str>,
     /// Activated (and not deactivated since): only then does `Drop` deactivate it.
     active: bool,
 }
@@ -618,6 +627,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, max_block: usize) ->
         sample_rate,
         max_block,
         broken: None,
+        dry: None,
         active: true,
     }))
 }
@@ -713,6 +723,7 @@ impl PluginInstance for ClapInstance {
     }
 
     fn process(&mut self, channels: &mut [&mut [f32]]) {
+        self.dry = None;
         let block = self.ins.data[0].first().map_or(0, Vec::len);
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(block);
         if n == 0 || channels.is_empty() {
@@ -731,6 +742,7 @@ impl PluginInstance for ClapInstance {
             // SAFETY: as above.
             self.processing = start.is_none_or(|f| unsafe { f(p) });
             if !self.processing {
+                self.dry = Some("it did not start processing");
                 return;
             }
         }
@@ -754,7 +766,10 @@ impl PluginInstance for ClapInstance {
             out_events: &self.out_events,
         };
         // SAFETY: a valid plug-in.
-        let Some(process) = (unsafe { (*p).process }) else { return };
+        let Some(process) = (unsafe { (*p).process }) else {
+            self.dry = Some("it has no process function");
+            return;
+        };
         // SAFETY: a processing plug-in; every pointer in `data` points at buffers and lists this
         // instance owns (one buffer per declared port, of its declared width), valid for `n`
         // frames, for the duration of the call.
@@ -762,6 +777,7 @@ impl PluginInstance for ClapInstance {
         self.events.list.clear();
         self.steady += n as i64;
         if status == CLAP_PROCESS_ERROR {
+            self.dry = Some("it could not process a block");
             return;
         }
         let main = &self.outs.data[0];
@@ -796,6 +812,14 @@ impl PluginInstance for ClapInstance {
         }
     }
 
+    fn output_channels(&self) -> usize {
+        // a mono plug-in fills a stereo pair
+        match self.outs.data.first().map_or(0, Vec::len) {
+            1 => 2,
+            n => n,
+        }
+    }
+
     fn latency(&self) -> usize {
         self.latency
     }
@@ -806,6 +830,10 @@ impl PluginInstance for ClapInstance {
 
     fn failure(&self) -> Option<&str> {
         self.broken
+    }
+
+    fn block_failure(&self) -> Option<&str> {
+        self.dry
     }
 }
 

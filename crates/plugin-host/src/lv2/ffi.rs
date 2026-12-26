@@ -112,10 +112,7 @@ struct Library {
     identity: Option<(u64, std::time::SystemTime)>,
 }
 
-fn identity(binary: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let m = std::fs::metadata(binary).ok()?;
-    Some((m.len(), m.modified().ok()?))
-}
+use crate::folders::identity;
 
 // SAFETY: the descriptors are read once, under the libraries lock, before any instance exists;
 // they are plain data that lives as long as the library, which is only kept loaded.
@@ -134,7 +131,7 @@ fn open(binary: &Path) -> Result<Arc<Library>, String> {
     if let Some((_, l)) = list.iter().find(|(p, _)| p == binary) {
         // the binary loaded is the one the bundle has now: never an old binary with a new manifest
         if l.identity != identity(binary) {
-            return Err(format!("{} changed since FilmCraft loaded it; restart FilmCraft to use the new version", binary.display()));
+            return Err(crate::folders::changed_since_loaded(binary));
         }
         return Ok(Arc::clone(l));
     }
@@ -590,6 +587,14 @@ impl PluginInstance for Lv2Instance {
     fn reset(&mut self) {
         self.deactivate();
         self.activate();
+    }
+
+    fn output_channels(&self) -> usize {
+        // a mono plug-in fills a stereo pair
+        match self.audio_out.len() {
+            1 => 2,
+            n => n,
+        }
     }
 
     fn latency(&self) -> usize {

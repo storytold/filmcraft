@@ -175,6 +175,19 @@ fn walk(
     }
 }
 
+/// A plug-in binary as it is on disk now (size, modification time): a loaded module whose binary
+/// no longer matches is an old version, which only a restart replaces (plug-in code is never
+/// unloaded).
+pub(crate) fn identity(binary: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(binary).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// The error for a binary that changed since it was loaded.
+pub(crate) fn changed_since_loaded(binary: &Path) -> String {
+    format!("{} changed since FilmCraft loaded it; restart FilmCraft to use the new version", binary.display())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -95,6 +95,11 @@ fn install(root: &Path) -> Vec<(PluginFormat, PathBuf)> {
     vec![(PluginFormat::Vst3, vst3), (PluginFormat::Clap, clap), (PluginFormat::Lv2, lv2)]
 }
 
+/// The folders [`install`] made under `root`.
+fn install_folders(root: &Path) -> Vec<(PluginFormat, PathBuf)> {
+    vec![(PluginFormat::Vst3, root.join("vst3")), (PluginFormat::Clap, root.join("clap")), (PluginFormat::Lv2, root.join("lv2"))]
+}
+
 fn temp(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("plugins-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -368,7 +373,18 @@ fn vst3_lifecycle_calls_run_on_one_thread_and_processing_on_the_callers() {
     }
     // SAFETY: always callable.
     let me = || unsafe { pthread_self() };
-    let (fx, starter) = std::thread::spawn(move || (running(&e), me())).join().unwrap();
+    // the starting thread settles it (one block, as the renderer does), so it starts processing
+    // (the starting thread stays alive until the rendering one ended: a thread id is reused once
+    // its thread has ended, which would make the two the same)
+    let (handed, take) = std::sync::mpsc::channel();
+    let (finished, wait) = std::sync::mpsc::channel::<()>();
+    let starting = std::thread::spawn(move || {
+        let mut fx = running(&e);
+        fx.settle();
+        handed.send((fx, me())).unwrap();
+        let _ = wait.recv();
+    });
+    let (fx, starter) = take.recv().unwrap();
     let (lowered, worker) = std::thread::spawn(move || {
         let mut fx = fx;
         let l = level(&mut fx);
@@ -377,6 +393,9 @@ fn vst3_lifecycle_calls_run_on_one_thread_and_processing_on_the_callers() {
     })
     .join()
     .unwrap();
+    finished.send(()).unwrap();
+    starting.join().unwrap();
+    assert_ne!(starter, worker, "two threads alive at once");
     assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it ran: {lowered:.2} dB");
     // processing stays on the threads that render: the one that settled it started processing,
     // the one that rendered processed it and stopped processing when it went back to the pool
@@ -439,6 +458,31 @@ fn a_vst3_instance_whose_reset_fails_is_not_handed_to_the_next_render() {
     assert!(next.is_running(), "a fresh instance, not the broken one");
     let lowered = level(&mut next);
     assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it runs: {lowered:.2} dB");
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its blocks, through its export
+fn a_vst3_block_that_fails_is_reported_as_passed_through() {
+    use filmcraft_audio_dsp::AudioEffect as _;
+    let _turn = turn();
+    let (root, report) = scanned("vst3-false");
+    let d = find(&report, PluginFormat::Vst3).clone();
+    let binary = root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH));
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(&binary) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let fail = unsafe { lib.get::<extern "C" fn(bool)>(b"filmcraft_fixture_vst3_fail_process\0") }.unwrap();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    let mut fx = running(&effect(&d, &[(&d.params[0].id, 0.25)]));
+    let _ = level(&mut fx);
+    assert!(fx.passing_through().is_none());
+    fail(true);
+    let after = level(&mut fx);
+    fail(false);
+    let why = fx.passing_through().map(|(_, w)| w.to_string());
+    assert!(!fx.is_running() && why.as_deref().is_some_and(|w| w.contains("kResultFalse")), "{why:?}");
+    assert!((after + 9.03).abs() < 0.2, "its input passes through: {after:.2} dB");
+    assert_eq!(fx.latency(), 0, "no delay is compensated for it any more");
 }
 
 #[test]
@@ -509,6 +553,34 @@ fn a_clap_plugin_that_asks_for_a_restart_is_restarted_with_its_new_latency() {
     restart(32);
     let _ = level(&mut fx);
     let _ = level(&mut fx);
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its blocks, through its export
+fn a_clap_block_that_fails_is_told_to_the_render_and_the_next_one_runs() {
+    use filmcraft_audio_dsp::AudioEffect as _;
+    let _turn = turn();
+    let (root, report) = scanned("clap-block-fails");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let fail = unsafe { lib.get::<extern "C" fn(bool)>(b"filmcraft_fixture_clap_fail_process\0") }.unwrap();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    let mut fx = running(&effect(&d, &[("0", -12.0)]));
+    let _ = level(&mut fx);
+    assert!(fx.take_dry_block().is_none());
+    fail(true);
+    let dry = level(&mut fx);
+    fail(false);
+    let why = fx.take_dry_block().map(|(_, w)| w.to_string());
+    assert!(why.as_deref().is_some_and(|w| w.contains("could not process")), "{why:?}");
+    assert!((dry + 9.03).abs() < 0.2, "the failed blocks pass through: {dry:.2} dB");
+    assert!(fx.take_dry_block().is_none(), "told once");
+    // not for good: the next blocks run
+    let lowered = level(&mut fx);
+    assert!(fx.is_running() && fx.take_dry_block().is_none());
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it runs again: {lowered:.2} dB");
 }
 
 #[test]
@@ -632,4 +704,86 @@ fn project_values_are_read_in_the_units_the_project_saved() {
     let unity = level(&mut running(&effect(&d, &[])));
     let lowered = level(&mut running(&e));
     assert!((unity - lowered - 12.0).abs() < 0.5, "{unity:.2} dB, then {lowered:.2} dB");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn one_library_linked_as_two_formats_is_found_as_both() {
+    let _turn = turn();
+    let root = temp("two-formats");
+    let (clap, vst3) = (root.join("clap"), root.join("vst3"));
+    std::fs::create_dir_all(&clap).unwrap();
+    std::fs::create_dir_all(&vst3).unwrap();
+    std::fs::copy(library(), root.join("gain.so")).unwrap();
+    std::os::unix::fs::symlink(root.join("gain.so"), clap.join("gain.clap")).unwrap();
+    std::os::unix::fs::symlink(root.join("gain.so"), vst3.join("gain.vst3")).unwrap();
+    let report = filmcraft_plugin_host::Host.scan(&[(PluginFormat::Clap, clap.clone()), (PluginFormat::Vst3, vst3), (PluginFormat::Clap, clap)]);
+    let formats: Vec<_> = report.plugins.iter().map(|d| d.format).collect();
+    assert_eq!(formats.iter().filter(|f| **f == PluginFormat::Clap).count(), 1, "{formats:?} {:?}", report.failures);
+    assert_eq!(formats.iter().filter(|f| **f == PluginFormat::Vst3).count(), 1, "{formats:?} {:?}", report.failures);
+}
+
+#[test]
+fn a_loaded_binary_replaced_on_disk_asks_for_a_restart() {
+    let _turn = turn();
+    let (root, first) = scanned("replaced");
+    assert!(first.plugins.iter().any(|d| d.format == PluginFormat::Clap) && first.plugins.iter().any(|d| d.format == PluginFormat::Vst3));
+    // an update writes new binaries at the same paths (here: the same bytes, a later time)
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+    let vst3 = root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH));
+    for f in [root.join("clap/FilmCraft/test-gain.clap"), vst3] {
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(later).unwrap();
+    }
+    let again = filmcraft_plugin_host::Host.scan(&install_folders(&root));
+    for format in [PluginFormat::Clap, PluginFormat::Vst3] {
+        assert!(!again.plugins.iter().any(|d| d.format == format), "{format:?}: not the old module read as the new version");
+    }
+    assert!(again.failures.iter().filter(|(_, w)| w.contains("restart FilmCraft")).count() >= 2, "{:?}", again.failures);
+}
+
+#[test]
+fn a_stereo_plugin_with_latency_on_surround_audio_passes_it_through_whole() {
+    use filmcraft_audio_dsp::AudioEffect as _;
+    let _turn = turn();
+    let (_root, report) = scanned("surround");
+    let e = effect(find(&report, PluginFormat::Clap), &[("0", -12.0)]);
+    // stereo, 32 samples of latency: on 5.1 the four other channels would not be delayed
+    let mut fx = filmcraft_render::plugins::instantiate(&e, SR, 6);
+    fx.settle();
+    let why = fx.passing_through().map(|(_, w)| w.to_string());
+    assert!(why.as_deref().is_some_and(|w| w.contains("fewer channels")), "{why:?}");
+    assert_eq!(fx.latency(), 0, "nothing to compensate");
+    let mut chans: Vec<Vec<f32>> = (0..6).map(|c| (0..256).map(|i| ((i + c) as f32 * 0.01).sin()).collect()).collect();
+    let before = chans.clone();
+    let mut refs: Vec<&mut [f32]> = chans.iter_mut().map(Vec::as_mut_slice).collect();
+    fx.process(&mut refs);
+    assert_eq!(chans, before, "all six channels pass through, in sync");
+    // on stereo it runs
+    let mut stereo = filmcraft_render::plugins::instantiate(&e, SR, 2);
+    stereo.settle();
+    assert!(stereo.passing_through().is_none() && stereo.latency() == 32);
+}
+
+#[test]
+#[allow(unsafe_code)] // the fixture's switch for its start, through its export
+fn a_clap_plugin_that_does_not_start_processing_tells_the_render_and_starts_later() {
+    use filmcraft_audio_dsp::AudioEffect as _;
+    let _turn = turn();
+    let (root, report) = scanned("clap-start-fails");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let fail = unsafe { lib.get::<extern "C" fn(bool)>(b"filmcraft_fixture_clap_fail_start\0") }.unwrap();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance, not processing yet
+    let mut fx = running(&effect(&d, &[("0", -12.0)]));
+    fail(true);
+    let dry = level(&mut fx);
+    fail(false);
+    let why = fx.take_dry_block().map(|(_, w)| w.to_string());
+    assert!(why.as_deref().is_some_and(|w| w.contains("did not start processing")), "{why:?}");
+    assert!((dry + 9.03).abs() < 0.2, "its input passes through: {dry:.2} dB");
+    let lowered = level(&mut fx);
+    assert!(fx.is_running() && fx.take_dry_block().is_none());
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it starts on a later block: {lowered:.2} dB");
 }

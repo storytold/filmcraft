@@ -4,7 +4,8 @@
 // the entry points moved to lib.rs, the crate-level attributes dropped, two argument names in
 // Rust style, a main-bus width the tests can change (`filmcraft_fixture_vst3_channels`), a
 // side-chain input bus they can add (`filmcraft_fixture_vst3_input_buses`), thread records for
-// processing calls, and activations they can make fail (`filmcraft_fixture_vst3_refuse_activation`).
+// processing calls, and activations and blocks they can make fail
+// (`filmcraft_fixture_vst3_refuse_activation`, `filmcraft_fixture_vst3_fail_process`).
 // See ATTRIBUTION.md.
 
 use std::cell::Cell;
@@ -22,6 +23,15 @@ static MAIN_CHANNELS: AtomicI32 = AtomicI32::new(2);
 #[no_mangle]
 pub extern "C" fn filmcraft_fixture_vst3_channels(n: i32) {
     MAIN_CHANNELS.store(n, Ordering::SeqCst);
+}
+
+/// Blocks fail (`kResultFalse`) while set.
+static FAIL_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the host's tests: makes `process` fail (or work again).
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_vst3_fail_process(fail: bool) {
+    FAIL_PROCESS.store(fail, Ordering::SeqCst);
 }
 
 /// Activations refuse while set.
@@ -326,6 +336,9 @@ impl IAudioProcessorTrait for GainProcessor {
 
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         record(4);
+        if FAIL_PROCESS.load(Ordering::SeqCst) {
+            return kResultFalse;
+        }
         let process_data = &*data;
 
         if let Some(param_changes) = ComRef::from_raw(process_data.inputParameterChanges) {
