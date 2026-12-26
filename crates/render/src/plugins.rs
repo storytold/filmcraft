@@ -717,7 +717,7 @@ mod tests {
             let render = Render(Mutex::new(Vec::new()));
             report_pass_throughs(&mut chain, &render);
             let told = render.0.into_inner().unwrap();
-            assert!(told.len() == 1 && told[0].0 == e.effect && told[0].1.contains("not found"), "{told:?}");
+            assert!(told.len() == 1 && told[0].0 == e.effect && told[0].1.contains("not in your scanned plug-ins"), "{told:?}");
         }
     }
 }

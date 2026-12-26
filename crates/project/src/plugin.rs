@@ -409,6 +409,9 @@ pub fn set_failure_at(effect: &str, generation: u64, reason: Option<String>) {
 /// Why this plug-in effect cannot run here, `None` when it can (as far as is known before it runs):
 /// the host failed to load it, or the last scan did not find it. Only scanned plug-ins run, so a
 /// file at the path a project saved is not enough (see [`scanned_descriptor`]).
+///
+/// It never touches the path a project saved: the project chooses it (on Windows a UNC path would
+/// reach out to another computer), and Effect Controls asks on every draw.
 pub fn missing_reason(effect: &str, saved: Option<&PluginDescriptor>) -> Option<String> {
     if let Some(r) = failures().lock().unwrap_or_else(|e| e.into_inner()).get(effect) {
         return Some(r.clone());
@@ -420,12 +423,12 @@ pub fn missing_reason(effect: &str, saved: Option<&PluginDescriptor>) -> Option<
     let Some(d) = saved.filter(|d| d.effect_id() == effect).cloned().or_else(|| descriptor(effect)) else {
         return Some(format!("{effect} is not in your scanned plug-ins"));
     };
-    Some(if d.format != PluginFormat::AudioUnit && !d.path.is_empty() && std::path::Path::new(&d.path).exists() {
-        format!("{} ({}) is not in your scanned plug-ins: add its folder and rescan to use it", d.name, d.format.name())
-    } else if d.path.is_empty() {
+    Some(if d.path.is_empty() {
         format!("{} ({}) is not installed on this computer", d.name, d.format.name())
-    } else {
+    } else if d.format == PluginFormat::AudioUnit {
         format!("{} ({}) was not found at {}", d.name, d.format.name(), d.path)
+    } else {
+        format!("{} ({}) is not in your scanned plug-ins: add its folder and rescan to use it", d.name, d.format.name())
     })
 }
 
@@ -593,6 +596,18 @@ mod tests {
         let def = crate::find_effect(&d.effect_id()).expect("a definition from the project's copy");
         assert!(def.param("0").is_some());
         assert!(missing_reason(&d.effect_id(), Some(&d)).is_some());
+    }
+
+    #[test]
+    fn a_saved_path_is_not_looked_at_to_say_why_a_plugin_is_missing() {
+        let _turn = turn();
+        set_scanned(Vec::new());
+        // nothing is at this path: only a look at the file system could tell, and none is made
+        let gone = std::env::temp_dir().join(format!("fc-never-there-{}", std::process::id())).join("gain.clap");
+        let d = PluginDescriptor { path: gone.to_string_lossy().into_owned(), ..gain("unscanned-path") };
+        let reason = missing_reason(&d.effect_id(), Some(&d)).unwrap_or_default();
+        assert!(reason.contains("is not in your scanned plug-ins"), "{reason}");
+        assert!(!reason.contains(&d.path), "{reason}");
     }
 
     #[test]
