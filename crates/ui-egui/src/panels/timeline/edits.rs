@@ -91,14 +91,13 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 }
             }
         }
-        TimelineEdit::HeaderWidth(event) => {
-            if let EditEvent::Set { before: Mixed::Same(ColumnWidth::Fixed(before)), after: ColumnWidth::Fixed(w), .. } = event {
-                // A narrow panel draws the headers narrower than set, and Escape goes back to the drawn width: a drag
-                // that ends where it began keeps the set one.
-                let (set, drawn) = *app.tl.header_grab.get_or_insert((app.ui.timeline.header_w, *before));
-                app.ui.timeline.header_w = if (*w - drawn).abs() < 0.5 { set } else { *w };
-            }
+        TimelineEdit::HeaderWidth(EditEvent::Set { before: Mixed::Same(ColumnWidth::Fixed(before)), after: ColumnWidth::Fixed(w), .. }) => {
+            // A narrow panel draws the headers narrower than set, and Escape goes back to the drawn width: a drag that
+            // ends where it began keeps the set one.
+            let (set, drawn) = *app.tl.header_grab.get_or_insert((app.ui.timeline.header_w, *before));
+            app.ui.timeline.header_w = if (*w - drawn).abs() < 0.5 { set } else { *w };
         }
+        TimelineEdit::HeaderWidth(_) => {}
         TimelineEdit::Divider(event) => {
             if let Some(share) = event.landed() {
                 app.ui.timeline.split = *share;
