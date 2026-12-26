@@ -3758,3 +3758,5 @@
 	{added} added to the export queue	{added} aggiunti alla coda di esportazione
 	{added} added to the export queue, {skipped} skipped: {details}	{added} aggiunti alla coda di esportazione, {skipped} saltati: {details}
 	bin must be a Project bin id, not {value}	Il raccoglitore deve essere un ID di raccoglitore del progetto, non {value}
+	Warning: {warning}	Avviso: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	All’esportazione mancano i sottotitoli: {error}

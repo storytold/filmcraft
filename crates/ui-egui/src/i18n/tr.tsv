@@ -3658,3 +3658,5 @@
 	Enable hardware two-pass / multipass rate control	Donanımsal iki geçişli / çok geçişli bit hızı kontrolünü etkinleştir
 	Enable spatial adaptive quantization	Uzamsal uyarlamalı nicelemeyi etkinleştir
 	Enable lookahead frame analysis	İleri bakışlı kare analizini etkinleştir
+	Warning: {warning}	Uyarı: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	Dışa aktarımda altyazılar eksik: {error}

@@ -617,6 +617,7 @@ impl MkvSource {
                 // tracks that hold no blocks
                 dolby_vision: t.dolby_vision,
                 dolby_vision_switches: false,
+                field_order: crate::video::matroska_field_order(v.flag_interlaced, v.field_order),
             })
         });
         let video = video.transpose()?;
@@ -868,6 +869,14 @@ impl MediaSource for MkvSource {
         let target = from_tick(&self.file.tracks[ti], rate, t, self.snap);
         let late = filmcraft_media::cancel::catch_up().map(|m| from_tick(&self.file.tracks[ti], rate, t - m, self.snap));
         Ok(self.video.frame_late_unturned(&MkvVideo { src: self, track: ti }, target, late)?)
+    }
+
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let Some(ti) = self.vtrack else { return false };
+        let t = req.time.max(Tick::ZERO);
+        let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
+        let target = from_tick(&self.file.tracks[ti], rate, t, self.snap);
+        filmcraft_media::optional::read(|| self.video.has_cached(&MkvVideo { src: self, track: ti }, target))
     }
 
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {

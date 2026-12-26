@@ -4256,6 +4256,7 @@ dependencies = [
  "image",
  "log",
  "rayon",
+ "same-file",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4494,6 +4495,7 @@ version = "0.21.1"
 dependencies = [
  "chrono",
  "png 0.18.1",
+ "rustix 1.1.6",
  "tempfile",
 ]
 

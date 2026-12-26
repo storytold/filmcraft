@@ -420,6 +420,7 @@ impl Session {
         if reads.is_empty() {
             return Ok(json!({"refreshed": []}));
         }
+        let before_project = self.project.clone();
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
         for (id, path, info, record, src) in fresh {
@@ -441,6 +442,7 @@ impl Session {
         // from that file is stale. Its identity is kept: Make Offline trusts it as the file the
         // project imported or linked.
         self.give_reads(reads);
+        self.note_item_lifetimes(&before_project);
         self.bump_view();
         Ok(json!({"refreshed": refreshed.iter().map(|i| i.0).collect::<Vec<_>>()}))
     }

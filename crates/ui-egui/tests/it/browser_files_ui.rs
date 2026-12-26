@@ -176,7 +176,7 @@ fn picked_browser_files_reach_the_intake() {
     d.frames(2);
     let dropped = d.answer_with_handle("Cut.fcproj", 7);
     assert_eq!(dropped.iter().map(|f| f.handle.as_ref().map(|h| h.key)).collect::<Vec<_>>(), [Some(7)]);
-    assert_eq!(d.app().take_pending_import(7), None, "a picked project opens, it is not imported");
+    assert_eq!(d.app().take_pending_import(7), filmcraft_ui_egui::ImportPick::Dropped, "a picked project opens, it is not imported");
 
     let item = d.app().session.state.active_sequence.unwrap();
     d.app().session.state.project_selection = vec![item];
@@ -187,5 +187,5 @@ fn picked_browser_files_reach_the_intake() {
     assert_eq!(d.app().pending_relink(), None, "the pick is answered");
     assert_eq!(d.app().take_relink_pick(7), None, "only the file that answered relinks");
     let hint = d.app().take_relink_pick(8);
-    assert_eq!(hint.map(|(command, params)| (command, params["item"].as_u64())), Some(("media.attachProxies".to_string(), Some(item.0))));
+    assert_eq!(hint.map(|hint| (hint.command, hint.params["item"].as_u64())), Some(("media.attachProxies".to_string(), Some(item.0))));
 }

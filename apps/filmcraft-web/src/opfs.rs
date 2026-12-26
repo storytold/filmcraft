@@ -68,9 +68,15 @@ pub fn write(rel: String, data: Vec<u8>) {
     write_then(rel, data, None);
 }
 
+/// The queue key for an OPFS path: the file resolver ignores empty parts, so the queue must too.
+fn queue_key(rel: &str) -> String {
+    rel.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/")
+}
+
 /// [`write`], then call `done` with whether it succeeded. A write replaced by a newer one to the
 /// same path reports the newer one's result.
 pub fn write_then(rel: String, data: Vec<u8>, done: Option<Done>) {
+    let rel = queue_key(&rel);
     let start = QUEUE.with(|q| {
         let mut q = q.borrow_mut();
         let e = q.0.entry(rel).or_default();

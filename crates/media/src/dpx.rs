@@ -96,7 +96,18 @@ impl Components {
 /// decoding a pixel.
 pub fn geometry(bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
     let info = craft_dpx::probe(bytes, &Limits::default()).ok()?;
-    Some((info.width, info.height, Orientation::NoTransforms))
+    let (flip_x, flip_y) = info.flips()?;
+    Some((info.width, info.height, orientation(flip_x, flip_y)))
+}
+
+/// The EXIF orientation that records the flips [`decode`] applied to the stored rows and columns.
+fn orientation(flip_x: bool, flip_y: bool) -> Orientation {
+    match (flip_x, flip_y) {
+        (false, false) => Orientation::NoTransforms,
+        (true, false) => Orientation::FlipHorizontal,
+        (false, true) => Orientation::FlipVertical,
+        (true, true) => Orientation::Rotate180,
+    }
 }
 
 /// Decode the first image element of a DPX file to straight-alpha RGBA8, top row first.
@@ -142,7 +153,7 @@ pub fn decode(name: &str, bytes: &[u8]) -> Result<Raster> {
         }
     }
     let has_alpha = components.has_alpha() && rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
-    Ok(Raster { width: info.width, height: info.height, rgba, has_alpha, orientation: Orientation::NoTransforms })
+    Ok(Raster { width: info.width, height: info.height, rgba, has_alpha, orientation: orientation(flip_x, flip_y) })
 }
 
 #[cfg(test)]

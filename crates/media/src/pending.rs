@@ -18,12 +18,21 @@ thread_local! {
     static AVAILABLE: Cell<Option<u64>> = const { Cell::new(None) };
     /// First unavailable chunk the last deferral requested, when its reader reports ranges.
     static REQUESTED_CHUNK: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Order of the current deferral on this thread; a restored state keeps its earlier order.
+    static SEQ: Cell<u64> = const { Cell::new(0) };
+    static NEXT_SEQ: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Record that a read on this thread could not be served yet (its data is being fetched).
 pub fn mark() {
     AVAILABLE.with(|a| a.set(None));
     REQUESTED_CHUNK.with(|c| c.set(None));
+    let seq = NEXT_SEQ.with(|n| {
+        let seq = n.get().wrapping_add(1);
+        n.set(seq);
+        seq
+    });
+    SEQ.with(|s| s.set(seq));
     PENDING.with(|p| p.set(true));
 }
 
@@ -35,6 +44,38 @@ pub fn is_set() -> bool {
 /// Return and clear the flag.
 pub fn take() -> bool {
     PENDING.with(|p| p.replace(false))
+}
+
+/// This thread's deferral state, as [`save`] took it.
+pub struct Saved {
+    pending: bool,
+    available: Option<u64>,
+    chunk: Option<u64>,
+    seq: u64,
+}
+
+/// Takes this thread's deferral state (flag, available bytes, requested chunk), leaving none: what
+/// runs next tells its own deferrals from the ones before it, and [`restore`] puts them back.
+pub fn save() -> Saved {
+    Saved {
+        pending: PENDING.with(|p| p.replace(false)),
+        available: AVAILABLE.with(|a| a.replace(None)),
+        chunk: REQUESTED_CHUNK.with(|c| c.replace(None)),
+        seq: SEQ.with(|s| s.replace(0)),
+    }
+}
+
+/// Puts back a state [`save`] took, replacing whatever is set now.
+pub fn restore(s: Saved) {
+    PENDING.with(|p| p.set(s.pending));
+    AVAILABLE.with(|a| a.set(s.available));
+    REQUESTED_CHUNK.with(|c| c.set(s.chunk));
+    SEQ.with(|seq| seq.set(s.seq));
+}
+
+/// Order of the last deferral whose state is currently in place.
+pub(crate) fn deferral_seq() -> u64 {
+    SEQ.with(Cell::get)
 }
 
 /// Bytes the last deferral on this thread reported available, when its reader counts them: a
@@ -91,5 +132,19 @@ mod tests {
         assert!(take());
         let _ = would_block();
         assert_eq!(available_bytes(), None, "a reader without a count clears the previous one");
+    }
+
+    #[test]
+    fn restore_puts_back_what_save_took() {
+        let _ = take();
+        let _ = would_block_with_request(5, 7);
+        let saved = save();
+        assert!(!is_set(), "save leaves none");
+        assert_eq!((available_bytes(), requested_chunk()), (None, None));
+        let _ = would_block_with(9);
+        restore(saved);
+        assert!(is_set());
+        assert_eq!((available_bytes(), requested_chunk()), (Some(5), Some(7)));
+        assert!(take());
     }
 }

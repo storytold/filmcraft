@@ -320,7 +320,8 @@ fn a_refused_relink_pick_keeps_the_open_picks_relink_hint() {
     d.exec("project.select", json!({"items": [second]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "media.attachProxies"}))["ok"], false);
     d.frames(2);
-    assert_eq!(d.app().pending_relink(), Some(&("media.attachProxies".to_string(), json!({"item": first}))));
+    let hint = d.app().pending_relink().expect("the open pick keeps its hint");
+    assert_eq!((hint.command.as_str(), hint.params.clone()), ("media.attachProxies", json!({"item": first})));
 }
 
 /// Attach Proxies with several clips selected asks for several files at once and attaches each

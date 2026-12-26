@@ -224,6 +224,15 @@ impl filmcraft_isobmff::ByteSource for ReaderSrc {
     }
 }
 
+/// Whether FilmCraft's own decoder can read the track `entry` describes: everything but
+/// field-coded (PAFF / MBAFF) H.264, which the software H.264 decoder refuses.
+fn software_decodes(entry: &filmcraft_isobmff::SampleEntry) -> bool {
+    !matches!(
+        filmcraft_codecs::hw::NalStreamInfo::from_entry(entry),
+        Some(Ok(n)) if n.codec == filmcraft_codecs::hw::NalCodec::H264 && n.interlaced
+    )
+}
+
 /// MP4/MOV with a WebCodecs-decodable video track → [`WcSource`].
 pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<Result<SharedSource, MediaError>> {
     if !filmcraft_codecs::mp4::sniff(head) {
@@ -244,6 +253,13 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     // the description the samples name for their decoder, as Mp4Source makes its decoder from —
     // not necessarily the first in the file
     let Some(entry) = file.tracks.get(track).and_then(|t| t.decoded_entry()) else { return Some(Ok(inner)) };
+    // The browser decoder returns the coded picture; a track whose clean aperture actually crops
+    // comes from FilmCraft's decoder, which cuts it before the fields are deinterlaced, when that
+    // decoder can read it. It can't read field-coded H.264, so such a track keeps the browser path
+    // (uncropped) instead of becoming unreadable.
+    if filmcraft_codecs::mp4::track_clean_aperture_crops(&file, track) && software_decodes(entry) {
+        return Some(Ok(inner));
+    }
     let fourcc = entry.format.to_string();
     let Some((family, codec, description)) = codec_string(&entry.codec, &fourcc) else { return Some(Ok(inner)) };
     if !SUPPORTED.with(|s| s.borrow().contains(&family)) {
@@ -280,7 +296,8 @@ struct Config {
     description: Option<Vec<u8>>,
     width: u32,
     height: u32,
-    /// Clockwise quarter turns from the track matrix, applied to decoded frames.
+    /// Clockwise quarter turns from the track matrix, applied by `video_frame` or left to the caller
+    /// (`video_frame_unturned`); the cached pictures are as decoded.
     rotation: u8,
     color: filmcraft_color::ColorInfo,
     par: (u32, u32),
@@ -412,6 +429,7 @@ impl Session {
                     errors.set(true);
                 }
                 lo.set(now_ms());
+                crate::fs::notify_data();
                 crate::repaint();
             });
         });
@@ -419,6 +437,7 @@ impl Session {
         let on_error = Closure::<dyn FnMut(JsValue)>::new(move |err: JsValue| {
             log::warn!("WebCodecs decoder error: {err:?}");
             e.set(true);
+            crate::fs::notify_data();
             crate::repaint();
         });
         let init = obj(&[("output", on_output.as_ref().clone()), ("error", on_error.as_ref().clone())]);
@@ -583,6 +602,7 @@ impl WcSource {
                     wasm_bindgen_futures::spawn_local(async move {
                         let _ = JsFuture::from(p).await;
                         f.set(false);
+                        crate::fs::notify_data();
                         crate::repaint();
                     });
                 } else {
@@ -601,7 +621,6 @@ impl WcSource {
             std::mem::take(&mut *s.out.borrow_mut())
         });
         for (pts, f) in out {
-            let f = if self.config.rotation != 0 { f.rotated(self.config.rotation) } else { f };
             c.frames.insert(pts, Arc::new(f));
         }
         while c.frames.len() > CACHE_FRAMES {
@@ -635,10 +654,17 @@ impl MediaSource for WcSource {
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
+        let (f, turns) = self.video_frame_unturned(req)?;
+        Ok(if turns % 4 == 0 { f } else { Arc::new(f.rotated(turns)) })
+    }
+
+    /// The picture as decoded, with the track's rotation as the turns still to apply. The fallback to
+    /// FilmCraft's decoder goes through `Mp4Source`, which also honours [`filmcraft_media::coded`].
+    fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
         let mut c = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if c.failed {
             drop(c);
-            return self.inner.video_frame(req);
+            return self.inner.video_frame_unturned(req);
         }
         let t = &self.file.tracks[self.track];
         let n = t.samples.len();
@@ -648,14 +674,14 @@ impl MediaSource for WcSource {
         let want = t.samples[i].pts;
         self.collect(&mut c, want);
         if let Some(f) = c.frames.get(&want) {
-            return Ok(f.clone());
+            return Ok((f.clone(), self.config.rotation));
         }
         match self.drive(i, want) {
             Drive::ReadError(e) => Err(MediaError::Io(format!("{}: {e}", self.info.name))),
             Drive::Waiting => {
                 self.collect(&mut c, want);
                 if let Some(f) = c.frames.get(&want) {
-                    return Ok(f.clone());
+                    return Ok((f.clone(), self.config.rotation));
                 }
                 filmcraft_media::pending::mark();
                 Err(MediaError::Decode("WebCodecs: decoding".into()))
@@ -665,9 +691,27 @@ impl MediaSource for WcSource {
                 FALLBACKS.with(|f| f.set(f.get() + 1));
                 c.failed = true;
                 drop(c);
-                self.inner.video_frame(req)
+                self.inner.video_frame_unturned(req)
             }
         }
+    }
+
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let mut c = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if c.failed {
+            drop(c);
+            return self.inner.frame_read_without_restart(req);
+        }
+        let t = &self.file.tracks[self.track];
+        let n = t.samples.len();
+        if n == 0 {
+            return false;
+        }
+        let target = req.time.max(Tick::ZERO).to_rational_round(1, t.timescale.max(1) as i64);
+        let i = t.sample_at_presentation_time(target).unwrap_or(n - 1).min(n - 1);
+        let want = t.samples[i].pts;
+        self.collect(&mut c, want);
+        c.frames.contains_key(&want)
     }
 
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {

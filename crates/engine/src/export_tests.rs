@@ -1996,3 +1996,38 @@ fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
     assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
     assert_eq!(implied_cqp.qp, Some(28));
 }
+
+#[test]
+fn an_export_publishes_through_the_host_write_token() {
+    use std::sync::{Arc, Mutex};
+    struct Guarded(Mutex<Vec<(String, u64)>>);
+    impl crate::Services for Guarded {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            panic!("a guarded export must not publish through the unguarded writer");
+        }
+        fn export_write_token(&self) -> Option<u64> {
+            Some(42)
+        }
+        fn write_export_file(&self, path: &str, _data: &[u8], token: u64) -> std::io::Result<()> {
+            self.0.lock().unwrap().push((path.to_owned(), token));
+            Ok(())
+        }
+        fn export_in_memory(&self) -> bool {
+            true
+        }
+    }
+    let files = Arc::new(Guarded(Mutex::new(Vec::new())));
+    let mut s = Session::new(files.clone());
+    s.execute("file.newSequence", json!({"name": "Token", "fps": 25, "width": 16, "height": 16, "video": 1, "audio": 1})).unwrap();
+    s.execute("file.exportMedia", json!({"format": "wav", "path": "/exports/token.wav", "wait": true})).unwrap();
+    assert_eq!(*files.0.lock().unwrap(), [("/exports/token.wav".to_owned(), 42)]);
+}
+
+#[test]
+fn a_sink_hosts_virtual_paths_keep_their_forward_slashes() {
+    assert_eq!(crate::export_tools::expand_home_as("/exports/a.wav", false), "/exports/a.wav");
+    assert_eq!(crate::export_tools::expand_home_as("/exports/a.wav", true), "\\exports\\a.wav");
+}

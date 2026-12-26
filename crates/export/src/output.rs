@@ -11,6 +11,44 @@ impl std::fmt::Debug for OutputSink {
     }
 }
 
+/// Atomically publishes a set of new files for an exclusive in-memory export: all files are
+/// offered or none, so a collision cannot deliver a prefix.
+#[derive(Clone)]
+pub struct SinkExclusiveBatch(pub Arc<dyn Fn(&[(String, Vec<u8>)]) -> std::io::Result<()> + Send + Sync>);
+
+impl std::fmt::Debug for SinkExclusiveBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SinkExclusiveBatch")
+    }
+}
+
+/// Atomically moves host-staged export files `(staging key, final path)` into their final paths:
+/// either every path is published or none. The host must not copy the payloads, so staging can be
+/// published without loading a whole sequence back into memory.
+#[derive(Clone)]
+pub struct SinkExclusiveStaged(pub Arc<dyn Fn(&[(String, String)]) -> std::io::Result<()> + Send + Sync>);
+
+impl std::fmt::Debug for SinkExclusiveStaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SinkExclusiveStaged")
+    }
+}
+
+/// Host-backed temporary staging for a filesystem-free sink (still sequences over the memory
+/// budget on the browser). Each closure addresses a host-private staging key, never a public path.
+#[derive(Clone)]
+pub struct SinkStaging {
+    pub write: Arc<dyn Fn(&str, &[u8]) -> std::io::Result<()> + Send + Sync>,
+    pub read: Arc<dyn Fn(&str) -> std::io::Result<Vec<u8>> + Send + Sync>,
+    pub remove: Arc<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>,
+}
+
+impl std::fmt::Debug for SinkStaging {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SinkStaging")
+    }
+}
+
 /// How an audio-only export codes its samples.
 pub(crate) enum AudioWriter {
     Pcm(pcm::PcmContainer),

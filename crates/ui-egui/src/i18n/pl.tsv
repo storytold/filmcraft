@@ -3653,3 +3653,5 @@
 	Enable hardware two-pass / multipass rate control	Włącz sprzętową kontrolę przepływności dwu-/wieloprzebiegową
 	Enable spatial adaptive quantization	Włącz przestrzenną kwantyzację adaptacyjną
 	Enable lookahead frame analysis	Włącz analizę klatek z wyprzedzeniem
+	Warning: {warning}	Ostrzeżenie: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	W eksporcie brakuje napisów: {error}

@@ -3731,3 +3731,5 @@
 	{added} added to the export queue	{added} ditambahkan ke antrean ekspor
 	{added} added to the export queue, {skipped} skipped: {details}	{added} ditambahkan ke antrean ekspor, {skipped} dilewati: {details}
 	bin must be a Project bin id, not {value}	Bin harus berupa ID bin Proyek, bukan {value}
+	Warning: {warning}	Peringatan: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	Ekspor tidak memiliki takarir: {error}

@@ -30,6 +30,47 @@ pub fn sniff(head: &[u8]) -> bool {
     craft_media::mxf::sniff(head)
 }
 
+/// The field order declared in a ProRes picture's frame header. A picture still being fetched
+/// (`WouldBlock`) fails the open; one that can't be read says nothing.
+fn prores_field_order(file: &MxfFile, bytes: &crate::Src, track: usize) -> crate::Result<Option<filmcraft_media::FieldOrder>> {
+    if file.tracks[track].samples.first().is_some_and(|s| u64::from(s.size) > crate::MAX_SAMPLE_BYTES) {
+        return Ok(None);
+    }
+    let sample = match file.read_sample(bytes, track, 0) {
+        Err(craft_media::mxf::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
+        Ok(sample) => sample,
+        Err(_) => return Ok(None),
+    };
+    let Ok(header) = craft_video::prores::probe(&sample) else { return Ok(None) };
+    Ok(Some(match header.interlace {
+        craft_video::prores::Interlace::Progressive => filmcraft_media::FieldOrder::Progressive,
+        craft_video::prores::Interlace::TopFieldFirst => filmcraft_media::FieldOrder::UpperFirst,
+        craft_video::prores::Interlace::BottomFieldFirst => filmcraft_media::FieldOrder::LowerFirst,
+    }))
+}
+
+/// The field order declared in a DNx frame header. A picture still being fetched (`WouldBlock`)
+/// fails the open; one that can't be read says nothing. A frame-coded interlaced picture does not
+/// declare which field is first.
+fn dnx_field_order(file: &MxfFile, bytes: &crate::Src, track: usize) -> crate::Result<Option<filmcraft_media::FieldOrder>> {
+    if file.tracks[track].samples.first().is_some_and(|s| u64::from(s.size) > crate::MAX_SAMPLE_BYTES) {
+        return Ok(None);
+    }
+    let sample = match file.read_sample(bytes, track, 0) {
+        Err(craft_media::mxf::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
+        Ok(sample) => sample,
+        Err(_) => return Ok(None),
+    };
+    let Ok(header) = craft_video::dnx::probe(&sample) else { return Ok(None) };
+    Ok(match (header.interlaced, header.frame_encoding, header.field) {
+        (false, _, _) => Some(filmcraft_media::FieldOrder::Progressive),
+        (true, _, craft_video::dnx::FieldCode::Field1) => Some(filmcraft_media::FieldOrder::UpperFirst),
+        (true, false, craft_video::dnx::FieldCode::Field2) => Some(filmcraft_media::FieldOrder::LowerFirst),
+        (true, _, craft_video::dnx::FieldCode::Field2) => Some(filmcraft_media::FieldOrder::UpperFirst),
+        (true, _, craft_video::dnx::FieldCode::Frame) => None,
+    })
+}
+
 /// CinemaDNG pictures of an MXF file.
 struct DngPictures {
     /// Developed pictures by (stored index, reduced-resolution level).
@@ -210,6 +251,23 @@ fn start_frames(tc: &Timecode, rate: FrameRate) -> i64 {
 
 /// [`avc_presentation_order`] over the first `cap` bytes of every picture, read lazily one at a
 /// time. A failed read is an error; `Ok(None)` means only that a slice header was unreadable.
+/// The picture order of an AVC track that has B pictures, read from its slice headers: `None`
+/// when the stream stores its pictures in display order.
+fn avc_picture_order(name: &str, r: &dyn filmcraft_media::ByteReader, t: &craft_media::mxf::EssenceTrack) -> crate::Result<Option<Vec<i64>>> {
+    // Only the slice headers are needed. The first picture of a stream has its parameter sets and
+    // SEI in front of the slice, so read a short head of every picture first and the long one only
+    // if some slice header does not fit.
+    let order = match avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD)? {
+        Some(o) => Some(o),
+        None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
+        None => avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD_MAX)?,
+    };
+    if order.is_none() {
+        log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order");
+    }
+    Ok(order)
+}
+
 fn avc_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample], cap: usize) -> crate::Result<Option<Vec<i64>>> {
     let mut failed = None;
     let heads = samples.iter().map_while(|s| match filmcraft_media::reader::read_range(r, s.offset, (s.size as usize).min(cap)) {
@@ -333,6 +391,44 @@ fn cinema_dng_codec(probe: Option<&DngProbe>, dng: &mut Option<DngPictures>, uns
     }
 }
 
+/// The PCM sound tracks of the MXF file that share the first track's sample rate.
+fn mxf_audio(file: &MxfFile, atracks: &[usize]) -> crate::Result<(Option<AudioStreamInfo>, u64, Vec<(usize, u64)>)> {
+    let mut audio = None;
+    let mut combined = Vec::new();
+    let mut aframes = u64::MAX;
+    if let Some(&a0) = atracks.first() {
+        let si0 = file.tracks[a0].sound.clone().unwrap_or_default();
+        let rate = si0.sample_rate;
+        let mut channels: u32 = 0;
+        for &ai in atracks {
+            let t = &file.tracks[ai];
+            let Some(si) = t.sound.as_ref() else { continue };
+            if si.sample_rate != rate {
+                continue;
+            }
+            let (n, d) = t.samples_per_edit_unit();
+            let first = (t.first_edit_unit() as i128 * n as i128 / d.max(1) as i128) as u64;
+            let stored = t.stored_sample_frames().saturating_sub(first);
+            let presented = t.duration.map_or(stored, |du| ((du as i128 * n as i128 / d.max(1) as i128) as u64).min(stored));
+            aframes = aframes.min(presented);
+            let next = channels.checked_add(si.channels.max(1)).ok_or_else(|| CodecError::Unsupported("MXF: combined audio channel count overflows".into()))?;
+            if next > filmcraft_media::MAX_AUDIO_CHANNELS {
+                return Err(CodecError::Unsupported(format!("MXF: combined audio exceeds {} channels", filmcraft_media::MAX_AUDIO_CHANNELS)));
+            }
+            channels = next;
+            combined.push((ai, first));
+        }
+        let sr = if rate.is_valid() { (rate.num as f64 / rate.den as f64).round() as u32 } else { 48_000 };
+        if let Ok((sr, channels)) = filmcraft_media::bounded_audio_dimensions(sr, channels) {
+            audio = Some(AudioStreamInfo { sample_rate: sr, channels, codec: file.tracks[a0].codec.name().into(), bits_per_sample: Some(si0.bits) });
+        }
+    }
+    if aframes == u64::MAX {
+        aframes = 0;
+    }
+    Ok((audio, aframes, combined))
+}
+
 impl MxfSource {
     pub fn open(name: &str, bytes: Arc<[u8]>) -> crate::Result<Self> {
         Self::open_reader(name, Arc::new(filmcraft_media::reader::MemReader(bytes)))
@@ -371,34 +467,35 @@ impl MxfSource {
             let p = t.picture.clone().unwrap_or_default();
             vpts = t.samples.iter().map(|s| s.pts).collect();
             vorder = t.display_order.clone();
-            if t.needs_reorder && matches!(t.codec, Codec::Avc { .. }) {
-                // Only the slice headers are needed. The first picture of a stream has its
-                // parameter sets and SEI in front of the slice, so read a short head of every
-                // picture first and the long one only if some slice header does not fit.
-                let order = match avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD)? {
-                    Some(o) => Some(o),
-                    None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
-                    None => avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD_MAX)?,
-                };
-                match order {
-                    Some(pts) => {
-                        vorder = vec![0; pts.len()];
-                        for (s, &d) in pts.iter().enumerate() {
-                            vorder[d as usize] = s;
-                        }
-                        vpts = pts;
-                    }
-                    None => log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order"),
+            if t.needs_reorder
+                && matches!(t.codec, Codec::Avc { .. })
+                && let Some(pts) = avc_picture_order(name, &*bytes.0, t)?
+            {
+                vorder = vec![0; pts.len()];
+                for (s, &d) in pts.iter().enumerate() {
+                    vorder[d as usize] = s;
                 }
+                vpts = pts;
             }
             vfirst = t.first_edit_unit().min(vorder.len() as i64);
             let avail = vorder.len() as i64 - vfirst;
             vcount = t.duration.map_or(avail, |d| d.min(avail)).max(0);
             let rate = if t.edit_rate.is_valid() { FrameRate::new(t.edit_rate.num as i64, t.edit_rate.den as i64) } else { FrameRate::FPS_25 };
-            // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture
-            let mpeg = (t.codec == Codec::Mpeg2)
-                .then(|| file.read_sample(&bytes, vi, 0).ok())
-                .flatten()
+            // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture. A picture still being fetched
+            // (`WouldBlock`) fails the open, so that it is opened again once the bytes are there, instead of
+            // opening without its codec, size and field order. One that can't be read says nothing.
+            let first_picture = if t.codec == Codec::Mpeg2 && t.samples.first().is_some_and(|s| u64::from(s.size) > crate::MAX_SAMPLE_BYTES) {
+                None
+            } else {
+                match (t.codec == Codec::Mpeg2).then(|| file.read_sample(&bytes, vi, 0)) {
+                    Some(Err(craft_media::mxf::Error::Io(e))) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        return Err(CodecError::Container(e.to_string()));
+                    }
+                    Some(r) => r.ok(),
+                    None => None,
+                }
+            };
+            let mpeg = first_picture
                 .and_then(|s| Some((craft_video::mpeg2::probe(&s)?, craft_video::mpeg2::scan_access_unit(&s), crate::video::mpeg2_sequence_header(&s)?)));
             let dng_probe = (t.codec == Codec::CinemaDng).then(|| probe_cinema_dng(&file, &bytes, vi, name));
             let (w, h) = match (&mpeg, &dng_probe) {
@@ -438,6 +535,7 @@ impl MxfSource {
                 _ => "",
             };
             let mut pixel_format = if p.component_depth > 0 && !chroma.is_empty() { format!("YUV {chroma} {}-bit", p.component_depth) } else { String::new() };
+            let mut field_order = None;
             if let Some((info, au, header)) = &mpeg {
                 let fo = au.pictures.first().and_then(|(ph, pce)| {
                     let pce = pce.as_ref()?;
@@ -449,7 +547,15 @@ impl MxfSource {
                     })
                 });
                 pixel_format = crate::video::mpeg2_pixel_format(info, fo);
+                // only a picture with a coding extension declares its scan
+                let declared = au.pictures.first().is_some_and(|(_, pce)| pce.is_some());
+                field_order = declared.then(|| crate::video::mpeg2_field_order(fo));
                 mpeg2_header = header.clone();
+            }
+            if field_order.is_none() && matches!(t.codec, Codec::ProRes { .. }) {
+                field_order = prores_field_order(&file, &bytes, vi)?;
+            } else if field_order.is_none() && matches!(t.codec, Codec::Vc3) {
+                field_order = dnx_field_order(&file, &bytes, vi)?;
             }
             // CinemaDNG (developed: `dng` is set exactly when the probe succeeded)
             let (color, assumed) = if let Some(Ok((_, _, pf, _))) = &dng_probe {
@@ -480,43 +586,11 @@ impl MxfSource {
                 color_assumed: Some(assumed),
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order,
             });
         }
         // Audio: all PCM sound tracks of the first track's rate, channels in track order
-        let mut audio = None;
-        let mut combined = Vec::new();
-        let mut aframes = u64::MAX;
-        if let Some(&a0) = atracks.first() {
-            let si0 = file.tracks[a0].sound.clone().unwrap_or_default();
-            let rate = si0.sample_rate;
-            let mut channels: u32 = 0;
-            for &ai in &atracks {
-                let t = &file.tracks[ai];
-                let Some(si) = t.sound.as_ref() else { continue };
-                if si.sample_rate != rate {
-                    continue;
-                }
-                let (n, d) = t.samples_per_edit_unit();
-                let first = (t.first_edit_unit() as i128 * n as i128 / d.max(1) as i128) as u64;
-                let stored = t.stored_sample_frames().saturating_sub(first);
-                let presented = t.duration.map_or(stored, |du| ((du as i128 * n as i128 / d.max(1) as i128) as u64).min(stored));
-                aframes = aframes.min(presented);
-                let next =
-                    channels.checked_add(si.channels.max(1)).ok_or_else(|| CodecError::Unsupported("MXF: combined audio channel count overflows".into()))?;
-                if next > filmcraft_media::MAX_AUDIO_CHANNELS {
-                    return Err(CodecError::Unsupported(format!("MXF: combined audio exceeds {} channels", filmcraft_media::MAX_AUDIO_CHANNELS)));
-                }
-                channels = next;
-                combined.push((ai, first));
-            }
-            let sr = if rate.is_valid() { (rate.num as f64 / rate.den as f64).round() as u32 } else { 48_000 };
-            if let Ok((sr, channels)) = filmcraft_media::bounded_audio_dimensions(sr, channels) {
-                audio = Some(AudioStreamInfo { sample_rate: sr, channels, codec: file.tracks[a0].codec.name().into(), bits_per_sample: Some(si0.bits) });
-            }
-        }
-        if aframes == u64::MAX {
-            aframes = 0;
-        }
+        let (audio, aframes, combined) = mxf_audio(&file, &atracks)?;
         let duration = match (&video, &audio) {
             (Some(v), _) => v.frame_rate.tick_of(vcount),
             (None, Some(a)) => Tick::from_units(aframes as i64, a.sample_rate as i64),
@@ -650,6 +724,19 @@ impl MediaSource for MxfSource {
         let late = filmcraft_media::cancel::catch_up().map(|m| self.vfirst + rate.frame_at(req.time - m));
         let frame = self.video.frame_late(&MxfVideo { src: self, track: ti }, self.vfirst + f, late)?;
         Ok(frame)
+    }
+
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let Some(ti) = self.vtrack else { return false };
+        if self.dng.is_some() {
+            return true;
+        }
+        if self.unsupported.is_some() || self.vcount == 0 {
+            return false;
+        }
+        let rate = self.info.frame_rate();
+        let f = rate.frame_at(req.time.max(Tick::ZERO)).clamp(0, self.vcount - 1);
+        self.video.has_cached(&MxfVideo { src: self, track: ti }, self.vfirst + f)
     }
 
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
@@ -914,6 +1001,33 @@ mod tests {
         let samples = [craft_media::mxf::Sample { offset: 0, size: 100, pts: 0, key: true, b_picture: false }];
         let e = avc_order_from_samples(&Failing, &samples, AVC_ORDER_HEAD).unwrap_err();
         assert!(matches!(e, CodecError::Container(ref m) if m.contains("disk gone")), "{e}");
+    }
+
+    /// An MPEG-2 file whose first picture is still being fetched fails the open (the caller opens it again
+    /// once the bytes are there), instead of opening unsupported and without a field order.
+    #[test]
+    fn mpeg2_mxf_waits_for_its_first_picture() {
+        use filmcraft_media::FieldOrder;
+        let Some(bytes) = crate::tests::required_fixture(
+            "mxf_mpeg2_fetch.mxf",
+            &["-f", "lavfi", "-i", "testsrc2=size=352x288:rate=25", "-t", "1", "-c:v", "mpeg2video", "-bf", "2", "-an"],
+        ) else {
+            return;
+        };
+        let whole = MxfSource::open("x.mxf", bytes.clone()).expect("open");
+        let info = whole.info().video.as_ref().expect("video");
+        assert!(info.codec.starts_with("MPEG-2"), "{}", info.codec);
+        let vi = whole.file().track_of_kind(TrackKind::Picture).expect("a picture track");
+        let at = whole.file().tracks[vi].samples[0].offset;
+
+        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
+        let _ = filmcraft_media::pending::take();
+        assert!(MxfSource::open_reader("x.mxf", reader.clone()).is_err(), "opened while its first picture was being fetched");
+        assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
+        let source = MxfSource::open_reader("x.mxf", reader).expect("open");
+        let video = source.info().video.as_ref().expect("video");
+        assert!(video.codec.starts_with("MPEG-2") && !video.codec.contains("unsupported"), "{}", video.codec);
+        assert_eq!(video.field_order, Some(FieldOrder::Progressive));
     }
 }
 

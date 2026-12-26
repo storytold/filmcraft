@@ -452,6 +452,24 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
                 tl!("Processing Options"),
                 choices([("none", tl!("None")), ("alwaysDeinterlace", tl!("Always Deinterlace")), ("flickerRemoval", tl!("Flicker Removal"))]),
             ));
+            // what each choice does, so none is taken for more than it is
+            p.push(
+                Param::read_only_text(
+                    "deinterlaceNote",
+                    "",
+                    tl!(
+                        "Always Deinterlace uses the Motion Adaptive method and detects each clip's field order from its media (Upper First when the media doesn't say). The Program monitor shows the undeinterlaced proxy only when proxies are enabled and the proxy is current and readable; otherwise, if the original is missing or unreadable, it shows an offline slate. Exports deinterlace the original when it is available; when the original is missing, an export renders an offline slate even if the monitor can show a usable proxy. Clips that show no media, such as nested sequences, are not deinterlaced."
+                    )
+                    .to_owned(),
+                )
+                .full_width()
+                .visible_when("processing", "alwaysDeinterlace"),
+            );
+            p.push(
+                Param::read_only_text("flickerNote", "", tl!("Flicker Removal is not applied yet.").to_owned())
+                    .full_width()
+                    .visible_when("processing", "flickerRemoval"),
+            );
         }
         "clip.speedDuration" => {
             p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent));
