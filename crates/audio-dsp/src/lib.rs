@@ -128,6 +128,11 @@ pub trait AudioEffect: Send {
     /// Set a parameter by id; the value is clamped to its range. Returns `false` for unknown ids.
     /// Takes effect smoothly from the next processed sample.
     fn set_param(&mut self, id: &str, value: f32) -> bool;
+    /// [`Self::set_param`] with the project's full precision, for effects whose values need it
+    /// (a hosted plug-in's stepped parameter with a large range); the others take it as `f32`.
+    fn set_param_f64(&mut self, id: &str, value: f64) -> bool {
+        self.set_param(id, value as f32)
+    }
     /// Current (target) value of a parameter.
     fn param(&self, id: &str) -> Option<f32>;
     /// Clear all internal state (delay lines, envelopes, filter memories); smoothed parameters

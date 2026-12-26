@@ -168,9 +168,12 @@ impl AudioEffect for PluginEffect {
     }
     /// `value` is the project value read as a number (a toggle 0 or 1, a choice its index).
     fn set_param(&mut self, id: &str, value: f32) -> bool {
+        self.set_param_f64(id, f64::from(value))
+    }
+    fn set_param_f64(&mut self, id: &str, value: f64) -> bool {
         let Some(&i) = self.index.get(id) else { return false };
         let Some(p) = self.params.get(i) else { return false };
-        let plain = p.plain(f64::from(value));
+        let plain = p.plain(value);
         if self.sent.get(i).is_some_and(|s| *s == plain) {
             return true;
         }
@@ -388,6 +391,56 @@ fn layout(params: &[PluginParam]) -> u64 {
 /// Sets every parameter from the (keyframed) project values at media time `t`.
 pub(crate) fn apply(d: &mut dyn AudioEffect, e: &EffectInstance, t: filmcraft_time::Tick) {
     for (id, p) in &e.params {
-        d.set_param(id, p.f64_at(t) as f32);
+        // in full precision: a stepped value past 2^24 is not rounded on its way to the plug-in
+        d.set_param_f64(id, p.f64_at(t));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use filmcraft_project::plugin::{PluginParam, PluginParamKind};
+
+    use super::*;
+
+    /// Records what it is sent; runs nothing.
+    struct Recorder(Arc<Mutex<Vec<f64>>>);
+
+    impl PluginInstance for Recorder {
+        fn set_param(&mut self, _index: usize, value: f64) {
+            self.0.lock().unwrap().push(value);
+        }
+        fn process(&mut self, _channels: &mut [&mut [f32]]) {}
+        fn reset(&mut self) {}
+        fn reusable(&self) -> bool {
+            false // never pooled by this test
+        }
+    }
+
+    #[test]
+    fn a_stepped_value_past_f32_precision_reaches_the_plugin_exactly() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let wide = PluginParam {
+            id: "count".into(),
+            name: "Count".into(),
+            min: 0.0,
+            max: 4_294_967_295.0,
+            default: 16_777_217.0,
+            kind: PluginParamKind::Number { unit: String::new(), integer: true },
+            display: Vec::new(),
+        };
+        let mut fx = PluginEffect {
+            key: (String::new(), String::new(), 48_000, 2, 0, 0),
+            params: vec![wide],
+            index: [("count".to_string(), 0)].into_iter().collect(),
+            sent: vec![0.0],
+            instance: Some(Box::new(Recorder(sent.clone()))),
+        };
+        let mut e = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        e.params.clear();
+        e.params.insert("count".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(16_777_217.0)));
+        apply(&mut fx, &e, filmcraft_time::Tick::ZERO);
+        assert_eq!(*sent.lock().unwrap(), vec![16_777_217.0]);
     }
 }
