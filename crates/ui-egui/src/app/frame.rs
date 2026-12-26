@@ -8,7 +8,7 @@ use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::shell::{AppShell, ScreenMode};
 
 use super::{FilmcraftApp, Tick, header, panels, state, updates_ui};
-use filmcraft_engine::JobKind;
+use crate::i18n::{I18N, lang};
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- frame
@@ -105,11 +105,17 @@ impl FilmcraftApp {
                         .trailing(|ui, _| {
                             let Some(job) = &job else { return };
                             let fraction = job.progress.fraction().clamp(0.0, 1.0);
-                            let verb = match job.kind {
-                                JobKind::Export | JobKind::QuickExport | JobKind::Queue => tl!("Exporting").to_string(),
-                                _ if job.label.starts_with("Downloading ") => tl!("Downloading").to_string(),
-                                _ if job.label.starts_with("Transcribe ") => tl!("Transcribing").to_string(),
-                                _ => crate::jobs::label(job),
+                            let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
+                                I18N.t(lang(), &job.label).to_string()
+                            } else if job.label.starts_with("Downloading ") {
+                                // a speech model download (G19): it is not an export
+                                tl!("Downloading").to_string()
+                            } else if let Some(clip) = job.label.strip_prefix("Stabilizing ") {
+                                format!("{} {clip}", tl!("Stabilizing"))
+                            } else if job.label.starts_with("Transcribe ") {
+                                tl!("Transcribing").to_string()
+                            } else {
+                                tl!("Exporting").to_string()
                             };
                             let progress = StatusProgress::new(format!("{verb}…"), Some(fraction))
                                 .remaining(eta)
@@ -201,13 +207,7 @@ impl FilmcraftApp {
                 }
             }
         }
-        if let Some(failure) = &self.status_auto_save {
-            if failure.to_string() == self.ui.status {
-                return crate::i18n::auto_save_error(failure);
-            }
-            self.status_auto_save = None;
-        }
-        if self.ui.status.is_empty() { self.hint_text() } else { crate::i18n::message(&self.ui.status) }
+        if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() }
     }
 
     /// The running job (export / render previews), if any; plays the rendered range when a preview

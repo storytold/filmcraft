@@ -19,8 +19,6 @@
 //! draw the requested language. Native builds offer Traditional Chinese (Taiwan), using the shared
 //! font stack's regional glyph preference.
 
-pub(crate) mod compact;
-
 use std::sync::{Arc, LazyLock};
 
 use craft::i18n::{Embedded, I18n, Lang};
@@ -135,26 +133,6 @@ pub fn in_english<R>(f: impl FnOnce() -> R) -> R {
 // Kept for readers not yet migrated: i18n::t; remove when they move to `I18N.t(lang(), ..)`
 pub fn t(text: &str) -> &str {
     I18N.t(lang(), text)
-}
-
-/// Both the destination and the diagnostic can contain ": ". Use the original
-/// arguments rather than splitting a formatted command response.
-pub(crate) fn auto_save_error(failure: &filmcraft_engine::autosave::AutoSaveFailure) -> String {
-    let Some(template) = I18N.get(lang(), "@msg", "auto-save to {path}: {error}") else {
-        return failure.to_string();
-    };
-    fmt(template, &[("path", &failure.path.to_string_lossy()), ("error", &message(&failure.error))])
-}
-
-/// Translate messages for display only. Translate nested diagnostics, never a file, track,
-/// workspace or other captured value that happens to read like an English message.
-pub(crate) fn message(text: &str) -> String {
-    I18N.message_with(lang(), text, &|_, key, value| (!matches!(key, "error" | "reason")).then(|| value.to_owned()))
-}
-
-/// Resolve the labels of hosted dialogs constructed outside a UI pass.
-pub(crate) fn dialog_words<W: craft::i18n::WordSet>() -> W {
-    W::english().localized_in(&craft::i18n::Words::from_i18n(Arc::clone(&I18N), lang()))
 }
 
 /// Like [`t`], for an English string that needs a disambiguating `context`.
@@ -358,7 +336,6 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     app.ui.language = selected.to_owned();
     set_lang(ctx, shown);
     crate::dock::retitle(&mut app.workspaces);
-    crate::panels::workspaces::refresh_edit(app, ctx, crate::panels::workspaces::Change::Language);
     crate::graphics_notice::retranslate(app, ctx);
 }
 

@@ -362,7 +362,13 @@ fn events_and_progress_panels() {
 fn progress_panel_cancels_and_hides_finished_jobs() {
     let mut d = Driver::demo();
     d.exec("events.clear", json!({}));
-    let job = filmcraft_engine::Job::new(4242, "Export demo.mp4".into(), filmcraft_engine::JobKind::Other);
+    let job = filmcraft_engine::Job {
+        id: 4242,
+        label: "Export demo.mp4".into(),
+        progress: Arc::new(Default::default()),
+        result: Arc::new(std::sync::Mutex::new(None)),
+        kind: filmcraft_engine::JobKind::Other,
+    };
     job.progress.total.store(10, std::sync::atomic::Ordering::Relaxed);
     job.progress.done.store(4, std::sync::atomic::Ordering::Relaxed);
     d.app().session.jobs.push(job.clone());

@@ -38,30 +38,6 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
-### Search Bin compatibility
-
-A Search Bin stores its query in `project.search_bins`. FilmCraft runs the query
-again when you open the bin. Changing the interface language leaves the results
-unchanged.
-
-Older bins compare only the original column text. This rule applies when the saved
-query has no `match_display_values` flag or the flag is false. Opening, renaming,
-editing and saving the bin preserve that behaviour. For example, the **Audio Info**
-value `48000 Hz - 2 ch PCM` matches **Contains** `48000 Hz - 2 ch` but fails
-**Matches** `48000 Hz - 2 ch` and **Ends With** `2 ch` because the codec follows it.
-
-Find and newly created bins also match displayed values. New bins store
-`match_display_values` as true. Both `48000 Hz - 2 ch` and `48000 Гц · 2 суваг`
-then match the same clip exactly. To use these rules for an old search, create
-a new Search Bin with the same criteria.
-
-The displayed spellings for **Media Type**, **Frame Rate** and **Audio Info**
-depend on the translations included in the build. For example, **Media Type ▸
-Matches ▸ Эвлүүлэг** finds sequences in builds that include the Mongolian label.
-This also affects **All** and **Does Not Contain**. Use the same build when
-collaborators need identical results. An older build that can read the project
-but predates this flag ignores it and can drop it on save.
-
 ### Light Leaks in older projects
 
 New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.

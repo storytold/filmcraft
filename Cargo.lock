@@ -4447,7 +4447,6 @@ dependencies = [
 name = "filmcraft-project"
 version = "0.21.1"
 dependencies = [
- "craft",
  "filmcraft-color",
  "filmcraft-geom",
  "filmcraft-media",

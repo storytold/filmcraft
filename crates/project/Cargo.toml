@@ -19,8 +19,5 @@ serde_json = { workspace = true }
 url = { workspace = true }
 thiserror = { workspace = true }
 
-[build-dependencies]
-craft.workspace = true
-
 [dev-dependencies]
 proptest = { workspace = true }

@@ -184,8 +184,6 @@ pub enum EngineError {
     /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
     #[error("{0}")]
     UnsavedChanges(String),
-    #[error(transparent)]
-    AutoSave(Arc<autosave::AutoSaveFailure>),
     #[error("{0}")]
     Other(String),
 }
@@ -650,9 +648,6 @@ pub enum Event {
     },
     Toast {
         message: String,
-        /// Display arguments only. The wire format keeps the original English message.
-        #[serde(skip)]
-        auto_save: Option<Arc<autosave::AutoSaveFailure>>,
         error: bool,
     },
     OpenSequence(ItemId),
@@ -809,19 +804,11 @@ pub enum JobKind {
     Other,
 }
 
-/// The original names stay with the job even after the queue item is removed.
-#[derive(Clone)]
-pub struct QueuedExportLabel {
-    pub sequence: String,
-    pub file: String,
-}
-
 /// A background job with shared progress.
 #[derive(Clone)]
 pub struct Job {
     pub id: u64,
     pub label: String,
-    pub queued_export: Option<QueuedExportLabel>,
     /// What the job is; job records are not saved.
     pub kind: JobKind,
     pub progress: Arc<filmcraft_export::Progress>,
@@ -831,7 +818,7 @@ pub struct Job {
 impl Job {
     /// A job record of the given kind, with fresh progress and no result.
     pub fn new(id: u64, label: String, kind: JobKind) -> Self {
-        Self { id, label, kind, queued_export: None, progress: Default::default(), result: Default::default() }
+        Self { id, label, kind, progress: Default::default(), result: Default::default() }
     }
 
     pub fn to_json(&self) -> Value {
@@ -1047,13 +1034,9 @@ impl Session {
                 {
                     self.saved_revision = revision;
                 }
-                autosave::WorkerEvent::AutoSaveFailed(failure) => {
-                    self.log.auto_save_error("autosave", failure.clone());
-                    self.events.push(Event::Toast { message: failure.to_string(), error: true, auto_save: Some(failure) });
-                }
                 autosave::WorkerEvent::Error(m) => {
                     self.log.push(panels::Level::Error, "autosave", m.clone());
-                    self.events.push(Event::Toast { auto_save: None, message: m, error: true });
+                    self.events.push(Event::Toast { message: m, error: true });
                 }
                 _ => {}
             }
@@ -1229,15 +1212,12 @@ impl Session {
         {
             let message = format!("Automatic transcription: {e}");
             self.log.push(panels::Level::Warning, id, message.clone());
-            self.events.push(Event::Toast { auto_save: None, message, error: true });
+            self.events.push(Event::Toast { message, error: true });
         }
         if self.exec_depth == 0
             && let Err(e) = &r
         {
-            match e {
-                EngineError::AutoSave(failure) => self.log.auto_save_error(id, failure.clone()),
-                _ => self.log.push(panels::Level::Error, id, e.to_string()),
-            }
+            self.log.push(panels::Level::Error, id, e.to_string());
         }
         self.sync_persistence();
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
@@ -1737,14 +1717,14 @@ impl Session {
     pub fn toast(&mut self, msg: impl Into<String>) {
         let message = msg.into();
         self.log.push(panels::Level::Info, "app", message.clone());
-        self.events.push(Event::Toast { auto_save: None, message, error: false });
+        self.events.push(Event::Toast { message, error: false });
     }
 
     /// An error message for the user (a toast, and an Events panel entry from `source`).
     pub fn error_toast(&mut self, source: &str, msg: impl Into<String>) {
         let message = msg.into();
         self.log.push(panels::Level::Error, source, message.clone());
-        self.events.push(Event::Toast { auto_save: None, message, error: true });
+        self.events.push(Event::Toast { message, error: true });
     }
 
     pub fn drain_events(&mut self) -> Vec<Event> {

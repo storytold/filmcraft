@@ -2181,7 +2181,7 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("file.autoSaveNow", "Auto Save Now", [], None, "{}", always, |s, _| {
             let per = s.persistence.as_ref().ok_or_else(|| EngineError::Other("auto-save is not running in this session".into()))?;
-            let r = per.try_auto_save_now()?;
+            let r = per.auto_save_now().map_err(EngineError::Other)?;
             s.poll_persistence();
             Ok(json!({"path": r.map(|p| p.to_string_lossy().into_owned())}))
         }),

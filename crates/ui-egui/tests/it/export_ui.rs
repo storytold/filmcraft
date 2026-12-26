@@ -340,34 +340,6 @@ fn preset_manager_search_favourite_save_apply() {
 }
 
 #[test]
-fn queued_label_preserves_arrows_in_both_names_after_removal() {
-    let mut d = Driver::new("queue-arrows");
-    let loc = d.dir.to_string_lossy().to_string();
-    d.ok("ui.set", json!({"mode":"export"}));
-    d.ok(
-        "ui.set",
-        json!({"export":{"preset":"Waveform Audio 48 kHz 16-bit","location":loc,
-        "range":"custom","customStart":0.0,"customEnd":0.25}}),
-    );
-    d.frames(3);
-    d.click("export.sendToQueue");
-    // Set the actual queue arguments after the export form sanitizes suggested file names.
-    let path = d.path("cut → v2.wav");
-    let item = &mut d.app().session.export_queue.items[0];
-    item.sequence_name = "Assembly → Final".into();
-    item.settings.path = path;
-    d.click("export.queue.start");
-    d.wait_until("the queue", |d| !d.app().session.export_queue.is_active());
-    let id = d.app().session.export_queue.items[0].job.unwrap();
-    d.app().session.export_queue.items.clear();
-    let label = |d: &mut Driver| filmcraft_ui_egui::jobs::job_views(d.app()).into_iter().find(|job| job.id == id).unwrap().label;
-    assert_eq!(label(&mut d), "Queue: Assembly → Final → cut → v2.wav");
-    d.ok("ui.menu.invoke", json!({"id":"app.language.mongolian"}));
-    d.frames(3);
-    assert_eq!(label(&mut d), "Дараалалд оруулсан эвлүүлэг «Assembly → Final» → cut → v2.wav");
-}
-
-#[test]
 fn queue_panel_send_reorder_cancel_start_retry() {
     let mut d = Driver::new("queue");
     d.ok("ui.set", json!({"mode": "export"}));

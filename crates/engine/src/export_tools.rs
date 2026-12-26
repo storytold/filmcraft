@@ -620,20 +620,9 @@ pub fn spawn_export(
     s: &mut Session,
     project: Arc<Project>,
     seq: ItemId,
-    settings: ExportSettings,
+    mut settings: ExportSettings,
     label: String,
     kind: crate::JobKind,
-    wait: bool,
-) -> Result<(u64, Option<Value>)> {
-    spawn_export_with(s, project, seq, settings, |id| crate::Job::new(id, label, kind), wait)
-}
-
-fn spawn_export_with(
-    s: &mut Session,
-    project: Arc<Project>,
-    seq: ItemId,
-    mut settings: ExportSettings,
-    make_job: impl FnOnce(u64) -> crate::Job,
     wait: bool,
 ) -> Result<(u64, Option<Value>)> {
     let format = settings.format;
@@ -655,8 +644,7 @@ fn spawn_export_with(
     }
     let sidecar = write_sidecar(s, &project, seq, &settings)?;
     let exclusive = settings.exclusive_output;
-    let job = make_job(s.next_job_id());
-    let started = start_export(s, project, seq, settings, job, wait);
+    let started = start_export(s, project, seq, settings, label, kind, wait);
     if started.is_err() {
         // The job never ran: the exclusive sidecar written above would stay behind, and a retry
         // writes another one under a new name. A failed `write_sidecar` returned before this point.
@@ -674,9 +662,10 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
 }
 
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, job: crate::Job, wait: bool) -> Result<u64> {
+fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
     let format = settings.format;
-    let id = job.id;
+    let id = s.next_job_id();
+    let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
@@ -1007,19 +996,13 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             if finished_any || !wait {
                 let failed = s.export_queue.items.iter().filter(|i| i.status == QueueStatus::Failed).count();
                 let message = if failed > 0 { format!("Export queue finished ({failed} failed)") } else { "Export queue finished".into() };
-                s.events.push(Event::Toast { auto_save: None, message, error: failed > 0 });
+                s.events.push(Event::Toast { message, error: failed > 0 });
             }
             return;
         };
         let it = s.export_queue.items[i].clone();
-        let names = crate::QueuedExportLabel { sequence: it.sequence_name, file: file_name(&it.settings.path) };
-        let make_job = |id| {
-            let label = format!("Queue: {} → {}", names.sequence, names.file);
-            let mut job = crate::Job::new(id, label, crate::JobKind::Queue);
-            job.queued_export = Some(names);
-            job
-        };
-        match spawn_export_with(s, it.project, it.sequence, it.settings, make_job, wait) {
+        let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
+        match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Encoding;
