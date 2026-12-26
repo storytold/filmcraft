@@ -183,6 +183,13 @@ pub(crate) fn identity(binary: &Path) -> Option<(u64, std::time::SystemTime)> {
     Some((m.len(), m.modified().ok()?))
 }
 
+/// [`identity`] as [`filmcraft_render::plugins::PluginHost::executable_identity`] gives it.
+pub(crate) fn identity_for_key(binary: &Path, id: Option<(u64, std::time::SystemTime)>) -> Option<(String, u64, u128)> {
+    let (len, time) = id?;
+    let nanos = time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    Some((binary.to_string_lossy().into_owned(), len, nanos))
+}
+
 /// The error for a binary that changed since it was loaded.
 pub(crate) fn changed_since_loaded(binary: &Path) -> String {
     format!("{} changed since FilmCraft loaded it; restart FilmCraft to use the new version", binary.display())

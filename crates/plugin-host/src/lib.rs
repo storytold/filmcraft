@@ -136,6 +136,15 @@ mod native {
             };
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("starting the plug-in failed".into()))
         }
+
+        fn executable_identity(&self, plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
+            match plugin.format {
+                PluginFormat::Vst3 => crate::vst3::executable_identity(Path::new(&plugin.path)),
+                PluginFormat::Clap => crate::clap::executable_identity(Path::new(&plugin.path)),
+                PluginFormat::Lv2 => crate::lv2::executable_identity(plugin),
+                PluginFormat::AudioUnit => None,
+            }
+        }
     }
 
     /// Installs the host into the renderer (call once at start-up).

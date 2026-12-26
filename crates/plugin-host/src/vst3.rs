@@ -385,6 +385,15 @@ fn module_exit(lib: &libloading::Library) {
     }
 }
 
+/// The identity of the module's binary as loaded, or as on disk while it is not loaded.
+pub(crate) fn executable_identity(bundle: &Path) -> Option<(String, u64, u128)> {
+    let exe = binary_of(bundle);
+    let list = modules().lock().unwrap_or_else(|e| e.into_inner());
+    let loaded = list.iter().find(|(p, _, _)| p == bundle).map(|(_, id, _)| *id);
+    drop(list);
+    crate::folders::identity_for_key(&exe, loaded.unwrap_or_else(|| crate::folders::identity(&exe)))
+}
+
 fn load(bundle: &Path) -> Result<Arc<Module>, String> {
     let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
     let exe = binary_of(bundle);

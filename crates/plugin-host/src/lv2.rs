@@ -453,6 +453,32 @@ pub(crate) fn scan(dir: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), S
     Ok((out, refused.into_iter().map(|r| format!("unsupported LV2 features: {r}")).collect()))
 }
 
+/// The identity of the binary the bundle's description names for `d`
+/// ([`ffi::executable_identity`]). The description is read once per bundle, plug-in and scan.
+pub(crate) fn executable_identity(d: &PluginDescriptor) -> Option<(String, u64, u128)> {
+    type Binaries = std::collections::HashMap<(String, String), Option<PathBuf>>;
+    static MEMO: std::sync::Mutex<(u64, Option<Binaries>)> = std::sync::Mutex::new((0, None));
+    let generation = filmcraft_project::plugin::generation();
+    let key = (d.path.clone(), d.uid.clone());
+    let known = {
+        let memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+        if memo.0 == generation { memo.1.as_ref().and_then(|m| m.get(&key).cloned()) } else { None }
+    };
+    let binary = match known {
+        Some(b) => b,
+        None => {
+            let b = read_bundle(Path::new(&d.path)).ok().and_then(|bs| bs.into_iter().find(|b| b.uri == d.uid)).map(|b| b.binary);
+            let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+            if memo.0 != generation {
+                *memo = (generation, None);
+            }
+            memo.1.get_or_insert_with(Default::default).insert(key, b.clone());
+            b
+        }
+    };
+    ffi::executable_identity(&binary?)
+}
+
 pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
     let bundle = read_bundle(Path::new(&d.path))?.into_iter().find(|b| b.uri == d.uid).ok_or_else(|| format!("{} is no longer in {}", d.uid, d.path))?;
     if !bundle.unsupported.is_empty() {

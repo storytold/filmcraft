@@ -571,16 +571,18 @@ fn a_clap_block_that_fails_is_told_to_the_render_and_the_next_one_runs() {
     let _ = level(&mut fx);
     assert!(fx.take_dry_block().is_none());
     fail(true);
+    // a value set while its blocks fail (the plug-in never read it)
+    fx.set_param("0", -6.0);
     let dry = level(&mut fx);
     fail(false);
     let why = fx.take_dry_block().map(|(_, w)| w.to_string());
     assert!(why.as_deref().is_some_and(|w| w.contains("could not process")), "{why:?}");
     assert!((dry + 9.03).abs() < 0.2, "the failed blocks pass through: {dry:.2} dB");
     assert!(fx.take_dry_block().is_none(), "told once");
-    // not for good: the next blocks run
+    // not for good: the next blocks run, with the value set meanwhile
     let lowered = level(&mut fx);
     assert!(fx.is_running() && fx.take_dry_block().is_none());
-    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it runs again: {lowered:.2} dB");
+    assert!((lowered + 9.03 + 6.0).abs() < 0.5, "it runs again at -6 dB: {lowered:.2} dB");
 }
 
 #[test]
@@ -786,4 +788,40 @@ fn a_clap_plugin_that_does_not_start_processing_tells_the_render_and_starts_late
     let lowered = level(&mut fx);
     assert!(fx.is_running() && fx.take_dry_block().is_none());
     assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it starts on a later block: {lowered:.2} dB");
+}
+
+#[test]
+fn the_executable_a_preview_is_keyed_on_is_the_loaded_copy() {
+    use filmcraft_render::plugins::PluginHost as _;
+    let _turn = turn();
+    let (root, report) = scanned("executable");
+    let host = filmcraft_plugin_host::Host;
+    let vst3 = root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH));
+    let files = [
+        (PluginFormat::Clap, root.join("clap/FilmCraft/test-gain.clap")),
+        (PluginFormat::Vst3, vst3),
+        (PluginFormat::Lv2, root.join("lv2/Test Gain.lv2/test-gain.so")),
+    ];
+    let later = |f: &Path, s: u64| {
+        std::fs::File::options().write(true).open(f).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(s)).unwrap()
+    };
+    for (format, file) in &files {
+        let d = find(&report, *format).clone();
+        let on_disk = host.executable_identity(&d).unwrap_or_else(|| panic!("{format:?}: an identity"));
+        assert_eq!(Path::new(&on_disk.0), file.as_path(), "{format:?}: the executable itself");
+        // not loaded yet (the scan loaded the CLAP and VST3 modules, not the LV2 binary): an
+        // update on disk is what loading would run
+        if *format == PluginFormat::Lv2 {
+            later(file, 60);
+            assert_ne!(host.executable_identity(&d), Some(on_disk.clone()), "LV2: follows the file while not loaded");
+        }
+        let loaded = {
+            let fx = running(&effect(&d, &[]));
+            assert!(fx.passing_through().is_none(), "{format:?}: {:?}", fx.passing_through());
+            host.executable_identity(&d)
+        };
+        // replaced on disk while loaded: the copy that runs (and waits in the pool) is the old one
+        later(file, 120);
+        assert_eq!(host.executable_identity(&d), loaded, "{format:?}: the loaded copy's identity");
+    }
 }

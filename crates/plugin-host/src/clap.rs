@@ -189,6 +189,15 @@ fn binary_of(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// The identity of the module's binary as loaded, or as on disk while it is not loaded.
+pub(crate) fn executable_identity(path: &Path) -> Option<(String, u64, u128)> {
+    let exe = binary_of(path);
+    let list = modules().lock().unwrap_or_else(|e| e.into_inner());
+    let loaded = list.iter().find(|(p, _, _)| p == path).map(|(_, id, _)| *id);
+    drop(list);
+    crate::folders::identity_for_key(&exe, loaded.unwrap_or_else(|| crate::folders::identity(&exe)))
+}
+
 fn load(path: &Path) -> Result<Arc<Module>, String> {
     let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
     let exe = binary_of(path);
@@ -774,12 +783,14 @@ impl PluginInstance for ClapInstance {
         // instance owns (one buffer per declared port, of its declared width), valid for `n`
         // frames, for the duration of the call.
         let status = unsafe { process(p, &data) };
-        self.events.list.clear();
         self.steady += n as i64;
         if status == CLAP_PROCESS_ERROR {
+            // the values it may not have read go again with the next block (one per parameter,
+            // the latest: the list never grows past the parameters)
             self.dry = Some("it could not process a block");
             return;
         }
+        self.events.list.clear();
         let main = &self.outs.data[0];
         let outs = main.len();
         // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through

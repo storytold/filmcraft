@@ -126,6 +126,14 @@ fn libraries() -> &'static Mutex<Vec<(PathBuf, Arc<Library>)>> {
     L.get_or_init(Default::default)
 }
 
+/// The identity of an LV2 binary as loaded, or as on disk while it is not loaded.
+pub(crate) fn executable_identity(binary: &Path) -> Option<(String, u64, u128)> {
+    let list = libraries().lock().unwrap_or_else(|e| e.into_inner());
+    let loaded = list.iter().find(|(p, _)| p == binary).map(|(_, l)| l.identity);
+    drop(list);
+    crate::folders::identity_for_key(binary, loaded.unwrap_or_else(|| identity(binary)))
+}
+
 fn open(binary: &Path) -> Result<Arc<Library>, String> {
     let mut list = libraries().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, l)) = list.iter().find(|(p, _)| p == binary) {
