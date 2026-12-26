@@ -41,6 +41,11 @@ pub struct JobView {
 
 /// Prefer a translated label for a fixed job, then match labels with counts or filenames.
 pub(crate) fn label(job: &Job) -> String {
+    // Both names can contain the arrow that separates them in the English label.
+    if let Some(names) = &job.queued_export {
+        let template = crate::i18n::I18N.get(crate::i18n::lang(), "@msg", "Queue: {sequence} → {file}");
+        return template.map_or_else(|| job.label.clone(), |text| crate::i18n::fmt(text, &[("sequence", &names.sequence), ("file", &names.file)]));
+    }
     let fixed = crate::i18n::t(&job.label);
     if fixed != job.label {
         return fixed.to_owned();

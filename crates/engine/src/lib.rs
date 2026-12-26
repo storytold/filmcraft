@@ -809,11 +809,19 @@ pub enum JobKind {
     Other,
 }
 
+/// The original names stay with the job even after the queue item is removed.
+#[derive(Clone)]
+pub struct QueuedExportLabel {
+    pub sequence: String,
+    pub file: String,
+}
+
 /// A background job with shared progress.
 #[derive(Clone)]
 pub struct Job {
     pub id: u64,
     pub label: String,
+    pub queued_export: Option<QueuedExportLabel>,
     /// What the job is; job records are not saved.
     pub kind: JobKind,
     pub progress: Arc<filmcraft_export::Progress>,
@@ -823,7 +831,7 @@ pub struct Job {
 impl Job {
     /// A job record of the given kind, with fresh progress and no result.
     pub fn new(id: u64, label: String, kind: JobKind) -> Self {
-        Self { id, label, kind, progress: Default::default(), result: Default::default() }
+        Self { id, label, kind, queued_export: None, progress: Default::default(), result: Default::default() }
     }
 
     pub fn to_json(&self) -> Value {

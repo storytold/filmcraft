@@ -59,7 +59,7 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 | `ui.inspect` | – | UI state (tool, workspace, dock, timeline view, playback, fps…); `frameNumber` and `passNumber` count the UI frames and passes drawn so far, so a client can tell whether the window has drawn since an action; `control` reports the control listener `{port, listening, error}` (`null` when neither `--control` nor a non-empty `FILMCRAFT_CONTROL_PORT` was given) |
 | `ui.docking` | – | the panel layout (craft-ui `Layout`), the focused and maximized panel, and `hitRects`: each docking gesture source drawn last frame (`{hit, rect}`) |
 | `ui.elements` | `{prefix?}` | every on-screen interactive element: id, `widgetId` (its widget ID as `ui.focus` and `ui.click` take it), label, value, rect (`status.text` carries the status bar's whole message or hint, even when the bar shows it shortened); `window` (the `n` of `panel.float.<n>`) marks an element drawn in a floating panel's own OS window, whose rect is in that window's coordinates |
-| `ui.set` | `{tool, workspace, mode, theme, focused, playbackRes, cpuPreview, timeline:{pps,scroll,fit}, program:{…}, source:{…}, panels:{scopes, timecode, reference, events, progress}, mediaBrowser:{…}, export:{…}, keyframeSelection:[…], projectTranscriptQuery}` | `cpuPreview` (`adaptive`, `performance` or `accuracy`; a label or case also works) sets the Program monitor's CPU Preview mode, like `playbackRes` sets its playback resolution; `projectTranscriptQuery` sets the Text ▸ Search query (read back as `ui.inspect` → `ui.project_transcript_query`); `keyframeSelection` replaces the Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`, `time` in media ticks; read back as `ui.inspect` → `ui.keyframe_selection`; a click on a lane keyframe selects just that one). `program` and `source` merge monitor view state (see [monitors.md](monitors.md)); `panels` merges into the panel settings (`ui.inspect` → `ui.panels`): Video Scopes `{shown: ["vectorscopeYuv"\|"vectorscopeHls"\|"histogram"\|"parade"\|"waveform"], waveformType, paradeType, colorSpace, brightness, scale, clamp, targets}`, Timecode `{rows: [{source, mode, display?}], showName}` (`display` is optional and is the Sequence Display when absent), Reference Monitor `{ganged, time, display: "composite"\|"scopes", scopes}`, Events `{level, selected}`, Progress `{showFinished}`. `export` merges Export mode state including `preset`, `settings`, `fileName`, `location`, `range`, `customStart`, `customEnd`, `openSections`, `quickOpen`, `quickPath` and `quickPreset`; setting `location` or `quickPath` makes that folder explicit, so it no longer follows later `prefs.set` changes of `general.defaultOutputFolder`. `mediaBrowser` accepts `treeWidth`, `expanded`, and `hover`. Direct UI state keys are `showHeader`, `showStatusBar`, `showMenuBar`, `status`, `graphicsNotice`, and `failedLink`. `gfxEdit` edits graphics. `transcriptExport` merges the choices Transcript Export Settings offers next: `{format: "txt"\|"docx"\|"hwpx", timecodes, speakers}`. Capture holds include `meters`, `voiceover`, `ttsHold`, `colorPanel`, `projectName`, `prefsSetError`, `aboutCredits`, `audio`, `recoveryCandidates`, `updater`, `playback`, `sourceWaveform`, and `renderBar`. `log: {level, source, message, count?}` pushes an event 1–100000 times; `holdPerf: {fps, queued} \| null` holds performance values; `speechAvailable: bool \| null` overrides the speech check for `transcript.generate` enablement shared by the menu, control channel and Text panel. |
+| `ui.set` | `{tool, workspace, workspaceId, mode, theme, focused, playbackRes, cpuPreview, timeline:{pps,scroll,fit}, program:{…}, source:{…}, panels:{scopes, timecode, reference, events, progress}, mediaBrowser:{…}, export:{…}, keyframeSelection:[…], projectTranscriptQuery}` | `cpuPreview` (`adaptive`, `performance` or `accuracy`; a label or case also works) sets the Program monitor's CPU Preview mode, like `playbackRes` sets its playback resolution; `projectTranscriptQuery` sets the Text ▸ Search query (read back as `ui.inspect` → `ui.project_transcript_query`); `keyframeSelection` replaces the Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`, `time` in media ticks; read back as `ui.inspect` → `ui.keyframe_selection`; a click on a lane keyframe selects just that one). `program` and `source` merge monitor view state (see [monitors.md](monitors.md)); `panels` merges into the panel settings (`ui.inspect` → `ui.panels`): Video Scopes `{shown: ["vectorscopeYuv"\|"vectorscopeHls"\|"histogram"\|"parade"\|"waveform"], waveformType, paradeType, colorSpace, brightness, scale, clamp, targets}`, Timecode `{rows: [{source, mode, display?}], showName}` (`display` is optional and is the Sequence Display when absent), Reference Monitor `{ganged, time, display: "composite"\|"scopes", scopes}`, Events `{level, selected}`, Progress `{showFinished}`. `export` merges Export mode state including `preset`, `settings`, `fileName`, `location`, `range`, `customStart`, `customEnd`, `openSections`, `quickOpen`, `quickPath` and `quickPreset`; setting `location` or `quickPath` makes that folder explicit, so it no longer follows later `prefs.set` changes of `general.defaultOutputFolder`. `mediaBrowser` accepts `treeWidth`, `expanded`, and `hover`. Direct UI state keys are `showHeader`, `showStatusBar`, `showMenuBar`, `status`, `graphicsNotice`, and `failedLink`. `gfxEdit` edits graphics. `transcriptExport` merges the choices Transcript Export Settings offers next: `{format: "txt"\|"docx"\|"hwpx", timecodes, speakers}`. Capture holds include `meters`, `voiceover`, `ttsHold`, `colorPanel`, `projectName`, `prefsSetError`, `aboutCredits`, `audio`, `recoveryCandidates`, `updater`, `playback`, `sourceWaveform`, and `renderBar`. `log: {level, source, message, count?}` pushes an event 1–100000 times; `holdPerf: {fps, queued} \| null` holds performance values; `speechAvailable: bool \| null` overrides the speech check for `transcript.generate` enablement shared by the menu, control channel and Text panel. |
 | `ui.dialog.set` | `{dialog, field, value}` | Set a dialog field; `presetManager` accepts `query`, `favoritesOnly`, `selected`, and `saveName`. |
 | `ui.debug.job` | `{id, label?, status?, done?, total?, error?, etaSeconds?, kind?, queueItem?}` or `{id, clear: true}` | Holds a stand-in job. `kind` is `export`, `quickExport`, `queue`, `preview`, `audioPreview`, or `other` (default); unknown names return an error listing them. `queueItem` places the named queue item in Encoding; clearing returns its items to Ready. |
 | `ui.fileDrag` | `{paths, at?, phase: hover\|drop\|cancel}` | Adapts file drag phases to held hover and release. |
@@ -312,19 +312,27 @@ If a saved workspace is named `captions-and-graphics`, that value in `name` sele
 the saved workspace. The same value in `id` selects the built-in **Captions and Graphics**.
 Use `id` when two rows display the same title.
 
-The list updates when another command changes a workspace or the interface language.
-Select the row again after a refresh. In `ui.set`, `workspace` still prefers an exact
-name over a matching ID.
+Changing the interface language keeps the selected workspace even if the list
+changes order. After a workspace is added, updated or removed, select the row
+again. Both kinds of refresh cancel an unfinished inline rename.
 
-For compatibility with older scripts, `window.workspace.rename` (`from`) and
-`window.workspace.delete` (`name`) check built-ins first. They accept an exact ID
-or a name with spaces and ASCII case ignored. Deleting `captions-and-graphics`
-this way restores the built-in layout or returns an error if it has no saved
-changes. It never deletes the saved workspace of that name.
+### Selecting workspaces in automation
+
+For compatibility with older scripts, `ui.set` (`workspace`), `window.workspace.rename`
+(`from`) and `window.workspace.delete` (`name`) check built-ins first. They accept
+an exact ID or a name with spaces and ASCII case ignored. For example,
+`ui.set` with `{"workspace":"captions-and-graphics"}` selects **Captions and Graphics**.
+Reset and Save Changes then affect the built-in layout. Deleting it this way
+restores the built-in layout or returns an error if it has no saved changes.
 
 If several saved rows match and no built-in matches, the command fails.
-Pass the exact `id` from the current list in place of `from` or `name` to target
-one row. Supplying both selectors or an unknown ID returns an error.
+To target one row, read its exact ID from the current list. Pass `workspaceId`
+instead of `workspace` to `ui.set`, or `id` instead of `from` or `name` to Rename or
+Delete. Supplying both selectors or an unknown ID returns an error.
+
+```json
+{"id": 4, "method": "ui.set", "params": {"workspaceId": "captions-and-graphics-2"}}
+```
 
 ```json
 {"id": 5, "method": "ui.menu.invoke", "params": {"id": "window.workspace.rename", "params": {"id": "captions-and-graphics-2", "to": "My Captions"}}}

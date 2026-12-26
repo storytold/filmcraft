@@ -311,8 +311,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
     // The analysis samples at the sequence rate, but never below 1 fps (a 0.5 fps sequence is
     // analysed at 1 fps), so the job's total matches the frames the renderer decodes.
     let frames = ((item.duration.seconds() * seq.settings.frame_rate.as_f64().max(1.0)).round().max(1.0) as u64).clamp(1, 20_000);
-    let job =
-        crate::Job { id, kind: crate::JobKind::Other, label: format!("Stabilizing {}", item.name), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(id, format!("Stabilizing {}", item.name), crate::JobKind::Other);
     job.progress.total.store(frames, Ordering::Relaxed);
     let prog = job.progress.clone();
     let guard_prog = prog.clone();
@@ -705,7 +704,7 @@ pub(crate) fn pending_for_test(
     result: Option<std::result::Result<filmcraft_export::Report, String>>,
 ) -> u64 {
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, kind: crate::JobKind::Other, label: "Stabilizing".into(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(id, "Stabilizing".into(), crate::JobKind::Other);
     job.progress.finished.store(finished, Ordering::Relaxed);
     *job.result.lock().unwrap_or_else(|e| e.into_inner()) = result;
     s.jobs.push(job);

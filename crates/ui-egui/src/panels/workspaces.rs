@@ -6,10 +6,11 @@
 //! `WorkspaceSet`; its two dialogs run on the window's dialog host.
 
 use craft::behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::contract::{Bind, cancel_rename};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::patterns::dock::{HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{
-    ActionEnabled, HostedListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout, ListManagerWords,
+    ActionEnabled, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout, ListManagerWords,
 };
 use serde_json::{Value, json};
 
@@ -38,8 +39,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             None => open_new(app, ctx),
         },
         "edit" => open_edit(app, ctx),
-        "rename" => command_target(app, params, "from").and_then(|id| rename(app, ctx, &id, &arg("to").unwrap_or_default())),
-        "delete" => command_target(app, params, "name").and_then(|id| remove(app, ctx, &id)),
+        "rename" => command_target(app, params, "from", "id").and_then(|id| rename(app, ctx, &id, &arg("to").unwrap_or_default())),
+        "delete" => command_target(app, params, "name", "id").and_then(|id| remove(app, ctx, &id)),
         key => match dock::names(&app.workspaces).into_iter().find(|n| slug(n) == key) {
             Some(n) => {
                 app.set_workspace(&n);
@@ -51,13 +52,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     Some(r)
 }
 
-/// Older scripts pass either a name or an ID in `from` or `name`. Keep the original
+/// Older scripts pass a name or an ID in `workspace`, `from` or `name`. Keep the original
 /// built-in precedence even when a saved name exactly matches that ID.
-fn command_target(app: &FilmcraftApp, params: &Value, field: &str) -> Result<String, String> {
+pub(crate) fn command_target(app: &FilmcraftApp, params: &Value, field: &str, id_field: &str) -> Result<String, String> {
     let set = &app.workspaces;
-    if let Some(id) = params.get("id") {
+    if let Some(id) = params.get(id_field) {
         if params.get(field).is_some() {
-            return Err(format!("specify only one of `id` and `{field}`"));
+            return Err(format!("specify only one of `{id_field}` and `{field}`"));
         }
         let id = id.as_str().ok_or("workspace id must be text")?;
         return set.find(id).map(|w| w.id.clone()).ok_or_else(|| format!("unknown workspace id `{id}`"));
@@ -67,7 +68,7 @@ fn command_target(app: &FilmcraftApp, params: &Value, field: &str) -> Result<Str
     let mut matches = set.builtin.iter().chain(&set.saved).filter(|w| w.id == query || slug(&w.name) == key);
     let first = matches.next().ok_or_else(|| format!("unknown workspace `{query}`"))?;
     if !is_builtin(&first.name) && matches.next().is_some() {
-        return Err(format!("ambiguous workspace `{query}`, specify its exact `id`"));
+        return Err(format!("ambiguous workspace `{query}`, specify its exact `{id_field}`"));
     }
     Ok(first.id.clone())
 }
@@ -87,7 +88,7 @@ fn refusal(error: &WorkspaceError) -> String {
 fn save_changes(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     app.sync_live();
     app.workspaces.save_changes(&app.dock_live).map_err(|e| refusal(&e))?;
-    refresh_edit(app, ctx);
+    refresh_edit(app, ctx, Change::Workspaces);
     app.set_workspaces()?;
     Ok(json!({"saved": app.ui.workspace}))
 }
@@ -129,7 +130,7 @@ fn save_new(app: &mut FilmcraftApp, ctx: &egui::Context, name: &str, keeps: Work
     let live = (*app.dock_live).clone();
     app.workspaces.save(&name, live, WorkspaceChrome::default(), keeps).map_err(|e| refusal(&e))?;
     app.ui.workspace = name.clone();
-    refresh_edit(app, ctx);
+    refresh_edit(app, ctx, Change::Workspaces);
     app.set_workspaces()?;
     Ok(json!({"saved": name, "workspace": name}))
 }
@@ -153,7 +154,7 @@ fn rename(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, to: &str) -> Re
         (app.workspaces, app.ui.workspace) = before;
         return Err(e);
     }
-    refresh_edit(app, ctx);
+    refresh_edit(app, ctx, Change::Workspaces);
     Ok(json!({"renamed": from, "to": to}))
 }
 
@@ -174,7 +175,7 @@ fn remove(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Value
     if was_current {
         app.show_current_workspace();
     }
-    refresh_edit(app, ctx);
+    refresh_edit(app, ctx, Change::Workspaces);
     app.set_workspaces()?;
     Ok(if builtin { json!({"restored": name}) } else { json!({"deleted": name}) })
 }
@@ -215,29 +216,27 @@ const OVERRIDDEN: u32 = 2;
 /// A saved name can also be another row's ID or translated title. Keep IDs
 /// separate so automation can always address either row.
 struct EditWorkspaces {
-    list: HostedListManager,
+    entries: Vec<ListManagerEntry>,
     names: std::collections::HashMap<String, String>,
-    ids: std::collections::HashSet<String>,
+    actions: Vec<ListManagerAction>,
+    selected: Option<String>,
+    name: String,
+    open: bool,
+    choice: Option<ListManagerChoice>,
+    rows_id: Option<egui::Id>,
 }
 
 impl EditWorkspaces {
-    /// Use the same list manager as HostedEditWorkspaces, which fixes its labels to English.
     fn new(app: &FilmcraftApp) -> Self {
         let words = crate::i18n::dialog_words::<ListManagerWords>();
         let rename = ListManagerAction::rename(&words).kind(SAVED);
         let delete = ListManagerAction::delete(&words).kind(SAVED);
         let restore = ListManagerAction::new("restoreOriginal", tl!("Restore Original"), ActionEnabled::on_entry_of_kind(OVERRIDDEN)).keeps_open();
-        let mut list = HostedListManager::new(EDIT_KEY, tl!("Edit Workspaces"), tl!("Name"), vec![rename, delete.or(restore)])
-            .independent_selection()
-            .automation_key("workspaces.edit")
-            .cancel_label(tl!("Close"))
-            .layout(ListManagerLayout::Stacked);
-
+        let actions = vec![rename, delete.or(restore)];
         let listed = app.workspaces.listed();
         // A canonical name wins over a translated title.
         let titles = listed.iter().map(|w| (w.title().to_owned(), w.id.clone()));
         let names = titles.chain(listed.iter().map(|w| (w.name.clone(), w.id.clone()))).collect();
-        let ids = listed.iter().map(|w| w.id.clone()).collect();
         let entries = listed
             .into_iter()
             .map(|w| {
@@ -251,48 +250,85 @@ impl EditWorkspaces {
                 }
             })
             .collect();
-        list.set_entries(entries);
-        Self { list, names, ids }
+        Self { entries, names, actions, selected: None, name: String::new(), open: true, choice: None, rows_id: None }
+    }
+
+    fn select(&mut self, id: &str) -> bool {
+        let Some(row) = self.entries.iter().find(|row| row.id == id) else { return false };
+        self.selected = Some(row.id.clone());
+        self.name.clone_from(&row.name);
+        true
     }
 }
 
 impl StackDialog for EditWorkspaces {
     type Result = ListManagerChoice;
     fn id(&self) -> DialogId {
-        self.list.id()
+        dialog_id(EDIT_KEY)
     }
     fn key(&self) -> Option<&str> {
-        self.list.key()
+        Some(EDIT_KEY)
     }
-    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        self.list.show(ui, stack)
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        // ListManager keys its inline editor by row position in this collection.
+        self.rows_id = Some(ui.scope_id().with("list-manager-rows"));
+        let shown = ListManager::new(tl!("Edit Workspaces"), tl!("Name"), &self.entries[..], &self.actions[..])
+            .name_box(Bind::bound(&mut self.name))
+            .opened(Bind::bound(&mut self.open))
+            .independent_selection(true)
+            .selected_entry(Bind::bound(&mut self.selected))
+            .automation_key("workspaces.edit")
+            .cancel_label(tl!("Close"))
+            .layout(ListManagerLayout::Stacked)
+            .show(ui);
+        if shown.closed.is_some() {
+            return Some(shown.choice.map_or(DialogResult::Cancel, DialogResult::Ok));
+        }
+        if shown.choice.is_some() {
+            self.choice = shown.choice;
+        }
+        None
     }
     fn json_fields(&self) -> Option<Value> {
-        self.list.json_fields()
+        let entries: Vec<_> = self.entries.iter().map(|e| json!({"id": e.id, "name": e.name})).collect();
+        Some(json!({"name":self.name,"entries":entries}))
     }
-    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
-        if !matches!(field, "id" | "name") {
-            return self.list.set_json_field(ctx, field, value);
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        match field {
+            "entries" => return Err(FieldRefusal::ReadOnly.message(field)),
+            "id" | "name" => {}
+            _ => return Err(FieldRefusal::Unknown.message(field)),
         }
         let key = value.as_str().ok_or_else(|| format!("workspace {field} must be text"))?;
-        let id = if field == "id" {
-            self.ids.get(key)
-        } else {
-            // Older clients supplied an ID in the name field.
-            self.names.get(key).or_else(|| self.ids.get(key))
-        };
-        let id = id.ok_or_else(|| format!("unknown workspace {field} `{key}`"))?;
-        self.list.select(id.clone());
+        // Older clients supplied an ID in the name field.
+        let id = if field == "name" { self.names.get(key).cloned() } else { None };
+        if !self.select(id.as_deref().unwrap_or(key)) {
+            return Err(format!("unknown workspace {field} `{key}`"));
+        }
         Ok(())
     }
 }
 
-/// Rebuild the open list and its selectors together. Drop the old selection
-/// so a workspace created later with the same ID cannot inherit it.
-pub(crate) fn refresh_edit(app: &FilmcraftApp, ctx: &egui::Context) {
+pub(crate) enum Change {
+    Language,
+    Workspaces,
+}
+
+/// A language change can reorder rows but preserves their identities. A deleted
+/// workspace's ID, on the other hand, can be reused by a new workspace.
+pub(crate) fn refresh_edit(app: &FilmcraftApp, ctx: &egui::Context, change: Change) {
     super::dialogs::host(ctx).with(|host| {
         if let Some(dialog) = host.get_mut_by_id::<EditWorkspaces>(dialog_id(EDIT_KEY)) {
-            *dialog = EditWorkspaces::new(app);
+            if let Some(rows) = dialog.rows_id {
+                cancel_rename::<usize>(ctx, rows);
+            }
+            let mut updated = EditWorkspaces::new(app);
+            if matches!(change, Change::Language)
+                && let Some(id) = &dialog.selected
+            {
+                updated.select(id);
+            }
+            *dialog = updated;
         }
     });
 }
@@ -332,7 +368,7 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let edit_id = dialog_id(EDIT_KEY);
     let (named, taken, closed) = host.with(|h| {
         let named = h.take::<HostedNewWorkspace<PanelKind>>();
-        let taken = h.get_mut_by_id::<EditWorkspaces>(edit_id).and_then(|dialog| dialog.list.take_choice());
+        let taken = h.get_mut_by_id::<EditWorkspaces>(edit_id).and_then(|dialog| dialog.choice.take());
         let closed = h.take_by_id::<EditWorkspaces>(edit_id).and_then(DialogResult::ok);
         (named, taken, closed)
     });

@@ -12,7 +12,7 @@
 //!   `{id, label, path, shortcut, enabled, checked?, params?}`
 //! - `ui.inspect`: UI state, keyboard focus and the open dialogs
 //! - `ui.elements {prefix?}`: the keyed nodes of the window's access tree, `{id, rect, label}`
-//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, cpuPreview?, timeline?:{pps,scroll}, …}`;
+//! - `ui.set {tool?, workspace?, workspaceId?, mode?, theme?, focused?, playbackRes?, cpuPreview?, timeline?:{pps,scroll}, …}`;
 //!   the hold keys go to `control_holds::set`
 //! - `ui.panel.show {panel}` / `ui.panel.close {panel}`, `ui.docking`, `perf.stats`
 //! - `ui.click`, `ui.move`, `ui.wheel`, `ui.key`, `ui.release`, `ui.type`, `ui.ime`, `ui.drop`,
@@ -711,8 +711,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         let tool = Tool::from_name(t).ok_or_else(|| format!("unknown tool `{t}`"))?;
         crate::panels::graphics::select_tool(app, ctx, tool);
     }
-    if let Some(w) = s("workspace") {
-        let id = crate::dock::workspace_id(&app.workspaces, w).ok_or_else(|| format!("unknown workspace `{w}`"))?;
+    if p.get("workspace").is_some() || p.get("workspaceId").is_some() {
+        let id = crate::panels::workspaces::command_target(app, p, "workspace", "workspaceId")?;
         app.set_workspace_id(&id);
     }
     if let Some(m) = s("mode") {

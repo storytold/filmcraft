@@ -735,6 +735,13 @@ fn workspace_dialog_targets_ids_when_translated_titles_collide() {
     assert!(!can_rename(&mut d));
     d.click(&format!("workspaces.edit.row.{saved}"));
     assert!(can_rename(&mut d));
+    // Both rows have the same title in Mongolian. Keep the clicked ID across reordering.
+    d.menu("app.language.english", json!({}));
+    d.frames(3);
+    assert!(can_rename(&mut d));
+    d.menu("app.language.mongolian", json!({}));
+    d.frames(3);
+    assert!(can_rename(&mut d));
 
     // The shared action button must restore only the selected built-in.
     select(&mut d, "editing");
@@ -804,6 +811,66 @@ fn ambiguous_saved_workspace_commands_require_an_exact_id() {
 }
 
 #[test]
+fn legacy_workspace_switch_targets_the_builtin_before_reset_and_save() {
+    let data = data_dir("legacy-switch-id");
+    save_overlapping_workspaces(&data);
+    let mut d = Driver::launch(&data);
+    let key = "captions-and-graphics";
+    let saved_id = d.app().workspaces.saved[0].id.clone();
+    d.menu("window.workspace.captions-and-graphics", json!({}));
+    d.ok("ui.panel.close", json!({"panel":"Info"}));
+    assert_eq!(d.menu("window.workspace.saveChanges", json!({}))["saved"], key);
+    let saved = |data: &Path| saved_file(data)["saved"].as_array().unwrap().iter().find(|row| row["name"] == key).unwrap().clone();
+    let before = saved(&data);
+    d.ok("ui.set", json!({"workspace":key}));
+    assert_eq!(d.workspace(), "Captions and Graphics");
+    assert_eq!(d.menu("window.workspace.reset", json!({}))["workspace"], "Captions and Graphics");
+    assert_eq!(d.menu("window.workspace.saveChanges", json!({}))["saved"], "Captions and Graphics");
+    assert_eq!(saved(&data), before);
+    d.ok("ui.set", json!({"workspaceId":saved_id}));
+    assert_eq!(d.workspace(), key);
+    assert!(!d.shows(PanelKind::Info), "the saved workspace keeps its edits");
+    assert_eq!(d.call("ui.set", json!({"workspaceId":"Captions and Graphics"}))["ok"], false);
+    assert_eq!(d.call("ui.set", json!({"workspace":key,"workspaceId":saved_id}))["ok"], false);
+    assert_eq!(d.workspace(), key);
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn refreshing_workspace_rows_cancels_the_inline_rename() {
+    let data = data_dir("cancel-workspace-draft");
+    let mut d = Driver::launch(&data);
+    for name in ["AAA Desk", "AAB Desk", "AAC Desk"] {
+        d.menu("window.workspace.saveAs", json!({"name":name}));
+    }
+    d.menu("window.workspace.edit", json!({}));
+    d.frames(3);
+    let draft = |d: &mut Driver| {
+        d.ok("ui.dialog.set", json!({"dialog":"top","field":"name","value":"AAB Desk"}));
+        d.frames(3);
+        d.click("workspaces.edit.rename");
+        d.frames(3);
+        d.ok("ui.type", json!({"text":"DraftChange"}));
+        d.frames(2);
+    };
+    draft(&mut d);
+    d.menu("window.workspace.delete", json!({"name":"AAA Desk"}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key":"Enter"}));
+    d.frames(3);
+    let names = |d: &mut Driver| d.app().workspaces.saved.iter().map(|w| w.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&mut d), ["AAB Desk", "AAC Desk"]);
+    // A fresh edit must still commit normally.
+    draft(&mut d);
+    d.ok("ui.key", json!({"key":"Enter"}));
+    d.frames(3);
+    assert_eq!(names(&mut d), ["DraftChange", "AAC Desk"]);
+    drop(d);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
 fn workspace_dialog_tracks_external_changes_and_drops_deleted_selections() {
     let data = data_dir("workspace-dialog-refresh");
     let mut d = Driver::launch(&data);
@@ -827,9 +894,15 @@ fn workspace_dialog_tracks_external_changes_and_drops_deleted_selections() {
     d.ok("ui.dialog.set", select("name", "ReviewBefore"));
     d.menu("app.language.mongolian", json!({}));
     d.frames(3);
+    assert_eq!(d.find_element("workspaces.edit.name").unwrap()["value"], "ReviewBefore");
+    assert_eq!(d.find_element("workspaces.edit.rename").unwrap()["enabled"], true);
     d.ok("ui.dialog.set", select("name", "Эвлүүлэг"));
     d.frames(3);
     assert_eq!(d.find_element("workspaces.edit.name").unwrap()["value"], "Эвлүүлэг");
+    d.menu("app.language.english", json!({}));
+    d.frames(3);
+    assert_eq!(d.find_element("workspaces.edit.name").unwrap()["value"], "Editing");
+    assert_eq!(d.find_element("workspaces.edit.rename").unwrap()["enabled"], false);
     drop(d);
     let _ = std::fs::remove_dir_all(data);
 }
