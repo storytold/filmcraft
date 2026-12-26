@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use filmcraft_interchange::{ExportOptions, Format, ImportOptions};
+use filmcraft_media::{MediaInfo, MediaKind};
 use filmcraft_project::{BinId, ItemId, ItemKind, MediaRef};
 
 use crate::{EngineError, Result, Session};
@@ -52,10 +53,29 @@ fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
     Err(EngineError::Other(format!("{path}: no unused embedded-audio filename after 1000 attempts")))
 }
 
+/// What the pictures of the image sequence `name`, now read as `info` from `frames`, lack or have
+/// beyond what the document said of it (`document`).
+fn sequence_changes(name: &str, document: &MediaInfo, info: &MediaInfo, frames: &[Option<String>]) -> Vec<String> {
+    let mut out = Vec::new();
+    let count = |info: &MediaInfo| info.frame_rate().frame_at(info.duration);
+    let (then, now) = (count(document), count(info));
+    if document.has_video() && then != now {
+        let pictures = if now == 1 { "picture" } else { "pictures" };
+        out.push(format!("{name}: the image sequence has {now} {pictures} here and {then} in the document"));
+    }
+    match frames.iter().filter(|frame| frame.is_none()).count() {
+        0 => {}
+        1 => out.push(format!("{name}: 1 of the image sequence's {now} pictures is missing; the one before it is shown")),
+        n => out.push(format!("{name}: {n} of the image sequence's {now} pictures are missing; the ones before them are shown")),
+    }
+    out
+}
+
 /// Import a document: merge its bins, media and sequences into the project and link each media file
-/// that exists on disk, as one undo step. Returns the new sequences. The document's items go
-/// into `bin` (the Project panel's current bin, as for media files); the root when it is `None`
-/// or no longer exists.
+/// that exists on disk, as one undo step. Media the document calls an image sequence (our own OTIO
+/// does) is linked as one, and what its pictures lack is in the `report`. Returns the new sequences.
+/// The document's items go into `bin` (the Project panel's current bin, as for media files); the
+/// root when it is `None` or no longer exists.
 pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>) -> Result<Value> {
     let p = std::path::Path::new(path);
     // A relative document is taken from the working directory, as `doc_path::resolve` takes it.
@@ -99,7 +119,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     let (media, services) = (s.media.clone(), s.services.clone());
     // The media is linked inside the edit, not in one of its own per file: undo takes the whole
     // import back in one step, and a document with many files leaves the user's history alone.
-    let (seqs, linked, mut offline) = s.edit(&format!("Import {name}"), |proj, _| {
+    let (seqs, linked, mut offline, changes) = s.edit(&format!("Import {name}"), |proj, _| {
         let seqs = filmcraft_interchange::merge_into(proj, fragment, bin);
         let new_media: Vec<(ItemId, String)> = proj
             .items
@@ -117,6 +137,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         media.add_stored_paths(new_media.iter().map(|(_, p)| p.clone()), Some(path));
         let mut linked = BTreeMap::new();
         let mut offline = Vec::new();
+        let mut changes = Vec::new();
         // Link media: probe each new file-backed item that exists, through the host's reader as a
         // direct import does (only the container index is read now, not the whole file: #461).
         for (id, mpath) in new_media {
@@ -130,11 +151,17 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
             };
             // Only a file that won't open is offline: one whose identity is still loading (the
             // browser) is linked all the same, its identity unknown until the file is next read.
-            let Ok((src, record)) = media.open_file_recorded(&file, &*services, crate::media_pool::Identify::IfReadable) else {
+            let Some(m) = proj.item(id).and_then(|i| i.as_media()) else { continue };
+            let name = std::path::Path::new(&mpath).file_name().map_or_else(|| mpath.clone(), |n| n.to_string_lossy().into_owned());
+            let Ok((src, record)) = media.open_recorded(m, &file, &name, &*services, crate::media_pool::Identify::IfReadable) else {
                 offline.push(mpath);
                 continue;
             };
             let info = src.info().clone();
+            if info.kind == MediaKind::ImageSequence {
+                let frames = crate::media_pool::image_sequence_frames(&file, &*services).unwrap_or_default();
+                changes.extend(sequence_changes(&name, &m.info, &info, &frames));
+            }
             let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
             let rate = info.video.as_ref().map(|v| v.frame_rate);
             if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
@@ -153,8 +180,12 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         // of a media file that wasn't linked is only what the document says (an EDL says nothing:
         // the importer assumes the sequence size), so its clips' anchors stay "auto" until it is.
         proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| !is_file_media(source) || linked.contains_key(&source.id));
-        Ok((seqs, linked, offline))
+        Ok((seqs, linked, offline, changes))
     })?;
+    for line in &changes {
+        // the app shows no import report: the Events panel keeps it
+        s.log.push(crate::panels::Level::Warning, "file.import", line.clone());
+    }
     s.note_reads(&linked.keys().copied().collect::<Vec<_>>());
     let mut linked_count = 0;
     for (id, (mpath, src)) in linked {
@@ -180,7 +211,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         "sequences": seqs.iter().map(|i| i.0).collect::<Vec<_>>(),
         "linkedMedia": linked_count,
         "offlineMedia": offline,
-        "report": report_json(&report),
+        "report": report_json(&report).into_iter().chain(changes).collect::<Vec<_>>(),
     }))
 }
 
