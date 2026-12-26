@@ -506,7 +506,9 @@ impl PluginInstance for Lv2Instance {
             self.latency = self.controls[i].clamp(0.0, 1_000_000.0) as usize;
         }
         let outs = self.audio_out.len();
-        for (i, ch) in channels.iter_mut().enumerate() {
+        // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through
+        let fill = if outs == 1 { 2 } else { outs };
+        for (i, ch) in channels.iter_mut().enumerate().take(fill) {
             if let Some(src) = self.audio_out.get(i.min(outs.saturating_sub(1))) {
                 ch[..n].copy_from_slice(&src[..n]);
             }

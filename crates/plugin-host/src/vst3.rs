@@ -936,7 +936,9 @@ impl PluginInstance for Vst3Instance {
             return; // the plug-in failed this block: leave the input as it was
         }
         let outs = self.outs.len();
-        for (i, ch) in channels.iter_mut().enumerate() {
+        // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through
+        let fill = if outs == 1 { 2 } else { outs };
+        for (i, ch) in channels.iter_mut().enumerate().take(fill) {
             if let Some(src) = self.outs.get(i.min(outs.saturating_sub(1))) {
                 ch[..n].copy_from_slice(&src[..n]);
             }
