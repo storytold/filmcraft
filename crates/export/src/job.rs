@@ -658,7 +658,10 @@ impl Exporter {
             return Ok(Step::Progress);
         }
         let finishing = web_time::Instant::now();
-        let mixed = self.audio.as_mut().and_then(|a| a.rest(sources));
+        let mixed = match self.audio.as_mut() {
+            Some(a) => a.rest(sources)?,
+            None => None,
+        };
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
@@ -825,7 +828,10 @@ impl Exporter {
             let t = web_time::Instant::now();
             for &g in &cuts {
                 let until = self.sample_at_frame(g, sr);
-                mixed.push(self.audio.as_mut().and_then(|a| a.pull(until, sources)));
+                mixed.push(match self.audio.as_mut() {
+                    Some(a) => a.pull(until, sources)?,
+                    None => None,
+                });
             }
             note_stage(Stage::Audio, t.elapsed());
         }

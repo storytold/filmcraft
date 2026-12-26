@@ -494,7 +494,7 @@ impl<'a> Plan<'a> {
             s.width.hash(&mut h);
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
-                    (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    (side, i.slot, &i.effect.effect, i.map.dsp, crate::audio_fx::uses_reference_model(&i.effect)).hash(&mut h);
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
                     }
@@ -570,11 +570,29 @@ struct GraphState {
     latency: usize,
 }
 
+/// Why a mixer graph cannot be built: its total insert latency or its route compensation
+/// delays are past the bounded limits in [`build_state`]. This is a refusal, not silence: a
+/// caller that cannot accept it must fail instead of writing a silent mix as if it were the
+/// sequence's audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MixError {
+    GraphTooLarge,
+}
+
+impl std::fmt::Display for MixError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MixError::GraphTooLarge => write!(f, "mixer graph refused: total insert latency or route compensation exceeds the supported limits"),
+        }
+    }
+}
+
+impl std::error::Error for MixError {}
+
 /// The graph's state, or None when its latency or compensation delays are past the limits above.
 fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
-    let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> {
-        v.iter().filter_map(|i| filmcraft_audio_dsp::create_effect(i.map.dsp, sr as f32, w)).collect()
-    };
+    let mk =
+        |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> { v.iter().filter_map(|i| crate::audio_fx::new_dsp(&i.map, &i.effect, sr, w, 0.0)).collect() };
     let mut strips: Vec<StripState> = plan
         .strips
         .iter()
@@ -895,6 +913,28 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
+    // Playback keeps the previous silent fallback, but a refusal is now logged instead of
+    // looking like intentional silence. Offline callers use [`mix_graph_checked`], which fails.
+    match mix_graph_checked(project, seq, start, frames, sources, live) {
+        Ok(buf) => buf,
+        Err(e) => {
+            log::warn!("{e}");
+            AudioBuffer::silence(crate::audio::bounded_sample_rate(seq.settings.sample_rate), 2, frames)
+        }
+    }
+}
+
+/// [`mix_graph`] that reports a refused graph as [`MixError`] instead of returning silence,
+/// so export (and any caller that writes the mix down) fails rather than writing a silent
+/// file for a sequence whose inserts exceed the latency or compensation limits.
+pub fn mix_graph_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    live: Option<&LiveMix>,
+) -> Result<AudioBuffer, MixError> {
     // The desktop mix-ahead thread must not queue its track work behind video
     // renders (e.g. opacity masks). Nested mixes inherit this pool too. Leave
     // offline work on the caller's pool and web playback on its single thread.
@@ -927,7 +967,7 @@ pub(crate) fn mix_graph_at(
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
     depth: u32,
-) -> AudioBuffer {
+) -> Result<AudioBuffer, MixError> {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
@@ -941,11 +981,9 @@ pub(crate) fn mix_graph_at(
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
         None => {
-            // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
-            let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
             // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
             if lock(refused_graphs()).contains(&key) {
-                return refused();
+                return Err(MixError::GraphTooLarge);
             }
             let Some(st) = build_state(&plan, sr) else {
                 let mut r = lock(refused_graphs());
@@ -953,7 +991,7 @@ pub(crate) fn mix_graph_at(
                     r.clear();
                 }
                 r.insert(key);
-                return refused();
+                return Err(MixError::GraphTooLarge);
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
             (st, pre)
@@ -1040,5 +1078,30 @@ pub(crate) fn mix_graph_at(
     if let Some(l) = live {
         l.post_meters(&meters);
     }
-    AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() }
+    Ok(AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{Project, SequenceSettings};
+
+    /// #6411, #6342: a saved Flanger and a new one in the same slot run different DSP with
+    /// different latency, so they must not share a cached graph while playback is paused.
+    #[test]
+    fn the_graph_key_tells_a_saved_insert_from_a_new_one() {
+        let mut p = Project::new("p");
+        let id = p.new_sequence("s", SequenceSettings::default(), 0, 1, None);
+        let new = filmcraft_project::find_effect("flanger").unwrap().instance();
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_MODEL);
+        let mut key = |e: filmcraft_project::EffectInstance| {
+            let seq = p.sequence_mut(id).unwrap();
+            seq.audio_tracks[0].effects = vec![e];
+            Plan::build(seq, &HashMap::new()).structure_hash(48_000)
+        };
+        let (k_new, k_saved) = (key(new.clone()), key(saved));
+        assert_ne!(k_new, k_saved);
+        assert_eq!(k_new, key(new));
+    }
 }

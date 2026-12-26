@@ -11,7 +11,7 @@ use filmcraft_project::{
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
+use crate::mixer::{LiveMix, MixError, balance, graph_latency, mix_graph, mix_graph_checked, pan_law_mono};
 use crate::{SourceMap, mixer};
 
 #[path = "../tests/support/mixer.rs"]
@@ -806,6 +806,49 @@ fn a_nest_trimmed_in_starts_later_in_its_sequence() {
     assert!(worst(&mix, start, 8, |t| tone.at(t + 3.0)) < 0.01);
 }
 
+/// The reference Flanger adds 21 ms where the classic model added none: a chain that is
+/// admissible with the classic model is refused once the reference model is enabled, and
+/// the checked mix reports it instead of returning a successful silent buffer.
+#[test]
+fn a_reference_flanger_crossing_the_latency_limit_is_a_refusal_not_silence() {
+    let mut r = Rig::new(&[impulse]);
+    // 47 submixes: chain[0] carries the Flanger plus four FFT Filters, the other 46
+    // carry five each: 234 filters of 2048 samples = 479,232, under the 10 s
+    // (480,000-sample) limit. Enabling the reference Flanger adds 1,008 samples
+    // (21 ms at 48 kHz), crossing the limit.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let chain: Vec<_> = (0..47).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    for (i, id) in chain.iter().enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(fft.clone());
+        }
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+    }
+    r.track(0).mixer.output = Some(chain[0]);
+    let mut flanger = filmcraft_project::find_effect("flanger").unwrap().instance();
+    // Classic model: no latency, graph admissible.
+    flanger.params.remove(filmcraft_project::effect::REFERENCE_MODEL);
+    r.submix(chain[0]).effects.insert(0, flanger.clone());
+    // The Flanger is the first of five inserts; the chain's other four stay FFT Filters.
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert!(graph_latency(seq) > 0, "the classic Flanger graph builds");
+    let out = mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None).unwrap();
+    assert!(out.channels[0].iter().any(|s| *s != 0.0), "the classic model mixes real audio");
+    // Reference model: 21 ms of latency crosses the limit.
+    flanger.params.insert(filmcraft_project::effect::REFERENCE_MODEL.into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+    r.submix(chain[0]).effects[0] = flanger;
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert_eq!(graph_latency(seq), 0, "the reference Flanger graph is refused, not built");
+    assert_eq!(
+        mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None),
+        Err(MixError::GraphTooLarge),
+        "the checked mix reports the refusal instead of a silent success"
+    );
+    // The plain entry point keeps playback's silent fallback (now logged).
+    let [l, _] = r.mix(0, 1_000);
+    assert!(l.iter().all(|s| *s == 0.0));
+}
+
 #[test]
 fn a_graph_with_absurd_latency_is_refused_not_allocated() {
     let mut r = Rig::new(&[impulse]);
@@ -892,21 +935,28 @@ fn maintain_audio_pitch_keeps_a_faster_or_slower_clip_at_its_pitch() {
     assert!((pitch_hz(&mix) - 1000.0).abs() < 10.0, "{}", pitch_hz(&mix));
 }
 
-/// A read whose source span is longer than one stretch can take (a very fast clip read in one long
-/// request) is left to varispeed: `stretch::read` declines it without reading the source.
+/// A long read at high speed must keep pitch by splitting the source span. Only a
+/// single grain that cannot fit is left to varispeed without reading the source.
 #[test]
-fn a_stretch_too_long_for_one_read_falls_back_to_varispeed() {
+fn long_stretches_split_before_reading_the_source() {
     let (p, outer, _) = tone_at_speed(100.0, false, true);
     let mut item = p.sequence(outer).unwrap().audio_tracks[0].items[0].clone();
     item.duration = Tick(1000 * TICKS_PER_SECOND);
     let reads = std::cell::Cell::new(0);
     let src = |_: i64, n: usize| {
+        assert!(n <= 1 << 24, "no single source read may exceed the span limit");
         reads.set(reads.get() + 1);
         Some(AudioBuffer::silence(48_000, 2, n))
     };
-    // 200 000 output samples at 100× read 20 million source samples, more than 2^24
-    assert!(crate::stretch::read(&item, &src, 0, 200_000, 48_000, 2).is_none());
+    // A single hop at this speed already exceeds the span limit.
+    let mut impossible = item.clone();
+    impossible.speed = 100_000.0;
+    assert!(crate::stretch::read(&impossible, &src, 0, 1, 48_000, 2).is_none());
     assert_eq!(reads.get(), 0, "the source is not read");
+    // 200 000 output samples at 100× need 20 million source samples, more than 2^24.
+    let long = crate::stretch::read(&item, &src, 0, 200_000, 48_000, 2).expect("split into bounded windows");
+    assert!(reads.get() > 1);
+    assert_eq!(long.channels[0].len(), 200_000);
     // a short read of the same clip is stretched
     assert!(crate::stretch::read(&item, &src, 0, 4_800, 48_000, 2).is_some());
 }
@@ -1057,4 +1107,63 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     let mut both = stretched_clip(0x1684_0502, 1.5, false);
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
+}
+
+/// #6411, #6342: a Flanger on the reference model delays its dry path by a constant latency; at
+/// Mix 0 the sound is the input, and the graph reads ahead by that latency so it stays on its
+/// timeline sample, as an insert and as a clip effect.
+#[test]
+fn a_flanger_on_the_reference_model_at_mix_zero_stays_aligned() {
+    for on_clip in [false, true] {
+        let mut r = Rig::new(&[impulse]);
+        let mut fl = filmcraft_project::find_effect("flanger").unwrap().instance();
+        fl.param_mut("mix").unwrap().value = ParamValue::Float(0.0);
+        if on_clip {
+            r.track(0).items[0].effects.push(fl);
+        } else {
+            r.track(0).effects.push(fl);
+            assert!(graph_latency(r.p.sequence(r.seq).unwrap()) > 0, "the model's latency is reported");
+        }
+        let [l, _] = r.mix(9_000, 2_000);
+        let peak = l.iter().enumerate().fold((0usize, 0f32), |m, (i, &s)| if s.abs() > m.1 { (i, s.abs()) } else { m });
+        assert_eq!(peak.0 + 9_000, 10_000, "on clip {on_clip}: the impulse lands on its timeline sample");
+        assert!(peak.1 > 0.1, "on clip {on_clip}: {}", peak.1);
+    }
+}
+
+/// #6411, #6342: the modulation's cycle starts at the clip's first sample, so a window that starts
+/// inside the clip (a seek, or an In/Out range) sounds like the same window of a full render.
+#[test]
+fn a_window_inside_a_clip_matches_the_full_render_for_a_reference_phaser() {
+    let mut r = Rig::new(&[noise]);
+    let mut ph = filmcraft_project::find_effect("phaser").unwrap().instance();
+    ph.param_mut("rate").unwrap().value = ParamValue::Float(1.0);
+    ph.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+    r.track(0).items[0].effects.push(ph);
+    let whole = r.mix(0, SR as usize);
+    // off the full render's end, so no cached chain is continued
+    let start = 36_421usize;
+    let window = r.mix(start as i64, 1_600);
+    for (c, w) in window.iter().enumerate() {
+        let err = w.iter().zip(&whole[c][start..]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(err < 2e-3, "channel {c}: {err}");
+    }
+}
+
+#[test]
+fn a_seek_keeps_the_sweep_accumulated_before_the_window() {
+    for (id, control) in [("phaser", "rate"), ("flanger", "rate"), ("chorus_flanger", "speed")] {
+        let mut r = Rig::new(&[noise]);
+        let mut effect = filmcraft_project::find_effect(id).unwrap().instance();
+        effect.param_mut(control).unwrap().keyframes = vec![kf(0, 0.5), kf(17_353, 2.0)];
+        effect.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+        r.track(0).items[0].effects.push(effect);
+        let whole = r.mix(0, SR as usize);
+        let start = 36_421usize;
+        let window = r.mix(start as i64, 1_600);
+        for (c, w) in window.iter().enumerate() {
+            let err = w.iter().zip(&whole[c][start..]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(err < 2e-3, "{id} channel {c}: {err}");
+        }
+    }
 }

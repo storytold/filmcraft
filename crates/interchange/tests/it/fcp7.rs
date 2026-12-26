@@ -1079,6 +1079,102 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert!(rep.has_warnings(), "{rep}");
 }
 
+/// #6411, #6342: FCP7 XML carries the reference's settings for the audio effects fitted
+/// to it, so every Phaser read from them carries the `reference_model` flag, an effect without a
+/// fitted model gets none, and the parameter values come back as written.
+#[test]
+fn imported_phasers_carry_the_reference_model_flag() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut phaser = filmcraft_project::find_effect("phaser").unwrap().instance();
+    // a Phaser saved before the model was fitted: no flag
+    phaser.params.remove("reference_model");
+    phaser.params.insert("rate".into(), Param::new(ParamValue::Float(1.5)));
+    it.effects.push(phaser);
+    // FCPXML keeps no audio-effect parameters; FCP7 XML does
+    let format = Format::Fcp7Xml;
+    let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let all: Vec<_> = q.audio_tracks.iter().flat_map(|t| t.items.iter()).flat_map(|i| i.effects.iter()).filter(|e| e.effect == "phaser").collect();
+    assert_eq!(all.len(), 1, "{format:?}: {text}");
+    assert_eq!(all[0].param("reference_model").map(|p| p.value.clone()), Some(ParamValue::Bool(true)), "{format:?}");
+    assert_eq!(all[0].param("rate").unwrap().value.as_f64(), Some(1.5), "{format:?}");
+    // an effect with no fitted model gets no flag
+    assert!(
+        q.audio_tracks
+            .iter()
+            .flat_map(|t| t.items.iter())
+            .flat_map(|i| i.effects.iter())
+            .filter(|e| e.effect != "phaser")
+            .all(|e| e.param("reference_model").is_none())
+    );
+}
+
+/// #6411, #6342: the export names an unflagged Phaser, Flanger, Chorus/Flanger (Chorus mode) or
+/// Analog Delay once, in every sequence the file writes: the exported one and each one its clips
+/// reach, however deep. A flagged instance never warns, and neither does one in a sequence no clip
+/// reaches.
+#[test]
+fn unflagged_modulation_effects_warn_in_every_written_sequence() {
+    let note = "was made before these effects were fitted";
+    let fx = |id: &str, flagged: bool| {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        if !flagged {
+            e.params.remove("reference_model");
+        }
+        e
+    };
+    // (effect, flagged, nesting levels above the effect's sequence, effect in an unused sequence) -> warns
+    let cases = [
+        ("phaser", false, 0, false, true),
+        ("flanger", false, 1, false, true),
+        ("chorus_flanger", false, 1, false, true),
+        ("analog_delay", false, 3, false, true),
+        ("phaser", false, 17, false, true),
+        ("phaser", true, 17, false, false),
+        ("phaser", false, 2, true, false),
+    ];
+    for (id, flagged, depth, unused_only, expect) in cases {
+        let r = FrameRate::FPS_24;
+        let mut p = filmcraft_project::Project::new("P");
+        let a = media(&mut p, "/m/a.mov", false, true, r);
+        let mut inner = sequence(&mut p, "Inner", r, false);
+        let target = if unused_only { sequence(&mut p, "Unused", r, false) } else { inner };
+        let c = clip(&mut p, target, TrackKind::Audio, 0, a, 0..48, 0);
+        p.sequence_mut(target).unwrap().find_item_mut(c).unwrap().1.effects.push(fx(id, flagged));
+        if unused_only {
+            clip(&mut p, inner, TrackKind::Audio, 0, a, 0..48, 0);
+        }
+        for level in 0..depth {
+            let outer = sequence(&mut p, &format!("L{level}"), r, false);
+            clip(&mut p, outer, TrackKind::Audio, 0, inner, 0..48, 0);
+            inner = outer;
+        }
+        let (_, rep) = export(&p, inner, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        let n = rep.to_string().matches(note).count();
+        assert_eq!(n, usize::from(expect), "{id} flagged {flagged} depth {depth} unused {unused_only}: {rep}");
+    }
+    // Flanger mode of Chorus/Flanger is the unchanged effect: no note
+    let r = FrameRate::FPS_24;
+    let mut p = filmcraft_project::Project::new("P");
+    let a = media(&mut p, "/m/a.mov", false, true, r);
+    let s = sequence(&mut p, "S", r, false);
+    let c = clip(&mut p, s, TrackKind::Audio, 0, a, 0..48, 0);
+    for mode in [ParamValue::Choice(1), ParamValue::Float(1.0)] {
+        let mut e = fx("chorus_flanger", false);
+        e.params.insert("mode".into(), Param::new(mode));
+        p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1.effects = vec![e];
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        assert!(!rep.to_string().contains(note), "{rep}");
+        let mode = p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1.effects[0].param_mut("mode").unwrap();
+        mode.put_keyframe(r.tick_of(0), ParamValue::Choice(1));
+        mode.put_keyframe(r.tick_of(12), ParamValue::Choice(0));
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        assert!(rep.to_string().contains(note), "{rep}");
+    }
+}
+
 /// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
 /// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
 /// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it

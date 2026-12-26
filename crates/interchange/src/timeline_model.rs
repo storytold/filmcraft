@@ -1006,6 +1006,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_unflagged_reference_models(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
@@ -1025,6 +1026,45 @@ fn export_shared(
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
     result.map_err(convert_error)
+}
+
+/// An effect saved before the audio effects were fitted to the reference (`film::effect::REFERENCE_MODEL`)
+/// has no flag, and these formats have no place for it: the file's reader marks every instance it
+/// reads as fitted, so the effect comes back with different processing. One note covers all of them.
+fn warn_unflagged_reference_models(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let unflagged = model_export_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            film::effect::has_reference_model(&e.effect)
+                && !e.flanger_mode_only()
+                && !matches!(e.params.get(film::effect::REFERENCE_MODEL).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+        })
+    });
+    if unflagged {
+        report.warn("A Phaser, Flanger, Chorus/Flanger or Analog Delay in this project was made before these effects were fitted to the reference. This format cannot keep that: the file's reader treats it as a new one, so it sounds different. Use a FilmCraft project or OTIO to retain it.");
+    }
+}
+
+/// `root` and every sequence its clips reach (nested sequence items, subclip parents), each once.
+/// The writers follow nesting without a limit, so only the visited set stops the walk. A sequence
+/// no clip reaches is not written, so it is not listed.
+fn model_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match project.items.get(&id).map(|i| &i.kind) {
+            Some(film::ItemKind::Sequence(q)) => {
+                out.push(id);
+                stack.extend(q.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)));
+            }
+            Some(film::ItemKind::Subclip { parent, .. }) => stack.push(*parent),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// FCP7 XML and FCPXML hold the reference's directions (`film::effect::REFERENCE_SIGN`), as files
@@ -1068,6 +1108,9 @@ fn read_reference_signs(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if film::effect::has_reference_model(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_MODEL.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
                 // the reference keeps the channels of a Convolution Reverb apart (#6503)
                 if e.effect == "convolution_reverb" {

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use filmcraft_media::{MediaSource, SharedSource};
 
 use filmcraft_audio_dsp::AudioEffect;
+use filmcraft_project::effect::{REFERENCE_MODEL, has_reference_model};
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_time::Tick;
 
@@ -210,6 +211,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, filmcraft_project::effect::CONVOLUTION_ROOM_DECAY, if e.uses_convolution_room_decay() { 1.0 } else { 0.0 });
             },
         },
+        "chorus_flanger" => Mapping { dsp: "chorus_flanger", preroll: |e, _| chorus_preroll(e), apply: direct },
+        "flanger" => Mapping { dsp: "flanger", preroll: flanger_preroll, apply: direct },
         "fft_filter" => Mapping {
             dsp: "fft_filter",
             preroll: |_, _| direct_preroll("fft_filter"),
@@ -265,6 +268,34 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("surround_reverb", "surround_reverb", 0.0),
 ];
 
+// The reference Chorus compares two envelopes for its transient boost. Give
+// the slow one five 200 ms releases of active audio, even across a Mode change.
+fn chorus_preroll(e: &EffectInstance) -> f64 {
+    if uses_reference_model(e) && !e.flanger_mode_only() && (e.f64_at("transience", Tick::ZERO) > 0.0 || e.param("transience").is_some_and(|p| p.is_animated()))
+    {
+        5.0 * 0.2
+    } else {
+        direct_preroll("chorus_flanger")
+    }
+}
+
+// Cover the first late tap and enough feedback loops for an 80 dB decay.
+// The reference comb caps feedback at 95% and delay at 20 ms.
+fn flanger_preroll(e: &EffectInstance, t: Tick) -> f64 {
+    let base = direct_preroll("flanger");
+    if !uses_reference_model(e) {
+        return base;
+    }
+    let peak = |name| {
+        let values = e.param(name).into_iter().flat_map(|p| &p.keyframes).filter_map(|k| k.value.as_f64());
+        values.map(f64::abs).fold(e.f64_at(name, t).abs(), f64::max)
+    };
+    let delay = peak("initial_delay").max(peak("final_delay")).min(20.0) / 1000.0;
+    let feedback = (peak("feedback") / 100.0).min(0.95);
+    let echoes = if feedback > 0.0 { (-4.0 / feedback.log10()).ceil() } else { 0.0 };
+    base.max(delay * (1.0 + echoes))
+}
+
 /// Pre-roll of a direct mapping: its own tail, and at least long enough for the DSP's
 /// parameter smoothing (≤ 100 ms) to settle from the defaults to the clip's settings.
 fn direct_preroll(id: &str) -> f64 {
@@ -291,16 +322,43 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     }
 }
 
+/// Whether the instance carries the hidden [`REFERENCE_MODEL`] flag, so it runs the models fitted
+/// to the reference's processing. An instance saved before those models existed has no flag and
+/// keeps the processing it was made with.
+pub(crate) fn uses_reference_model(e: &EffectInstance) -> bool {
+    has_reference_model(&e.effect) && e.params.get(REFERENCE_MODEL).and_then(|p| p.value.as_bool()) == Some(true)
+}
+
+/// A new DSP instance for the project effect `e`, made for the model the instance asks for.
+/// `warmup_s` is how long before the clip's first sample the chain's first sample lies (negative:
+/// after it, when the render starts inside the clip), so the modulation's cycle starts at the
+/// clip's first sample however the render was cut. A mixer insert has no clip: its
+/// graph passes 0, so the cycle starts where the graph starts.
+pub(crate) fn new_dsp(m: &Mapping, e: &EffectInstance, sample_rate: u32, channels: usize, warmup_s: f64) -> Option<Box<dyn AudioEffect>> {
+    if !uses_reference_model(e) {
+        return filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels);
+    }
+    // the Flanger's model has its own latency, so it is its own DSP effect; the others take a
+    // model parameter
+    let dsp = if m.dsp == "flanger" { "flanger_reference" } else { m.dsp };
+    let mut d = filmcraft_audio_dsp::create_effect(dsp, sample_rate as f32, channels)?;
+    d.set_param("model", 1.0);
+    d.set_param("warmup", warmup_s as f32);
+    Some(d)
+}
+
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
     let m = mapping(&e.effect)?;
-    let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
+    let mut d = new_dsp(&m, e, sample_rate, 2, 0.0)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
 }
 
-/// Processing latency (samples) of a project audio effect at `sample_rate`.
+/// Processing latency (samples) of a project audio effect at `sample_rate`, for an instance saved
+/// without the reference flag: the Flanger's reference model has its own latency, which [`configured`]
+/// and the render paths report through the DSP they build.
 pub fn latency(effect_id: &str, sample_rate: u32) -> usize {
     mapping(effect_id).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
 }
@@ -364,12 +422,32 @@ fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     C.get_or_init(Default::default)
 }
 
-fn structure_hash(item: &TrackItem) -> u64 {
+fn structure_hash(item: &TrackItem, timing: &TrackItem) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        uses_reference_model(e).hash(&mut h);
+        if uses_reference_model(e) {
+            // The sweep is summed over the stored clip's media time: a retimed or moved clip
+            // starts a new chain.
+            (timing.start.0, timing.duration.0, timing.source_in.0, timing.speed.to_bits(), timing.reverse, timing.frame_hold.map(|t| t.0)).hash(&mut h);
+            // A contiguous cache hit keeps the phase accumulated under the previous automation.
+            for id in ["rate", "speed", "mode"] {
+                let Some(param) = e.param(id) else { continue };
+                id.hash(&mut h);
+                param.value.as_f64().map(f64::to_bits).hash(&mut h);
+                param.keyframes.len().hash(&mut h);
+                for key in &param.keyframes {
+                    key.time.0.hash(&mut h);
+                    key.value.as_f64().map(f64::to_bits).hash(&mut h);
+                    std::mem::discriminant(&key.interp).hash(&mut h);
+                    key.in_influence.to_bits().hash(&mut h);
+                    key.out_influence.to_bits().hash(&mut h);
+                }
+            }
+        }
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
         }
@@ -384,23 +462,239 @@ const BLOCK: usize = 256;
 
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
 /// chain, setting keyframed parameters per block.
-fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
-    let act = active(item);
+fn run(fx: &mut [Box<dyn AudioEffect>], act: &[(&EffectInstance, Mapping)], item: &TrackItem, timing: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
     let n = input[0].len();
     let mut i = 0;
     while i < n {
         // absolute block grid: parameters update at the same samples however requests are cut
         let pos = in0 + i as i64;
         let end = (((pos.div_euclid(BLOCK as i64) + 1) * BLOCK as i64 - in0) as usize).min(n);
-        let mt = item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64));
-        for ((e, m), d) in act.iter().zip(chain.fx.iter_mut()) {
-            (m.apply)(d.as_mut(), e, mt);
+        let time = Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64);
+        let classic = item.source_time_at(time);
+        let fitted = timing.source_time_at(time);
+        for ((e, m), d) in act.iter().zip(fx.iter_mut()) {
+            (m.apply)(d.as_mut(), e, if uses_reference_model(e) { fitted } else { classic });
         }
         let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
-        for d in chain.fx.iter_mut() {
+        for d in fx.iter_mut() {
             d.process(&mut chans);
         }
         i = end;
+    }
+}
+
+/// Integrate on the same input grid as run. Outside the keyed interval the
+/// rate is constant. Locate its near edge by media time, including on reverse clips.
+fn sweep_cycles(rate: &filmcraft_project::Param, media: impl Fn(i64) -> Tick, hz: impl Fn(i64) -> f64, first: i64, seek: i64, sr: u32) -> f64 {
+    let (mut pos, end) = (first.min(seek), first.max(seek));
+    let mut total = 0.0;
+    if let (Some(a), Some(b)) = (rate.keyframes.first(), rate.keyframes.last())
+        && a.time < b.time
+        && pos < end
+    {
+        let reverse = media(pos) > media(end);
+        let before = |x| if reverse { media(x) >= b.time } else { media(x) <= a.time };
+        let mut lo = pos;
+        let mut hi = end;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if before(mid) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        total += hz(pos) * (lo - pos) as f64;
+        pos = lo;
+        while pos < end && media(pos) > a.time && media(pos) < b.time {
+            let next = (pos + BLOCK as i64 - pos.rem_euclid(BLOCK as i64)).min(end);
+            total += hz(pos) * (next - pos) as f64;
+            pos = next;
+        }
+    }
+    total += hz(pos) * (end - pos) as f64;
+    (if seek < first { -total } else { total }) / sr as f64
+}
+
+#[derive(Clone, Copy)]
+struct SweepClock {
+    sr: u32,
+    first: i64,
+    seek: i64,
+    first_pre: i64,
+}
+
+fn mode_cuts(mode: &filmcraft_project::Param, media: impl Fn(i64) -> Tick, start: i64, limit: i64) -> Vec<i64> {
+    let reverse = media(start) > media(limit);
+    let mut cuts = vec![start, limit];
+    for key in &mode.keyframes {
+        let (mut lo, mut hi) = (start, limit);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if (media(mid) < key.time) != reverse {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        cuts.push(lo);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    // A ramped Mode (the Float keys `clipMixer.set` writes) switches between two keys, where
+    // it crosses the half-way point the DSP rounds at: cut there too.
+    let flanger = |pos: i64| mode.scalar_at(media(pos)) as f32 >= 0.5;
+    let mut switches = Vec::new();
+    for span in cuts.windows(2) {
+        let (mut lo, mut hi) = (span[0], span[1] - 1);
+        let last = flanger(hi);
+        if flanger(lo) == last {
+            continue;
+        }
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if flanger(mid) == last {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        switches.push(lo);
+    }
+    cuts.extend(switches);
+    cuts.sort_unstable();
+    cuts
+}
+
+/// Find each Mode change on run's absolute grid, including for reverse playback. The
+/// reference chorus pauses during Flanger and latches its initial speed on its first
+/// active block.
+fn chorus_sweep(
+    mode: &filmcraft_project::Param,
+    media: impl Fn(i64) -> Tick,
+    clock: &SweepClock,
+    end: i64,
+    cycles: impl Fn(i64, i64) -> f64,
+) -> (i64, i64, f64) {
+    let start = clock.first.min(clock.seek);
+    let stop = clock.first.max(clock.seek);
+    let limit = end.max(stop).saturating_add(1);
+    let mut cuts = mode_cuts(mode, &media, start, limit);
+    if let Err(index) = cuts.binary_search(&stop) {
+        cuts.insert(index, stop);
+    }
+    let mut initial = None;
+    let mut resumed = None;
+    let mut total = 0.0;
+    for span in cuts.windows(2) {
+        let pos = span[0];
+        if mode.scalar_at(media(pos)) as f32 >= 0.5 {
+            continue;
+        }
+        if pos >= clock.first {
+            initial.get_or_insert(pos);
+        }
+        if pos >= clock.seek {
+            resumed.get_or_insert(pos);
+        }
+        if pos < stop {
+            total += cycles(pos, span[1]);
+        }
+    }
+    (initial.unwrap_or(clock.first), resumed.unwrap_or(clock.seek), if clock.seek < clock.first { -total } else { total })
+}
+
+fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, clock: &SweepClock, downstream: usize) {
+    let control = match d.id() {
+        "flanger_reference" | "phaser" => "rate",
+        "chorus_flanger" if !e.flanger_mode_only() => "speed",
+        _ => return,
+    };
+    if !uses_reference_model(e) {
+        return;
+    }
+    let Some(spec) = d.params().iter().find(|s| s.id == control) else { return };
+    let media = |pos: i64| item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, clock.sr as i64));
+    let rate = e.params.get(control);
+    let hz = |pos| spec.sanitize(rate.map_or_else(|| f(e, control, media(pos)), |p| p.scalar_at(media(pos)) as f32)) as f64;
+    let integrate =
+        |from: i64, to: i64| rate.map_or_else(|| hz(from) * (to - from) as f64 / clock.sr as f64, |rate| sweep_cycles(rate, media, hz, from, to, clock.sr));
+    let (initial, resumed, cycles) = match e.param("mode") {
+        Some(mode) if control == "speed" && !mode.keyframes.is_empty() => {
+            chorus_sweep(mode, media, clock, item.end().to_units_floor(clock.sr as i64), integrate)
+        }
+        _ => (clock.first, clock.seek, integrate(clock.first, clock.seek)),
+    };
+    // This processor's first output precedes the final output by the remaining latency.
+    let warmup = (clock.first_pre - downstream as i64) as f64 / clock.sr as f64;
+    let seconds = filmcraft_audio_dsp::effects::sweep_warmup(d.id() == "flanger_reference", hz(initial), warmup as f32, cycles, hz(resumed));
+    d.set_param("warmup", seconds);
+}
+
+struct History<'a> {
+    item: &'a TrackItem,
+    timing: &'a TrackItem,
+    read: &'a dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    width: usize,
+    pre: usize,
+    latency: usize,
+}
+
+impl History<'_> {
+    // The fitted Chorus freezes its delay line in Flanger mode. Collect only active
+    // history, so a long pause cannot turn into a correspondingly large audio read.
+    fn spans(&self, effect: &EffectInstance, clock: SweepClock) -> Vec<(i64, i64)> {
+        if effect.effect != "chorus_flanger" || !uses_reference_model(effect) || clock.first >= clock.seek {
+            return Vec::new();
+        }
+        let Some(mode) = effect.param("mode").filter(|p| p.is_animated()) else { return Vec::new() };
+        let media = |pos: i64| self.timing.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, clock.sr as i64));
+        let cuts = mode_cuts(mode, media, clock.first, clock.seek);
+        let mut left = (chorus_preroll(effect) * clock.sr as f64).ceil() as i64;
+        let mut spans = Vec::new();
+        for pair in cuts.windows(2).rev() {
+            if mode.scalar_at(media(pair[0])) as f32 >= 0.5 {
+                continue;
+            }
+            let start = pair[0].max(pair[1] - left);
+            spans.push((start, pair[1]));
+            left -= pair[1] - start;
+            if left == 0 {
+                break;
+            }
+        }
+        spans.reverse();
+        spans
+    }
+
+    /// The paused insert needs the signal at its rack position. Warm up a separate
+    /// prefix for each retained interval without advancing the live processors.
+    fn input(&self, prefix: &[(&EffectInstance, Mapping)], clock: SweepClock, len: usize) -> Vec<Vec<f32>> {
+        if prefix.is_empty() {
+            return (self.read)(clock.seek, len);
+        }
+        let before = SweepClock { seek: clock.seek - self.pre as i64, ..clock };
+        let mut upstream: Vec<_> = prefix.iter().filter_map(|(effect, mapping)| new_dsp(mapping, effect, clock.sr, self.width, 0.0)).collect();
+        // the prefix's own paused inserts need their retained audio too; the prefix gets
+        // shorter at every level, so this ends
+        self.prime(prefix, &mut upstream, before);
+        let mut input = (self.read)(before.seek, self.pre + len);
+        run(&mut upstream, prefix, self.item, self.timing, before.seek, &mut input, clock.sr);
+        input.into_iter().map(|channel| channel[self.pre..].to_vec()).collect()
+    }
+
+    fn prime(&self, act: &[(&EffectInstance, Mapping)], fx: &mut [Box<dyn AudioEffect>], clock: SweepClock) {
+        let mut downstream = self.latency;
+        for (index, ((effect, _), dsp)) in act.iter().zip(fx).enumerate() {
+            downstream -= dsp.latency();
+            let spans = self.spans(effect, clock);
+            let origin = SweepClock { seek: spans.first().map_or(clock.seek, |s| s.0), ..clock };
+            seek_sweep(dsp.as_mut(), effect, self.timing, &origin, downstream);
+            for (start, end) in spans {
+                let mut input = self.input(&act[..index], SweepClock { seek: start, ..clock }, (end - start) as usize);
+                run(std::slice::from_mut(dsp), &act[index..=index], self.item, self.timing, start, &mut input, clock.sr);
+            }
+        }
     }
 }
 
@@ -408,19 +702,21 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, item, a0, n, sr, read, None)
 }
 
 pub(crate) fn process_for_source(
     item: &TrackItem,
+    timing: &TrackItem,
     a0: i64,
     n: usize,
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
 ) -> Vec<Vec<f32>> {
+    let anchor = timing.start;
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    let key = (item.id.0, structure_hash(item, timing), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
@@ -432,23 +728,38 @@ pub(crate) fn process_for_source(
         }
         None => {
             let act = active(item);
-            let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
-            let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
+            let tail = |time| {
+                let classic = item.source_time_at(time);
+                let fitted = timing.source_time_at(time);
+                act.iter().map(|(e, m)| (m.preroll)(e, if uses_reference_model(e) { fitted } else { classic })).fold(0.0, f64::max)
+            };
+            let pre_s = tail(Tick::from_units(a0, sr as i64));
             let pre = (pre_s * sr as f64).ceil() as usize;
+            // the chain's first sample lies `pre` before `a0`, and `a0` may be mid-clip (a seek or an In/Out range)
+            // Transition handles extend source timing without moving the sweep origin.
+            let start = anchor.to_units_floor(sr as i64);
+            let into_clip = (a0 - start) as f64;
+            let warmup_s = (pre as f64 - into_clip) / sr as f64;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
-            for (_, m) in &act {
-                if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
+            for (e, m) in &act {
+                if let Some(d) = new_dsp(m, e, sr, width, warmup_s) {
                     fx.push(d);
                 }
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
+            if act.iter().any(|(e, _)| uses_reference_model(e) && !e.flanger_mode_only()) {
+                let first_tail = tail(anchor);
+                let first_pre = (first_tail * sr as f64).ceil() as i64;
+                let clock = SweepClock { sr, first: start + latency as i64 - first_pre, seek: a0 + latency as i64 - pre as i64, first_pre };
+                History { item, timing, read, width, pre, latency }.prime(&act, &mut fx, clock);
+            }
             let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
             let x0 = a0 - pre as i64;
             (chain, read(x0 + latency as i64, pre + n), pre)
         }
     };
     let in0 = chain.next_out + chain.latency as i64;
-    run(&mut chain, item, in0, &mut input, sr);
+    run(&mut chain.fx, &active(item), item, timing, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -599,6 +910,97 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// #6411, #6342: the hidden flag picks the model fitted to the reference; an instance saved
+    /// without it gets the DSP it always had, with no latency and no warm-up.
+    #[test]
+    fn the_reference_flag_picks_the_model_and_a_saved_instance_keeps_the_classic_one() {
+        for id in ["chorus_flanger", "flanger", "phaser", "analog_delay"] {
+            let m = mapping(id).unwrap();
+            let new = filmcraft_project::find_effect(id).unwrap().instance();
+            assert!(uses_reference_model(&new), "{id}");
+            let d = new_dsp(&m, &new, 48000, 2, 0.12).unwrap();
+            if id == "flanger" {
+                assert_eq!(d.id(), "flanger_reference");
+                assert!(d.latency() > 0, "room for the early tap");
+            } else {
+                assert_eq!(d.id(), id);
+                assert_eq!(d.param("model"), Some(1.0), "{id}");
+                assert_eq!(d.latency(), 0, "{id}");
+            }
+            let mut saved = new.clone();
+            saved.params.remove(REFERENCE_MODEL);
+            assert!(!uses_reference_model(&saved));
+            let c = new_dsp(&m, &saved, 48000, 2, 0.12).unwrap();
+            assert_eq!(c.id(), id);
+            assert_eq!(c.latency(), 0, "{id}");
+            assert_ne!(c.param("model"), Some(1.0), "{id}");
+        }
+        // an effect with no model never takes the flag
+        let mut other = filmcraft_project::find_effect("treble").unwrap().instance();
+        other.params.insert(REFERENCE_MODEL.to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+        assert!(!uses_reference_model(&other));
+    }
+
+    #[test]
+    fn chorus_latches_speed_only_when_active_and_skips_flanger_spans() {
+        use filmcraft_project::{Param, ParamValue};
+        let mut mode = Param::new(ParamValue::Choice(1));
+        for (i, value) in [(0, 1), (256, 0), (512, 1), (1024, 0)] {
+            mode.put_keyframe(Tick(i), ParamValue::Choice(value));
+        }
+        let media = |i: i64| Tick(i.div_euclid(256) * 256);
+        let mut clock = SweepClock { sr: 48000, first: 0, seek: 704, first_pre: 0 };
+        let duration = |a: i64, b: i64| (b - a) as f64;
+        assert_eq!(chorus_sweep(&mode, media, &clock, 2048, duration), (256, 1024, 256.0));
+        clock.seek = 1152;
+        assert_eq!(chorus_sweep(&mode, media, &clock, 2048, duration), (256, 1152, 384.0));
+        let reverse = |i| Tick(1024) - media(i);
+        assert_eq!(chorus_sweep(&mode, reverse, &clock, 2048, duration).2, 512.0);
+        // a Float ramp switches half-way between its keys, in both directions
+        let mut ramp = Param::new(ParamValue::Float(0.0));
+        ramp.put_keyframe(Tick(0), ParamValue::Float(0.0));
+        ramp.put_keyframe(Tick(1024), ParamValue::Float(1.0));
+        clock.seek = 1536;
+        assert_eq!(chorus_sweep(&ramp, media, &clock, 2048, duration), (0, 1536, 512.0));
+        assert_eq!(chorus_sweep(&ramp, reverse, &clock, 2048, duration), (768, 1536, 768.0));
+    }
+
+    #[test]
+    fn constant_rate_tails_are_integrated_once_in_either_direction() {
+        use filmcraft_project::{Param, ParamValue};
+        let mut rate = Param::new(ParamValue::Float(1.0));
+        rate.put_keyframe(Tick(0), ParamValue::Float(1.0));
+        rate.put_keyframe(Tick(512), ParamValue::Float(2.0));
+        for reverse in [false, true] {
+            let count = std::cell::Cell::new(0);
+            let media = |i: i64| {
+                let grid = i.div_euclid(256) * 256;
+                Tick(if reverse { 512 - grid } else { grid })
+            };
+            let hz = |i| {
+                count.set(count.get() + 1);
+                rate.scalar_at(media(i))
+            };
+            let end = 48_000 * 7200;
+            let cycles = sweep_cycles(&rate, media, hz, 0, end, 48_000);
+            let expected = (hz(0) * 256.0 + hz(256) * 256.0 + hz(512) * (end - 512) as f64) / 48000.0;
+            assert!((cycles - expected).abs() < 1e-8);
+            assert!(count.get() < 10);
+        }
+    }
+
+    #[test]
+    fn reference_flanger_feedback_extends_the_classic_tail() {
+        let mut e = filmcraft_project::find_effect("flanger").unwrap().instance();
+        for (name, value) in [("initial_delay", 20.0), ("final_delay", 20.0), ("feedback", 95.0)] {
+            e.param_mut(name).unwrap().value = filmcraft_project::ParamValue::Float(value);
+        }
+        let m = mapping("flanger").unwrap();
+        assert!((m.preroll)(&e, Tick::ZERO) > 3.5);
+        e.params.remove(REFERENCE_MODEL);
+        assert_eq!((m.preroll)(&e, Tick::ZERO), 0.2);
     }
 
     #[test]
