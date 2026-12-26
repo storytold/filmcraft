@@ -151,7 +151,9 @@ on (it may turn it off).
 - An LV2 bundle whose description names a binary outside the bundle folder (after links) is
   refused, at the scan and when started.
 - LV2 parameters listed as `patch:writable` are offered only when the plug-in has an input atom
-  port to send them on.
+  port to send them on. An LV2 toggle (a toggled control port or a boolean `patch:writable`) is
+  off at 0 and on at 1 whatever its declared range, as LV2 reads it (nonpositive off, positive
+  on). An atom port whose `rsz:minimumSize` is over 64 MiB refuses the plug-in.
 - CLAP: the calls CLAP reserves for the main thread (creating, activating, deactivating and
   destroying a plug-in, its port and parameter queries, and the `on_main_thread` callbacks it asks
   for) run on one dedicated thread FilmCraft treats as the plug-ins' main thread; processing runs on

@@ -215,7 +215,9 @@ fn read_port(g: &Graph, p: &Node) -> Option<Port> {
         min,
         max,
         designation: designation(g, p),
-        min_size: number(g, p, RSZ_MINIMUM).map_or(0, |v| v.clamp(0.0, 64.0 * 1024.0 * 1024.0) as usize),
+        // as declared (a size past `MAX_ATOM_BUFFER` refuses the plug-in: a smaller buffer than it
+        // relies on would be written past)
+        min_size: number(g, p, RSZ_MINIMUM).map_or(0, |v| if v.is_finite() { v.max(0.0).min(usize::MAX as f64) as usize } else { usize::MAX }),
         toggled: g.has(p, &lv2("portProperty"), &lv2("toggled")),
         integer: g.has(p, &lv2("portProperty"), &lv2("integer")),
         enumeration: if g.has(p, &lv2("portProperty"), &lv2("enumeration")) { scale_points(g, p) } else { Vec::new() },
@@ -244,6 +246,9 @@ fn unit_symbol(g: &Graph, s: &Node) -> String {
     .to_string()
 }
 
+/// The largest atom buffer a port may ask for (`rsz:minimumSize`).
+pub(crate) const MAX_ATOM_BUFFER: usize = 64 << 20;
+
 /// What makes a parameter: its id and name, (min, max, default), and its kind.
 struct ParamSpec {
     id: String,
@@ -256,10 +261,14 @@ struct ParamSpec {
 }
 
 fn param(s: ParamSpec) -> PluginParam {
-    let (min, max, default) = s.range;
+    let (mut min, mut max, mut default) = s.range;
     let kind = if !s.choices.is_empty() {
         PluginParamKind::Choice { options: s.choices }
     } else if s.toggled {
+        // LV2 reads a toggle as off when nonpositive and on when positive, whatever its declared
+        // range: off is 0 and on is 1 (so a positive default is on, and off sends 0)
+        default = if default > 0.0 { 1.0 } else { 0.0 };
+        (min, max) = (0.0, 1.0);
         PluginParamKind::Toggle
     } else {
         PluginParamKind::Number { unit: s.unit, integer: s.integer }
@@ -361,6 +370,12 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
             unsupported.push("a port without a valid lv2:index".into());
         } else if ports.iter().enumerate().any(|(i, x)| x.index as usize != i) {
             unsupported.push("port indexes that are not 0, 1, 2… once each".into());
+        }
+        for port in ports.iter().filter(|x| x.min_size > MAX_ATOM_BUFFER) {
+            unsupported.push(format!(
+                "port {} ({}) needs a buffer of {} bytes, more than the {MAX_ATOM_BUFFER} FilmCraft gives",
+                port.index, port.symbol, port.min_size
+            ));
         }
         // a port of a type the host cannot give a buffer of the right kind must be optional
         for port in ports.iter().filter(|x| x.kind == PortKind::Other && !x.optional) {
@@ -513,6 +528,41 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toggle_is_off_at_zero_and_on_at_one_whatever_its_declared_range() {
+        let spec = |range| ParamSpec { id: "t".into(), name: "T".into(), range, toggled: true, integer: false, choices: Vec::new(), unit: String::new() };
+        let on = param(spec((0.0, 127.0, 1.0)));
+        assert_eq!((on.min, on.max, on.default), (0.0, 1.0, 1.0), "a positive default is on");
+        assert!(on.default_value() == filmcraft_project::ParamValue::Bool(true), "{:?}", on.default_value());
+        let off = param(spec((5.0, 10.0, 5.0)));
+        assert_eq!((off.min, off.max), (0.0, 1.0));
+        assert_eq!(off.default, 1.0, "5 is positive: on");
+        assert_eq!(off.plain(0.0), 0.0, "off sends a nonpositive value");
+        let zero = param(spec((-1.0, 1.0, 0.0)));
+        assert_eq!(zero.default, 0.0, "zero is off");
+    }
+
+    #[test]
+    fn an_atom_port_asking_for_more_than_the_limit_refuses_the_plugin() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-bigatom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("Big.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("big.so"), b"").unwrap();
+        std::fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n@prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n@prefix rsz: <http://lv2plug.in/ns/ext/resize-port#> .\n\
+             <urn:test:big> a lv2:Plugin ; lv2:binary <big.so> ;\n\
+             lv2:port [ a lv2:AudioPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol \"in\" ] , [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 1 ; lv2:symbol \"out\" ] ,\n\
+             [ a atom:AtomPort , lv2:InputPort ; atom:bufferType atom:Sequence ; lv2:index 2 ; lv2:symbol \"ctl\" ; rsz:minimumSize 100000000 ] .\n",
+        )
+        .unwrap();
+        let (found, refused) = scan(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(found.is_empty(), "{found:?}");
+        assert!(refused.iter().any(|r| r.contains("100000000 bytes")), "{refused:?}");
+    }
 
     #[cfg(unix)]
     #[test]
