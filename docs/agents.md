@@ -306,6 +306,25 @@ with its `name` when the item still exists. Unrenderable and empty bins return a
 filmcraft-cli --project cuts.fcproj exec export.queue.addBin bin=14 path=renders preset="Apple ProRes 422 HQ" start=true wait=true
 ```
 
+### Remove silence
+
+**Sequence ▸ Audio ▸ Remove Silence…** finds quiet stretches in the audio of one track and ripple-deletes
+the same time ranges from every video and audio track, as one undo step. It needs no transcript. Choose
+**Preview cuts** first: Apply Cuts is available only for a preview of the current settings that found
+something to cut.
+
+The command is `audio.removeSilence`. It previews unless `preview: false` is passed, and answers `removed`
+(the number of cuts), `seconds` and, for a preview, `ranges` (`start` and `duration` in ticks).
+`thresholdDb` (-120 to 0, default -40) is a peak level, `minSeconds` (0 to 60, default 0.7) the shortest
+pause to cut, and `paddingSeconds` (0 to 10, default 0.12) the silence kept at each end. Pass `track` (an
+audio track id) when more than one unmuted audio track has clips. Locked tracks, a muted track, and
+speed-changed, reversed or remixed clips on the analyzed track are refused.
+
+To analyze without blocking, run `audio.silencePreviewStart`, repeat `audio.silencePreviewPoll` until the
+answer is no longer `pending`, then apply with `audio.removeSilence` and `preview: false, usePreview: true`.
+Pass the same settings each time. Applying too early is refused and keeps the preview; an edit in between
+makes it stale. The background preview is not available in the browser.
+
 ## 2. Control channel
 
 `filmcraft --control 9886` (or `FILMCRAFT_CONTROL_PORT=9886`) listens on `127.0.0.1` only. Send one
