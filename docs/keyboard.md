@@ -108,6 +108,115 @@ Tests: `crates/engine/src/marker_color_commands.rs` and
 | Text panel: Edit Segment (Return) | No inline transcript text editing (corrections go through `transcript.set`). |
 | Text panel: Follow Active Monitor (⇧C), Show Source Transcript (⇧Z) | Only sequence transcripts exist; source clips have no transcript view. |
 
+## Mouse on the Timeline
+
+What a click, a drag and the wheel do on the Timeline, with the keys held. Edit ▸ Keyboard Shortcuts… lists the same
+rows under Show ▸ Fixed Keys, where they can be read and searched but not changed. The list covers clips, clip ends,
+cuts, volume lines, transitions, empty track space and the wheel; it leaves out the ruler's own drags, markers, track
+headers (but for the wheel), drops from other panels and the other panels. Tests:
+`crates/ui-egui/tests/it/mouse_gestures_ui.rs` plays every row.
+
+Hold the keys when you press. For a drag of a clip, hold Shift, Alt/Option or Ctrl/Command until you let go.
+
+### Selection tool
+
+The Rectangle, Ellipse and Type tools work the same way on the Timeline.
+
+| Gesture | Windows and Linux | macOS |
+|---|---|---|
+| Click a clip to select it | — | — |
+| Click a clip to add it to the selection or remove it | Shift | Shift |
+| Click a clip to add or remove it without its linked clips | Ctrl | Command |
+| Click a clip to select it without its linked clips | Alt | Option |
+| Drag a clip to move it | — | — |
+| Drag a clip to another track, keeping its time | Shift | Shift |
+| Drag a clip to copy it | Alt | Option |
+| Drag a clip to insert it | Ctrl | Command |
+| Click a clip's end to select the edit point | — | — |
+| Click a clip's end to add an edit point | Shift | Shift |
+| Click a clip's end to select its Ripple edit point | Ctrl | Command |
+| Click a cut to select its Roll edit point | Ctrl+Shift | Command+Shift |
+| Drag a clip's end to trim it | — | — |
+| Drag a clip's end to ripple trim it | Ctrl | Command |
+| Drag a cut to roll it | Ctrl+Shift | Command+Shift |
+| Drag a clip's end to trim it without its linked clips | Alt | Option |
+| Drag a volume line to change its level | — | — |
+| Click a clip's volume line to add a keyframe | Ctrl | Command |
+| Click a clip's volume line to add a keyframe | Alt | Option |
+| Drag a volume keyframe to move it | — | — |
+| Drag the volume line or a keyframe of a selected clip to change all selected clips | Shift | Shift |
+| Click a transition to select it | — | — |
+| Click a transition to add it to the selection or remove it | Shift | Shift |
+| Click a transition to add it to the selection or remove it | Ctrl | Command |
+| Drag a transition to move it, or its end to resize it | — | — |
+| Click empty space to deselect | — | — |
+| Drag from empty space to select with a box | — | — |
+| Drag from empty space to add to the selection with a box | Shift | Shift |
+| Drag from empty space to add or remove with a box; a linked pair leaves only if the box covers both | Ctrl | Command |
+| Drag from empty space to select with a box, without linked clips | Alt | Option |
+
+With Settings ▸ Trim ▸ Allow Selection tool to choose Roll and Ripple trims without modifier key, a drag with no key
+held rolls a cut when it starts right on it and ripple trims a clip's end elsewhere, and a click selects the edit point of
+that kind.
+
+### Other tools
+
+The Ripple Edit, Rolling Edit and Rate Stretch tools click and drag clips, and drag from empty space, as the Selection
+tool does.
+
+| Tool | Gesture | Windows and Linux | macOS |
+|---|---|---|---|
+| Ripple Edit | Click a clip's end to select its Ripple edit point | — | — |
+| Ripple Edit | Click a clip's end to add an edit point | Shift | Shift |
+| Ripple Edit | Drag a clip's end to ripple trim it | — | — |
+| Rolling Edit | Click a cut to select its Roll edit point | — | — |
+| Rolling Edit | Drag a cut to roll it | — | — |
+| Rate Stretch | Drag a clip's end to change its speed | — | — |
+| Rate Stretch | Drag a clip's end to change its speed without its linked clips | Alt | Option |
+| Remix | Drag a music clip's right end to remix it to that length | — | — |
+| Slip | Drag a clip to slip what it shows | — | — |
+| Slide | Drag a clip to slide it between its neighbours | — | — |
+| Razor | Click a clip to split it | — | — |
+| Razor | Click a clip to split every track there | Shift | Shift |
+| Pen | Click a volume line to add a keyframe | — | — |
+| Pen | Drag a volume line to change its level | — | — |
+| Pen | Drag a volume keyframe to move it | — | — |
+| Pen | Drag the volume line or a keyframe of a selected clip to change all selected clips | Shift | Shift |
+| Hand | Drag to pan the Timeline | — | — |
+| Zoom | Click to zoom in | — | — |
+| Zoom | Click to zoom out | Alt | Option |
+| Track Select Forward | Click to select everything from there to the end | — | — |
+| Track Select Forward | Click to do so on that track only, with the clips linked to them | Shift | Shift |
+| Track Select Forward | Drag to move the clips it selects | — | — |
+| Track Select Forward | Drag to copy the clips it selects | Alt | Option |
+| Track Select Forward | Drag to insert the clips it selects | Ctrl | Command |
+| Track Select Backward | Click to select everything from the start to there | — | — |
+| Track Select Backward | Click to do so on that track only, with the clips linked to them | Shift | Shift |
+| Track Select Backward | Drag to move the clips it selects | — | — |
+| Track Select Backward | Drag to copy the clips it selects | Alt | Option |
+| Track Select Backward | Drag to insert the clips it selects | Ctrl | Command |
+
+On a volume line, a Ctrl/Command or Alt/Option click with the Selection tool adds a keyframe and does not change the
+selection. A trim that would break sync on a sync-locked track is refused, for example an Alt/Option ripple trim of a
+clip whose linked sound has a clip after it. A locked track takes clicks that select, not drags that edit.
+
+### Every tool
+
+The wheel rows depend on Settings ▸ Timeline ▸ Timeline Mouse Scrolling. It starts as horizontal on Windows and as
+vertical elsewhere. Set to vertical:
+
+| Gesture | Windows and Linux | macOS |
+|---|---|---|
+| Drag with the middle button to pan the Timeline | — | — |
+| Turn the wheel to scroll the tracks | — | — |
+| Turn the wheel to scroll in time | Shift | Shift |
+| Turn the wheel to scroll in time | Ctrl | Command |
+| Turn the wheel to zoom | Alt | Option |
+| Turn the wheel over the time ruler to zoom | — | — |
+| Turn the wheel over a track header to resize the tracks of its kind | Shift | Shift |
+
+Set to horizontal, the wheel alone and with Shift scrolls in time, and with Ctrl/Command it scrolls the tracks.
+
 ## Numpad keys
 
 FilmCraft's shortcut engine runs on egui, which maps numpad digits to the same `Key::Num*` variants as the main keyboard row. This means **numpad digits cannot currently be bound independently** of their main-keyboard equivalents — binding `0` on the numpad binds `0` everywhere, and vice versa.
