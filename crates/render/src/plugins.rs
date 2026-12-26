@@ -65,6 +65,16 @@ pub trait PluginInstance: Send {
     fn reusable(&self) -> bool {
         true
     }
+    /// Whether values it was given still wait to reach the plug-in (more than one block carries):
+    /// [`PluginEffect::settle`] runs blocks until they have, before the latency is read.
+    fn values_pending(&self) -> bool {
+        false
+    }
+    /// Why it no longer processes (a failed restart): its audio passes through for good. `None`
+    /// while it runs.
+    fn failure(&self) -> Option<&str> {
+        None
+    }
 }
 
 fn slot() -> &'static RwLock<Option<Arc<dyn PluginHost>>> {
@@ -120,12 +130,15 @@ pub struct PluginEffect {
     /// ([`AudioEffect::passing_through`], [`report_pass_throughs`]), so a render that reuses a
     /// chain another render built still reports the plug-in that did not run.
     why: Option<String>,
+    /// The instance stopped processing for good ([`PluginInstance::failure`]): kept only to be
+    /// shut down, its audio passing through like a missing plug-in's.
+    failed: bool,
 }
 
 impl PluginEffect {
     /// Whether a plug-in instance runs (false: the audio passes through).
     pub fn is_running(&self) -> bool {
-        self.instance.is_some()
+        self.instance.is_some() && !self.failed
     }
 
     /// Lets the values set so far take effect before the latency is read for compensation: a
@@ -140,26 +153,57 @@ impl PluginEffect {
             *slot = &mut c[..];
         }
         inst.process(&mut part[..width]);
+        // values one block could not carry: more silent blocks (bounded) until every one arrived
+        for _ in 0..MAX_SETTLE_BLOCKS {
+            if !inst.values_pending() {
+                break;
+            }
+            inst.process(&mut part[..width]);
+        }
         inst.refresh_latency();
+        self.note_failure();
+    }
+
+    /// Takes the instance's permanent failure, once, as the reason it passes through.
+    fn note_failure(&mut self) {
+        if self.failed {
+            return;
+        }
+        let Some(why) = self.instance.as_ref().and_then(|i| i.failure()) else { return };
+        let name = filmcraft_project::find_effect(&self.key.0).map_or(self.key.0.as_str(), |d| d.name);
+        self.why = Some(format!("{name}: {why}"));
+        self.failed = true;
     }
 }
 
 /// Frames of the silent block [`PluginEffect::settle`] runs.
 const SETTLE_FRAMES: usize = 64;
 
+/// Most extra blocks [`PluginEffect::settle`] runs for values still waiting.
+const MAX_SETTLE_BLOCKS: usize = 256;
+
 impl Drop for PluginEffect {
     fn drop(&mut self) {
-        if let Some(mut inst) = self.instance.take() {
-            if !inst.reusable() {
-                return; // shut down here (outside the pool lock), never handed to another clip
-            }
-            inst.reset();
-            let mut p = pool().lock().unwrap_or_else(|e| e.into_inner());
-            let idle = p.entry(self.key.clone()).or_default();
-            if idle.len() < POOL_PER_KEY {
-                idle.push(inst);
-            }
+        if let Some(inst) = self.instance.take() {
+            retire(&self.key, inst);
         }
+    }
+}
+
+/// Puts an instance a chain is done with back in the pool, reset, or shuts it down when it can no
+/// longer run (here, outside the pool lock: never handed to another clip).
+fn retire(key: &PoolKey, mut inst: Box<dyn PluginInstance>) {
+    if !inst.reusable() {
+        return;
+    }
+    inst.reset();
+    if !inst.reusable() {
+        return; // its reset failed (a VST3 that did not start again): shut down, not pooled
+    }
+    let mut p = pool().lock().unwrap_or_else(|e| e.into_inner());
+    let idle = p.entry(key.clone()).or_default();
+    if idle.len() < POOL_PER_KEY {
+        idle.push(inst);
     }
 }
 
@@ -198,6 +242,37 @@ impl AudioEffect for PluginEffect {
         }
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
+        if self.failed {
+            return;
+        }
+        self.process_blocks(channels);
+        self.note_failure();
+    }
+    fn latency(&self) -> usize {
+        if self.failed {
+            return 0;
+        }
+        self.instance.as_ref().map_or(0, |i| i.latency())
+    }
+    fn bypass(&mut self, why: &str) -> bool {
+        // out of this chain: back to the pool (it works; only its latency did not fit), so a chain
+        // built again for other values takes it instead of starting the plug-in anew
+        let Some(inst) = self.instance.take() else { return false };
+        retire(&self.key, inst);
+        let name = filmcraft_project::find_effect(&self.key.0).map_or(self.key.0.as_str(), |d| d.name);
+        self.why = Some(format!("{name}: {why}"));
+        true
+    }
+    fn passing_through(&self) -> Option<(&str, &str)> {
+        if self.instance.is_some() && !self.failed {
+            return None;
+        }
+        self.why.as_deref().map(|why| (self.key.0.as_str(), why))
+    }
+}
+
+impl PluginEffect {
+    fn process_blocks(&mut self, channels: &mut [&mut [f32]]) {
         let Some(inst) = self.instance.as_mut() else { return };
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         if n == 0 {
@@ -222,23 +297,6 @@ impl AudioEffect for PluginEffect {
             at = end;
         }
     }
-    fn latency(&self) -> usize {
-        self.instance.as_ref().map_or(0, |i| i.latency())
-    }
-    fn bypass(&mut self, why: &str) -> bool {
-        // shut down, not pooled: nothing processes it again in this chain
-        let Some(inst) = self.instance.take() else { return false };
-        drop(inst);
-        let name = filmcraft_project::find_effect(&self.key.0).map_or(self.key.0.as_str(), |d| d.name);
-        self.why = Some(format!("{name}: {why}"));
-        true
-    }
-    fn passing_through(&self) -> Option<(&str, &str)> {
-        if self.instance.is_some() {
-            return None;
-        }
-        self.why.as_deref().map(|why| (self.key.0.as_str(), why))
-    }
 }
 
 /// Tells `sources` (the render it serves) about each effect of `chain` that passed audio through.
@@ -260,6 +318,11 @@ pub fn descriptor_of(e: &EffectInstance) -> Option<PluginDescriptor> {
     filmcraft_project::plugin::scanned_descriptor(&e.effect)
 }
 
+/// [`descriptor_of`] with the scan generation of the list it comes from, read together.
+fn descriptor_at(e: &EffectInstance) -> (Option<PluginDescriptor>, u64) {
+    filmcraft_project::plugin::scanned_descriptor_at(&e.effect)
+}
+
 /// Starts `d` through the host. The host starts only the scan's current entry for `d` and refuses
 /// a `d` that no longer is that entry (a rescan in between): then the current entry is resolved
 /// and started once more, so the instance's parameter indexes are always those of `d` returned.
@@ -276,9 +339,9 @@ fn start(
     let first = h.instantiate(&d, sample_rate as f32, channels, MAX_BLOCK);
     match first {
         Err(why) if why == LIST_CHANGED => {
-            // read before the entry, as `instantiate` does
-            let now_generation = filmcraft_project::plugin::generation();
-            match descriptor_of(e) {
+            // the entry and its list's generation, read together as `instantiate` does
+            let (now, now_generation) = descriptor_at(e);
+            match now {
                 Some(now) => {
                     let again = h.instantiate(&now, sample_rate as f32, channels, MAX_BLOCK);
                     (now, now_generation, again)
@@ -296,10 +359,9 @@ pub const LIST_CHANGED: &str = "the plug-in list changed while starting it";
 /// The chain effect for a plug-in effect instance: a running instance, or a pass-through that
 /// records why the plug-in could not run.
 pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> PluginEffect {
-    // the list this start is made under, read before its entry: what is learned about the entry
-    // is recorded only while that list is still the current one
-    let mut generation = filmcraft_project::plugin::generation();
-    let exec = descriptor_of(e);
+    // the entry and the list it is from, read together: what is learned about the entry is
+    // recorded only while that list is still the current one
+    let (exec, mut generation) = descriptor_at(e);
     // reuse only what a fresh start would allow: the plug-in is still scanned and its file is there
     let reusable = exec.as_ref().is_some_and(|d| d.format == PluginFormat::AudioUnit || std::path::Path::new(&d.path).exists());
     let (pooled, retired) = {
@@ -357,7 +419,7 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
     // values are read in the units the project saved them in
     let saved = saved_descriptor(e);
     let params = layout_params.into_iter().map(|p| saved.and_then(|s| s.param(&p.id)).cloned().unwrap_or(p)).collect();
-    let mut fx = PluginEffect { key, params, index, sent, instance, why: why_passing };
+    let mut fx = PluginEffect { key, params, index, sent, instance, why: why_passing, failed: false };
     // a pooled instance holds another clip's values: send every value again
     if let Some(inst) = fx.instance.as_mut() {
         for (i, v) in fx.sent.iter().enumerate() {
@@ -438,6 +500,7 @@ mod tests {
             sent: vec![0.0],
             instance: Some(Box::new(Recorder(sent.clone()))),
             why: None,
+            failed: false,
         };
         let mut e = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
         e.params.clear();

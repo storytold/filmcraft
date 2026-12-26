@@ -343,7 +343,14 @@ pub fn descriptor(effect: &str) -> Option<PluginDescriptor> {
 /// loaded. A project's saved descriptor is a portable reference (name, parameters, where it was
 /// found on the computer that saved it), never authority to load a library from its path.
 pub fn scanned_descriptor(effect: &str) -> Option<PluginDescriptor> {
-    registry().read().unwrap_or_else(|e| e.into_inner()).scanned.iter().find(|p| p.effect_id() == effect).cloned()
+    scanned_descriptor_at(effect).0
+}
+
+/// [`scanned_descriptor`] with the [`generation`] of the list it was read from (one read of the
+/// registry: a rescan cannot fall between them).
+pub fn scanned_descriptor_at(effect: &str) -> (Option<PluginDescriptor>, u64) {
+    let r = registry().read().unwrap_or_else(|e| e.into_inner());
+    (r.scanned.iter().find(|p| p.effect_id() == effect).cloned(), r.generation)
 }
 
 /// Whether the last scan found this plug-in.

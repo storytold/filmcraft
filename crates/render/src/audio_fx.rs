@@ -366,6 +366,24 @@ struct Chain {
     latency: usize,
     /// Next timeline sample this chain will output.
     next_out: i64,
+    /// Set when a plug-in was bypassed for its latency: the values that decided it
+    /// ([`values_key`]). Other values may fit, so the chain continues only while they hold.
+    bypassed_for: Option<Option<u64>>,
+}
+
+/// The item's effect values at media time `t`, hashed; `None` when one is keyframed.
+fn values_key(item: &TrackItem, t: Tick) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (e, _) in active(item) {
+        for (id, p) in &e.params {
+            if !p.keyframes.is_empty() {
+                return None;
+            }
+            (id, p.f64_at(t).to_bits()).hash(&mut h);
+        }
+    }
+    Some(h.finish())
 }
 
 /// Retain the allocation identity without keeping the media source itself alive.
@@ -455,12 +473,33 @@ pub(crate) fn process_for_source(
     source: Option<&SharedSource>,
     sources: &dyn crate::SourceProvider,
 ) -> Vec<Vec<f32>> {
+    process_try(item, a0, n, sr, read, source, sources, true)
+}
+
+/// [`process_for_source`]; `continue_cached`: a cached chain may continue the request (false: a
+/// chain is built for it).
+#[allow(clippy::too_many_arguments)]
+fn process_try(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+    sources: &dyn crate::SourceProvider,
+    continue_cached: bool,
+) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    let taken = {
+    let taken = if !continue_cached {
+        None
+    } else {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
     };
+    // a chain that bypassed a plug-in for its latency continues only while the values it decided
+    // on hold: another setting may fit, and the plug-in then runs again
+    let taken = taken.filter(|ch| ch.bypassed_for.is_none_or(|v| v.is_some() && v == values_key(item, item.source_time_at(Tick::from_units(a0, sr as i64)))));
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
             let l = chain.latency as i64;
@@ -470,15 +509,28 @@ pub(crate) fn process_for_source(
             let act = active(item);
             let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
-            let pre = (pre_s * sr as f64).ceil() as usize;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
             for (e, m) in &act {
                 if let Some(d) = create_at(e, m, sr, width, mt) {
                     fx.push(d);
                 }
             }
+            // a chain past the latency the mix compensates (which its read-ahead would also have
+            // to hold) bypasses its hosted plug-ins, the one with the most latency first
+            let limit = (sr as usize).saturating_mul(crate::mixer::MAX_GRAPH_LATENCY_S);
+            let mut bypassed_for = None;
+            while fx.iter().map(|d| d.latency()).sum::<usize>() > limit {
+                let largest = fx.iter_mut().filter(|d| d.id() == "plugin" && d.passing_through().is_none() && d.latency() > 0).max_by_key(|d| d.latency());
+                let Some(d) = largest else { break };
+                crate::mixer::bypass_for_latency(d.as_mut(), sr);
+                bypassed_for = Some(values_key(item, mt));
+            }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
+            // at least the chain's latency: the samples it holds back at the start are from
+            // before `a0`, not the opening of the request (a plug-in may report more than the
+            // effects' pre-roll)
+            let pre = ((pre_s * sr as f64).ceil() as usize).max(latency);
+            let chain = Chain { fx, latency, next_out: a0 - pre as i64, bypassed_for };
             let x0 = a0 - pre as i64;
             (chain, read(x0 + latency as i64, pre + n), pre)
         }
@@ -488,9 +540,13 @@ pub(crate) fn process_for_source(
     crate::plugins::report_pass_throughs(&chain.fx, sources);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
-    // a plug-in whose latency changed (a setting, a restart) is compensated anew: the chain is
-    // built again, read ahead by the new total, for the next request
+    // a plug-in whose latency changed (a setting, a restart) during the request left its output
+    // offset from the timeline: the request is processed again (once) by a chain built, and read
+    // ahead, for the new total; that chain serves the next request
     if chain.fx.iter().map(|d| d.latency()).sum::<usize>() != chain.latency {
+        if continue_cached {
+            return process_try(item, a0, n, sr, read, source, sources, false);
+        }
         return out;
     }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());

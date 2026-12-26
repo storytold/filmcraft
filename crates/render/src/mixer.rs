@@ -66,7 +66,7 @@ const MAX_PREROLL_S: f64 = 3.0;
 /// Most latency (seconds) the inserts of one graph may add up to, and most samples its route
 /// compensation delays may hold together. Real graphs are milliseconds; a project can chain
 /// thousands of latency-bearing inserts, each with its own delay ring and warm-up window.
-const MAX_GRAPH_LATENCY_S: usize = 10;
+pub(crate) const MAX_GRAPH_LATENCY_S: usize = 10;
 const MAX_COMPENSATION_SAMPLES: usize = 1 << 25;
 
 // ------------------------------------------------------------------------------------- live state
@@ -594,6 +594,10 @@ struct GraphState {
     next_out: i64,
     strips: Vec<StripState>,
     latency: usize,
+    /// Set when [`fit_limits`] bypassed a plug-in: the inserts' values it decided on
+    /// ([`Plan::refusal_key`]; `None` when keyframed). Other values may fit, so the graph is
+    /// only continued while they are the same.
+    bypassed_for: Option<Option<u64>>,
 }
 
 /// The graph's state, or None when its latency or compensation delays are past the limits above.
@@ -616,9 +620,8 @@ fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
         .collect();
     // a hosted plug-in whose latency takes the graph past the limits is bypassed (and says so,
     // like any plug-in that did not run) rather than the whole mix being refused
-    if !fit_limits(plan, &mut strips, sr) {
-        return None;
-    }
+    let bypassed = fit_limits(plan, &mut strips, sr)?;
+    let bypassed_for = (bypassed > 0).then(|| plan.refusal_key(plan.structure_hash(sr), at));
     let tap_lat = |s: &StripState, tap: Tap| s.in_lat + if tap == Tap::Pre { s.lat_pre } else { s.lat_pre + s.lat_post };
     let delay_of = |strips: &[StripState], r: &RouteSpec| strips[r.target].in_lat - tap_lat(&strips[r.src], r.tap);
     for r in &plan.routes {
@@ -627,7 +630,7 @@ fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
     }
     let m = strips.len() - 1;
     let latency = strips[m].in_lat + strips[m].lat_pre + strips[m].lat_post;
-    Some(GraphState { next_out: 0, strips, latency })
+    Some(GraphState { next_out: 0, strips, latency, bypassed_for })
 }
 
 /// Sets each strip's input latency; false when the graph's latency or compensation delays are
@@ -655,8 +658,10 @@ fn within_limits(plan: &Plan, strips: &mut [StripState], sr: u32) -> bool {
 }
 
 /// [`within_limits`], bypassing hosted plug-ins (the one with the most latency first) while the
-/// graph is past them; false when it still is with every plug-in bypassed (built-in effects alone).
-fn fit_limits(plan: &Plan, strips: &mut [StripState], sr: u32) -> bool {
+/// graph is past them; the number bypassed, or `None` when it still is with every plug-in
+/// bypassed (built-in effects alone).
+fn fit_limits(plan: &Plan, strips: &mut [StripState], sr: u32) -> Option<usize> {
+    let mut bypassed = 0;
     while !within_limits(plan, strips, sr) {
         let largest = strips
             .iter()
@@ -667,15 +672,21 @@ fn fit_limits(plan: &Plan, strips: &mut [StripState], sr: u32) -> bool {
             .filter(|(.., d)| d.id() == "plugin" && d.passing_through().is_none() && d.latency() > 0)
             .max_by_key(|(.., d)| d.latency())
             .map(|(si, post, k, _)| (si, post, k));
-        let Some((si, post, k)) = largest else { return false };
+        let (si, post, k) = largest?;
         let st = &mut strips[si];
         let chain = if post { &mut st.post } else { &mut st.pre };
-        let seconds = chain[k].latency() as f64 / f64::from(sr.max(1));
-        chain[k].bypass(&format!("its latency ({seconds:.1} s) is more than the mix can compensate ({MAX_GRAPH_LATENCY_S} s), so it is bypassed"));
+        bypass_for_latency(chain[k].as_mut(), sr);
         st.lat_pre = st.pre.iter().map(|d| d.latency()).sum();
         st.lat_post = st.post.iter().map(|d| d.latency()).sum();
+        bypassed += 1;
     }
-    true
+    Some(bypassed)
+}
+
+/// Bypasses a hosted plug-in whose latency is past what can be compensated, saying so.
+pub(crate) fn bypass_for_latency(d: &mut dyn AudioEffect, sr: u32) {
+    let seconds = d.latency() as f64 / f64::from(sr.max(1));
+    d.bypass(&format!("its latency ({seconds:.1} s) is more than the mix can compensate ({MAX_GRAPH_LATENCY_S} s), so it is bypassed"));
 }
 
 fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
@@ -996,16 +1007,39 @@ pub(crate) fn mix_graph_at(
     live: Option<&LiveMix>,
     depth: u32,
 ) -> AudioBuffer {
+    mix_graph_try(project, seq, start, frames, sources, live, depth, true)
+}
+
+/// [`mix_graph_at`]; `continue_cached`: a cached graph may continue the request (false: a graph
+/// is built for it). An insert whose latency changed during the request leaves its samples
+/// misaligned with the compensation the graph was built for: the request is mixed again by a
+/// graph built for the new latencies, once.
+#[allow(clippy::too_many_arguments)]
+fn mix_graph_try(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    live: Option<&LiveMix>,
+    depth: u32,
+    continue_cached: bool,
+) -> AudioBuffer {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
     let key = plan.structure_hash(sr);
-    let taken = {
+    let taken = if continue_cached {
         let mut c = lock(cache());
         c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
+    } else {
+        None
     };
+    // a graph that bypassed a plug-in for its latency continues only while the values it decided
+    // on hold: another setting may fit the limits, and the plug-in then runs again
+    let taken = taken.filter(|g| g.bypassed_for.is_none_or(|v| v.is_some() && v == plan.refusal_key(key, Tick::from_units(start, sr as i64))));
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
         None => {
@@ -1100,12 +1134,16 @@ pub(crate) fn mix_graph_at(
         }
     }
     st.next_out = start + frames as i64;
-    // an insert whose latency changed (a setting, a restart) is compensated anew: the graph is
-    // built again for the next request, with routes and read-ahead for the new latencies
+    // an insert whose latency changed (a setting, a restart) is compensated anew: the request is
+    // mixed again (once) and the graph is built again, with routes and read-ahead for the new
+    // latencies
     let latency_changed = st
         .strips
         .iter()
         .any(|s| s.pre.iter().map(|d| d.latency()).sum::<usize>() != s.lat_pre || s.post.iter().map(|d| d.latency()).sum::<usize>() != s.lat_post);
+    if latency_changed && continue_cached {
+        return mix_graph_try(project, seq, start, frames, sources, live, depth, false);
+    }
     if !latency_changed {
         let mut c = lock(cache());
         let v = c.entry(key).or_default();
@@ -1240,7 +1278,7 @@ mod refusal_tests {
         strips[1].pre.push(Box::new(Late(48, None)));
         strips[1].lat_pre = 48;
         assert!(!super::within_limits(&plan, &mut strips, sr));
-        assert!(super::fit_limits(&plan, &mut strips, sr), "the mix is kept");
+        assert_eq!(super::fit_limits(&plan, &mut strips, sr), Some(1), "the mix is kept");
         let why = strips[0].pre[0].passing_through().map(|(_, w)| w.to_string());
         assert!(why.as_deref().is_some_and(|w| w.contains("bypassed")), "{why:?}");
         assert!(strips[1].pre[0].passing_through().is_none(), "only the plug-in past the limit");
