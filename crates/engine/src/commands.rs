@@ -5563,7 +5563,9 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(_), Some(_)) => return Err(bad(CMD, "give `duration` or `frames`, not both")),
         (Some(f), None) if (1..=10_000_000).contains(&f) && rate.tick_of(f) <= room => Some(rate.tick_of(f)),
         (None, Some(d)) if d > 0 && d <= room.0 => Some(rate.snap_nearest(Tick(d)).max(frame)),
-        (Some(_), None) | (None, Some(_)) => return Err(bad(CMD, "a transition lasts at least one frame and can't extend past the clips it joins")),
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(bad(CMD, "a transition lasts at least one frame and can't extend past the clips it joins or over another one on them"));
+        }
         (None, None) => None,
     };
     let align = match str_p(p, "align") {
@@ -5572,7 +5574,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let start = match p.get("start").and_then(Value::as_i64) {
         Some(t) if (lo.0..=hi.0).contains(&t) => Some(rate.snap_nearest(Tick(t))),
-        Some(_) => return Err(bad(CMD, "a transition can't extend past the clips it joins")),
+        Some(_) => return Err(bad(CMD, "a transition can't extend past the clips it joins or over another one on them")),
         None => None,
     };
     if start.is_some() && align.is_some() {
@@ -5621,13 +5623,11 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(after)
     })?;
-    let (st, d) = after.unwrap_or((cur.start, cur.duration));
-    let al = s
-        .active_sequence()
-        .and_then(|q| {
-            q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).and_then(|x| edit::transitions::bounds(tr, x).map(|b| (x.clone(), b.1))))
-        })
-        .map(|(x, cut)| edit::transitions::alignment(&x, cut, frame).id());
+    // The span and alignment as the sequence stores them: the edit's tidy can pull crossing fades apart after the
+    // closure ran.
+    let stored = s.active_sequence().and_then(|q| q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x.clone()))));
+    let (st, d) = stored.as_ref().map(|(_, x)| (x.start, x.duration)).or(after).unwrap_or((cur.start, cur.duration));
+    let al = stored.and_then(|(tr, x)| edit::transitions::bounds(tr, &x).map(|b| edit::transitions::alignment(&x, b.1, frame).id()));
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
 }
 
@@ -5647,6 +5647,20 @@ fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value
 /// Uses the same `effect`, `clip`, `edge`, `align`, `frames` and settings as transition
 /// application, so a drag preview shows the exact range that release will commit.
 pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(TrackId, Transition)> {
+    let (track, tr) = plan_transition(s, p, kind)?;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    Ok((track, fit_transition(q, track, tr)))
+}
+
+/// A planned transition beside the ones `q` holds: see [`edit::transitions::fit`].
+pub(crate) fn fit_transition(q: &filmcraft_project::Sequence, track: TrackId, tr: Transition) -> Transition {
+    let frame = q.settings.frame_rate.sane().frame_duration();
+    q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, frame))
+}
+
+/// [`preview_transition`] before the transitions already on the track are looked at. Several added in one edit are each
+/// fitted only once, beside the ones added before them ([`fit_transition`]): fitting a fitted span again would shorten it further.
+pub(crate) fn plan_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(TrackId, Transition)> {
     let eff_id = str_p(p, "effect")
         .map(str::to_string)
         .unwrap_or_else(|| if kind == TrackKind::Video { s.state.default_video_transition.clone() } else { s.state.default_audio_transition.clone() });
@@ -5716,8 +5730,19 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
             (None, None) => return Err(EngineError::Other("the edit point has no clip to transition on".into())),
         }
     };
+    // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
+    // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
+    let align = match str_p(p, "align") {
+        Some(a) => edit::transitions::Alignment::parse(a).ok_or_else(|| bad("transition", format!("`align` is center, start or end, not `{a}`")))?,
+        None => edit::transitions::Alignment::Center,
+    };
+    // Past a clip it joins, a transition would reach over the next cut and push the one there off it.
     let room = if from.is_some() && to.is_some() {
-        (cut - lo).min(hi - cut).mul_ratio(2, 1)
+        match align {
+            edit::transitions::Alignment::Start => hi - cut,
+            edit::transitions::Alignment::End => cut - lo,
+            _ => (cut - lo).min(hi - cut).mul_ratio(2, 1),
+        }
     } else if to.is_some() {
         hi - cut
     } else {
@@ -5727,12 +5752,6 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     if dur < rate.tick_of(1) {
         return Err(bad("transition", "no room for a transition at this cut: the clip(s) around it are shorter than a frame"));
     }
-    // Where the transition sits on the cut: Center at Cut (default), Start at Cut (its start on
-    // the cut) or End at Cut (its end on the cut). A one-sided fade keeps its clip edge.
-    let align = match str_p(p, "align") {
-        Some(a) => edit::transitions::Alignment::parse(a).ok_or_else(|| bad("transition", format!("`align` is center, start or end, not `{a}`")))?,
-        None => edit::transitions::Alignment::Center,
-    };
     let (start, align) = if from.is_some() && to.is_some() {
         match align {
             edit::transitions::Alignment::Start => (cut, TransitionAlign::StartAtCut),

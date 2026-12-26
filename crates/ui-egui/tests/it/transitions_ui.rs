@@ -762,9 +762,15 @@ fn dragging_the_cut_in_effect_controls_moves_it_with_the_transition() {
 
 /// With Start at Cut the cut is at the transition's edge, where a press over the transition grabs
 /// its In end, so the cut line is grabbed where it crosses clip A. A drag past what the clips
-/// allow stops where `timeline.roll` stops.
+/// allow stops where `timeline.roll` stops, also with a fade at the far end of clip B.
 #[test]
 fn the_cut_is_grabbed_over_the_clips_and_stops_at_the_rolls_limit() {
+    for fade in [false, true] {
+        drag_the_cut_to_the_rolls_limit(fade);
+    }
+}
+
+fn drag_the_cut_to_the_rolls_limit(fade: bool) {
     let mut d = Driver::demo();
     let c = d.crossing();
     d.click(&format!("timeline.transition.{}", c.id));
@@ -783,6 +789,15 @@ fn the_cut_is_grabbed_over_the_clips_and_stops_at_the_rolls_limit() {
         d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + by, "y": cy}, "steps": 8}));
         d.frames(3);
     };
+    if fade {
+        // over everything of clip B that the crossfade leaves
+        let q = d.exec("sequence.inspect", json!({}));
+        let clip = q["video"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).find(|i| i["clip"] == to).unwrap();
+        let taken = d.transition(c.id).unwrap()["duration"].as_i64().unwrap();
+        let frames = (clip["duration"].as_i64().unwrap() - taken) / frame_ticks(d.rate());
+        d.exec("sequence.applyVideoTransition", json!({"clip": to, "edge": "out", "frames": frames}));
+        d.click(&format!("timeline.transition.{}", c.id));
+    }
     let (cut0, start0) = (cut_of(&mut d), start_of(&mut d));
     assert_eq!(start0, cut0, "Start at Cut");
     drag_cut(&mut d, 20.0);
@@ -826,6 +841,50 @@ fn set_as_default_transition_from_the_effects_panel_feeds_cmd_d() {
     d.frames(2);
     let q = d.exec("sequence.inspect", json!({}));
     assert!(q["video"][0]["transitions"].as_array().unwrap().iter().any(|t| t["to"] == clip && t["effect"] == "iris_round"), "{q}");
+}
+
+/// A short clip with a fade at each end: the fades do not cross, and each is resized by its own inner end.
+#[test]
+fn the_fades_at_both_ends_of_a_short_clip_can_be_resized() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let item = seq["audio"][0]["items"][0]["item"].clone();
+    d.exec("edit.selectAll", json!({}));
+    d.exec("edit.clear", json!({}));
+    let frame = frame_ticks(d.rate());
+    d.exec("timeline.place", json!({"item": item, "track": "A1", "time": 0, "sourceIn": 0, "duration": 60 * frame, "video": false}));
+    let clip = d.exec("sequence.inspect", json!({}))["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.ok("ui.set", json!({"tool": "Selection", "timeline": {"pps": 200.0, "scroll": 0.0, "audioTrackHeight": 70.0}}));
+    for edge in ["in", "out"] {
+        d.exec("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 60}));
+    }
+    // (start, end) in frames: the clip, the fade in, the fade out
+    let state = |d: &mut Driver| {
+        let t = d.exec("sequence.inspect", json!({}))["audio"][0].clone();
+        let span = |v: &Value| {
+            let start = v["start"].as_i64().unwrap();
+            (start / frame, (start + v["duration"].as_i64().unwrap()) / frame)
+        };
+        let fades = t["transitions"].as_array().unwrap();
+        let of = |start: bool| fades.iter().find(|x| (x["start"].as_i64() == Some(0)) == start).unwrap();
+        (span(&t["items"][0]), span(of(true)), span(of(false)), [of(true)["id"].as_u64().unwrap(), of(false)["id"].as_u64().unwrap()])
+    };
+    let (_, head, tail, ids) = state(&mut d);
+    assert_eq!((head, tail), ((0, 30), (30, 60)));
+    let drag = |d: &mut Driver, x: f64, y: f64, by: f64| {
+        d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + by, "y": y}, "steps": 6}));
+        d.frames(3);
+    };
+    let rect = |d: &mut Driver, id: u64| d.find(&format!("timeline.transition.{id}")).unwrap();
+
+    let (x, y, w, h, _) = rect(&mut d, ids[0]);
+    drag(&mut d, x + w - 2.0, y + h / 2.0, -80.0);
+    let (_, head, tail, _) = state(&mut d);
+    assert!(head.1 < 25 && tail == (30, 60), "the fade in by its inner end: {head:?} {tail:?}");
+    let (x, y, _, h, _) = rect(&mut d, ids[1]);
+    drag(&mut d, x + 2.0, y + h / 2.0, 80.0);
+    let (whole, head, tail, _) = state(&mut d);
+    assert!(tail.0 > 35 && tail.1 == 60 && whole == (0, 60), "the fade out by its inner end: {head:?} {tail:?}");
 }
 
 #[test]
