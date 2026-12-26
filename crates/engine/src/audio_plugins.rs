@@ -24,6 +24,9 @@ use crate::{Result, Session};
 /// The saved scan, in the data directory.
 pub const CACHE_FILE: &str = "audio-plugins.json";
 
+/// The label of the background job a rescan runs as (the status bar names it by this).
+pub const SCAN_JOB: &str = "Scan audio plug-ins";
+
 /// What `audio-plugins.json` holds.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -410,7 +413,7 @@ fn start_job(s: &mut Session, folders: Vec<(PluginFormat, PathBuf)>, dir: Option
         use std::sync::atomic::Ordering;
         let turn = ScanTurn::take().ok_or_else(|| bad("plugins.scan", "the plug-in folders are being scanned already"))?;
         let id = s.next_job_id();
-        let job = crate::Job::new(id, "Scan audio plug-ins".into(), crate::JobKind::Other);
+        let job = crate::Job::new(id, SCAN_JOB.into(), crate::JobKind::Other);
         let worker = job.clone();
         let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), move || {
             let _turn = turn;

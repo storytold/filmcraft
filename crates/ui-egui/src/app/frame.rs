@@ -114,6 +114,9 @@ impl FilmcraftApp {
                                 format!("{} {clip}", tl!("Stabilizing"))
                             } else if job.label.starts_with("Transcribe ") {
                                 tl!("Transcribing").to_string()
+                            } else if job.label == filmcraft_engine::audio_plugins::SCAN_JOB {
+                                // Preferences ▸ Audio Plug-ins ▸ Rescan: not an export either
+                                tl!("Scanning audio plug-ins").to_string()
                             } else {
                                 tl!("Exporting").to_string()
                             };
