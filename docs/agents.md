@@ -142,8 +142,10 @@ does not find a key that an older version left on the clip's last tick; an expli
 the key and removes it. `effects.deleteKeyframe` with the key's exact `mediaTime` removes it as well; it
 returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 Mask, graphics, graphics-template, Essential Sound and Clip Mixer commands that change a value at the
-playhead hold it to the clip's last frame in the same way. An explicit `time` to a mask, graphics or
-Clip Mixer command is held inside the clip as before.
+playhead hold it to the clip's last frame in the same way. An explicit `time` to a mask or graphics
+command, or to `clipMixer.set`, is held inside the clip as before. `clipMixer.release` is the exception:
+its `time` is where the control was let go (the Clip Mixer sends the playhead), so it is held to the
+clip's last frame like the playhead, also when it was given.
 A held clip with Hold Filters on is the exception: its effects stay at the held frame, so every `time` stands
 for that frame and the toggle adds or removes a key there. To remove a key that lies elsewhere, use
 `effects.deleteKeyframe` with its exact `mediaTime`.
