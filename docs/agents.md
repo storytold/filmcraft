@@ -52,8 +52,8 @@ For example, setting opacity `blend` to `"Screen"` returns
 `{"added": false, "mediaTime": t}` when it removed the one already there; `mediaTime` is where the keyframe
 is, to find it again. An explicit `time` keeps its place, outside the clip too, as in `effects.setParam`;
 only the playhead (when no `time` is given) is held to the clip's frames: past the out point, its last
-frame. A clip that sits between two frames of the sequence has none, so there a keyframe without `time`
-is refused. `effects.deleteKeyframe` returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
+frame. A clip that sits between two frames of the sequence has none, so there the `effects.*` commands
+refuse a keyframe without `time`. `effects.deleteKeyframe` returns `{"removed": true}` or `{"removed": false}` (no keyframe sat exactly at `mediaTime`).
 
 ### From an installed release
 

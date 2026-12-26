@@ -1634,7 +1634,8 @@ fn reads_past_the_out_point_are_the_last_frames() {
         s.set_playhead(t);
         s.execute("lumetri.exportCube", json!({"clip": clip, "path": path, "size": 9})).unwrap();
         let cube = std::fs::read_to_string(&path).unwrap();
-        let preset = s.execute("presets.save", json!({"name": "End", "clip": clip, "effects": [motion], "keyframes": "none"})).unwrap();
+        s.execute("presets.save", json!({"name": "End", "clip": clip, "effects": [motion], "keyframes": "none"})).unwrap();
+        let preset = s.presets.find("End").unwrap().effects[0].params["position"].value.clone();
         let matched = s.execute("lumetri.applyMatch", json!({"clip": clip, "referenceTime": reference})).unwrap();
         s.undo();
         s.set_playhead(audio_t);
@@ -1644,7 +1645,8 @@ fn reads_past_the_out_point_are_the_last_frames() {
     let (on_last, past) = (read(last, audio_last), read(end, audio_end));
     let _ = std::fs::remove_dir_all(&dir);
     assert!(on_last.0 == past.0, "lumetri.exportCube");
-    assert_eq!(on_last.1, past.1, "presets.save");
+    let xy = |v: &filmcraft_project::ParamValue| v.as_vec2().map(|p| (p.x, p.y));
+    assert_eq!((xy(&on_last.1), xy(&past.1)), (Some((960.0, 540.0)), Some((960.0, 540.0))), "presets.save");
     assert_eq!(on_last.2, past.2, "lumetri.applyMatch");
     assert_eq!((on_last.3, past.3), (json!(-10.0), json!(-10.0)), "essentialSound.inspect");
 }
