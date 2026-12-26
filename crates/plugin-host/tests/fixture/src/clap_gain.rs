@@ -92,8 +92,31 @@ unsafe extern "C" fn destroy(p: *const clap_plugin) {
     record(4);
     unsafe { drop(Box::from_raw((*p).plugin_data as *mut Gain)) };
 }
+/// Activations refuse while set; `reset` calls made while not active are counted.
+static REFUSE_ACTIVATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RESETS_WHILE_INACTIVE: AtomicU32 = AtomicU32::new(0);
+
+/// For the host's tests: makes activation fail (or work again); returns how many times `reset`
+/// was called on an inactive plug-in so far.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_refuse_activation(refuse: bool) -> u32 {
+    REFUSE_ACTIVATION.store(refuse, Ordering::SeqCst);
+    RESETS_WHILE_INACTIVE.load(Ordering::SeqCst)
+}
+
+unsafe extern "C" fn reset(_p: *const clap_plugin) {
+    if !ACTIVE.load(Ordering::SeqCst) {
+        RESETS_WHILE_INACTIVE.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 unsafe extern "C" fn activate(_p: *const clap_plugin, _sr: f64, _min: u32, _max: u32) -> bool {
     record(1);
+    if REFUSE_ACTIVATION.load(Ordering::SeqCst) {
+        return false;
+    }
+    ACTIVE.store(true, Ordering::SeqCst);
     ACTIVATIONS.fetch_add(1, Ordering::SeqCst);
     ACTIVE_LATENCY.store(NEXT_LATENCY.load(Ordering::SeqCst), Ordering::SeqCst);
     true
@@ -103,6 +126,7 @@ unsafe extern "C" fn on_main_thread(_p: *const clap_plugin) {
 }
 unsafe extern "C" fn deactivate(_p: *const clap_plugin) {
     record(3);
+    ACTIVE.store(false, Ordering::SeqCst);
 }
 unsafe extern "C" fn nothing(_p: *const clap_plugin) {}
 unsafe extern "C" fn start(_p: *const clap_plugin) -> bool {
@@ -259,7 +283,7 @@ unsafe extern "C" fn create(_f: *const clap_plugin_factory, host: *const clap_ho
             deactivate: Some(deactivate),
             start_processing: Some(start),
             stop_processing: Some(nothing),
-            reset: Some(nothing),
+            reset: Some(reset),
             process: Some(process),
             get_extension: Some(extension),
             on_main_thread: Some(on_main_thread),

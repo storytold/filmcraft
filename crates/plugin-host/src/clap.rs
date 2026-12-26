@@ -774,6 +774,10 @@ impl PluginInstance for ClapInstance {
     }
 
     fn reset(&mut self) {
+        // CLAP resets only an active plug-in (a failed restart leaves it inactive or gone)
+        if !self.active || self.plugin.is_none() {
+            return;
+        }
         let p = self.raw;
         // SAFETY: a valid, active plug-in; `reset` clears its buffers (audio thread).
         if let Some(reset) = unsafe { (*p).reset } {
@@ -784,6 +788,10 @@ impl PluginInstance for ClapInstance {
 
     fn latency(&self) -> usize {
         self.latency
+    }
+
+    fn reusable(&self) -> bool {
+        !self.broken && self.active && self.plugin.is_some()
     }
 }
 

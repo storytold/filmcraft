@@ -57,6 +57,11 @@ pub trait PluginInstance: Send {
     fn latency(&self) -> usize {
         0
     }
+    /// Whether another clip may take this instance over: false once it can no longer run (a
+    /// failed restart), so it is shut down instead of waiting in the pool.
+    fn reusable(&self) -> bool {
+        true
+    }
 }
 
 fn slot() -> &'static RwLock<Option<Arc<dyn PluginHost>>> {
@@ -137,6 +142,9 @@ const SETTLE_FRAMES: usize = 64;
 impl Drop for PluginEffect {
     fn drop(&mut self) {
         if let Some(mut inst) = self.instance.take() {
+            if !inst.reusable() {
+                return; // shut down here (outside the pool lock), never handed to another clip
+            }
             inst.reset();
             let mut p = pool().lock().unwrap_or_else(|e| e.into_inner());
             let idle = p.entry(self.key.clone()).or_default();

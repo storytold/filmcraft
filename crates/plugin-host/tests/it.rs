@@ -444,6 +444,35 @@ fn an_lv2_bundle_edited_after_the_scan_is_not_run_with_its_new_ports() {
 }
 
 #[test]
+#[allow(unsafe_code)]
+fn a_clap_plugin_whose_restart_failed_is_neither_reset_nor_reused() {
+    let _turn = turn();
+    let (root, report) = scanned("restart-failed");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's exports, of these types.
+    let restart = unsafe { lib.get::<extern "C" fn(u32) -> u32>(b"filmcraft_fixture_clap_restart\0") }.unwrap();
+    // SAFETY: as above.
+    let refuse = unsafe { lib.get::<extern "C" fn(bool) -> u32>(b"filmcraft_fixture_clap_refuse_activation\0") }.unwrap();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    let e = effect(&d, &[("0", -12.0)]);
+    let mut fx = running(&e);
+    let resets_before = refuse(false);
+    restart(32);
+    refuse(true);
+    let _ = level(&mut fx); // asks for the restart, which cannot activate it again
+    let through = level(&mut fx);
+    refuse(false);
+    assert!((through + 9.03).abs() < 0.05, "it passes the audio through: {through:.2} dB");
+    drop(fx);
+    assert_eq!(refuse(false), resets_before, "an inactive plug-in is not reset");
+    // the next clip gets a plug-in that runs, not the one that could not restart
+    let lowered = level(&mut running(&e));
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "a fresh instance runs: {lowered:.2} dB");
+}
+
+#[test]
 fn an_effect_runs_only_the_plugin_its_own_id_names() {
     let _turn = turn();
     let (_root, report) = scanned("identity");
