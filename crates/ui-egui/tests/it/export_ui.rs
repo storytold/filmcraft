@@ -1027,3 +1027,27 @@ fn a_typed_size_applies_when_export_is_clicked() {
     // the GIF header holds the frame width at bytes 6 and 7
     assert_eq!(file.get(6..8), Some(&161u16.to_le_bytes()[..]), "the file has the typed width");
 }
+
+/// Escape drops a half typed Width or Height: the size and the preset are as before the typing.
+#[test]
+fn escape_takes_back_a_typed_frame_size() {
+    let mut d = Driver::new("escape-size");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    d.ok("ui.set", json!({"export": {"preset": "YouTube 1080p Full HD"}}));
+    d.app().ui.export.settings.frame_size = Some((1920, 1080));
+    d.frames(3);
+    let preset = d.app().ui.export.preset.clone();
+    for id in ["export.video.width", "export.video.height"] {
+        d.click(id);
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        for digit in ["1", "2"] {
+            d.ok("ui.type", json!({"text": digit}));
+            d.frames(2);
+        }
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(3);
+        assert_eq!(d.app().ui.export.settings.frame_size, Some((1920, 1080)), "{id}");
+        assert_eq!(d.app().ui.export.preset, preset, "{id}");
+    }
+}

@@ -72,6 +72,8 @@ fn frame_size_field(ui: &mut egui::Ui, label: &'static str, key: &'static str, v
             // a drag moves one pixel per point, whatever the step
             .scrub_step(1.0)
             .fixed_decimals(0)
+            // typed digits wait for Enter, Tab or a click elsewhere, so Escape keeps the size from before them
+            .commit_typed(true)
             .automation_key(key);
         field.show(ui).value().and_then(|pixels| pixels.0)
     }
