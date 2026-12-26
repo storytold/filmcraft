@@ -3774,3 +3774,61 @@
 	{added} added to the export queue	{added} добавлено в очередь экспорта
 	{added} added to the export queue, {skipped} skipped: {details}	{added} добавлено в очередь экспорта, {skipped} пропущено: {details}
 	bin must be a Project bin id, not {value}	Корзина должна быть идентификатором корзины проекта, а не {value}
+
+# Insta360 360° video: the Clip ▸ 360 Video menu, the Reframe panel, the monitor's 360 row.
+# Preset names that read as the alignment labels (Left/Right/Top) go under the "360 preset"
+# context; the camera's Roll, the View section and the stabilization's Advanced go under the
+# "360" context — every other 360 string is a plain row.
+# Clip ▸ 360 Video menu
+	360 View…	Вид 360…
+	360 View Preset	Пресет вида 360
+	360 Reorient…	Реориентация 360…
+	360 Reset	Сброс 360
+	360 Output Size…	Размер выхода 360…
+	360 Horizon Lock	Блокировка горизонта 360
+	360 Stabilization…	Стабилизация 360…
+	360 Distortion…	Дисторсия 360…
+	360 Add Keyframe	Добавить ключевой кадр 360
+	360 Remove Keyframe	Удалить ключевой кадр 360
+	360 Previous Keyframe	Предыдущий ключевой кадр 360
+	360 Next Keyframe	Следующий ключевой кадр 360
+# The Reframe panel's and the monitor's 360 row: the view presets
+	Front	Вид спереди
+	Back	Вид сзади
+	FPV	FPV
+	Wide	Широкий
+	UltraWide	Ультраширокий
+	UltraWide+	Ультраширокий+
+	MaxView	Максимальный
+	Natural View	Естественный вид
+	Horizon Lock	Блокировка горизонта
+	Horizon Lock 360	Блокировка горизонта 360
+	Horizon Lock 45	Блокировка горизонта 45
+360 preset	Left	Вид слева
+360 preset	Right	Вид справа
+360 preset	Top	Вид сверху
+# The Reframe panel's sections, controls and hints
+	Reframe	Reframe
+	Viewfinder	Видоискатель
+	Flat	Плоский
+	360 view	Вид 360
+	Keyframes	Ключевые кадры
+	Reorient	Реориентация
+	View angles	Углы вида
+	FOV Control	Контроль угла обзора
+	Pan Angle	Угол панорамирования
+	Distortion Control	Контроль дисторсии
+	Set the view to the {name} preset	Установить вид по пресету «{name}»
+	Keyframes are hidden in the 360 view	Ключевые кадры скрыты в виде 360
+	Reset the view and the reorient; the output size, the lens calibration and the stabilization stay	Сбрасывает вид и реориентацию; размер выхода, калибровка объектива и стабилизация сохраняются
+	Select a 360 clip in the timeline to reframe it	Выберите 360-клип на таймлайне, чтобы изменить его вид
+	FlowState Stabilization	Стабилизация FlowState
+	Direction Lock	Блокировка направления
+	Tilt Recovery	Восстановление наклона
+	Jitter	Дрожание
+	0 in either half follows the fused frame's size	Ноль в любой из половин — размер берётся по склеенному кадру
+	Insta360 360° recording	Запись Insta360 360°
+# The camera's Roll, the View section and the stabilization's Advanced, under the "360" context
+360	Roll	Крен
+360	View	Вид
+360	Advanced	Расширенная

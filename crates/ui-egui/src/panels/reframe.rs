@@ -133,7 +133,9 @@ impl View {
 fn section(app: &mut FilmcraftApp, ui: &mut egui::Ui, name: &str, mut body: impl FnMut(&mut FilmcraftApp, &mut egui::Ui)) {
     let key = format!("reframe:{name}");
     let mut open = !app.ui.collapsed_fx.contains(&key);
-    Section::new(crate::i18n::t(name).to_owned())
+    // The section names translate under the "360" context: plain "View" is the media browser's
+    // list view, and this panel's View section is the camera's view.
+    Section::new(crate::i18n::tr_ctx("360", name).to_owned())
         .automation_key(format!("reframe.section.{name}"))
         .strength(HeaderStrength::Strong)
         .open(Bind::bound(&mut open))
@@ -169,7 +171,7 @@ fn presets(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId) {
     let mut chosen: Option<&'static str> = None;
     ui.horizontal_wrapped(|ui| {
         for preset in PRESET_TABLE {
-            if Button::new(crate::i18n::t(preset.name))
+            if Button::new(crate::i18n::tr_ctx("360 preset", preset.name))
                 .tooltip(tlf!("Set the view to the {name} preset", name = preset.name))
                 .automation_key(format!("reframe.preset.{}", preset.name))
                 .show(ui)
@@ -225,7 +227,8 @@ fn view_angles(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &V
     angle(app, ui, clip, tl!("FOV Control"), "reframe.fov", "fov", "clip.360View", view.fov, f64::from(FOV_MIN)..=f64::from(FOV_MAX), &merge);
     angle(app, ui, clip, tl!("Pan Angle"), "reframe.pan", "yaw", "clip.360View", view.yaw, -360.0..=360.0, &merge);
     angle(app, ui, clip, tl!("Tilt"), "reframe.tilt", "pitch", "clip.360View", view.pitch, -f64::from(PITCH_LIMIT)..=f64::from(PITCH_LIMIT), &merge);
-    angle(app, ui, clip, tl!("Roll"), "reframe.roll", "roll", "clip.360View", view.roll, -360.0..=360.0, &merge);
+    // The camera's roll translates under the "360" context: plain "Roll" is the credits' roll mode.
+    angle(app, ui, clip, crate::i18n::tr_ctx("360", "Roll"), "reframe.roll", "roll", "clip.360View", view.roll, -360.0..=360.0, &merge);
     angle(
         app,
         ui,
@@ -272,7 +275,7 @@ fn reorient(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View
     let merge = format!("360Reorient:{}", clip.0);
     angle(app, ui, clip, tl!("Pan Angle"), "reframe.reorient.pan", "yaw", "clip.360Reorient", view.reorient_yaw, -360.0..=360.0, &merge);
     angle(app, ui, clip, tl!("Tilt"), "reframe.reorient.tilt", "pitch", "clip.360Reorient", view.reorient_pitch, -360.0..=360.0, &merge);
-    angle(app, ui, clip, tl!("Roll"), "reframe.reorient.roll", "roll", "clip.360Reorient", view.reorient_roll, -360.0..=360.0, &merge);
+    angle(app, ui, clip, crate::i18n::tr_ctx("360", "Roll"), "reframe.reorient.roll", "roll", "clip.360Reorient", view.reorient_roll, -360.0..=360.0, &merge);
     if Button::new(tl!("Reset"))
         .tooltip(tl!("Reset the view and the reorient; the output size, the lens calibration and the stabilization stay"))
         .automation_key("reframe.reorient.reset")
@@ -297,8 +300,15 @@ fn stabilization(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: 
     if out.value().is_some_and(|on| *on != view.direction_lock) {
         command(app, "clip.360Stabilization", json!({"clip": clip.0, "directionLock": direction}));
     }
-    let modes =
-        [("standard", tl!("Standard")), ("advanced", tl!("Advanced")), ("fpv", tl!("FPV")), ("tiltRecovery", tl!("Tilt Recovery")), ("jitter", tl!("Jitter"))];
+    // The stabilization's Advanced translates under the "360" context: plain "Advanced" is the
+    // Text to Speech panel's section.
+    let modes = [
+        ("standard", tl!("Standard")),
+        ("advanced", crate::i18n::tr_ctx("360", "Advanced")),
+        ("fpv", tl!("FPV")),
+        ("tiltRecovery", tl!("Tilt Recovery")),
+        ("jitter", tl!("Jitter")),
+    ];
     let mut shown = view.stab_mode.clone();
     let out = Select::new(tl!("Type"), Bind::bound(&mut shown), &modes.iter().map(|(id, label)| Entry::new(id.to_string(), *label)).collect::<Vec<_>>())
         .sizing(Sizing::FillWidth)

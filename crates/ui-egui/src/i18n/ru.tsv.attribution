@@ -13,3 +13,8 @@ notes:        Original clean-room English-to-Russian translation of the full 3,5
               still welcome. The 64 strings the report later listed as missing (update prompts,
               encoder failures, clip-mismatch, work-area, markers, audio/video names) added
               2026-11-02 by rahul05ranjan for #1674.
+              The Insta360 360° strings (the Clip ▸ 360 Video menu, the Reframe panel, the
+              monitor's 360 row — 43 plain rows and 6 context rows) added 2026-12-26; preset
+              names colliding with the alignment labels take "360 preset" context rows, and the
+              camera's Roll, the View section and the stabilization's Advanced take "360"
+              context rows.

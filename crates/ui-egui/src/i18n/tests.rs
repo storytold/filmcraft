@@ -556,8 +556,16 @@ fn dynamic_names() -> Vec<String> {
         "Text",
         "Shape",
         "Appearance",
+        // Reframe (the 360 clip's view)
+        "View",
+        "Keyframes",
+        "Reorient",
+        "Stabilization",
+        "Output",
     ];
     sections.iter().for_each(|s| push(&mut out, s));
+    // the 360 view presets (the Reframe panel's chips and the monitor's 360 row)
+    filmcraft_engine::insta360::PRESET_TABLE.iter().for_each(|p| push(&mut out, p.name));
     for p in filmcraft_render::lumetri_presets::presets() {
         push(&mut out, p.name);
         push(&mut out, p.folder);

@@ -42,7 +42,7 @@ pub(crate) fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             // The view's presets as chips, as the Reframe panel's.
             let mut chosen: Option<&'static str> = None;
             for preset in PRESET_TABLE {
-                if Button::new(crate::i18n::t(preset.name))
+                if Button::new(crate::i18n::tr_ctx("360 preset", preset.name))
                     .tooltip(tlf!("Set the view to the {name} preset", name = preset.name))
                     .automation_key(format!("monitor.360.preset.{}", preset.name))
                     .show(ui)
