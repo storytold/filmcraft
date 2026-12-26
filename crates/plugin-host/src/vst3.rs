@@ -992,6 +992,12 @@ struct Vst3Instance {
     sample_rate: f64,
     position: i64,
     latency: usize,
+    /// Parameter changes reached the plug-in since its latency was read: read it again.
+    latency_stale: bool,
+    /// Activated again after a reset failed: never processed or reused.
+    broken: bool,
+    /// The component is active (false once activating it again failed: not deactivated twice).
+    active: bool,
 }
 
 // SAFETY: the instance is used by one thread at a time (the renderer moves it between threads but
@@ -1082,27 +1088,26 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         sample_rate: f64::from(sample_rate),
         position: 0,
         latency,
+        latency_stale: false,
+        broken: false,
+        active: true,
     };
     inst.in_ptrs = inst.ins.iter_mut().map(|c| c.as_mut_ptr()).collect();
     inst.out_ptrs = inst.outs.iter_mut().map(|c| c.as_mut_ptr()).collect();
     Ok(Box::new(inst))
 }
 
-impl PluginInstance for Vst3Instance {
-    fn set_param(&mut self, index: usize, value: f64) {
-        if let Some(&id) = self.ids.get(index)
-            && id != u32::MAX
-        {
-            self.changes.set(id, value.clamp(0.0, 1.0));
-        }
-    }
-
-    fn process(&mut self, channels: &mut [&mut [f32]]) {
+impl Vst3Instance {
+    /// Processes one block; true when it delivered parameter changes.
+    fn process_block(&mut self, channels: &mut [&mut [f32]]) -> bool {
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(self.ins.first().map_or(0, Vec::len));
         if n == 0 || channels.is_empty() {
-            return;
+            return false;
         }
-        let Some(parts) = &self.parts else { return };
+        if self.broken {
+            return false;
+        }
+        let Some(parts) = &self.parts else { return false };
         if !self.processing {
             // SAFETY: an active component; `setProcessing` may answer kNotImplemented, which is fine.
             unsafe { parts.processor.setProcessing(1) };
@@ -1145,10 +1150,13 @@ impl PluginInstance for Vst3Instance {
         // SAFETY: an active processor; every pointer in `data` points at buffers and objects this
         // instance owns, valid for `n` frames, for the duration of the call.
         let r = unsafe { parts.processor.process(&mut data) };
+        // a value the plug-in has now taken may change its latency (a look-ahead setting)
+        let delivered = self.changes.count.load(Ordering::Relaxed) > 0;
+        self.latency_stale |= delivered;
         self.changes.clear();
         self.position += n as i64;
         if r != kResultOk && r != kResultFalse {
-            return; // the plug-in failed this block: leave the input as it was
+            return delivered; // the plug-in failed this block: leave the input as it was
         }
         let outs = self.outs.len();
         // a mono plug-in fills a stereo pair; channels past the plug-in's (5.1 surrounds) pass through
@@ -1158,9 +1166,56 @@ impl PluginInstance for Vst3Instance {
                 ch[..n].copy_from_slice(&src[..n]);
             }
         }
+        delivered
+    }
+
+    /// Reads the latency again (on the UI thread) when parameter changes reached the plug-in.
+    fn read_latency_again(&mut self) {
+        if !std::mem::take(&mut self.latency_stale) || self.broken {
+            return;
+        }
+        let Some(parts) = self.parts.take() else { return };
+        // `getLatencySamples` is a UI-thread call
+        let read = UI.run(move || {
+            // SAFETY: an active processor.
+            let latency = unsafe { parts.processor.getLatencySamples() } as usize;
+            (parts, latency)
+        });
+        match read {
+            Some((parts, latency)) => {
+                self.parts = Some(parts);
+                self.latency = latency;
+            }
+            None => self.broken = true,
+        }
+    }
+}
+
+impl PluginInstance for Vst3Instance {
+    fn set_param(&mut self, index: usize, value: f64) {
+        if let Some(&id) = self.ids.get(index)
+            && id != u32::MAX
+        {
+            self.changes.set(id, value.clamp(0.0, 1.0));
+        }
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        // read again on the first block after the changes stop (one UI-thread round trip per
+        // change, not one per automated block), and when the renderer settles new values
+        if !self.process_block(channels) {
+            self.read_latency_again();
+        }
+    }
+
+    fn refresh_latency(&mut self) {
+        self.read_latency_again();
     }
 
     fn reset(&mut self) {
+        if self.broken {
+            return; // not active: kept only to be shut down
+        }
         let Some(parts) = self.parts.take() else { return };
         if self.processing {
             // SAFETY: a processing instance, stopped by the thread that processed.
@@ -1168,20 +1223,28 @@ impl PluginInstance for Vst3Instance {
             self.processing = false;
         }
         // deactivating and activating again drops what it holds (on the UI thread)
-        self.parts = UI.run(move || {
+        let again = UI.run(move || {
             // SAFETY: an active, stopped component.
-            unsafe {
+            let active = unsafe {
                 parts.component.setActive(0);
-                parts.component.setActive(1);
-            }
-            parts
+                ok(parts.component.setActive(1))
+            };
+            (parts, active)
         });
+        // one that did not start again is kept only to be shut down (it stays initialised)
+        self.active = again.as_ref().is_some_and(|(_, active)| *active);
+        self.broken |= !self.active;
+        self.parts = again.map(|(parts, _)| parts);
         self.position = 0;
         // values sent before stay in effect: the plug-in keeps its parameters across activation
     }
 
     fn latency(&self) -> usize {
         self.latency
+    }
+
+    fn reusable(&self) -> bool {
+        !self.broken && self.parts.is_some()
     }
 }
 
@@ -1192,11 +1255,15 @@ impl Drop for Vst3Instance {
             // SAFETY: a processing instance, stopped by the thread that processed.
             unsafe { parts.processor.setProcessing(0) };
         }
-        // deactivated, terminated and released on the UI thread, in the order the spec requires
+        // deactivated (when active), terminated and released on the UI thread, in the order the
+        // spec requires
+        let active = self.active;
         let _ = UI.run(move || {
-            // SAFETY: an initialised, active, stopped component, shut down once.
+            // SAFETY: an initialised, stopped component, deactivated only when active, shut down once.
             unsafe {
-                parts.component.setActive(0);
+                if active {
+                    parts.component.setActive(0);
+                }
                 parts.component.terminate();
             }
             drop(parts);

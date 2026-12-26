@@ -220,6 +220,14 @@ fn the_latency_a_setting_brings_is_known_before_the_first_block() {
     let mut fx = running(&effect(find(&report, PluginFormat::Lv2), &[("gain", -24.0)]));
     fx.settle();
     assert_eq!(fx.latency(), 16, "the latency of the project's value, not the default's");
+    // VST3: the value reaches the processor in a block, and its latency is read again after it
+    let d = find(&report, PluginFormat::Vst3);
+    let mut fx = running(&effect(d, &[(&d.params[0].id, 0.1)]));
+    fx.settle();
+    assert_eq!(fx.latency(), 16, "VST3: the latency of the project's value");
+    fx.set_param(&d.params[0].id, 0.5);
+    let _ = level(&mut fx);
+    assert_eq!(fx.latency(), 0, "VST3: a later change is seen too");
 }
 
 #[test]

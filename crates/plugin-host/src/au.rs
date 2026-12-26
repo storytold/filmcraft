@@ -859,6 +859,8 @@ struct AuInstance {
     /// The unit's parameter id for each descriptor parameter (`None`: not a number).
     ids: Vec<Option<u32>>,
     latency: usize,
+    /// A parameter changed since the latency was read: read it again after the next render.
+    latency_stale: bool,
 }
 
 impl PluginInstance for AuInstance {
@@ -867,6 +869,7 @@ impl PluginInstance for AuInstance {
             && value.is_finite()
         {
             self.unit.set_param(*id, value as f32);
+            self.latency_stale = true;
         }
     }
 
@@ -885,7 +888,12 @@ impl PluginInstance for AuInstance {
                 }
             }
         }
-        if !self.unit.render(n) {
+        let rendered = self.unit.render(n);
+        // a setting may bring latency (a look-ahead): what the renderer reads after this block
+        if std::mem::take(&mut self.latency_stale) {
+            self.latency = self.unit.latency();
+        }
+        if !rendered {
             return;
         }
         let outs = self.unit.channels;
@@ -916,7 +924,7 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
     unit.configure(f64::from(sample_rate), max_block, channels)?;
     let latency = unit.latency();
     let ids = d.params.iter().map(|p| p.id.parse::<u32>().ok()).collect();
-    Ok(Box::new(AuInstance { unit, ids, latency }))
+    Ok(Box::new(AuInstance { unit, ids, latency, latency_stale: false }))
 }
 
 #[cfg(test)]

@@ -273,7 +273,8 @@ impl IAudioProcessorTrait for GainProcessor {
     }
 
     unsafe fn getLatencySamples(&self) -> u32 {
-        0
+        // a setting that brings latency, as a look-ahead does: below a quarter of the range
+        if f64::from_bits(self.gain.load(Ordering::Relaxed)) < 0.25 { 16 } else { 0 }
     }
 
     unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {

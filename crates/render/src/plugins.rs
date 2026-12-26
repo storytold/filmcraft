@@ -57,6 +57,9 @@ pub trait PluginInstance: Send {
     fn latency(&self) -> usize {
         0
     }
+    /// Reads again what its values may have changed (its latency), after a block that delivered
+    /// them: the renderer calls it when it settles new values, before it reads [`Self::latency`].
+    fn refresh_latency(&mut self) {}
     /// Whether another clip may take this instance over: false once it can no longer run (a
     /// failed restart), so it is shut down instead of waiting in the pool.
     fn reusable(&self) -> bool {
@@ -133,6 +136,7 @@ impl PluginEffect {
             *slot = &mut c[..];
         }
         inst.process(&mut part[..width]);
+        inst.refresh_latency();
     }
 }
 
