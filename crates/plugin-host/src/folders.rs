@@ -127,6 +127,18 @@ pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     filmcraft_render::plugins::canonical_path(path)
 }
 
+/// Whether `path` is a directory. A metadata error other than a missing entry is reported.
+fn is_dir_or_report(path: &Path, dir: &Path, errors: &mut Vec<(PathBuf, String)>) -> bool {
+    match std::fs::metadata(path) {
+        Ok(m) => m.is_dir(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            errors.push((dir.to_path_buf(), format!("{} cannot be read: {e}", path.display())));
+            false
+        }
+    }
+}
+
 fn walk(
     format: PluginFormat,
     dir: &Path,
@@ -158,10 +170,10 @@ fn walk(
         let is_bundle = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension(format)));
         if is_bundle {
             // an LV2 bundle is a folder; VST3 and CLAP plug-ins are a bundle folder or one file
-            if format != PluginFormat::Lv2 || path.is_dir() {
+            if format != PluginFormat::Lv2 || is_dir_or_report(&path, dir, errors) {
                 out.push(canonical(&path).unwrap_or(path));
             }
-        } else if path.is_dir()
+        } else if is_dir_or_report(&path, dir, errors)
             && depth < MAX_DEPTH
             && let Ok(sub) = canonical(&path)
         {
@@ -229,6 +241,31 @@ mod tests {
             assert_eq!(errors[0].0, locked);
         }
         assert!(find(PluginFormat::Vst3, &root.join("absent")).1.is_empty(), "a folder that is not there is no error");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_whose_metadata_cannot_be_read_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("fc-plugin-nosearch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Listed/Fx.lv2")).unwrap();
+        std::fs::create_dir_all(root.join("Listed/Vendor")).unwrap();
+        let root = canonical(&root).unwrap();
+        let listed = root.join("Listed");
+        // readable but not searchable: the names are listed, what they are cannot be asked
+        std::fs::set_permissions(&listed, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let searchable_anyway = std::fs::metadata(listed.join("Vendor")).is_ok(); // running as root
+        let (found, errors) = find(PluginFormat::Lv2, &root);
+        std::fs::set_permissions(&listed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !searchable_anyway {
+            assert!(found.is_empty(), "{found:?}");
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(errors.iter().all(|e| e.0 == listed), "{errors:?}");
+            assert!(errors[0].1.contains("Fx.lv2"), "{errors:?}");
+            assert!(errors[1].1.contains("Vendor"), "{errors:?}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
