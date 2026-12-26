@@ -433,6 +433,30 @@ fn opening_a_smaller_sequence_keeps_the_source_patching() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// A sequence that takes the kept setup only once it has tracks of both kinds was not set up by the user: taking it
+/// does not replace the setup with the part of it that the sequence has places for.
+#[test]
+fn a_shown_sequence_that_gets_its_first_audio_track_keeps_the_source_patching() {
+    let data = data_dir("source-patch-first-audio");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    set_patching(&mut d);
+    let set = patching(&mut d);
+    d.frames(3);
+    d.exec("file.newSequence", json!({"video": 1, "audio": 0}));
+    d.frames(3);
+    d.exec("sequence.addTracks", json!({"video": 0, "audio": 1}));
+    d.frames(3);
+    assert_eq!(patching(&mut d), (Some(0), None, vec![0], vec![0]), "premise: it took what it has places for");
+    eframe::App::on_exit(d.app());
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(patching(&mut d), set);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A setup that could not be written is not written again in every frame, but once more when the app closes.
 #[test]
 fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {

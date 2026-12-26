@@ -152,11 +152,14 @@ impl FilmcraftApp {
             return;
         }
         let kept = self.timeline_setup.as_ref().and_then(|saved| saved.source_patching.clone());
-        if let Some(patching) = &kept {
-            self.session.apply_targeting_setup(patching);
-        }
+        let applied = kept.as_ref().is_some_and(|patching| self.session.apply_targeting_setup(patching));
         let state = &self.session.state;
         let shown = state.active_sequence.map(|id| (self.session.project_instance.clone(), id, state.targeting.get(&id).cloned()));
+        // What the kept setup has just given the sequence is not a change by the user, also when the sequence was
+        // already on screen (it has only now got its first video or audio track).
+        if applied {
+            self.patching_seen.clone_from(&shown);
+        }
         // Only a change made to the sequence while it is shown replaces the kept patching: showing a sequence with
         // fewer tracks, or one set up earlier, does not.
         let changed = matches!((&self.patching_seen, &shown), (Some((project, id, before)), Some((project_now, id_now, after)))
