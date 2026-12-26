@@ -6,8 +6,8 @@
 
 use craft::host::{PickRequest, Picked};
 use craft::keymap::{Platform, Trigger};
-use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
-use craft::ui::dialog::DialogResult;
+use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, DialogState, FixedRow, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
+use craft::ui::dialog::{DialogResult, StackDialog};
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
 use filmcraft_engine::shortcuts::DroppedKey;
 use serde_json::Value;
@@ -44,6 +44,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     let (keymap, profiles, builtins) = app.session.shortcuts.editing_copy();
     let mut options = options();
     options.fixed = super::shortcuts_gestures::rows(app, keymap.platform());
+    app.shortcuts_rows_for = super::shortcuts_gestures::settings(app);
     let dialog = HostedShortcuts::new(keymap).sets(profiles, builtins).options(options).automation_key("shortcuts");
     super::dialogs::host(ctx).with(|host| {
         host.open(dialog);
@@ -60,14 +61,21 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
         Some(_) => return app.session.shortcuts.end_preview(),
         None => {}
     }
+    let settings = super::shortcuts_gestures::settings(app);
+    let stale = settings != app.shortcuts_rows_for;
     let Some((outcomes, keymap)) = host.with(|host| {
         let dialog = host.get_mut::<HostedShortcuts>()?;
+        // A setting can change behind the open dialog, over the control channel.
+        if stale {
+            relist(dialog, ctx, super::shortcuts_gestures::rows(app, dialog.keymap().platform()));
+        }
         let outcomes = dialog.take_outcomes();
         let changed = outcomes.iter().any(|outcome| matches!(outcome, Outcome::Changed));
         Some((outcomes, changed.then(|| dialog.keymap().clone())))
     }) else {
         return;
     };
+    app.shortcuts_rows_for = settings;
     if let Some(keymap) = keymap {
         app.session.shortcuts.preview(&keymap);
     }
@@ -100,6 +108,18 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
             // reader, so the answers `Remembered` carries have no reader.
             _ => {}
         }
+    }
+}
+
+/// Gives the open dialog new Fixed Keys rows. It keeps the rows it built until its own view changes, so its view
+/// starts over, on Fixed Keys; the keys and sets edited so far stay.
+fn relist(dialog: &mut HostedShortcuts, ctx: &egui::Context, rows: Vec<FixedRow>) {
+    let blank = HostedShortcuts::new(dialog.keymap().clone());
+    let mut options = options();
+    options.fixed = rows;
+    *dialog = std::mem::replace(dialog, blank).options(options).state(DialogState::new());
+    if let Err(e) = dialog.set_json_field(ctx, "area", Value::from("fixed")) {
+        dialog.show_error(e);
     }
 }
 

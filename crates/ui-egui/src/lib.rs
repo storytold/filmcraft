@@ -428,6 +428,8 @@ pub struct FilmcraftApp {
     /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
     /// [`panels::shortcuts`]), with how many of the pending keys it names.
     pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
+    /// The settings the open Keyboard Shortcuts dialog built its Fixed Keys rows for.
+    pub(crate) shortcuts_rows_for: (bool, bool),
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,

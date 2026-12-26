@@ -6,7 +6,12 @@ use craft::menu::shortcuts::FixedRow;
 
 use crate::FilmcraftApp;
 
-/// The rows, grouped by tool. Those a Timeline setting changes read it from `app`.
+/// The settings [`rows`] reads: the open dialog builds its rows again when they change.
+pub(super) fn settings(app: &FilmcraftApp) -> (bool, bool) {
+    (app.session.prefs.trim.selection_tool_roll_ripple, app.session.prefs.timeline.mouse_scrolling == "horizontal")
+}
+
+/// The rows, grouped by tool. Those a Timeline setting changes read it from [`settings`].
 pub(super) fn rows(app: &FilmcraftApp, platform: Platform) -> Vec<FixedRow> {
     const NONE: Mods = Mods::NONE;
     const SHIFT: Mods = Mods::SHIFT;
@@ -16,6 +21,7 @@ pub(super) fn rows(app: &FilmcraftApp, platform: Platform) -> Vec<FixedRow> {
     let held = |mods: Mods| {
         if mods.is_none() { tl!("No keys").to_owned() } else { mods.parts(platform).join(if platform.is_mac() { "" } else { "+" }) }
     };
+    let (trims_without_keys, horizontal_wheel) = settings(app);
     let mut rows = Vec::new();
     let mut add = |group: &str, keys: Mods, gesture: &str| rows.push(FixedRow::new(group, gesture, held(keys)));
 
@@ -29,7 +35,7 @@ pub(super) fn rows(app: &FilmcraftApp, platform: Platform) -> Vec<FixedRow> {
     add(group, ALT, tl!("Drag a clip to copy it"));
     add(group, CMD, tl!("Drag a clip to insert it"));
     // Settings ▸ Trim: the Selection tool picks Roll and Ripple trims without a modifier key.
-    if app.session.prefs.trim.selection_tool_roll_ripple {
+    if trims_without_keys {
         add(group, NONE, tl!("Click a clip's end to select its Ripple or Roll edit point"));
         add(group, NONE, tl!("Drag a clip's end to ripple trim it"));
         add(group, NONE, tl!("Drag a cut to roll it"));
@@ -43,7 +49,7 @@ pub(super) fn rows(app: &FilmcraftApp, platform: Platform) -> Vec<FixedRow> {
     add(group, CMD, tl!("Drag a clip's end to ripple trim it"));
     add(group, CMD_SHIFT, tl!("Drag a cut to roll it"));
     // With Trims' own on, Alt does not make a plain trim: it rolls a cut, linked sound too, or ripple trims.
-    if !app.session.prefs.trim.selection_tool_roll_ripple {
+    if !trims_without_keys {
         add(group, ALT, tl!("Drag a clip's end to trim it without its linked clips"));
     }
     add(group, NONE, tl!("Drag a volume line to change its level"));
@@ -114,7 +120,7 @@ pub(super) fn rows(app: &FilmcraftApp, platform: Platform) -> Vec<FixedRow> {
     let group = tl!("Every tool");
     add(group, NONE, tl!("Drag with the middle button to pan the Timeline"));
     // Settings ▸ Timeline ▸ Timeline mouse scrolling.
-    if app.session.prefs.timeline.mouse_scrolling == "horizontal" {
+    if horizontal_wheel {
         add(group, NONE, tl!("Turn the wheel to scroll in time"));
         add(group, SHIFT, tl!("Turn the wheel to scroll in time"));
         add(group, CMD, tl!("Turn the wheel to scroll the tracks"));

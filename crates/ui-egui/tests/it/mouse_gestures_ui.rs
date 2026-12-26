@@ -823,19 +823,26 @@ fn session_for(setting: Setting) -> Session {
     s
 }
 
-/// All the rows the open dialog shows under Fixed Keys, as a screen reader reads them: each group's name, then its rows.
-/// They come from the table itself, not from the cases, so a new group or key cannot go unnoticed. The window is tall
-/// enough for every row.
-fn listed(setting: Setting) -> Vec<(String, String)> {
-    use egui::accesskit::Role;
-    use egui_kittest::kittest::NodeT;
-    let mut d = Driver::open(session_for(setting), builder().with_size(vec2(1600.0, 4000.0)));
+/// The open Keyboard Shortcuts dialog, on a window tall enough for every Fixed Keys row.
+fn open_dialog(session: Session) -> Driver {
+    let mut d = Driver::open(session, builder().with_size(vec2(1600.0, 4000.0)));
     // the dialog's language names need fonts the test build does not have
     crate::support::allow_host_error_text(&d.harness.ctx);
     d.ok("ui.menu.invoke", json!({"id": "help.shortcuts"}));
     d.frames(4);
+    d
+}
+
+fn show_fixed_keys(d: &mut Driver) {
     d.click("shortcuts.context");
     d.click_settle("shortcuts.context.fixed", 6);
+}
+
+/// All the rows the open dialog shows under Fixed Keys, as a screen reader reads them: each group's name, then its rows.
+/// They come from the table itself, not from the cases, so a new group or key cannot go unnoticed.
+fn rows_shown(d: &Driver) -> Vec<(String, String)> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     // the tree does not keep headers and rows in one order: read them from top to bottom
     let mut nodes: Vec<(f64, Role, String)> = d
         .harness
@@ -861,6 +868,12 @@ fn listed(setting: Setting) -> Vec<(String, String)> {
     rows
 }
 
+fn listed(setting: Setting) -> Vec<(String, String)> {
+    let mut d = open_dialog(session_for(setting));
+    show_fixed_keys(&mut d);
+    rows_shown(&d)
+}
+
 /// Whether the dialog lists the row of `c` under `setting`. A setting replaces rows: with Trims' own on, the Selection
 /// tool's rows for a clip's end with no key and with Alt/Option; with the horizontal wheel, the plain wheel rows.
 fn listed_under(c: &Case, setting: Setting) -> bool {
@@ -884,6 +897,33 @@ fn the_dialog_lists_the_rows_the_cases_play() {
         rows.sort();
         assert_eq!(rows, expected);
     }
+}
+
+/// A setting changed while the dialog is open (over the control channel) changes the rows it shows, and keeps the keys
+/// edited in the dialog so far.
+#[test]
+fn the_open_dialog_follows_a_setting_changed_behind_it() {
+    let mut d = open_dialog(session_for(Setting::Default));
+    for (field, value) in [("command", json!("sequence.addEdit")), ("pressed", json!("F9")), ("assign", json!(true)), ("remove", json!("Cmd+K"))] {
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
+        d.frames(1);
+    }
+    show_fixed_keys(&mut d);
+    for (key, value, setting) in [
+        ("trim.selectionToolRollRipple", json!(true), Setting::TrimsWithoutKeys),
+        ("trim.selectionToolRollRipple", json!(false), Setting::Default),
+        ("timeline.mouseScrolling", json!("horizontal"), Setting::HorizontalWheel),
+    ] {
+        d.exec("prefs.set", json!({"key": key, "value": value}));
+        d.frames(6);
+        assert_eq!(rows_shown(&d), listed(setting), "{key} = {value}");
+    }
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(4);
+    let commands = d.ok("engine.commands", json!({}));
+    let add_edit = commands.as_array().into_iter().flatten().find(|c| c["id"] == "sequence.addEdit");
+    let keys = add_edit.map(|c| c["shortcut"].to_string()).unwrap_or_default();
+    assert!(keys.contains("F9"), "the edit made before the change is kept: {keys}");
 }
 
 /// Plays the cases `part` picks, each under `setting`, or under its own setting without one.

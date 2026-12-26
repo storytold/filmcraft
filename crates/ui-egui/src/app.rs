@@ -144,6 +144,7 @@ impl FilmcraftApp {
             graphics_notice: None,
             notice: None,
             shortcuts_notice: None,
+            shortcuts_rows_for: Default::default(),
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,
