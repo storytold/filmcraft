@@ -235,7 +235,7 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
         });
         reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
         if !def.intrinsic {
-            ui.separator();
+            crate::menus::menu_divider(ui);
             clear = MenuItem::new(tl!("Clear")).show(ui).ran;
         }
     });
