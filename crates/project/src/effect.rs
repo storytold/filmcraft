@@ -181,8 +181,10 @@ pub struct EffectInstance {
     pub analysis: Option<StabilizerAnalysis>,
     /// Third-party audio plug-ins only: the plug-in this instance runs (format, id, location, name
     /// and parameters), so a project opened where the plug-in is missing still shows it
-    /// ([`crate::plugin`]). An optional field, so no schema step.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// ([`crate::plugin`]). An optional field, so no schema step. Reading it remembers the
+    /// descriptor ([`crate::plugin::remember`]), so the effect has a definition wherever the
+    /// project (or an undo state, or a pasted clip) is read.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::plugin::read_saved")]
     pub plugin: Option<Box<crate::plugin::PluginDescriptor>>,
 }
 

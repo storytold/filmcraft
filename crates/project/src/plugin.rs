@@ -256,10 +256,23 @@ pub fn remember(descriptor: &PluginDescriptor) {
     define(descriptor);
 }
 
-/// The descriptor for an effect id: the scanned plug-in first, else one a project remembered.
+/// Reads an effect instance's saved descriptor and [`remember`]s it.
+pub(crate) fn read_saved<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Box<PluginDescriptor>>, D::Error> {
+    let saved = <Option<Box<PluginDescriptor>> as serde::Deserialize>::deserialize(de)?;
+    if let Some(d) = &saved {
+        remember(d);
+    }
+    Ok(saved)
+}
+
+/// The descriptor for an effect id: the scanned plug-in first, else one a project remembered, else
+/// the one its definition was made from.
 pub fn descriptor(effect: &str) -> Option<PluginDescriptor> {
-    let r = registry().read().unwrap_or_else(|e| e.into_inner());
-    r.scanned.iter().find(|p| p.effect_id() == effect).cloned().or_else(|| r.remembered.get(effect).cloned())
+    let known = {
+        let r = registry().read().unwrap_or_else(|e| e.into_inner());
+        r.scanned.iter().find(|p| p.effect_id() == effect).cloned().or_else(|| r.remembered.get(effect).cloned())
+    };
+    known.or_else(|| defs().lock().unwrap_or_else(|e| e.into_inner()).get(effect).map(|(d, _)| d.clone()))
 }
 
 /// Whether the last scan found this plug-in.
@@ -379,6 +392,12 @@ fn define(d: &PluginDescriptor) -> &'static EffectDef {
 mod tests {
     use super::*;
 
+    /// The registry is process-wide: tests that replace the scanned list take turns.
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        static T: Mutex<()> = Mutex::new(());
+        T.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn gain(uid: &str) -> PluginDescriptor {
         PluginDescriptor {
             format: PluginFormat::Clap,
@@ -412,6 +431,7 @@ mod tests {
 
     #[test]
     fn a_scanned_plugin_is_an_audio_effect_with_its_parameters() {
+        let _turn = turn();
         set_scanned(vec![gain("scanned")]);
         let def = crate::find_effect("plugin:clap:scanned").expect("registered");
         assert_eq!(def.kind, EffectKind::Audio);
@@ -439,5 +459,21 @@ mod tests {
         assert!(toggle.plain(1.0) > toggle.plain(0.0));
         let n = d.param("0").unwrap();
         assert!(n.plain(100.0) <= n.max, "numbers stay in range");
+    }
+
+    #[test]
+    fn a_saved_instance_reads_back_with_its_plugin_and_values() {
+        let _turn = turn();
+        set_scanned(vec![gain("saved")]);
+        let mut inst = crate::find_effect("plugin:clap:saved").unwrap().instance();
+        inst.params.get_mut("0").unwrap().value = ParamValue::Float(-12.0);
+        let json = serde_json::to_string(&inst).unwrap();
+        // on another computer, where the plug-in is not installed
+        set_scanned(Vec::new());
+        let read: crate::effect::EffectInstance = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.params.get("0").map(|p| p.value.clone()), Some(ParamValue::Float(-12.0)));
+        assert_eq!(read.plugin.as_ref().map(|d| d.uid.as_str()), Some("saved"));
+        assert!(crate::find_effect("plugin:clap:saved").is_some_and(|d| d.param("1").is_some()), "reading it remembered the plug-in");
+        assert!(missing_reason("plugin:clap:saved", read.plugin.as_deref()).is_some(), "and it is reported missing");
     }
 }
