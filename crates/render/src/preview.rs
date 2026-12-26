@@ -322,6 +322,18 @@ fn plugin_catalogue(seq: &filmcraft_project::Sequence) -> Vec<CatalogueEntry> {
         .collect()
 }
 
+/// The executable this process runs for each plug-in effect of the project's sequences (as
+/// [`plugin_catalogue`] reads it: the loaded copy's identity when loaded, else the file's), by
+/// effect id. The audio hashes depend on it: a memo of them holds only while it does, and a
+/// render publishes under them only when the executables that ran are the ones hashed.
+pub fn plugin_executables(project: &Project) -> Vec<(String, Option<(String, u64, u128)>)> {
+    let mut all: Vec<(String, Option<(String, u64, u128)>)> =
+        project.sequences().filter_map(filmcraft_project::ProjectItem::as_sequence).flat_map(plugin_catalogue).map(|(id, _, _, exe)| (id, exe)).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
 /// Audio segments of sequence `seq_id`: cut at every audio clip and audio transition edge. The
 /// hash covers the mix-wide state (master volume/effects, every track's mute/solo/volume/pan/
 /// effects) and, per track, the clip or transition heard, relative to the segment start. Effect

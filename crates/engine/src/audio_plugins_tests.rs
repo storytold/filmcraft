@@ -11,6 +11,11 @@ use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, Plu
 use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport};
 use serde_json::json;
 
+/// The stand-in plug-in's executable identity (another value: its file was updated).
+static IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Makes the next start load an updated file (its identity changes as it starts).
+static UPDATED_ON_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Makes the stand-in host refuse every start (a plug-in file removed after the scan).
 static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -158,7 +163,13 @@ impl PluginHost for StandIn {
         let plugins = folders.iter().filter(|(_, p)| p.ends_with("with-gain")).map(|(_, p)| gain(&p.join("gain.clap").to_string_lossy())).collect();
         ScanReport { plugins, failures: Vec::new(), folders: folders.to_vec() }
     }
+    fn executable_identity(&self, plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
+        Some((plugin.path.clone(), IDENTITY.load(std::sync::atomic::Ordering::SeqCst), 0))
+    }
     fn instantiate(&self, plugin: &PluginDescriptor, _sr: f32, _channels: usize, _max_block: usize) -> std::result::Result<Box<dyn PluginInstance>, String> {
+        if UPDATED_ON_START.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            IDENTITY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         if RESCAN_ON_START.swap(false, std::sync::atomic::Ordering::SeqCst) {
             filmcraft_project::plugin::set_scanned(vec![gain("/plugins/elsewhere/gain.clap")]);
             return Err(filmcraft_render::plugins::LIST_CHANGED.into());
@@ -1017,4 +1028,54 @@ fn a_scan_waits_for_another_process_saving_and_then_does_not_save_over_it() {
     assert!(!scan.saved && scan.save_error.as_deref().is_some_and(|e| e.contains("another FilmCraft")), "{:?}", scan.save_error);
     let kept: crate::audio_plugins::SavedScan = serde_json::from_str(&std::fs::read_to_string(dir.join(crate::audio_plugins::CACHE_FILE)).unwrap()).unwrap();
     assert_eq!(kept.plugins[0].path, "/elsewhere/gain.clap", "theirs is kept");
+}
+
+/// A1's clip with the stand-in plug-in, In/Out around its first half second, previews in `dir`.
+fn with_plugin_and_previews(dir: &std::path::Path) -> (Session, ItemId) {
+    let mut s = demo();
+    s.previews.set_dir(Some(dir.to_path_buf()));
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let start = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.start;
+    s.edit_sequence("marks", |q, _, _| {
+        q.mark_in = Some(start);
+        q.mark_out = Some(start + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND / 2));
+        Ok(())
+    })
+    .unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    (s, seq)
+}
+
+#[test]
+fn an_updated_plugin_file_changes_the_audio_hashes_of_the_same_snapshot() {
+    let _turn = turn();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (s, seq) = with_plugin_and_previews(&tmp.path().join("previews"));
+    let hashes = || s.previews.audio_segments(&s.project, seq).iter().map(|g| g.hash.clone()).collect::<Vec<_>>();
+    let before = hashes();
+    assert_eq!(before, hashes(), "the same snapshot and files: the same hashes");
+    // the plug-in's file is replaced (nothing loaded it yet): the same project, the same scan
+    IDENTITY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    assert_ne!(before, hashes(), "the memo does not keep the old executable's hashes");
+}
+
+#[test]
+fn an_audio_preview_rendered_by_a_plugin_updated_as_it_started_is_not_saved() {
+    let _turn = turn();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().join("previews");
+    let (mut s, _) = with_plugin_and_previews(&dir);
+    // the hashes are chosen for the file on disk; it is replaced before the render loads it
+    UPDATED_ON_START.store(true, std::sync::atomic::Ordering::SeqCst);
+    let v = s.execute("sequence.renderAudio", json!({"wait": true}));
+    UPDATED_ON_START.store(false, std::sync::atomic::Ordering::SeqCst);
+    let id = v.unwrap()["job"].as_u64().expect("a job");
+    let j = s.jobs.iter().find(|j| j.id == id).unwrap().to_json();
+    assert!(j["result"]["error"].as_str().is_some_and(|e| e.contains("file changed")), "{j}");
+    let files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|d| d.filter_map(std::result::Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    assert!(files.is_empty(), "no preview and no part file: {files:?}");
 }

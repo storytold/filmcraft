@@ -83,8 +83,11 @@ impl RenderMode {
 }
 
 type Memo = (Arc<Project>, ItemId, Arc<Vec<Segment>>);
-/// A snapshot, a sequence, the plug-in scan generation the segments were hashed under, and them.
-type AudioMemo = (Arc<Project>, ItemId, u64, Arc<Vec<AudioSegment>>);
+/// The executables of the project's plug-in effects ([`filmcraft_render::preview::plugin_executables`]).
+pub type Executables = Vec<(String, Option<(String, u64, u128)>)>;
+/// A snapshot, a sequence, the plug-in scan generation and the plug-in executables the segments
+/// were hashed under, and them.
+type AudioMemo = (Arc<Project>, ItemId, u64, Executables, Arc<Vec<AudioSegment>>);
 
 /// Preview files of one project, plus memoized segments for the latest project snapshots.
 #[derive(Default)]
@@ -375,13 +378,15 @@ impl PreviewStore {
     /// Audio segments of `seq` in this project snapshot (memoized per snapshot).
     pub fn audio_segments(&self, project: &Arc<Project>, seq: ItemId) -> Arc<Vec<AudioSegment>> {
         let mut memo = self.audio_memo.lock().unwrap_or_else(|e| e.into_inner());
-        // a rescan changes what the plug-in effects sound like: hash again
+        // a rescan, or another executable of a plug-in (updated on disk, not loaded yet), changes
+        // what the plug-in effects sound like: hash again
         let generation = filmcraft_project::plugin::generation();
-        if let Some((_, _, _, s)) = memo.iter().find(|(p, q, g, _)| Arc::ptr_eq(p, project) && *q == seq && *g == generation) {
+        let exes = filmcraft_render::preview::plugin_executables(project);
+        if let Some((_, _, _, _, s)) = memo.iter().find(|(p, q, g, x, _)| Arc::ptr_eq(p, project) && *q == seq && *g == generation && *x == exes) {
             return s.clone();
         }
         let segs = Arc::new(filmcraft_render::preview::audio_segments(project, seq));
-        memo.push((project.clone(), seq, generation, segs.clone()));
+        memo.push((project.clone(), seq, generation, exes, segs.clone()));
         if memo.len() > 4 {
             memo.remove(0);
         }
@@ -762,6 +767,9 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     // is published would save other audio under them (read before the hashes, so a rescan
     // between the two refuses rather than passes)
     let generation = filmcraft_project::plugin::generation();
+    // and the plug-in executables they name: a plug-in updated on disk and loaded for this render
+    // (its first start) would make other audio than they were hashed for
+    let hashed_for = filmcraft_render::preview::plugin_executables(&s.project);
     let todo: Vec<AudioSegment> = store
         .audio_segments(&s.project, seq)
         .iter()
@@ -851,6 +859,12 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                 let _ = std::fs::remove_file(&part);
                 let why: Vec<String> = passed.into_iter().map(|(_, why)| why).collect();
                 outcome = Err(format!("an audio plug-in did not run (or not in sync), so this audio was not saved as a preview: {}", why.join("; ")));
+                break;
+            }
+            // rendered by other plug-in executables than the hash names: not published under it
+            if filmcraft_render::preview::plugin_executables(&project) != hashed_for {
+                let _ = std::fs::remove_file(&part);
+                outcome = Err("an audio plug-in's file changed during the render; render the audio again".into());
                 break;
             }
             // rendered under another plug-in list: not published under this hash

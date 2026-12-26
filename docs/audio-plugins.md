@@ -108,7 +108,9 @@ Audio Units (which the system loads) are not watched at all. So restart FilmCraf
 a plug-in, an Audio Unit included, even when no warning appears. The audio previews of a
 mix with plug-ins are keyed on each plug-in's executable as this run of FilmCraft runs it (the
 copy loaded, else the file on disk: its size and time) and on the bundle's other files (at most
-64 of them), so a preview an old version made is not taken for the new one's. That leaves an
+64 of them), so a preview an old version made is not taken for the new one's (also by the same project
+snapshot, and by a render that loads a file updated after its keys were chosen: that render is
+not saved). That leaves an
 update that only changes a bundle file past those 64 (a resource the plug-in reads, say) with the
 same key, and Audio Units, which the system resolves, so only what the unit says of itself (its
 version among it) is in the key. After such an update, delete the audio previews of the
