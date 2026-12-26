@@ -74,8 +74,9 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
             _ => WindowKind::Tool,
         };
         // A panel the shortcut presets give shortcuts of its own is an instance of its scope: they match while focus
-        // is in it, over the application's.
-        let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.context_name()).map(|name| CommandScope::new(name));
+        // is in it, over the application's. Second Timeline shares Timeline's shortcut scope.
+        let scope_name = if *panel == PanelKind::Timeline2 { "Timeline" } else { panel.context_name() };
+        let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == scope_name).map(|name| CommandScope::new(name));
         let spec = PanelSpec::new(title).window_kind(kind).allow_native(true).host_body().command_scope(scope);
         match panel {
             PanelKind::Bin(_) => spec.float_size(crate::dock::bin_float_size()),
@@ -248,9 +249,11 @@ impl FilmcraftApp {
     /// Only a tab behind another in a docked group: not when Program is floating, closed, already
     /// in front, in a group the user collapsed (minimized, icon-only column or accordion), or in the
     /// Timeline's own group (fronting it would hide the Timeline).
-    fn raise_program_for_timeline(&mut self) {
+    pub(crate) fn raise_program_for_timeline(&mut self) {
         let dock = &self.ui.dock;
-        if dock.is_visible(PanelKind::Program) || tab_group(dock, PanelKind::Program).is_none_or(|group| group.contains(&PanelKind::Timeline)) {
+        if dock.is_visible(PanelKind::Program)
+            || tab_group(dock, PanelKind::Program).is_none_or(|group| group.iter().any(|p| p.is_timeline() && dock.is_visible(*p)))
+        {
             return;
         }
         // Program's tab comes to the front without taking the focus from the Timeline.
@@ -376,6 +379,8 @@ impl FilmcraftApp {
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
+        let active1 = self.timeline_pane_sequence(PanelKind::Timeline).map(|id| id.0);
+        let active2 = self.timeline_pane_sequence(PanelKind::Timeline2).map(|id| id.0);
         // Program can be hidden or show the trim, slip or multicamera view without a
         // sequence picture. A scope uses a picture selected in this dock pass; one that has to
         // run before Program gets the last pass's selection (`FilmPanels::body`).
@@ -386,7 +391,8 @@ impl FilmcraftApp {
         let mut panels = FilmPanels {
             app: self,
             open,
-            active,
+            active1,
+            active2,
             seq_events: Vec::new(),
             deferred_scopes: Vec::new(),
             previous_program,
@@ -457,9 +463,10 @@ impl FilmcraftApp {
             self.dock_key_focus = key_focus;
         }
         if let Some(panel) = output.picked.or(output.pressed).or(moved) {
-            self.ui.focused = panel;
-            if panel == PanelKind::Timeline {
-                self.raise_program_for_timeline();
+            if panel.is_timeline() {
+                self.focus_timeline_pane(panel, None);
+            } else {
+                self.ui.focused = panel;
             }
         }
         let focused_now = self.ui.focused;
@@ -498,13 +505,15 @@ impl FilmcraftApp {
                 self.dock_focus = focus;
             }
         }
-        // A press on a sequence tab is no press on the group's body: the Timeline takes the focus.
-        if seq_events.iter().any(|event| matches!(event, DocumentTabsEvent::Selected(_) | DocumentTabsEvent::Activated(_))) {
-            let _ = self.apply_dock(Action::activate(PanelKind::Timeline));
-            self.ui.focused = PanelKind::Timeline;
+        // A press on a sequence tab is no press on the group's body: that Timeline pane takes focus.
+        if let Some((pane, _)) = seq_events.iter().find(|(_, event)| matches!(event, DocumentTabsEvent::Selected(_) | DocumentTabsEvent::Activated(_))) {
+            let pane = *pane;
+            let _ = self.apply_dock(Action::activate(pane));
+            self.ui.focused = pane;
             self.raise_program_for_timeline();
         }
         crate::sequence_tabs::apply(self, &ctx, seq_events);
+        crate::sequence_tabs::finish_split_drag(self, &ctx);
     }
 
     /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,
@@ -573,10 +582,12 @@ struct FilmPanels<'a> {
     app: &'a mut FilmcraftApp,
     /// The open sequences, `(project item id, name)`, in tab order.
     open: Vec<(u64, String)>,
-    /// The active sequence's project item id.
-    active: Option<u64>,
-    /// What the sequence tabs reported this pass.
-    seq_events: Vec<DocumentTabsEvent<u64>>,
+    /// The sequence shown in `Timeline`.
+    active1: Option<u64>,
+    /// The sequence shown in `Timeline2`.
+    active2: Option<u64>,
+    /// What the sequence tabs reported this pass, tagged by pane.
+    seq_events: Vec<(PanelKind, DocumentTabsEvent<u64>)>,
 }
 
 impl FilmPanels<'_> {
@@ -614,8 +625,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let rect = ui.max_rect();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        // The Timeline is FilmCraft's document view: Tab stays in egui for it; the edit chords run as commands.
-        if *panel == PanelKind::Timeline {
+        // Both Timelines are FilmCraft's document views: Tab stays in egui; edit chords run as commands.
+        if panel.is_timeline() {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
         }
         if *panel == PanelKind::Program {
@@ -651,13 +662,17 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
 
     /// The Timeline's sequence tabs, while it shows any, after the group's own tabs.
     fn group_header(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
-        if panels.get(active) != Some(&PanelKind::Timeline) || self.open.is_empty() {
+        let Some(&pane) = panels.get(active).filter(|p| p.is_timeline()) else {
+            return;
+        };
+        if self.open.is_empty() {
             return;
         }
-        let events = crate::sequence_tabs::show(ui, self.app, &self.open, self.active);
+        let shown = if pane == PanelKind::Timeline2 { self.active2 } else { self.active1 };
+        let events = crate::sequence_tabs::show_for(ui, self.app, &self.open, shown, pane);
         // A sizing pass only measures the header: the events are the shown pass's.
         if !ui.is_sizing_pass() {
-            self.seq_events.extend(events);
+            self.seq_events.extend(events.into_iter().map(|e| (pane, e)));
         }
     }
 
@@ -665,7 +680,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
     /// for it over production's tabs at the header's end); where the group's tabs need the room the sequence tabs keep
     /// at least two thirds of the line, as production capped them, and wide sequence tabs overflow within it.
     fn header_place(&self, panels: &[PanelKind], active: usize) -> HeaderPlace {
-        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::end(2.0 / 3.0) } else { HeaderPlace::Start }
+        if panels.get(active).is_some_and(|p| p.is_timeline()) && !self.open.is_empty() { HeaderPlace::end(2.0 / 3.0) } else { HeaderPlace::Start }
     }
 
     fn source_key(&self, source: &SourceKind<PanelKind>) -> Option<Arc<str>> {
@@ -708,7 +723,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let app: &FilmcraftApp = self.app;
         let mut rows = vec![PanelRow::Command("window.restoreWorkspace".into())];
         match panel {
-            PanelKind::Timeline => rows.extend(self.timeline_rows()),
+            PanelKind::Timeline | PanelKind::Timeline2 => rows.extend(self.timeline_rows()),
             PanelKind::History => rows.extend(panels::misc::history_panel_rows()),
             // Help's example monitor has its own Source menu while it shows (#5364).
             PanelKind::Source => rows.extend(panels::monitor::source_panel_rows(panels::script::visible_source(app))),

@@ -129,6 +129,13 @@ impl FilmcraftApp {
         if p == PanelKind::Timeline {
             self.ui.dock.restore_timeline();
         }
+        if p == PanelKind::Timeline2 {
+            // When transitioning from one pane to two, keep Timeline on the sequence it is showing now.
+            if !self.ui.dock.is_visible(PanelKind::Timeline2) {
+                self.ui.timeline1_sequence = self.session.state.active_sequence.map(|id| id.0);
+            }
+            self.ui.dock.open_second_timeline(craft::behavior::DockSide::Bottom);
+        }
         if !self.ui.dock.contains(&p) {
             let near = match p {
                 // a side panel beside Properties (or Essential Sound), never over the Program monitor

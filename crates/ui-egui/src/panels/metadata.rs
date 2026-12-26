@@ -28,7 +28,7 @@ pub(crate) fn follow_selection(app: &mut FilmcraftApp, _ctx: &egui::Context) {
     // panel keeps the last source.
     match app.ui.focused {
         PanelKind::Project | PanelKind::Bin(_) => app.ui.panels.inspector_source = InspectorSource::Project,
-        PanelKind::Timeline => app.ui.panels.inspector_source = InspectorSource::Timeline,
+        PanelKind::Timeline | PanelKind::Timeline2 => app.ui.panels.inspector_source = InspectorSource::Timeline,
         _ => {}
     }
 }

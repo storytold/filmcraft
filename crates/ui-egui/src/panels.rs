@@ -186,7 +186,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
                 monitor::show(app, ui, rect, monitor::Which::Source);
             }
         }
-        PanelKind::Timeline => timeline::show(app, ui, rect),
+        PanelKind::Timeline => timeline::show_pane(app, ui, rect, PanelKind::Timeline),
+        PanelKind::Timeline2 => timeline::show_pane(app, ui, rect, PanelKind::Timeline2),
         PanelKind::Project => project::show(app, ui, project::Panel::Main),
         PanelKind::Bin(n) => project::show(app, ui, project::Panel::Bin(n)),
         PanelKind::Tools => tools::show(app, ui),

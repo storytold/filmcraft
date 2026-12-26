@@ -9,12 +9,13 @@ use craft::timeline as ct;
 use craft::timeline::ui::{TransitionEnds, TransitionInfo, TransitionKind};
 use craft::timeline::{ClipEdit, ClipInfo, TimeFormat, TimeRange, TimeView, TrackInfo, TrackKind as CKind};
 use filmcraft_engine::rolls::RollLimits;
-use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition};
+use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
-use super::lines::{LineData, item_line, track_line};
+use super::lines::{LineData, item_line_with_preview, track_line_in};
 use super::preview::shift_track;
 use crate::FilmcraftApp;
+use crate::dock::PanelKind;
 use crate::panels::labels;
 use crate::panels::voiceover::{self, TrackActionData};
 
@@ -106,13 +107,14 @@ fn candidates<'a>(items: &'a [TrackItem], ends: Option<&[Tick]>, visible: TimeRa
 }
 
 impl ClipIndex {
-    fn load(app: &FilmcraftApp, seq: &Sequence) -> Arc<Self> {
+    fn load(app: &FilmcraftApp, seq: &Sequence, seq_id: ItemId, pane: PanelKind) -> Arc<Self> {
         let project = Arc::downgrade(&app.session.project);
-        let sequence = app.session.state.active_sequence;
-        let view = &app.ui.timeline;
+        let sequence = Some(seq_id);
+        let view = if pane == PanelKind::Timeline2 { &app.ui.timeline2 } else { &app.ui.timeline };
+        let tl = if pane == PanelKind::Timeline2 { &app.tl2 } else { &app.tl };
         let show_names = (view.show_video_names, view.show_audio_names);
         let language = crate::i18n::generation();
-        let mut slot = app.tl.clip_index.borrow_mut();
+        let mut slot = tl.clip_index.borrow_mut();
         if let Some(index) = slot.as_ref()
             && index.project.ptr_eq(&project)
             && index.sequence == sequence
@@ -123,7 +125,7 @@ impl ClipIndex {
             return index.clone();
         }
         let lanes = view.track_lanes.clone();
-        let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line(app, TrackId(*k)).map(|l| (*k, l))).collect();
+        let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line_in(seq, view, TrackId(*k)).map(|l| (*k, l))).collect();
         let mut audio = HashMap::new();
         for (track, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| !track_lines.contains_key(&t.id.0)) {
             for (item, it) in tr.items.iter().enumerate() {
@@ -131,7 +133,7 @@ impl ClipIndex {
             }
         }
         let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
-        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, ends });
+        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq, view), track_lines, audio, ends });
         *slot = Some(index.clone());
         index
     }
@@ -142,10 +144,27 @@ fn byte(v: f32) -> u8 {
 }
 
 impl Storage {
-    /// Gathers the per-pass data of `seq` from `app`.
+    /// Gathers the per-pass data of `seq` for the primary Timeline pane.
+    #[cfg(test)]
     pub(super) fn new(app: &FilmcraftApp, seq: &Sequence) -> Self {
+        let seq_id = app.session.state.active_sequence.unwrap_or(ItemId(0));
+        Self::new_for(app, seq, seq_id, PanelKind::Timeline)
+    }
+
+    /// Gathers the per-pass data of `seq` (`seq_id`) for `pane`, reading track targeting and
+    /// source patching for `seq_id` rather than `active_sequence`.
+    pub(super) fn new_for(app: &FilmcraftApp, seq: &Sequence, seq_id: ItemId, pane: PanelKind) -> Self {
         let state = &app.session.state;
-        let selection = state.selection.iter().chain(&state.caption_selection).map(|c| ct::ClipId(c.0)).collect();
+        let is_active = state.active_sequence == Some(seq_id);
+        let selection = if is_active {
+            state.selection.iter().chain(&state.caption_selection).map(|c| ct::ClipId(c.0)).collect()
+        } else {
+            app.ui
+                .sequence_selections
+                .get(&seq_id.0)
+                .map(|ids| ids.iter().copied().filter(|id| seq.find_item(ClipId(*id)).is_some()).map(ct::ClipId).collect())
+                .unwrap_or_default()
+        };
         let prefs = &app.session.prefs.labels;
         let markers = seq
             .markers
@@ -182,9 +201,10 @@ impl Storage {
             let name = format!("A{}", i + 1);
             rows.push(Row { id: ct::TrackId(tr.id.0), kind: CKind::Audio, detail: named(tr, &name), name, voiceover: voiceover::track_action(app, tr.id) });
         }
-        let index = ClipIndex::load(app, seq);
-        let live_lines = app.tl.preview.changed_clips().map(|id| (id.0, OnceCell::new())).collect();
-        let tg = app.session.targeting();
+        let index = ClipIndex::load(app, seq, seq_id, pane);
+        let tl = if pane == PanelKind::Timeline2 { &app.tl2 } else { &app.tl };
+        let live_lines = tl.preview.changed_clips().map(|id| (id.0, OnceCell::new())).collect();
+        let tg = app.session.targeting_for(seq_id);
         Storage {
             selection,
             markers,
@@ -192,7 +212,7 @@ impl Storage {
             keyframes_label: tl!("Show Keyframes").to_string(),
             index,
             live_lines,
-            targeted: tg.targeted.clone(),
+            targeted: tg.targeted,
             video_dest: tg.video_dest,
             audio_dest: tg.audio_dest,
         }
@@ -202,8 +222,7 @@ impl Storage {
 /// The text of the clips whose label is not their name: a multi-camera clip leads with its angle (`[MC2]`) and names
 /// that angle's camera, and a hidden name keeps the angle and the speed of a retimed clip, which nothing else on the
 /// clip shows.
-fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
-    let view = &app.ui.timeline;
+fn clip_names(app: &FilmcraftApp, seq: &Sequence, view: &crate::state::TimelineView) -> HashMap<u64, String> {
     let mut out = HashMap::new();
     let video = seq.video_tracks.iter().map(|tr| (tr, view.show_video_names));
     let audio = seq.audio_tracks.iter().map(|tr| (tr, view.show_audio_names));
@@ -229,10 +248,12 @@ fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
     out
 }
 
-/// The active sequence as the Timeline panel's model.
+/// A sequence as a Timeline panel's model (`Timeline` or `Timeline2`).
 pub(super) struct SequenceModel<'a> {
     app: &'a FilmcraftApp,
     seq: &'a Sequence,
+    seq_id: ItemId,
+    pane: PanelKind,
     storage: &'a Storage,
     view: TimeView,
     v_scroll: f32,
@@ -243,10 +264,16 @@ pub(super) struct SequenceModel<'a> {
 }
 
 impl<'a> SequenceModel<'a> {
-    /// The model of `seq` over `storage`, with its own copies of the view and the pane scrolls:
-    /// the host writes them back after the panel ran ([`SequenceModel::finish`]).
+    #[cfg(test)]
     pub(super) fn new(app: &'a FilmcraftApp, seq: &'a Sequence, storage: &'a Storage) -> Self {
-        let tv = &app.ui.timeline;
+        let seq_id = app.session.state.active_sequence.unwrap_or(ItemId(0));
+        Self::new_for(app, seq, seq_id, PanelKind::Timeline, storage)
+    }
+
+    /// The model of `seq` (`seq_id`) on `pane` over `storage`, with its own copies of the view and
+    /// the pane scrolls: the host writes them back after the panel ran ([`SequenceModel::finish`]).
+    pub(super) fn new_for(app: &'a FilmcraftApp, seq: &'a Sequence, seq_id: ItemId, pane: PanelKind, storage: &'a Storage) -> Self {
+        let tv = if pane == PanelKind::Timeline2 { &app.ui.timeline2 } else { &app.ui.timeline };
         let actions = storage
             .rows
             .iter()
@@ -260,7 +287,15 @@ impl<'a> SequenceModel<'a> {
                 v
             })
             .collect();
-        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions, roll_limits: OnceCell::new() }
+        SequenceModel { app, seq, seq_id, pane, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions, roll_limits: OnceCell::new() }
+    }
+
+    fn pane_view(&self) -> &crate::state::TimelineView {
+        if self.pane == PanelKind::Timeline2 { &self.app.ui.timeline2 } else { &self.app.ui.timeline }
+    }
+
+    fn pane_tl(&self) -> &super::TlState {
+        if self.pane == PanelKind::Timeline2 { &self.app.tl2 } else { &self.app.tl }
     }
 
     /// The view and the video and audio pane scrolls the panel left.
@@ -270,7 +305,7 @@ impl<'a> SequenceModel<'a> {
 
     /// Where `it` is shown: its place under the running gesture, else its own.
     fn shown(&self, it: &'a TrackItem) -> (&TrackItem, Tick, Tick, Option<TrackId>) {
-        let preview = &self.app.tl.preview;
+        let preview = &self.pane_tl().preview;
         let (start, dur, track) = preview.span(it.id).unwrap_or((it.start, it.duration, None));
         (preview.item(it.id).unwrap_or(it), start, dur, track)
     }
@@ -283,7 +318,7 @@ impl<'a> SequenceModel<'a> {
     /// `it` as `track` shows it; `copy`: the ghost of the copy a copying drag makes of it, where the copy lands. While
     /// a drag copies, the clip itself stays at home.
     fn clip_info(&self, it: &'a TrackItem, track: ct::TrackId, visible: TimeRange, copy: bool) -> Option<ClipInfo<'_>> {
-        let (shown, start, dur, _) = if copy || !self.app.tl.preview.copying() { self.shown(it) } else { (it, it.start, it.duration, None) };
+        let (shown, start, dur, _) = if copy || !self.pane_tl().preview.copying() { self.shown(it) } else { (it, it.start, it.duration, None) };
         let range = TimeRange::new(start, dur);
         if !range.overlaps(&visible) {
             return None;
@@ -344,11 +379,11 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn playhead(&self) -> Tick {
-        self.app.shown_playhead()
+        if self.app.session.state.active_sequence == Some(self.seq_id) { self.app.shown_playhead() } else { self.app.session.playhead_for(self.seq_id) }
     }
 
     fn playhead_scope(&self) -> u64 {
-        self.app.session.state.active_sequence.map_or(0, |id| id.0)
+        self.seq_id.0
     }
 
     fn view(&mut self) -> &mut TimeView {
@@ -356,7 +391,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn tracks(&self) -> Vec<TrackInfo<'_>> {
-        let (tv, rows) = (&self.app.ui.timeline, &self.storage.rows);
+        let (tv, rows) = (self.pane_view(), &self.storage.rows);
         let mut out = Vec::with_capacity(rows.len());
         for (row, actions) in rows.iter().zip(&self.actions) {
             let pid = TrackId(row.id.0);
@@ -415,7 +450,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let pid = TrackId(track.0);
         let mut out = Vec::new();
         if let Some(tr) = self.seq.track(pid) {
-            let preview = &self.app.tl.preview;
+            let preview = &self.pane_tl().preview;
             let copying = preview.copying();
             let running = preview.is_running() || copying;
             let ends = if running { None } else { self.storage.index.ends.get(&pid).map(Vec::as_slice) };
@@ -547,9 +582,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
         let slot = self.storage.index.audio.get(&clip.0)?;
+        let preview = &self.pane_tl().preview;
         let make = || {
             let item = self.seq.audio_tracks.get(slot.track)?.items.get(slot.item)?;
-            item_line(self.app, item)
+            item_line_with_preview(item, preview)
         };
         let line = match self.storage.live_lines.get(&clip.0) {
             Some(live) => live.get_or_init(make),
@@ -564,7 +600,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
 
     fn transitions(&self, track: ct::TrackId, visible: TimeRange) -> Vec<TransitionInfo> {
         let pid = TrackId(track.0);
-        let preview = &self.app.tl.preview;
+        let preview = &self.pane_tl().preview;
         let (running, copying) = (preview.is_running(), preview.copying());
         let mut out = Vec::new();
         for tr in self.seq.all_tracks().filter(|t| t.id == pid || running) {
