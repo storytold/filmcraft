@@ -945,3 +945,96 @@ fn a_plugin_on_a_track_or_the_mix_is_processed_and_its_latency_compensated() {
         assert!(worst < 1e-3, "on the mix {on_mix}: off by {worst}");
     }
 }
+
+/// What an editor window told, in order.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Heard(std::sync::Mutex<Vec<String>>);
+
+#[cfg(target_os = "linux")]
+impl filmcraft_render::plugins::EditorEvents for Heard {
+    fn begin(&self, index: usize) {
+        self.0.lock().unwrap().push(format!("begin {index}"));
+    }
+    fn value(&self, index: usize, value: f64) {
+        self.0.lock().unwrap().push(format!("value {index} {value}"));
+    }
+    fn end(&self, index: usize) {
+        self.0.lock().unwrap().push(format!("end {index}"));
+    }
+    fn closed(&self) {
+        self.0.lock().unwrap().push("closed".into());
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Heard {
+    /// Takes what was heard once there is `n` of it (the editor runs on a thread of its own).
+    fn take(&self, n: usize) -> Vec<String> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.0.lock().unwrap().len() < n && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// Keeps the editor windows off the screen; false (and says so) where there is no X11 display.
+#[cfg(target_os = "linux")]
+fn display() -> bool {
+    filmcraft_plugin_host::set_editor_windows_shown(false);
+    let there = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
+    if !there {
+        eprintln!("skipped: no X11 display");
+    }
+    there
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clap_editor_reports_gestures_takes_project_values_and_says_when_it_closes() {
+    let _turn = turn();
+    if !display() {
+        return;
+    }
+    let (_root, report) = scanned("clap-editor");
+    let clap = find(&report, PluginFormat::Clap);
+    let host = filmcraft_plugin_host::Host;
+    assert!(host.has_editor(clap));
+    let heard = Arc::new(Heard::default());
+    let mut window = host.open_editor(clap, "Gain - A1", &[0.0], heard.clone()).expect("an editor");
+    assert!(window.is_open());
+    // the value the project sends reaches the plug-in, which answers as a knob turned
+    window.set_param(0, 11.5);
+    assert_eq!(heard.take(4), ["begin 0", "value 0 -6", "value 0 -3", "end 0"]);
+    // a plug-in that works from a timer, sending no gesture
+    window.set_param(0, 10.5);
+    assert_eq!(heard.take(1), ["value 0 -9"]);
+    // the plug-in closes its own window
+    window.set_param(0, -23.5);
+    assert_eq!(heard.take(1), ["closed"]);
+    assert!(!window.is_open());
+    drop(window);
+
+    // dropped by the app: the plug-in's editor goes, with nothing to report
+    let window = host.open_editor(clap, "Gain - A1", &[0.0], heard.clone()).expect("a second editor");
+    drop(window);
+    let mut window = host.open_editor(clap, "Gain - A1", &[11.5], heard.clone()).expect("a third editor");
+    assert_eq!(heard.take(4).len(), 4, "the values given at opening reach it");
+    window.raise();
+    assert!(window.is_open());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_editor_opens_only_for_a_plugin_the_scan_found() {
+    let _turn = turn();
+    if !display() {
+        return;
+    }
+    let (root, report) = scanned("editor-trust");
+    let mut planted = find(&report, PluginFormat::Clap).clone();
+    planted.path = root.join("elsewhere.clap").to_string_lossy().into_owned();
+    let host = filmcraft_plugin_host::Host;
+    assert!(host.open_editor(&planted, "x", &[0.0], Arc::new(Heard::default())).is_err(), "not the scanned library");
+}

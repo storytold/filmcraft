@@ -21,6 +21,8 @@ mod native {
     use std::sync::Arc;
 
     use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
+    #[cfg(target_os = "linux")]
+    use filmcraft_render::plugins::{EditorEvents, EditorWindow};
     use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport};
 
     /// The host [`register`] installs.
@@ -40,6 +42,25 @@ mod native {
             PluginFormat::AudioUnit => Ok((Vec::new(), Vec::new())),
         };
         std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the scan failed".into()))
+    }
+
+    /// The scan's entry for `plugin`, when it may be run. Native code is loaded only from what the
+    /// local scan found (the user's plug-in folders): the caller's descriptor may come from a
+    /// project file, whose path is a reference, not authority to load a library from it.
+    fn trusted(plugin: &PluginDescriptor) -> Result<PluginDescriptor, String> {
+        let Some(local) = filmcraft_project::plugin::scanned_descriptor(&plugin.effect_id()) else {
+            return Err(NOT_SCANNED.into());
+        };
+        // the caller's parameter indexes are those of the entry it resolved: a rescan that
+        // replaced it in between must not start a plug-in with another layout
+        if local != *plugin {
+            return Err(filmcraft_render::plugins::LIST_CHANGED.into());
+        }
+        // a library still loaded from an earlier scan must not make an uninstalled plug-in look present
+        if local.format != PluginFormat::AudioUnit && !Path::new(&local.path).exists() {
+            return Err(format!("not found at {}", local.path));
+        }
+        Ok(local)
     }
 
     impl PluginHost for Host {
@@ -109,22 +130,8 @@ mod native {
             if !(sample_rate.is_finite() && sample_rate > 0.0) || channels == 0 || max_block == 0 {
                 return Err("bad processing set-up".into());
             }
-            // Native code is loaded only from what the local scan found (the user's plug-in folders):
-            // the caller's descriptor may come from a project file, whose path is a reference, not
-            // authority to load a library from it.
-            let Some(local) = filmcraft_project::plugin::scanned_descriptor(&plugin.effect_id()) else {
-                return Err(NOT_SCANNED.into());
-            };
-            // the caller's parameter indexes are those of the entry it resolved: a rescan that
-            // replaced it in between must not start a plug-in with another layout
-            if local != *plugin {
-                return Err(filmcraft_render::plugins::LIST_CHANGED.into());
-            }
+            let local = trusted(plugin)?;
             let plugin = &local;
-            // a library still loaded from an earlier scan must not make an uninstalled plug-in look present
-            if plugin.format != PluginFormat::AudioUnit && !Path::new(&plugin.path).exists() {
-                return Err(format!("not found at {}", plugin.path));
-            }
             let run = || match plugin.format {
                 PluginFormat::Vst3 => crate::vst3::instantiate(plugin, sample_rate, channels, max_block),
                 PluginFormat::Clap => crate::clap::instantiate(plugin, sample_rate, channels, max_block),
@@ -137,6 +144,44 @@ mod native {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("starting the plug-in failed".into()))
         }
 
+        #[cfg(target_os = "linux")]
+        fn has_editor(&self, plugin: &PluginDescriptor) -> bool {
+            // asked every frame: each plug-in is looked at once per scan
+            static SEEN: std::sync::Mutex<Vec<(String, u64, bool)>> = std::sync::Mutex::new(Vec::new());
+            if !crate::clap::x11::available() {
+                return false;
+            }
+            let (id, generation) = (plugin.effect_id(), filmcraft_project::plugin::generation());
+            let seen = |list: &[(String, u64, bool)]| list.iter().find(|s| s.0 == id && s.1 == generation).map(|s| s.2);
+            if let Some(has) = seen(&SEEN.lock().unwrap_or_else(|e| e.into_inner())) {
+                return has;
+            }
+            let has = trusted(plugin).is_ok_and(|d| {
+                let probe = || match d.format {
+                    PluginFormat::Clap => crate::clap::editor::probe(&d),
+                    PluginFormat::Vst3 | PluginFormat::Lv2 | PluginFormat::AudioUnit => false,
+                };
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe)).unwrap_or(false)
+            });
+            let mut list = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            list.retain(|s| s.1 == generation);
+            list.push((id, generation, has));
+            has
+        }
+
+        #[cfg(target_os = "linux")]
+        fn open_editor(&self, plugin: &PluginDescriptor, title: &str, values: &[f64], events: Arc<dyn EditorEvents>) -> Result<Box<dyn EditorWindow>, String> {
+            let d = trusted(plugin)?;
+            if !crate::clap::x11::available() {
+                return Err("no X11 display".into());
+            }
+            let run = || match d.format {
+                PluginFormat::Clap => crate::clap::editor::open(&d, title, values, events),
+                PluginFormat::Vst3 | PluginFormat::Lv2 | PluginFormat::AudioUnit => Err("this plug-in has no editor here".into()),
+            };
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("opening the editor failed".into()))
+        }
+
         fn executable_identity(&self, plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
             match plugin.format {
                 PluginFormat::Vst3 => crate::vst3::executable_identity(Path::new(&plugin.path)),
@@ -147,12 +192,21 @@ mod native {
         }
     }
 
+    /// Keeps editor windows off the screen (`false`), for tests.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn set_editor_windows_shown(shown: bool) {
+        crate::clap::x11::set_shown(shown);
+    }
+
     /// Installs the host into the renderer (call once at start-up).
     pub fn register() {
         filmcraft_render::plugins::install(Arc::new(Host));
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use native::set_editor_windows_shown;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{Host, register};
 
@@ -166,6 +220,8 @@ mod au;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 mod clap;
+#[cfg(target_os = "linux")]
+mod editor;
 #[cfg(not(target_arch = "wasm32"))]
 mod folders;
 #[cfg(not(target_arch = "wasm32"))]

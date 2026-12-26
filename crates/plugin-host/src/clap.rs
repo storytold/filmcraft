@@ -9,8 +9,9 @@
 //! FilmCraft treats as the plug-ins' main thread ([`on_main`]), whichever thread scans, starts or
 //! drops an instance; `start_processing`, `process`, `reset` and `stop_processing` run on the
 //! renderer's thread that owns the instance (CLAP's audio thread). A plug-in's
-//! `request_callback` wakes the main thread, which then calls its `on_main_thread`. FilmCraft has
-//! no editor windows, so no plug-in needs the app's own UI thread.
+//! `request_callback` wakes the main thread, which then calls its `on_main_thread`. Editor windows
+//! ([`editor`], Linux) run on the main thread too, on an instance of their own, so no plug-in needs
+//! the app's own UI thread.
 //!
 //! Audio ports: the first input and output ports are the main ones (mono or stereo); further
 //! ports (side-chains, auxiliary outputs) are given buffers of their declared width, silent inputs
@@ -50,6 +51,11 @@ const MAX_PORTS: u32 = 16;
 /// Channels of one audio port, at most.
 const MAX_PORT_CHANNELS: u32 = 64;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod editor;
+#[cfg(target_os = "linux")]
+pub(crate) mod x11;
+
 // ------------------------------------------------------------------ the main thread
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -86,6 +92,12 @@ fn main_thread() -> Option<&'static MainThread> {
                 }
                 if m.callbacks.swap(false, Ordering::AcqRel) {
                     let _ = std::panic::catch_unwind(run_callbacks);
+                }
+                #[cfg(target_os = "linux")]
+                if crate::editor::any() {
+                    crate::editor::tick_all();
+                    std::thread::park_timeout(crate::editor::TICK);
+                    continue;
                 }
                 std::thread::park_timeout(std::time::Duration::from_secs(1));
             }
@@ -251,7 +263,8 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
 
 // ------------------------------------------------------------------ the host
 
-/// The `clap_host` given to plug-ins; it offers no extensions. `host_data` points at it.
+/// The `clap_host` given to plug-ins; it offers extensions to editor instances only.
+/// `host_data` points at it.
 struct Host {
     host: clap_host,
     _strings: [CString; 4],
@@ -261,10 +274,22 @@ struct Host {
     restart: AtomicBool,
     /// The plug-in, once initialised.
     plugin: AtomicPtr<clap_plugin>,
+    /// An editor instance's state ([`editor`]); `None` for a processing one.
+    #[cfg(target_os = "linux")]
+    gui: Option<Box<editor::Shared>>,
 }
 
-unsafe extern "C" fn get_extension(_host: *const clap_host, _id: *const c_char) -> *const c_void {
-    std::ptr::null()
+unsafe extern "C" fn get_extension(host: *const clap_host, id: *const c_char) -> *const c_void {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: our own `clap_host`, and the C string the plug-in asks for.
+        unsafe { editor::extension(host, id) }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (host, id);
+        std::ptr::null()
+    }
 }
 unsafe extern "C" fn request_nothing(_host: *const clap_host) {}
 
@@ -306,6 +331,8 @@ fn new_host() -> Box<Host> {
         callback: AtomicBool::new(false),
         restart: AtomicBool::new(false),
         plugin: AtomicPtr::new(std::ptr::null_mut()),
+        #[cfg(target_os = "linux")]
+        gui: None,
     });
     let at: *mut Host = &mut *h;
     h.host.host_data = at.cast();
@@ -326,8 +353,12 @@ unsafe impl Send for Plugin {}
 impl Plugin {
     /// Creates and initialises the plug-in; call on the main thread.
     fn create(module: &Arc<Module>, id: &CStr) -> Option<Plugin> {
+        Self::create_with(module, id, new_host())
+    }
+
+    /// [`Self::create`] with the host the plug-in is given.
+    fn create_with(module: &Arc<Module>, id: &CStr, host: Box<Host>) -> Option<Plugin> {
         debug_assert!(is_main());
-        let host = new_host();
         // SAFETY: a valid factory.
         let create = unsafe { (*module.factory).create_plugin }?;
         // SAFETY: a valid factory, host and plug-in id; the host lives as long as the plug-in.
@@ -551,7 +582,31 @@ unsafe extern "C" fn events_get(list: *const clap_input_events, index: u32) -> *
 }
 
 unsafe extern "C" fn events_push(_list: *const clap_output_events, _event: *const clap_event_header) -> bool {
-    true // the plug-in's own parameter changes are not taken back (no editor)
+    true // a processing instance's own parameter changes are not taken back (the editor has its own instance)
+}
+
+/// Adds `value` for parameter `id` to `list`, replacing one already waiting.
+fn push_param(list: &mut Vec<clap_event_param_value>, id: u32, value: f64) {
+    if let Some(e) = list.iter_mut().find(|e| e.param_id == id) {
+        e.value = value;
+        return;
+    }
+    list.push(clap_event_param_value {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_param_value>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_PARAM_VALUE,
+            flags: 0,
+        },
+        param_id: id,
+        cookie: std::ptr::null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value,
+    });
 }
 
 /// Buffers for every audio port of one direction, and the `clap_audio_buffer`s pointing at them.
@@ -718,26 +773,7 @@ impl PluginInstance for ClapInstance {
         if id == u32::MAX {
             return;
         }
-        if let Some(e) = self.events.list.iter_mut().find(|e| e.param_id == id) {
-            e.value = value;
-            return;
-        }
-        self.events.list.push(clap_event_param_value {
-            header: clap_event_header {
-                size: std::mem::size_of::<clap_event_param_value>() as u32,
-                time: 0,
-                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                type_: CLAP_EVENT_PARAM_VALUE,
-                flags: 0,
-            },
-            param_id: id,
-            cookie: std::ptr::null_mut(),
-            note_id: -1,
-            port_index: -1,
-            channel: -1,
-            key: -1,
-            value,
-        });
+        push_param(&mut self.events.list, id, value);
     }
 
     fn process(&mut self, channels: &mut [&mut [f32]]) {
