@@ -1,0 +1,34 @@
+[package]
+name = "filmcraft-plugin-host"
+description = "Hosts third-party audio effect plug-ins (VST3, CLAP, LV2 and, on macOS, Audio Units) for FilmCraft's audio effects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# The workspace lints, except that `unsafe_code` is `deny` instead of `forbid`: only the FFI modules
+# opt in with `#[allow(unsafe_code)]`, and every `unsafe` block carries a `// SAFETY:` comment
+# (docs/adr/0003-audio-plugin-ffi.md).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+needless_range_loop = "allow"
+type_complexity = "allow"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+filmcraft-audio-dsp = { workspace = true }
+filmcraft-project = { workspace = true }
+filmcraft-render = { workspace = true }
+log = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libloading = "0.8"
+vst3 = "0.3"
+clap-sys = "0.5"

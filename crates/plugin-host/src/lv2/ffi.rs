@@ -1,0 +1,536 @@
+//! The LV2 C ABI and a running LV2 instance (declared from the LV2 specification, ISC).
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use filmcraft_project::plugin::PluginDescriptor;
+use filmcraft_render::plugins::PluginInstance;
+
+use super::{Bundle, Designation, PortKind};
+
+// ------------------------------------------------------------------ the C ABI
+
+type Handle = *mut c_void;
+
+#[repr(C)]
+struct Descriptor {
+    uri: *const c_char,
+    instantiate: Option<unsafe extern "C" fn(*const Descriptor, f64, *const c_char, *const *const Feature) -> Handle>,
+    connect_port: Option<unsafe extern "C" fn(Handle, u32, *mut c_void)>,
+    activate: Option<unsafe extern "C" fn(Handle)>,
+    run: Option<unsafe extern "C" fn(Handle, u32)>,
+    deactivate: Option<unsafe extern "C" fn(Handle)>,
+    cleanup: Option<unsafe extern "C" fn(Handle)>,
+    extension_data: Option<unsafe extern "C" fn(*const c_char) -> *const c_void>,
+}
+
+#[repr(C)]
+struct Feature {
+    uri: *const c_char,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct UridMap {
+    handle: *mut c_void,
+    map: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32,
+}
+
+#[repr(C)]
+struct UridUnmap {
+    handle: *mut c_void,
+    unmap: unsafe extern "C" fn(*mut c_void, u32) -> *const c_char,
+}
+
+#[repr(C)]
+struct OptionsOption {
+    context: u32,
+    subject: u32,
+    key: u32,
+    size: u32,
+    kind: u32,
+    value: *const c_void,
+}
+
+/// `LV2_OPTIONS_INSTANCE`.
+const OPTIONS_INSTANCE: u32 = 0;
+
+// ------------------------------------------------------------------ URIDs
+
+/// The process-wide URI ↔ URID table (URIDs start at 1; the strings are never freed, so a pointer
+/// `unmap` returns stays valid).
+fn urids() -> &'static Mutex<(HashMap<String, u32>, Vec<&'static CStr>)> {
+    static T: OnceLock<Mutex<(HashMap<String, u32>, Vec<&'static CStr>)>> = OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+pub(crate) fn map(uri: &str) -> u32 {
+    let mut t = urids().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&id) = t.0.get(uri) {
+        return id;
+    }
+    let Ok(c) = CString::new(uri) else { return 0 };
+    let leaked: &'static CStr = Box::leak(c.into_boxed_c_str());
+    t.1.push(leaked);
+    let id = t.1.len() as u32;
+    t.0.insert(uri.to_string(), id);
+    id
+}
+
+unsafe extern "C" fn map_cb(_handle: *mut c_void, uri: *const c_char) -> u32 {
+    if uri.is_null() {
+        return 0;
+    }
+    // SAFETY: the plug-in passes a NUL-terminated URI (null handled above).
+    let s = unsafe { CStr::from_ptr(uri) }.to_string_lossy();
+    std::panic::catch_unwind(|| map(&s)).unwrap_or(0)
+}
+
+unsafe extern "C" fn unmap_cb(_handle: *mut c_void, urid: u32) -> *const c_char {
+    let t = urids().lock().unwrap_or_else(|e| e.into_inner());
+    urid.checked_sub(1).and_then(|i| t.1.get(i as usize)).map_or(std::ptr::null(), |c| c.as_ptr())
+}
+
+const ATOM: &str = "http://lv2plug.in/ns/ext/atom#";
+const PATCH: &str = "http://lv2plug.in/ns/ext/patch#";
+const BUFSZ: &str = "http://lv2plug.in/ns/ext/buf-size#";
+
+fn atom(t: &str) -> u32 {
+    map(&format!("{ATOM}{t}"))
+}
+
+// ------------------------------------------------------------------ libraries
+
+struct Library {
+    _lib: libloading::Library,
+    descriptor_fn: unsafe extern "C" fn(u32) -> *const Descriptor,
+}
+
+// SAFETY: `lv2_descriptor` may be called from any thread; the library is only kept loaded.
+unsafe impl Send for Library {}
+// SAFETY: as above.
+unsafe impl Sync for Library {}
+
+/// Loaded binaries, kept for the life of the process (plug-in code is never unmapped).
+fn libraries() -> &'static Mutex<Vec<(PathBuf, Arc<Library>)>> {
+    static L: OnceLock<Mutex<Vec<(PathBuf, Arc<Library>)>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+fn open(binary: &Path) -> Result<Arc<Library>, String> {
+    let mut list = libraries().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, l)) = list.iter().find(|(p, _)| p == binary) {
+        return Ok(Arc::clone(l));
+    }
+    // SAFETY: loading a shared library runs its static initialisers. That is inherent to hosting
+    // plug-ins; we only load the binary an LV2 bundle in a plug-in folder (or a project) names.
+    let lib = unsafe { libloading::Library::new(binary) }.map_err(|e| format!("{e}"))?;
+    type DescriptorFn = unsafe extern "C" fn(u32) -> *const Descriptor;
+    // SAFETY: `lv2_descriptor` is the LV2 entry point with this signature.
+    let descriptor_fn = *unsafe { lib.get::<DescriptorFn>(b"lv2_descriptor\0") }.map_err(|e| format!("{e}"))?;
+    let l = Arc::new(Library { _lib: lib, descriptor_fn });
+    list.push((binary.to_path_buf(), Arc::clone(&l)));
+    Ok(l)
+}
+
+/// The descriptor of `uri` in the library (descriptors live as long as the library).
+fn find_descriptor(lib: &Library, uri: &str) -> Option<*const Descriptor> {
+    for i in 0..4096 {
+        // SAFETY: the LV2 entry point; it returns null past the last plug-in.
+        let d = unsafe { (lib.descriptor_fn)(i) };
+        if d.is_null() {
+            return None;
+        }
+        // SAFETY: a non-null descriptor is valid while the library is loaded; its URI is a C string.
+        let du = unsafe { (*d).uri };
+        // SAFETY: as above (null checked).
+        if !du.is_null() && unsafe { CStr::from_ptr(du) }.to_bytes() == uri.as_bytes() {
+            return Some(d);
+        }
+    }
+    None
+}
+
+// ------------------------------------------------------------------ the instance
+
+/// The features handed to `instantiate`; boxed so their addresses stay put for the instance's life.
+struct Features {
+    _map: Box<UridMap>,
+    _unmap: Box<UridUnmap>,
+    _options: Box<[OptionsOption]>,
+    _values: Box<[i32; 4]>,
+    _rate: Box<f32>,
+    _uris: Vec<CString>,
+    list: Vec<Feature>,
+    ptrs: Vec<*const Feature>,
+}
+
+fn features(max_block: usize, sample_rate: f32, sequence: usize) -> Features {
+    let map_feature = Box::new(UridMap { handle: std::ptr::null_mut(), map: map_cb });
+    let unmap = Box::new(UridUnmap { handle: std::ptr::null_mut(), unmap: unmap_cb });
+    let values = Box::new([1i32, max_block as i32, max_block.min(256) as i32, sequence as i32]);
+    let rate = Box::new(sample_rate);
+    let int = atom("Int");
+    let opt = |key: &str, value: *const c_void, kind: u32| OptionsOption { context: OPTIONS_INSTANCE, subject: 0, key: map(key), size: 4, kind, value };
+    let options: Box<[OptionsOption]> = Box::new([
+        opt(&format!("{BUFSZ}minBlockLength"), (&values[0] as *const i32).cast(), int),
+        opt(&format!("{BUFSZ}maxBlockLength"), (&values[1] as *const i32).cast(), int),
+        opt(&format!("{BUFSZ}nominalBlockLength"), (&values[2] as *const i32).cast(), int),
+        opt(&format!("{BUFSZ}sequenceSize"), (&values[3] as *const i32).cast(), int),
+        opt("http://lv2plug.in/ns/ext/parameters#sampleRate", (&*rate as *const f32).cast(), atom("Float")),
+        OptionsOption { context: 0, subject: 0, key: 0, size: 0, kind: 0, value: std::ptr::null() },
+    ]);
+    let uris: Vec<CString> = [
+        "http://lv2plug.in/ns/ext/urid#map",
+        "http://lv2plug.in/ns/ext/urid#unmap",
+        "http://lv2plug.in/ns/ext/options#options",
+        "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength",
+    ]
+    .iter()
+    .filter_map(|u| CString::new(*u).ok())
+    .collect();
+    let data: [*mut c_void; 4] = [
+        (&*map_feature as *const UridMap).cast_mut().cast(),
+        (&*unmap as *const UridUnmap).cast_mut().cast(),
+        options.as_ptr().cast_mut().cast(),
+        std::ptr::null_mut(),
+    ];
+    let list: Vec<Feature> = uris.iter().zip(data).map(|(u, d)| Feature { uri: u.as_ptr(), data: d }).collect();
+    let mut f = Features { _map: map_feature, _unmap: unmap, _options: options, _values: values, _rate: rate, _uris: uris, list, ptrs: Vec::new() };
+    f.ptrs = f.list.iter().map(|x| x as *const Feature).chain(std::iter::once(std::ptr::null())).collect();
+    f
+}
+
+/// Where a descriptor parameter goes.
+enum Target {
+    /// The control port at this index into `controls`.
+    Port(usize),
+    /// A `patch:Set` of this URID; doubles are sent as `atom:Double`.
+    Patch {
+        urid: u32,
+        double: bool,
+    },
+    None,
+}
+
+pub(crate) struct Lv2Instance {
+    _lib: Arc<Library>,
+    _features: Features,
+    descriptor: *const Descriptor,
+    handle: Handle,
+    audio_in: Vec<Vec<f32>>,
+    audio_out: Vec<Vec<f32>>,
+    /// Every control port's value (input and output); sized once, so addresses stay put.
+    controls: Box<[f32]>,
+    latency_port: Option<usize>,
+    /// Atom buffers (u64 for alignment), with whether each is an input and the control port.
+    atoms: Vec<(Vec<u64>, bool)>,
+    control_atom: Option<usize>,
+    /// Scratch buffers for CV and other ports.
+    _other: Vec<Vec<f32>>,
+    targets: Vec<Target>,
+    /// Parameter messages waiting for the next block: (URID, value, double).
+    pending: Vec<(u32, f64, bool)>,
+    message: Vec<u8>,
+    latency: usize,
+    urids: [u32; 9],
+}
+
+// SAFETY: one thread at a time drives the instance (LV2's "audio" threading class); the
+// renderer moves it between threads but never shares it. The pointers point into its own buffers.
+unsafe impl Send for Lv2Instance {}
+
+const U_SEQUENCE: usize = 0;
+const U_CHUNK: usize = 1;
+const U_OBJECT: usize = 2;
+const U_URID: usize = 3;
+const U_FLOAT: usize = 4;
+const U_DOUBLE: usize = 5;
+const U_SET: usize = 6;
+const U_PROPERTY: usize = 7;
+const U_VALUE: usize = 8;
+
+/// Default atom buffer size, when the plug-in asks for none.
+const ATOM_BUFFER: usize = 16 * 1024;
+
+pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+    let lib = open(&b.binary)?;
+    let descriptor = find_descriptor(&lib, &b.uri).ok_or_else(|| format!("{} does not provide {}", b.binary.display(), b.uri))?;
+    let atom_size = b.ports.iter().filter(|p| p.kind == PortKind::Atom).map(|p| p.min_size).max().unwrap_or(0).max(ATOM_BUFFER);
+    let features = features(max_block, sample_rate, atom_size);
+    let mut bundle_path = b.bundle.to_string_lossy().into_owned();
+    if !bundle_path.ends_with(std::path::MAIN_SEPARATOR) {
+        bundle_path.push(std::path::MAIN_SEPARATOR);
+    }
+    let bundle_c = CString::new(bundle_path).map_err(|_| "bad bundle path")?;
+    // SAFETY: a valid descriptor of a loaded library.
+    let inst_fn = unsafe { (*descriptor).instantiate }.ok_or("no instantiate")?;
+    // SAFETY: the descriptor's own instantiate, with a valid bundle path and a null-terminated
+    // feature list that lives as long as the instance (`features` is kept in it).
+    let handle = unsafe { inst_fn(descriptor, f64::from(sample_rate), bundle_c.as_ptr(), features.ptrs.as_ptr()) };
+    if handle.is_null() {
+        return Err("the plug-in did not start (instantiate failed)".into());
+    }
+    let audio_in: Vec<Vec<f32>> = b.ports.iter().filter(|p| p.kind == PortKind::Audio && p.input).map(|_| vec![0.0; max_block]).collect();
+    let audio_out: Vec<Vec<f32>> = b.ports.iter().filter(|p| p.kind == PortKind::Audio && !p.input).map(|_| vec![0.0; max_block]).collect();
+    let _ = channels;
+    let mut inst = Lv2Instance {
+        _lib: lib,
+        _features: features,
+        descriptor,
+        handle,
+        audio_in,
+        audio_out,
+        controls: vec![0.0; b.ports.iter().filter(|p| p.kind == PortKind::Control).count()].into_boxed_slice(),
+        latency_port: None,
+        atoms: Vec::new(),
+        control_atom: None,
+        _other: Vec::new(),
+        targets: Vec::new(),
+        pending: Vec::new(),
+        message: Vec::with_capacity(256),
+        latency: 0,
+        urids: [
+            atom("Sequence"),
+            atom("Chunk"),
+            atom("Object"),
+            atom("URID"),
+            atom("Float"),
+            atom("Double"),
+            map(&format!("{PATCH}Set")),
+            map(&format!("{PATCH}property")),
+            map(&format!("{PATCH}value")),
+        ],
+    };
+    // connect every port
+    let (mut ai, mut ao) = (0, 0);
+    let mut control_index: HashMap<String, usize> = HashMap::new();
+    let mut next_control = 0;
+    for p in &b.ports {
+        let ptr: *mut c_void = match p.kind {
+            PortKind::Audio if p.input => {
+                ai += 1;
+                inst.audio_in[ai - 1].as_mut_ptr().cast()
+            }
+            PortKind::Audio => {
+                ao += 1;
+                inst.audio_out[ao - 1].as_mut_ptr().cast()
+            }
+            PortKind::Control => {
+                let v = match p.designation {
+                    Designation::Enabled => 1.0,
+                    Designation::FreeWheeling => 0.0,
+                    _ => p.default,
+                };
+                let i = next_control;
+                next_control += 1;
+                inst.controls[i] = v;
+                if p.designation == Designation::Latency && !p.input {
+                    inst.latency_port = Some(i);
+                }
+                if p.input && p.designation == Designation::None {
+                    control_index.insert(p.symbol.clone(), i);
+                }
+                (&mut inst.controls[i] as *mut f32).cast()
+            }
+            PortKind::Atom => {
+                inst.atoms.push((vec![0u64; atom_size / 8], p.input));
+                let i = inst.atoms.len() - 1;
+                if p.input && (p.designation == Designation::Control || inst.control_atom.is_none()) {
+                    inst.control_atom = Some(i);
+                }
+                inst.atoms[i].0.as_mut_ptr().cast()
+            }
+            PortKind::Other => {
+                inst._other.push(vec![0.0; max_block]);
+                let n = inst._other.len() - 1;
+                inst._other[n].as_mut_ptr().cast()
+            }
+        };
+        // SAFETY: a valid descriptor of a loaded library.
+        let connect = unsafe { (*descriptor).connect_port };
+        if let Some(connect) = connect {
+            // SAFETY: connecting a port of this instance to a buffer it owns, sized for
+            // `max_block` frames (audio, CV), one float (control) or `atom_size` bytes (atom); the
+            // buffers are never reallocated while the instance lives.
+            unsafe { connect(handle, p.index, ptr) };
+        }
+    }
+    inst.targets = d
+        .params
+        .iter()
+        .map(|prm| match control_index.get(&prm.id) {
+            Some(&i) => Target::Port(i),
+            None if prm.id.contains(':') => Target::Patch { urid: map(&prm.id), double: b.doubles.contains(&prm.id) },
+            None => Target::None,
+        })
+        .collect();
+    inst.activate();
+    // run one silent block: plug-ins report their latency once they have run
+    let n = 256.min(max_block);
+    let mut silence = vec![0.0f32; n];
+    let mut silence2 = vec![0.0f32; n];
+    inst.process(&mut [&mut silence, &mut silence2]);
+    inst.latency = inst.latency_port.map_or(0, |i| inst.controls[i].clamp(0.0, 1_000_000.0) as usize);
+    Ok(Box::new(inst))
+}
+
+impl Lv2Instance {
+    fn activate(&mut self) {
+        // SAFETY: a valid descriptor of a loaded library.
+        let f = unsafe { (*self.descriptor).activate };
+        if let Some(f) = f {
+            // SAFETY: a valid instance, all ports connected.
+            unsafe { f(self.handle) };
+        }
+    }
+
+    fn deactivate(&mut self) {
+        // SAFETY: a valid descriptor of a loaded library.
+        let f = unsafe { (*self.descriptor).deactivate };
+        if let Some(f) = f {
+            // SAFETY: a valid, active instance.
+            unsafe { f(self.handle) };
+        }
+    }
+
+    /// Writes the input atom sequences (the parameter messages into the control one) and resets
+    /// the output ones to their full capacity.
+    fn prepare_atoms(&mut self) {
+        let u = self.urids;
+        let msg = &mut self.message;
+        msg.clear();
+        let push32 = |m: &mut Vec<u8>, v: u32| m.extend_from_slice(&v.to_ne_bytes());
+        for &(urid, value, double) in &self.pending {
+            // event: frames (i64), then an atom:Object (patch:Set) with patch:property and patch:value
+            let value_size: u32 = if double { 8 } else { 4 };
+            let value_pad = 8 - value_size as usize % 8;
+            let prop_size = 8 + 8 + 4 + 4; // key, context, atom header, URID (padded to 8)
+            let val_size = 8 + 8 + value_size as usize + if value_pad == 8 { 0 } else { value_pad };
+            let body = 8 + prop_size + val_size;
+            msg.extend_from_slice(&0i64.to_ne_bytes());
+            push32(msg, body as u32);
+            push32(msg, u[U_OBJECT]);
+            push32(msg, 0); // object id
+            push32(msg, u[U_SET]);
+            // patch:property → URID
+            push32(msg, u[U_PROPERTY]);
+            push32(msg, 0);
+            push32(msg, 4);
+            push32(msg, u[U_URID]);
+            push32(msg, urid);
+            push32(msg, 0); // pad
+            // patch:value → Float / Double
+            push32(msg, u[U_VALUE]);
+            push32(msg, 0);
+            push32(msg, value_size);
+            if double {
+                push32(msg, u[U_DOUBLE]);
+                msg.extend_from_slice(&value.to_ne_bytes());
+            } else {
+                push32(msg, u[U_FLOAT]);
+                msg.extend_from_slice(&(value as f32).to_ne_bytes());
+                push32(msg, 0); // pad
+            }
+        }
+        for (i, (buf, input)) in self.atoms.iter_mut().enumerate() {
+            let capacity = buf.len() * 8;
+            if *input {
+                let events: &[u8] = if Some(i) == self.control_atom && msg.len() + 16 <= capacity { msg } else { &[] };
+                // atom:Sequence header: size (body bytes), type; body: unit (0 = frames), pad
+                let mut head = Vec::with_capacity(16 + events.len());
+                head.extend_from_slice(&(8 + events.len() as u32).to_ne_bytes());
+                head.extend_from_slice(&u[U_SEQUENCE].to_ne_bytes());
+                head.extend_from_slice(&0u32.to_ne_bytes());
+                head.extend_from_slice(&0u32.to_ne_bytes());
+                head.extend_from_slice(events);
+                for (w, chunk) in buf.iter_mut().zip(head.chunks(8)) {
+                    let mut b = [0u8; 8];
+                    b[..chunk.len()].copy_from_slice(chunk);
+                    *w = u64::from_ne_bytes(b);
+                }
+            } else {
+                // an empty atom:Chunk of the whole buffer: room for the plug-in's output
+                let mut b = [0u8; 8];
+                b[..4].copy_from_slice(&((capacity - 8) as u32).to_ne_bytes());
+                b[4..].copy_from_slice(&u[U_CHUNK].to_ne_bytes());
+                if let Some(w) = buf.first_mut() {
+                    *w = u64::from_ne_bytes(b);
+                }
+            }
+        }
+        self.pending.clear();
+    }
+}
+
+impl PluginInstance for Lv2Instance {
+    fn set_param(&mut self, index: usize, value: f64) {
+        match self.targets.get(index) {
+            Some(Target::Port(i)) => {
+                if let Some(c) = self.controls.get_mut(*i) {
+                    *c = value as f32;
+                }
+            }
+            Some(Target::Patch { urid, double }) => {
+                let (urid, double) = (*urid, *double);
+                if let Some(p) = self.pending.iter_mut().find(|p| p.0 == urid) {
+                    p.1 = value;
+                } else {
+                    self.pending.push((urid, value, double));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let cap = self.audio_in.first().or(self.audio_out.first()).map_or(0, Vec::len);
+        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(cap);
+        if n == 0 || channels.is_empty() {
+            return;
+        }
+        let last = channels.len() - 1;
+        for (i, buf) in self.audio_in.iter_mut().enumerate() {
+            buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
+        }
+        self.prepare_atoms();
+        // SAFETY: a valid descriptor of a loaded library.
+        let run = unsafe { (*self.descriptor).run };
+        if let Some(run) = run {
+            // SAFETY: an active instance with every port connected to buffers of at least `n` frames.
+            unsafe { run(self.handle, n as u32) };
+        }
+        if let Some(i) = self.latency_port {
+            self.latency = self.controls[i].clamp(0.0, 1_000_000.0) as usize;
+        }
+        let outs = self.audio_out.len();
+        for (i, ch) in channels.iter_mut().enumerate() {
+            if let Some(src) = self.audio_out.get(i.min(outs.saturating_sub(1))) {
+                ch[..n].copy_from_slice(&src[..n]);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.deactivate();
+        self.activate();
+    }
+
+    fn latency(&self) -> usize {
+        self.latency
+    }
+}
+
+impl Drop for Lv2Instance {
+    fn drop(&mut self) {
+        self.deactivate();
+        // SAFETY: a valid descriptor of a loaded library.
+        let f = unsafe { (*self.descriptor).cleanup };
+        if let Some(f) = f {
+            // SAFETY: the instance is deactivated and not used again.
+            unsafe { f(self.handle) };
+        }
+    }
+}

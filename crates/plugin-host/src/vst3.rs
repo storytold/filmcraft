@@ -1,0 +1,984 @@
+//! VST3 hosting: load a `.vst3` module, list its audio effect classes and their parameters, and
+//! run an instance.
+//!
+//! Parts of this module are ported from SoundCraft's `soundcraft-vst3-host` (module loading and
+//! entry, class enumeration, instance creation): <https://github.com/storytold/soundcraft>, commit
+//! f50dafed75c4b335c743eb783908d21df5a549da, `crates/vst3-host/src/ffi/module.rs`,
+//! Copyright the SoundCraft contributors, MIT OR Apache-2.0 (changed: no editor, no connection
+//! proxies, no module thread; see ATTRIBUTION.md). The bindings are the `vst3` crate's, generated
+//! from Steinberg's MIT-licensed VST 3 SDK headers.
+//!
+//! Only the processing half of a plug-in runs while rendering: the component (`IComponent` and
+//! `IAudioProcessor`) gets parameter changes through `IParameterChanges`, as VST3 hosts send
+//! automation. The edit controller is created only while scanning, to read the parameter list.
+//! Parameter values are VST3's normalized 0–1 values; stepped parameters are toggles or choices.
+
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, PluginParamKind};
+use filmcraft_render::plugins::PluginInstance;
+use vst3::Steinberg::Vst::{
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, IAttributeList, IAttributeListTrait, IAudioProcessor, IAudioProcessorTrait, IComponent,
+    IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IHostApplication, IHostApplicationTrait, IMessage,
+    IMessageTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, MediaTypes_, ParameterInfo,
+    ParameterInfo_::ParameterFlags_, ProcessContext, ProcessData, ProcessModes_, ProcessSetup, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
+    TChar,
+};
+use vst3::Steinberg::{
+    FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, int32,
+    kInvalidArgument, kResultFalse, kResultOk, tresult,
+};
+use vst3::{Class, ComPtr, ComWrapper, Interface};
+
+/// The factory class category of audio processors.
+const AUDIO_MODULE_CLASS: &str = "Audio Module Class";
+/// Classes read from one module, at most.
+const MAX_CLASSES: i32 = 256;
+/// Parameters listed per plug-in, at most.
+const MAX_PARAMS: i32 = 2048;
+/// Stepped parameters with more steps than this are numbers, not choices.
+const MAX_CHOICES: i32 = 128;
+
+fn ok(r: tresult) -> bool {
+    r == kResultOk
+}
+
+fn read_c8(s: &[c_char]) -> String {
+    let bytes: Vec<u8> = s.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn read_c16(s: &String128) -> String {
+    let units: Vec<u16> = s.iter().take_while(|c| **c != 0).copied().collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn tuid_bytes(t: &TUID) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (o, b) in out.iter_mut().zip(t.iter()) {
+        *o = *b as u8;
+    }
+    out
+}
+
+/// A VST3 enum constant as the `int32` the interfaces take (the bindings type the constants `u32`
+/// on Linux and macOS and `i32` on Windows, as the C compilers do).
+fn int(v: impl Into<i64>) -> i32 {
+    v.into() as i32
+}
+
+fn hex(cid: &[u8; 16]) -> String {
+    cid.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn parse_hex(s: &str) -> Option<[u8; 16]> {
+    if s.len() != 32 || !s.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+// ------------------------------------------------------------------ modules
+
+/// A loaded module and its factory. Modules stay loaded for the life of the process: plug-in code
+/// must not be unmapped while an instance may run, and VST3 modules need not survive being
+/// entered again after their exit.
+struct Module {
+    factory: ComPtr<IPluginFactory>,
+    _lib: libloading::Library,
+}
+
+// SAFETY: a VST3 factory may be called from any thread (hosts create instances on worker threads),
+// and the library handle is only kept alive, never used.
+unsafe impl Send for Module {}
+// SAFETY: as above; `ComPtr` calls go through the plug-in's own thread-safe factory.
+unsafe impl Sync for Module {}
+
+fn modules() -> &'static Mutex<Vec<(PathBuf, Arc<Module>)>> {
+    static M: OnceLock<Mutex<Vec<(PathBuf, Arc<Module>)>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+#[cfg(target_os = "macos")]
+mod cf {
+    use std::ffi::c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        pub fn CFURLCreateFromFileSystemRepresentation(alloc: *const c_void, buf: *const u8, len: isize, is_dir: u8) -> *const c_void;
+        pub fn CFBundleCreate(alloc: *const c_void, url: *const c_void) -> *mut c_void;
+        pub fn CFRelease(cf: *const c_void);
+    }
+}
+
+fn with_reason(e: &libloading::Error) -> String {
+    match std::error::Error::source(e) {
+        Some(why) => format!("{e}: {why}"),
+        None => e.to_string(),
+    }
+}
+
+/// The binary inside a `.vst3` bundle (or the file itself, for a single-file module).
+pub(crate) fn binary_of(bundle: &Path) -> PathBuf {
+    if !bundle.is_dir() {
+        return bundle.to_path_buf();
+    }
+    let stem = bundle.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let contents = bundle.join("Contents");
+    if cfg!(target_os = "macos") {
+        contents.join("MacOS").join(stem)
+    } else if cfg!(windows) {
+        contents.join(if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" }).join(format!("{stem}.vst3"))
+    } else {
+        contents.join(format!("{}-linux", std::env::consts::ARCH)).join(format!("{stem}.so"))
+    }
+}
+
+/// Opens the library and runs the module entry (`ModuleEntry` with the `dlopen` handle on Linux,
+/// `InitDll` on Windows, `bundleEntry` with a `CFBundleRef` on macOS).
+fn open_library(bundle: &Path, exe: &Path) -> Result<libloading::Library, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use libloading::os::unix::{Library as UnixLib, RTLD_LOCAL, RTLD_NOW};
+        // SAFETY: loading a shared library runs its static initialisers. That is inherent to
+        // hosting plug-ins; we only load files found in plug-in folders or saved in a project.
+        let lib = unsafe { UnixLib::open(Some(exe), RTLD_NOW | RTLD_LOCAL) }.map_err(|e| with_reason(&e))?;
+        type ModuleEntry = unsafe extern "C" fn(*mut c_void) -> bool;
+        // SAFETY: `ModuleEntry` is the VST3-mandated Linux entry with this signature.
+        let entry = unsafe { lib.get::<ModuleEntry>(b"ModuleEntry\0") }.ok().map(|s| *s);
+        let raw = lib.into_raw();
+        // SAFETY: `raw` is the handle just taken out of `lib`; it is rewrapped right away.
+        let lib = unsafe { UnixLib::from_raw(raw) };
+        if let Some(f) = entry {
+            // SAFETY: called once, with the module's own `dlopen` handle, as the spec requires.
+            if !unsafe { f(raw) } {
+                return Err("ModuleEntry failed".into());
+            }
+        }
+        let _ = bundle;
+        Ok(lib.into())
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        // SAFETY: loading a shared library runs its static initialisers. That is inherent to
+        // hosting plug-ins; we only load files found in plug-in folders or saved in a project.
+        let lib = unsafe { libloading::Library::new(exe) }.map_err(|e| with_reason(&e))?;
+        #[cfg(windows)]
+        {
+            let _ = bundle;
+            type InitDll = unsafe extern "system" fn() -> bool;
+            // SAFETY: `InitDll` is the VST3-mandated Windows entry with this signature.
+            if let Ok(f) = unsafe { lib.get::<InitDll>(b"InitDll\0") } {
+                // SAFETY: called once after loading, as the spec requires.
+                if !unsafe { f() } {
+                    return Err("InitDll failed".into());
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            type BundleEntry = unsafe extern "C" fn(*mut c_void) -> bool;
+            // SAFETY: `bundleEntry` / `BundleEntry` is the VST3-mandated macOS entry with this signature.
+            let entry = unsafe { lib.get::<BundleEntry>(b"bundleEntry\0") }
+                .or_else(|_| {
+                    // SAFETY: as above (older SDKs export the capitalised name).
+                    unsafe { lib.get::<BundleEntry>(b"BundleEntry\0") }
+                })
+                .ok()
+                .map(|s| *s);
+            if let Some(f) = entry
+                && bundle.is_dir()
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let bytes = bundle.as_os_str().as_bytes();
+                let len = isize::try_from(bytes.len()).map_err(|_| "path too long".to_string())?;
+                // SAFETY: `bytes` is a valid buffer of `len` bytes for the call; a null allocator
+                // means the default one.
+                let url = unsafe { cf::CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), len, 1) };
+                if url.is_null() {
+                    return Err("cannot make a CFURL for the bundle".into());
+                }
+                // SAFETY: `url` is the valid CFURL created above.
+                let cfbundle = unsafe { cf::CFBundleCreate(std::ptr::null(), url) };
+                // SAFETY: we own `url` (Create rule) and no longer need it.
+                unsafe { cf::CFRelease(url) };
+                if cfbundle.is_null() {
+                    return Err("not a loadable bundle".into());
+                }
+                // SAFETY: called once with a valid CFBundleRef, which is kept (never released):
+                // the module may hold on to it, and loaded modules are never unloaded.
+                if !unsafe { f(cfbundle) } {
+                    return Err("bundleEntry failed".into());
+                }
+            }
+        }
+        Ok(lib)
+    }
+}
+
+fn load(bundle: &Path) -> Result<Arc<Module>, String> {
+    let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, m)) = list.iter().find(|(p, _)| p == bundle) {
+        return Ok(Arc::clone(m));
+    }
+    let exe = binary_of(bundle);
+    if !exe.exists() {
+        return Err(format!("no module binary at {}", exe.display()));
+    }
+    let lib = open_library(bundle, &exe)?;
+    type GetFactory = unsafe extern "system" fn() -> *mut IPluginFactory;
+    // SAFETY: `GetPluginFactory` is the VST3 module export with this signature.
+    let get = unsafe { lib.get::<GetFactory>(b"GetPluginFactory\0") }.map_err(|e| with_reason(&e))?;
+    // SAFETY: the module entry has run; the call returns a factory with one reference for us.
+    let raw = unsafe { get() };
+    // SAFETY: `raw` is null or a valid factory whose reference we now own.
+    let factory = unsafe { ComPtr::from_raw(raw) }.ok_or("the module has no plug-in factory")?;
+    let module = Arc::new(Module { factory, _lib: lib });
+    list.push((bundle.to_path_buf(), Arc::clone(&module)));
+    Ok(module)
+}
+
+struct RawClass {
+    cid: [u8; 16],
+    category: String,
+    name: String,
+    vendor: String,
+    version: String,
+    sub_categories: String,
+}
+
+impl Module {
+    fn classes(&self) -> Vec<RawClass> {
+        // SAFETY: valid factory.
+        let n = unsafe { self.factory.countClasses() }.clamp(0, MAX_CLASSES);
+        let f2 = self.factory.cast::<IPluginFactory2>();
+        let mut out = Vec::new();
+        for i in 0..n {
+            if let Some(f2) = &f2 {
+                // SAFETY: plain data (char arrays and ints); all-zero is valid.
+                let mut c: PClassInfo2 = unsafe { std::mem::zeroed() };
+                // SAFETY: index below the count; `c` is writable.
+                if ok(unsafe { f2.getClassInfo2(i, &mut c) }) {
+                    out.push(RawClass {
+                        cid: tuid_bytes(&c.cid),
+                        category: read_c8(&c.category),
+                        name: read_c8(&c.name),
+                        vendor: read_c8(&c.vendor),
+                        version: read_c8(&c.version),
+                        sub_categories: read_c8(&c.subCategories),
+                    });
+                    continue;
+                }
+            }
+            // SAFETY: plain data; all-zero is valid.
+            let mut c: PClassInfo = unsafe { std::mem::zeroed() };
+            // SAFETY: index below the count; `c` is writable.
+            if ok(unsafe { self.factory.getClassInfo(i, &mut c) }) {
+                out.push(RawClass {
+                    cid: tuid_bytes(&c.cid),
+                    category: read_c8(&c.category),
+                    name: read_c8(&c.name),
+                    vendor: String::new(),
+                    version: String::new(),
+                    sub_categories: String::new(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Creates an object of class `cid` and queries interface `I` on it.
+    fn create<I: Interface>(&self, cid: &[u8; 16]) -> Option<ComPtr<I>> {
+        let mut obj: *mut c_void = std::ptr::null_mut();
+        let iid = I::IID;
+        // SAFETY: valid factory; `cid` and `iid` are 16 readable bytes each (VST3 passes TUIDs as
+        // `FIDString`); `obj` is writable.
+        let r = unsafe { self.factory.createInstance(cid.as_ptr().cast::<c_char>(), iid.as_ptr().cast::<c_char>(), &mut obj) };
+        if !ok(r) {
+            return None;
+        }
+        // SAFETY: on success `obj` holds an `I` pointer with one reference owned by us.
+        unsafe { ComPtr::from_raw(obj.cast::<I>()) }
+    }
+}
+
+// ------------------------------------------------------------------ host objects
+
+/// The host context given to `initialize`: says who we are, and makes the messages
+/// (`IMessage`, `IAttributeList`) a plug-in's halves send each other while they connect.
+struct HostContext;
+
+impl Class for HostContext {
+    type Interfaces = (IHostApplication,);
+}
+
+impl IHostApplicationTrait for HostContext {
+    unsafe fn getName(&self, name: *mut String128) -> tresult {
+        // SAFETY: an out-pointer from the plug-in, or null (handled).
+        let Some(out) = (unsafe { name.as_mut() }) else { return kInvalidArgument };
+        let mut n = 0;
+        for (d, s) in out.iter_mut().zip("FilmCraft".encode_utf16()) {
+            *d = s as TChar;
+            n += 1;
+        }
+        if let Some(z) = out.get_mut(n) {
+            *z = 0;
+        }
+        kResultOk
+    }
+    unsafe fn createInstance(&self, cid: *mut TUID, iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
+        // SAFETY: an out-pointer from the plug-in, or null (handled).
+        let Some(out) = (unsafe { obj.as_mut() }) else { return kInvalidArgument };
+        *out = std::ptr::null_mut();
+        // SAFETY: `cid` and `iid` point to 16-byte TUIDs, or are null (handled).
+        let (Some(cid), Some(iid)) = (unsafe { cid.as_ref() }, unsafe { iid.as_ref() }) else { return kInvalidArgument };
+        let (cid, iid) = (tuid_bytes(cid), tuid_bytes(iid));
+        let wants = |class: [u8; 16]| cid == class && (iid == class || iid == FUnknown::IID);
+        let made = if wants(IMessage::IID) {
+            ComWrapper::new(HostMessage::default()).to_com_ptr::<IMessage>().map(|p| p.into_raw().cast::<c_void>())
+        } else if wants(IAttributeList::IID) {
+            ComWrapper::new(Attributes::default()).to_com_ptr::<IAttributeList>().map(|p| p.into_raw().cast::<c_void>())
+        } else {
+            None
+        };
+        match made {
+            Some(p) => {
+                *out = p;
+                kResultOk
+            }
+            None => kResultFalse,
+        }
+    }
+}
+
+/// Longest string attribute kept, in UTF-16 units.
+const ATTR_STRING_MAX: usize = 1 << 16;
+/// Largest binary attribute kept.
+const ATTR_BINARY_MAX: usize = 64 << 20;
+
+/// One attribute. Binary data and strings are immutable shared storage, so a pointer handed out
+/// stays valid while the attribute keeps it (see [`Attributes::lent`]).
+enum Attr {
+    Int(i64),
+    Float(f64),
+    Str(Arc<[u16]>),
+    Bin(Arc<[u8]>),
+}
+
+/// The host's `IAttributeList` (what a plug-in puts in an `IMessage`).
+#[derive(Default)]
+struct Attributes {
+    values: Mutex<HashMap<Vec<u8>, Attr>>,
+    /// Binary values handed out by `getBinary`, kept until the list is released.
+    lent: Mutex<Vec<Arc<[u8]>>>,
+}
+
+impl Class for Attributes {
+    type Interfaces = (IAttributeList,);
+}
+
+fn attr_key(id: *const c_char) -> Option<Vec<u8>> {
+    // SAFETY: a non-null AttrID is a NUL-terminated C string owned by the caller.
+    (!id.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(id) }.to_bytes().to_vec())
+}
+
+impl Attributes {
+    fn set(&self, id: *const c_char, v: Attr) -> tresult {
+        let Some(k) = attr_key(id) else { return kInvalidArgument };
+        self.values.lock().unwrap_or_else(|e| e.into_inner()).insert(k, v);
+        kResultOk
+    }
+    fn with<R>(&self, id: *const c_char, f: impl FnOnce(&Attr) -> Option<R>) -> Option<R> {
+        let k = attr_key(id)?;
+        self.values.lock().unwrap_or_else(|e| e.into_inner()).get(&k).and_then(f)
+    }
+}
+
+impl IAttributeListTrait for Attributes {
+    unsafe fn setInt(&self, id: *const c_char, value: i64) -> tresult {
+        self.set(id, Attr::Int(value))
+    }
+    unsafe fn getInt(&self, id: *const c_char, value: *mut i64) -> tresult {
+        let v = self.with(id, |a| if let Attr::Int(v) = a { Some(*v) } else { None });
+        // SAFETY: the caller's out-pointer, or null (handled).
+        match (v, unsafe { value.as_mut() }) {
+            (Some(v), Some(out)) => {
+                *out = v;
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
+    }
+    unsafe fn setFloat(&self, id: *const c_char, value: f64) -> tresult {
+        self.set(id, Attr::Float(value))
+    }
+    unsafe fn getFloat(&self, id: *const c_char, value: *mut f64) -> tresult {
+        let v = self.with(id, |a| if let Attr::Float(v) = a { Some(*v) } else { None });
+        // SAFETY: the caller's out-pointer, or null (handled).
+        match (v, unsafe { value.as_mut() }) {
+            (Some(v), Some(out)) => {
+                *out = v;
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
+    }
+    unsafe fn setString(&self, id: *const c_char, string: *const TChar) -> tresult {
+        if string.is_null() {
+            return kInvalidArgument;
+        }
+        let mut s: Vec<u16> = Vec::new();
+        while s.len() < ATTR_STRING_MAX {
+            // SAFETY: a NUL-terminated UTF-16 string owned by the caller; reading stops at the NUL.
+            let c = unsafe { *string.add(s.len()) };
+            if c == 0 {
+                break;
+            }
+            s.push(c);
+        }
+        self.set(id, Attr::Str(Arc::from(s)))
+    }
+    unsafe fn getString(&self, id: *const c_char, string: *mut TChar, size_in_bytes: u32) -> tresult {
+        let units = size_in_bytes as usize / 2;
+        if string.is_null() || units == 0 {
+            return kInvalidArgument;
+        }
+        let Some(s) = self.with(id, |a| if let Attr::Str(s) = a { Some(Arc::clone(s)) } else { None }) else { return kResultFalse };
+        let n = s.len().min(units - 1);
+        for (i, c) in s.iter().take(n).enumerate() {
+            // SAFETY: the caller's buffer holds `units` UTF-16 units and `i < n < units`.
+            unsafe { *string.add(i) = *c as TChar };
+        }
+        // SAFETY: `n < units`.
+        unsafe { *string.add(n) = 0 };
+        kResultOk
+    }
+    unsafe fn setBinary(&self, id: *const c_char, data: *const c_void, size_in_bytes: u32) -> tresult {
+        let n = size_in_bytes as usize;
+        if n > ATTR_BINARY_MAX {
+            return kResultFalse;
+        }
+        let bytes: Arc<[u8]> = if n == 0 || data.is_null() {
+            Arc::from(&[][..])
+        } else {
+            // SAFETY: the caller's `data` holds `n` readable bytes.
+            Arc::from(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), n) })
+        };
+        self.set(id, Attr::Bin(bytes))
+    }
+    unsafe fn getBinary(&self, id: *const c_char, data: *mut *const c_void, size_in_bytes: *mut u32) -> tresult {
+        let Some(b) = self.with(id, |a| if let Attr::Bin(b) = a { Some(Arc::clone(b)) } else { None }) else { return kResultFalse };
+        let (ptr, len) = (b.as_ptr(), b.len());
+        self.lent.lock().unwrap_or_else(|e| e.into_inner()).push(b);
+        // SAFETY: the caller's out-pointers, or null (handled); the data stays alive in `lent`.
+        match (unsafe { data.as_mut() }, unsafe { size_in_bytes.as_mut() }) {
+            (Some(d), Some(sz)) => {
+                *d = ptr.cast::<c_void>();
+                *sz = u32::try_from(len).unwrap_or(u32::MAX);
+                kResultOk
+            }
+            _ => kInvalidArgument,
+        }
+    }
+}
+
+/// The host's `IMessage`: an id and an attribute list.
+struct HostMessage {
+    id: Mutex<Vec<Arc<[u8]>>>,
+    attributes: ComWrapper<Attributes>,
+}
+
+impl Default for HostMessage {
+    fn default() -> Self {
+        HostMessage { id: Mutex::new(vec![Arc::from(&[0u8][..])]), attributes: ComWrapper::new(Attributes::default()) }
+    }
+}
+
+impl Class for HostMessage {
+    type Interfaces = (IMessage,);
+}
+
+impl IMessageTrait for HostMessage {
+    unsafe fn getMessageID(&self) -> *const c_char {
+        // every id set is kept until the message is released, so a pointer handed out stays valid
+        self.id.lock().unwrap_or_else(|e| e.into_inner()).last().map_or(std::ptr::null(), |b| b.as_ptr().cast())
+    }
+    unsafe fn setMessageID(&self, id: *const c_char) {
+        // SAFETY: a non-null id is a NUL-terminated C string owned by the caller.
+        let bytes: &[u8] = if id.is_null() { &[0] } else { unsafe { std::ffi::CStr::from_ptr(id) }.to_bytes_with_nul() };
+        self.id.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::from(bytes));
+    }
+    unsafe fn getAttributes(&self) -> *mut IAttributeList {
+        // not add-ref'ed: the list belongs to the message (VST3 contract)
+        self.attributes.as_com_ref::<IAttributeList>().map_or(std::ptr::null_mut(), |r| r.as_ptr())
+    }
+}
+
+/// One parameter's changes for one block: a single point at the block's start.
+struct Queue {
+    id: AtomicU32,
+    value: AtomicU64,
+    points: AtomicI32,
+}
+
+impl Class for Queue {
+    type Interfaces = (IParamValueQueue,);
+}
+
+impl IParamValueQueueTrait for Queue {
+    unsafe fn getParameterId(&self) -> u32 {
+        self.id.load(Ordering::Relaxed)
+    }
+    unsafe fn getPointCount(&self) -> int32 {
+        self.points.load(Ordering::Relaxed)
+    }
+    unsafe fn getPoint(&self, index: int32, offset: *mut int32, value: *mut f64) -> tresult {
+        if index != 0 || self.points.load(Ordering::Relaxed) == 0 {
+            return kInvalidArgument;
+        }
+        // SAFETY: out-pointers from the plug-in, or null (handled).
+        match (unsafe { offset.as_mut() }, unsafe { value.as_mut() }) {
+            (Some(o), Some(v)) => {
+                *o = 0;
+                *v = f64::from_bits(self.value.load(Ordering::Relaxed));
+                kResultOk
+            }
+            _ => kInvalidArgument,
+        }
+    }
+    unsafe fn addPoint(&self, _offset: int32, value: f64, index: *mut int32) -> tresult {
+        self.value.store(value.to_bits(), Ordering::Relaxed);
+        self.points.store(1, Ordering::Relaxed);
+        // SAFETY: an out-pointer from the plug-in, or null (handled).
+        if let Some(i) = unsafe { index.as_mut() } {
+            *i = 0;
+        }
+        kResultOk
+    }
+}
+
+/// A fixed set of queues (`IParameterChanges`), reused every block; nothing allocates while processing.
+struct Changes {
+    queues: Vec<ComWrapper<Queue>>,
+    count: AtomicI32,
+}
+
+impl Class for Changes {
+    type Interfaces = (IParameterChanges,);
+}
+
+impl Changes {
+    fn new(cap: usize) -> Changes {
+        let queues = (0..cap.max(1)).map(|_| ComWrapper::new(Queue { id: AtomicU32::new(0), value: AtomicU64::new(0), points: AtomicI32::new(0) })).collect();
+        Changes { queues, count: AtomicI32::new(0) }
+    }
+    fn clear(&self) {
+        self.count.store(0, Ordering::Relaxed);
+    }
+    fn queue_for(&self, id: u32) -> Option<(i32, &Queue)> {
+        let n = self.count.load(Ordering::Relaxed).max(0) as usize;
+        if let Some(i) = self.queues.iter().take(n).position(|q| q.id.load(Ordering::Relaxed) == id) {
+            return Some((i as i32, &self.queues[i]));
+        }
+        let q = self.queues.get(n)?;
+        q.id.store(id, Ordering::Relaxed);
+        q.points.store(0, Ordering::Relaxed);
+        self.count.store(n as i32 + 1, Ordering::Relaxed);
+        Some((n as i32, q))
+    }
+    fn set(&self, id: u32, value: f64) {
+        if let Some((_, q)) = self.queue_for(id) {
+            q.value.store(value.to_bits(), Ordering::Relaxed);
+            q.points.store(1, Ordering::Relaxed);
+        }
+    }
+    fn queue_ptr(&self, index: usize) -> *mut IParamValueQueue {
+        self.queues.get(index).and_then(|q| q.as_com_ref::<IParamValueQueue>()).map_or(std::ptr::null_mut(), |r| r.as_ptr())
+    }
+}
+
+impl IParameterChangesTrait for Changes {
+    unsafe fn getParameterCount(&self) -> int32 {
+        self.count.load(Ordering::Relaxed)
+    }
+    unsafe fn getParameterData(&self, index: int32) -> *mut IParamValueQueue {
+        if index < 0 || index >= self.count.load(Ordering::Relaxed) {
+            return std::ptr::null_mut();
+        }
+        self.queue_ptr(index as usize)
+    }
+    unsafe fn addParameterData(&self, id: *const u32, index: *mut int32) -> *mut IParamValueQueue {
+        // SAFETY: an in-pointer from the plug-in, or null (handled).
+        let Some(&id) = (unsafe { id.as_ref() }) else { return std::ptr::null_mut() };
+        let Some((i, _)) = self.queue_for(id) else { return std::ptr::null_mut() };
+        // SAFETY: an out-pointer from the plug-in, or null (handled).
+        if let Some(out) = unsafe { index.as_mut() } {
+            *out = i;
+        }
+        self.queue_ptr(i as usize)
+    }
+}
+
+// ------------------------------------------------------------------ scanning
+
+fn host_unknown(host: &ComWrapper<HostContext>) -> *mut FUnknown {
+    host.as_com_ref::<IHostApplication>().map_or(std::ptr::null_mut(), |r| r.upcast::<FUnknown>().as_ptr())
+}
+
+/// The plug-in's parameters, read from its edit controller.
+fn read_params(module: &Module, component: &ComPtr<IComponent>, host: &ComWrapper<HostContext>) -> Vec<PluginParam> {
+    // a single-component plug-in is its own controller; otherwise it names its controller class
+    let (controller, separate) = match component.cast::<IEditController>() {
+        Some(c) => (Some(c), false),
+        None => {
+            // SAFETY: plain bytes; all-zero is valid.
+            let mut cid: TUID = unsafe { std::mem::zeroed() };
+            // SAFETY: valid, initialised component; `cid` is writable.
+            let named = ok(unsafe { component.getControllerClassId(&mut cid) });
+            (named.then(|| module.create::<IEditController>(&tuid_bytes(&cid))).flatten(), true)
+        }
+    };
+    let Some(controller) = controller else { return Vec::new() };
+    // SAFETY: a fresh controller; the host context outlives this call.
+    if separate && !ok(unsafe { controller.initialize(host_unknown(host)) }) {
+        return Vec::new();
+    }
+    // the halves talk while they connect: some controllers learn their parameters that way
+    let points = if separate { component.cast::<IConnectionPoint>().zip(controller.cast::<IConnectionPoint>()) } else { None };
+    if let Some((a, b)) = &points {
+        // SAFETY: two live connection points of one plug-in, connected both ways as hosts do.
+        unsafe {
+            a.connect(b.as_ptr());
+            b.connect(a.as_ptr());
+        }
+    }
+    // SAFETY: valid controller.
+    let n = unsafe { controller.getParameterCount() }.clamp(0, MAX_PARAMS);
+    let mut out = Vec::new();
+    for i in 0..n {
+        // SAFETY: plain data; all-zero is valid.
+        let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+        // SAFETY: index below the count; `info` is writable.
+        if !ok(unsafe { controller.getParameterInfo(i, &mut info) }) {
+            continue;
+        }
+        let hidden = ParameterFlags_::kIsReadOnly | ParameterFlags_::kIsHidden | ParameterFlags_::kIsBypass | ParameterFlags_::kIsProgramChange;
+        let name = read_c16(&info.title);
+        if info.flags & hidden != 0 || name.is_empty() || name.starts_with("MIDI CC ") {
+            continue;
+        }
+        let default = info.defaultNormalizedValue.clamp(0.0, 1.0);
+        let kind = match info.stepCount {
+            1 => PluginParamKind::Toggle,
+            steps if (2..=MAX_CHOICES).contains(&steps) => {
+                let options = (0..=steps)
+                    .map(|s| {
+                        let v = f64::from(s) / f64::from(steps);
+                        // SAFETY: plain data; all-zero is valid.
+                        let mut text: String128 = unsafe { std::mem::zeroed() };
+                        // SAFETY: valid controller; `text` is a writable String128.
+                        let label = if ok(unsafe { controller.getParamStringByValue(info.id, v, &mut text) }) { read_c16(&text) } else { String::new() };
+                        (if label.is_empty() { format!("{s}") } else { label }, v)
+                    })
+                    .collect();
+                PluginParamKind::Choice { options }
+            }
+            _ => PluginParamKind::Number { unit: String::new(), integer: false },
+        };
+        out.push(PluginParam { id: info.id.to_string(), name, min: 0.0, max: 1.0, default, kind });
+    }
+    if let Some((a, b)) = &points {
+        // SAFETY: connected above.
+        unsafe {
+            a.disconnect(b.as_ptr());
+            b.disconnect(a.as_ptr());
+        }
+    }
+    if separate {
+        // SAFETY: the controller was initialised above and is not used again.
+        unsafe { controller.terminate() };
+    }
+    out
+}
+
+/// The main audio bus channel counts (input, output).
+fn main_buses(component: &ComPtr<IComponent>) -> (u32, u32) {
+    let count = |dir| {
+        // SAFETY: valid component.
+        let n = unsafe { component.getBusCount(int(MediaTypes_::kAudio), dir) };
+        if n <= 0 {
+            return 0;
+        }
+        // SAFETY: plain data; all-zero is valid.
+        let mut info: BusInfo = unsafe { std::mem::zeroed() };
+        // SAFETY: bus 0 exists; `info` is writable.
+        if ok(unsafe { component.getBusInfo(int(MediaTypes_::kAudio), dir, 0, &mut info) }) { info.channelCount.max(0) as u32 } else { 0 }
+    };
+    (count(int(BusDirections_::kInput)), count(int(BusDirections_::kOutput)))
+}
+
+/// The audio effects in one `.vst3` bundle or file.
+pub(crate) fn scan(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
+    let module = load(bundle)?;
+    let mut out = Vec::new();
+    for class in module.classes() {
+        if class.category != AUDIO_MODULE_CLASS {
+            continue;
+        }
+        let subs: Vec<&str> = class.sub_categories.split('|').collect();
+        if subs.iter().any(|s| s.eq_ignore_ascii_case("Instrument")) {
+            continue;
+        }
+        let host = ComWrapper::new(HostContext);
+        let Some(component) = module.create::<IComponent>(&class.cid) else { continue };
+        // SAFETY: a fresh component; the host context outlives it.
+        if !ok(unsafe { component.initialize(host_unknown(&host)) }) {
+            continue;
+        }
+        let (inputs, outputs) = main_buses(&component);
+        let params = read_params(&module, &component, &host);
+        // SAFETY: initialised above and not used again.
+        unsafe { component.terminate() };
+        if inputs == 0 || outputs == 0 {
+            continue; // not an effect
+        }
+        out.push(PluginDescriptor {
+            format: PluginFormat::Vst3,
+            uid: hex(&class.cid),
+            name: class.name,
+            vendor: class.vendor,
+            version: class.version,
+            path: bundle.to_string_lossy().into_owned(),
+            params,
+            inputs,
+            outputs,
+        });
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------ processing
+
+fn arrangement(channels: u32) -> SpeakerArrangement {
+    match channels {
+        1 => SpeakerArr::kMono,
+        _ => SpeakerArr::kStereo,
+    }
+}
+
+/// A running component.
+struct Vst3Instance {
+    component: ComPtr<IComponent>,
+    processor: ComPtr<IAudioProcessor>,
+    _host: ComWrapper<HostContext>,
+    changes: ComWrapper<Changes>,
+    out_changes: ComWrapper<Changes>,
+    /// Parameter ids by descriptor index.
+    ids: Vec<u32>,
+    ins: Vec<Vec<f32>>,
+    outs: Vec<Vec<f32>>,
+    in_ptrs: Vec<*mut f32>,
+    out_ptrs: Vec<*mut f32>,
+    context: ProcessContext,
+    sample_rate: f64,
+    position: i64,
+    latency: usize,
+}
+
+// SAFETY: the instance is used by one thread at a time (the renderer moves it between threads but
+// never shares it), which is how hosts drive a VST3 processor; the raw buffer pointers point into
+// the instance's own vectors.
+unsafe impl Send for Vst3Instance {}
+
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+    let cid = parse_hex(&d.uid).ok_or("bad class id")?;
+    let module = load(Path::new(&d.path))?;
+    let host = ComWrapper::new(HostContext);
+    let component = module.create::<IComponent>(&cid).ok_or("the factory cannot create the component")?;
+    // SAFETY: a fresh component; the host context lives as long as the instance.
+    if !ok(unsafe { component.initialize(host_unknown(&host)) }) {
+        return Err("the component did not initialise".into());
+    }
+    let processor = component.cast::<IAudioProcessor>().ok_or("the component is not an audio processor")?;
+    let wanted = if channels == 1 { 1 } else { 2 };
+    let (bus_in, bus_out) = main_buses(&component);
+    let (mut c_in, mut c_out) = (wanted, wanted);
+    let mut ain = arrangement(wanted);
+    let mut aout = arrangement(wanted);
+    // SAFETY: one input and one output arrangement, valid for the call.
+    if !ok(unsafe { processor.setBusArrangements(&mut ain, 1, &mut aout, 1) }) {
+        // keep what the plug-in has (mono or stereo) and map channels to it
+        c_in = bus_in.clamp(1, 2);
+        c_out = bus_out.clamp(1, 2);
+    }
+    for (dir, n) in [(int(BusDirections_::kInput), bus_in), (int(BusDirections_::kOutput), bus_out)] {
+        // SAFETY: valid component; activating bus 0 when it exists.
+        let buses = unsafe { component.getBusCount(int(MediaTypes_::kAudio), dir) };
+        for b in 0..buses {
+            // SAFETY: an index below the bus count.
+            unsafe { component.activateBus(int(MediaTypes_::kAudio), dir, b, u8::from(b == 0 && n > 0)) };
+        }
+    }
+    let mut setup = ProcessSetup {
+        processMode: int(ProcessModes_::kRealtime),
+        symbolicSampleSize: int(SymbolicSampleSizes_::kSample32),
+        maxSamplesPerBlock: max_block as i32,
+        sampleRate: f64::from(sample_rate),
+    };
+    // SAFETY: `setup` is valid for the call; the component is initialised and inactive.
+    if !ok(unsafe { processor.setupProcessing(&mut setup) }) {
+        // SAFETY: initialised above.
+        unsafe { component.terminate() };
+        return Err("the plug-in refused the sample rate or block size".into());
+    }
+    // SAFETY: set up above.
+    if !ok(unsafe { component.setActive(1) }) {
+        // SAFETY: initialised above.
+        unsafe { component.terminate() };
+        return Err("the plug-in did not start".into());
+    }
+    // SAFETY: active component; `setProcessing` may answer kNotImplemented, which is fine.
+    unsafe { processor.setProcessing(1) };
+    // SAFETY: active processor.
+    let latency = unsafe { processor.getLatencySamples() } as usize;
+    let n = d.params.len();
+    let ids = d.params.iter().map(|p| p.id.parse::<u32>().unwrap_or(u32::MAX)).collect();
+    let ins: Vec<Vec<f32>> = (0..c_in).map(|_| vec![0.0; max_block]).collect();
+    let outs: Vec<Vec<f32>> = (0..c_out).map(|_| vec![0.0; max_block]).collect();
+    // SAFETY: plain data; all-zero is a valid (stopped) context.
+    let mut context: ProcessContext = unsafe { std::mem::zeroed() };
+    context.sampleRate = f64::from(sample_rate);
+    context.tempo = 120.0;
+    context.timeSigNumerator = 4;
+    context.timeSigDenominator = 4;
+    let mut inst = Vst3Instance {
+        component,
+        processor,
+        _host: host,
+        changes: ComWrapper::new(Changes::new(n)),
+        out_changes: ComWrapper::new(Changes::new(n.max(64))),
+        ids,
+        ins,
+        outs,
+        in_ptrs: Vec::new(),
+        out_ptrs: Vec::new(),
+        context,
+        sample_rate: f64::from(sample_rate),
+        position: 0,
+        latency,
+    };
+    inst.in_ptrs = inst.ins.iter_mut().map(|c| c.as_mut_ptr()).collect();
+    inst.out_ptrs = inst.outs.iter_mut().map(|c| c.as_mut_ptr()).collect();
+    Ok(Box::new(inst))
+}
+
+impl PluginInstance for Vst3Instance {
+    fn set_param(&mut self, index: usize, value: f64) {
+        if let Some(&id) = self.ids.get(index)
+            && id != u32::MAX
+        {
+            self.changes.set(id, value.clamp(0.0, 1.0));
+        }
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(self.ins.first().map_or(0, Vec::len));
+        if n == 0 || channels.is_empty() {
+            return;
+        }
+        let last = channels.len() - 1;
+        for (i, buf) in self.ins.iter_mut().enumerate() {
+            buf[..n].copy_from_slice(&channels[i.min(last)][..n]);
+        }
+        let mut input = AudioBusBuffers {
+            numChannels: self.ins.len() as i32,
+            silenceFlags: 0,
+            __field0: AudioBusBuffers__type0 { channelBuffers32: self.in_ptrs.as_mut_ptr() },
+        };
+        let mut output = AudioBusBuffers {
+            numChannels: self.outs.len() as i32,
+            silenceFlags: 0,
+            __field0: AudioBusBuffers__type0 { channelBuffers32: self.out_ptrs.as_mut_ptr() },
+        };
+        self.out_changes.clear();
+        self.context.projectTimeSamples = self.position;
+        self.context.continousTimeSamples = self.position;
+        self.context.projectTimeMusic = self.position as f64 / self.sample_rate * 2.0;
+        let changes = self.changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
+        let out_changes = self.out_changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
+        let mut data = ProcessData {
+            processMode: int(ProcessModes_::kRealtime),
+            symbolicSampleSize: int(SymbolicSampleSizes_::kSample32),
+            numSamples: n as i32,
+            numInputs: 1,
+            numOutputs: 1,
+            inputs: &mut input,
+            outputs: &mut output,
+            inputParameterChanges: changes,
+            outputParameterChanges: out_changes,
+            inputEvents: std::ptr::null_mut(),
+            outputEvents: std::ptr::null_mut(),
+            processContext: &mut self.context,
+        };
+        // SAFETY: an active processor; every pointer in `data` points at buffers and objects this
+        // instance owns, valid for `n` frames, for the duration of the call.
+        let r = unsafe { self.processor.process(&mut data) };
+        self.changes.clear();
+        self.position += n as i64;
+        if r != kResultOk && r != kResultFalse {
+            return; // the plug-in failed this block: leave the input as it was
+        }
+        let outs = self.outs.len();
+        for (i, ch) in channels.iter_mut().enumerate() {
+            if let Some(src) = self.outs.get(i.min(outs.saturating_sub(1))) {
+                ch[..n].copy_from_slice(&src[..n]);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        // SAFETY: an active instance: stopping and starting it again drops what it holds.
+        unsafe {
+            self.processor.setProcessing(0);
+            self.component.setActive(0);
+            self.component.setActive(1);
+            self.processor.setProcessing(1);
+        }
+        self.position = 0;
+        // values sent before stay in effect: the plug-in keeps its parameters across activation
+    }
+
+    fn latency(&self) -> usize {
+        self.latency
+    }
+}
+
+impl Drop for Vst3Instance {
+    fn drop(&mut self) {
+        // SAFETY: an initialised, active instance being shut down in the order the spec requires.
+        unsafe {
+            self.processor.setProcessing(0);
+            self.component.setActive(0);
+            self.component.terminate();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_ids_round_trip_through_hex() {
+        let cid = [0x5C, 0x0A, 0x1D, 0, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x66, 0x66];
+        assert_eq!(parse_hex(&hex(&cid)), Some(cid));
+        assert_eq!(parse_hex("xyz"), None);
+    }
+}

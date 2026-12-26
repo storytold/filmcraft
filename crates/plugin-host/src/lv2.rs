@@ -1,0 +1,434 @@
+//! LV2 hosting, written for FilmCraft from the LV2 specification (ISC): an LV2 bundle's Turtle
+//! description gives the plug-in, its binary and its ports; the C ABI (`lv2_descriptor`,
+//! `instantiate`, `connect_port`, `run`) is declared in [`ffi`].
+//!
+//! Parameters come from two places, as LV2 allows: input control ports (`lv2:ControlPort`, id = the
+//! port's symbol) and `lv2:Parameter`s the plug-in lists as `patch:writable` (id = the parameter's
+//! URI), which are sent as `patch:Set` messages in the control atom port — the way JUCE builds and
+//! other modern plug-ins take their parameters. The host provides the features such plug-ins
+//! require: `urid:map` / `urid:unmap`, `options:options` (block lengths, sample rate) and
+//! `buf-size:boundedBlockLength`. A plug-in requiring anything else is reported, not loaded.
+
+#[allow(unsafe_code)]
+mod ffi;
+mod ttl;
+
+use std::path::{Path, PathBuf};
+
+use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, PluginParamKind};
+use filmcraft_render::plugins::PluginInstance;
+use ttl::{Graph, Node};
+
+pub(crate) const LV2: &str = "http://lv2plug.in/ns/lv2core#";
+const RDFS_LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
+const RDFS_SEE_ALSO: &str = "http://www.w3.org/2000/01/rdf-schema#seeAlso";
+const RDFS_RANGE: &str = "http://www.w3.org/2000/01/rdf-schema#range";
+const RDF_VALUE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#value";
+const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
+const FOAF_NAME: &str = "http://xmlns.com/foaf/0.1/name";
+const DOAP_MAINTAINER: &str = "http://usefulinc.com/ns/doap#maintainer";
+const PATCH_WRITABLE: &str = "http://lv2plug.in/ns/ext/patch#writable";
+const ATOM_PORT: &str = "http://lv2plug.in/ns/ext/atom#AtomPort";
+const ATOM: &str = "http://lv2plug.in/ns/ext/atom#";
+const RSZ_MINIMUM: &str = "http://lv2plug.in/ns/ext/resize-port#minimumSize";
+const UNITS_UNIT: &str = "http://lv2plug.in/ns/extensions/units#unit";
+
+/// The features a plug-in may require (the host passes them all; `boundedBlockLength` is a promise).
+pub(crate) const SUPPORTED_FEATURES: &[&str] = &[
+    "http://lv2plug.in/ns/ext/urid#map",
+    "http://lv2plug.in/ns/ext/urid#unmap",
+    "http://lv2plug.in/ns/ext/options#options",
+    "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength",
+    "http://lv2plug.in/ns/lv2core#isLive",
+    "http://lv2plug.in/ns/lv2core#hardRTCapable",
+    "http://lv2plug.in/ns/lv2core#inPlaceBroken",
+];
+
+fn lv2(term: &str) -> String {
+    format!("{LV2}{term}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortKind {
+    Audio,
+    Control,
+    Atom,
+    /// CV and anything else: connected to a scratch buffer.
+    Other,
+}
+
+/// What a control port is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Designation {
+    None,
+    /// `lv2:enabled`: 1 while processing.
+    Enabled,
+    /// `lv2:freeWheeling`: 1 when not in real time.
+    FreeWheeling,
+    /// `lv2:latency` (or `lv2:reportsLatency`): an output reporting the latency in frames.
+    Latency,
+    /// `lv2:control` on an atom port: where parameter messages go.
+    Control,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Port {
+    pub index: u32,
+    pub kind: PortKind,
+    pub input: bool,
+    pub symbol: String,
+    pub name: String,
+    pub default: f32,
+    pub min: f32,
+    pub max: f32,
+    pub designation: Designation,
+    /// Atom ports: the buffer size the plug-in needs.
+    pub min_size: usize,
+    pub toggled: bool,
+    pub integer: bool,
+    pub enumeration: Vec<(String, f64)>,
+    pub unit: String,
+}
+
+/// A plug-in as its bundle describes it.
+#[derive(Clone, Debug)]
+pub(crate) struct Bundle {
+    pub uri: String,
+    pub name: String,
+    pub vendor: String,
+    pub binary: PathBuf,
+    pub bundle: PathBuf,
+    pub ports: Vec<Port>,
+    /// `patch:writable` parameters.
+    pub params: Vec<PluginParam>,
+    /// The URIs of those whose values are doubles (`atom:Double`) rather than floats.
+    pub doubles: Vec<String>,
+    /// Required features the host does not provide.
+    pub unsupported: Vec<String>,
+}
+
+fn file_uri(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/").replace('%', "%25").replace(' ', "%20");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let decoded = ttl::percent_decode(rest);
+    // `file:///C:/x` on Windows
+    let b = decoded.as_bytes();
+    let trimmed = if b.len() > 3 && b[0] == b'/' && b[2] == b':' { decoded[1..].to_string() } else { decoded };
+    Some(PathBuf::from(trimmed))
+}
+
+/// Largest description file read.
+const MAX_TTL: u64 = 16 << 20;
+
+fn read_ttl(g: &mut Graph, path: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.len() > MAX_TTL {
+        return Err(format!("{} is too large", path.display()));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    ttl::parse_into(g, &text, &file_uri(path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn number(g: &Graph, s: &Node, p: &str) -> Option<f64> {
+    g.object(s, p).and_then(Node::number)
+}
+
+fn text(g: &Graph, s: &Node, p: &str) -> Option<String> {
+    g.object(s, p).and_then(Node::text).map(str::to_string)
+}
+
+fn scale_points(g: &Graph, s: &Node) -> Vec<(String, f64)> {
+    let mut points: Vec<(String, f64)> =
+        g.objects(s, &lv2("scalePoint")).filter_map(|sp| Some((text(g, sp, RDFS_LABEL)?, number(g, sp, RDF_VALUE)?))).collect();
+    points.sort_by(|a, b| a.1.total_cmp(&b.1));
+    points
+}
+
+fn designation(g: &Graph, s: &Node) -> Designation {
+    if g.has(s, &lv2("portProperty"), &lv2("reportsLatency")) {
+        return Designation::Latency;
+    }
+    match g.object(s, &lv2("designation")).and_then(Node::iri) {
+        Some(d) if d == lv2("enabled") => Designation::Enabled,
+        Some(d) if d == lv2("freeWheeling") => Designation::FreeWheeling,
+        Some(d) if d == lv2("latency") => Designation::Latency,
+        Some(d) if d == lv2("control") => Designation::Control,
+        _ => Designation::None,
+    }
+}
+
+fn read_port(g: &Graph, p: &Node) -> Option<Port> {
+    let index = number(g, p, &lv2("index"))?;
+    if !(0.0..=4096.0).contains(&index) {
+        return None;
+    }
+    let is = |class: &str| g.has(p, ttl::RDF_TYPE, class);
+    let kind = if is(&lv2("AudioPort")) {
+        PortKind::Audio
+    } else if is(&lv2("ControlPort")) {
+        PortKind::Control
+    } else if is(ATOM_PORT) {
+        PortKind::Atom
+    } else {
+        PortKind::Other
+    };
+    let num = |t: &str| number(g, p, &lv2(t)).map(|v| v as f32);
+    let (min, max) = (num("minimum").unwrap_or(0.0), num("maximum").unwrap_or(1.0));
+    Some(Port {
+        index: index as u32,
+        kind,
+        input: is(&lv2("InputPort")),
+        symbol: text(g, p, &lv2("symbol")).unwrap_or_default(),
+        name: text(g, p, &lv2("name")).unwrap_or_default(),
+        default: num("default").unwrap_or(min).clamp(min.min(max), max.max(min)),
+        min,
+        max,
+        designation: designation(g, p),
+        min_size: number(g, p, RSZ_MINIMUM).map_or(0, |v| v.clamp(0.0, 64.0 * 1024.0 * 1024.0) as usize),
+        toggled: g.has(p, &lv2("portProperty"), &lv2("toggled")),
+        integer: g.has(p, &lv2("portProperty"), &lv2("integer")),
+        enumeration: if g.has(p, &lv2("portProperty"), &lv2("enumeration")) { scale_points(g, p) } else { Vec::new() },
+        unit: unit_symbol(g, p),
+    })
+}
+
+/// A short unit label from `units:unit` (`units:db` → `dB`).
+fn unit_symbol(g: &Graph, s: &Node) -> String {
+    let Some(u) = g.object(s, UNITS_UNIT).and_then(Node::iri) else { return String::new() };
+    match u.rsplit('#').next().unwrap_or("") {
+        "db" => "dB",
+        "hz" => "Hz",
+        "khz" => "kHz",
+        "ms" => "ms",
+        "s" => "s",
+        "pc" => "%",
+        "semitone12TET" => "st",
+        "cent" => "ct",
+        "bpm" => "BPM",
+        "frame" => "frames",
+        _ => "",
+    }
+    .to_string()
+}
+
+/// What makes a parameter: its id and name, (min, max, default), and its kind.
+struct ParamSpec {
+    id: String,
+    name: String,
+    range: (f64, f64, f64),
+    toggled: bool,
+    integer: bool,
+    choices: Vec<(String, f64)>,
+    unit: String,
+}
+
+fn param(s: ParamSpec) -> PluginParam {
+    let (min, max, default) = s.range;
+    let kind = if !s.choices.is_empty() {
+        PluginParamKind::Choice { options: s.choices }
+    } else if s.toggled {
+        PluginParamKind::Toggle
+    } else {
+        PluginParamKind::Number { unit: s.unit, integer: s.integer }
+    };
+    PluginParam { id: s.id, name: s.name, min, max, default: default.clamp(min.min(max), max.max(min)), kind }
+}
+
+/// The `patch:writable` parameters of plug-in `p`, and the URIs of those that are doubles.
+fn writable_params(g: &Graph, p: &Node) -> (Vec<PluginParam>, Vec<String>) {
+    let mut params = Vec::new();
+    let mut doubles = Vec::new();
+    for prm in g.objects(p, PATCH_WRITABLE) {
+        let Some(id) = prm.iri() else { continue };
+        let range = g.object(prm, RDFS_RANGE).and_then(Node::iri).unwrap_or("");
+        let kind = range.strip_prefix(ATOM).unwrap_or("");
+        if !matches!(kind, "Float" | "Double" | "Int" | "Long" | "Bool") {
+            continue; // paths, strings: not values Effect Controls can edit
+        }
+        let label = text(g, prm, RDFS_LABEL).unwrap_or_else(|| id.rsplit([':', '#', '/']).next().unwrap_or(id).to_string());
+        // a bypass the plug-in offers is the effect's own on/off switch in FilmCraft
+        if label.eq_ignore_ascii_case("bypass") {
+            continue;
+        }
+        if kind == "Double" {
+            doubles.push(id.to_string());
+        }
+        let min = number(g, prm, &lv2("minimum")).unwrap_or(0.0);
+        let max = number(g, prm, &lv2("maximum")).unwrap_or(1.0);
+        params.push(param(ParamSpec {
+            id: id.to_string(),
+            name: label,
+            range: (min, max, number(g, prm, &lv2("default")).unwrap_or(min)),
+            toggled: kind == "Bool" || g.has(prm, &lv2("portProperty"), &lv2("toggled")),
+            integer: matches!(kind, "Int" | "Long") || g.has(prm, &lv2("portProperty"), &lv2("integer")),
+            choices: if g.has(prm, &lv2("portProperty"), &lv2("enumeration")) { scale_points(g, prm) } else { Vec::new() },
+            unit: unit_symbol(g, prm),
+        }));
+    }
+    (params, doubles)
+}
+
+/// Reads a bundle: its manifest, the files it points to, and the plug-ins they describe.
+pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
+    let mut g = Graph::default();
+    read_ttl(&mut g, &dir.join("manifest.ttl"))?;
+    let plugins = g.subjects_of_type(&lv2("Plugin"));
+    // the files the manifest points to describe the plug-ins (ports, parameters)
+    let mut extra: Vec<PathBuf> = Vec::new();
+    for p in &plugins {
+        for f in g.objects(p, RDFS_SEE_ALSO).filter_map(Node::iri).filter_map(uri_to_path) {
+            if f.starts_with(dir) && !extra.contains(&f) {
+                extra.push(f);
+            }
+        }
+    }
+    for f in &extra {
+        read_ttl(&mut g, f)?;
+    }
+    let mut out = Vec::new();
+    for p in plugins {
+        let Some(uri) = p.iri().map(str::to_string) else { continue };
+        let Some(binary) = g.object(&p, &lv2("binary")).and_then(Node::iri).and_then(uri_to_path) else { continue };
+        let mut ports: Vec<Port> = g.objects(&p, &lv2("port")).filter_map(|n| read_port(&g, n)).collect();
+        ports.sort_by_key(|x| x.index);
+        ports.dedup_by_key(|x| x.index);
+        let (params, doubles) = writable_params(&g, &p);
+        let unsupported =
+            g.objects(&p, &lv2("requiredFeature")).filter_map(Node::iri).filter(|f| !SUPPORTED_FEATURES.contains(f)).map(str::to_string).collect();
+        let vendor = g.object(&p, DOAP_MAINTAINER).and_then(|m| text(&g, m, FOAF_NAME)).unwrap_or_default();
+        let name = text(&g, &p, DOAP_NAME).unwrap_or_else(|| uri.clone());
+        out.push(Bundle { uri, name, vendor, binary, bundle: dir.to_path_buf(), ports, params, doubles, unsupported });
+    }
+    Ok(out)
+}
+
+impl Bundle {
+    /// The control ports that are parameters (not enabled / free-wheeling / latency).
+    pub(crate) fn param_ports(&self) -> impl Iterator<Item = &Port> {
+        self.ports.iter().filter(|p| p.kind == PortKind::Control && p.input && p.designation == Designation::None)
+    }
+
+    fn audio(&self, input: bool) -> u32 {
+        self.ports.iter().filter(|p| p.kind == PortKind::Audio && p.input == input).count() as u32
+    }
+
+    fn descriptor(&self) -> PluginDescriptor {
+        let mut params: Vec<PluginParam> = self
+            .param_ports()
+            .map(|p| {
+                param(ParamSpec {
+                    id: p.symbol.clone(),
+                    name: if p.name.is_empty() { p.symbol.clone() } else { p.name.clone() },
+                    range: (f64::from(p.min), f64::from(p.max), f64::from(p.default)),
+                    toggled: p.toggled,
+                    integer: p.integer,
+                    choices: p.enumeration.clone(),
+                    unit: p.unit.clone(),
+                })
+            })
+            .collect();
+        params.extend(self.params.iter().cloned());
+        PluginDescriptor {
+            format: PluginFormat::Lv2,
+            uid: self.uri.clone(),
+            name: self.name.clone(),
+            vendor: self.vendor.clone(),
+            version: String::new(),
+            path: self.bundle.to_string_lossy().into_owned(),
+            params,
+            inputs: self.audio(true),
+            outputs: self.audio(false),
+        }
+    }
+}
+
+/// The audio effects in one `.lv2` bundle.
+pub(crate) fn scan(dir: &Path) -> Result<Vec<PluginDescriptor>, String> {
+    let mut out = Vec::new();
+    let mut refused = Vec::new();
+    for b in read_bundle(dir)? {
+        if !b.unsupported.is_empty() {
+            refused.push(format!("{} needs {}", b.name, b.unsupported.join(", ")));
+            continue;
+        }
+        let d = b.descriptor();
+        if d.inputs == 0 || d.outputs == 0 {
+            continue; // an instrument or analyser, not an effect
+        }
+        out.push(d);
+    }
+    if out.is_empty() && !refused.is_empty() {
+        return Err(format!("unsupported LV2 features: {}", refused.join("; ")));
+    }
+    Ok(out)
+}
+
+pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+    let bundle = read_bundle(Path::new(&d.path))?.into_iter().find(|b| b.uri == d.uid).ok_or_else(|| format!("{} is no longer in {}", d.uid, d.path))?;
+    if !bundle.unsupported.is_empty() {
+        return Err(format!("needs unsupported features: {}", bundle.unsupported.join(", ")));
+    }
+    ffi::start(&bundle, d, sample_rate, channels, max_block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bundle_with_ports_and_writable_parameters_becomes_a_descriptor() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-read-{}", std::process::id()));
+        let dir = root.join("Test Gain.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             <urn:test:gain> a lv2:Plugin ; lv2:binary <Test%20Gain.so> ; rdfs:seeAlso <dsp.ttl> .\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("dsp.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix atom: <http://lv2plug.in/ns/ext/atom#> . @prefix patch: <http://lv2plug.in/ns/ext/patch#> .\n\
+             @prefix doap: <http://usefulinc.com/ns/doap#> . @prefix plug: <urn:test:gain:> .\n\
+             plug:level a lv2:Parameter ; rdfs:label \"Level\" ; rdfs:range atom:Float ; lv2:default 0 ; lv2:minimum -24 ; lv2:maximum 12 .\n\
+             <urn:test:gain> a lv2:Plugin ; doap:name \"Test Gain\" ; patch:writable plug:level ;\n\
+             lv2:requiredFeature <http://lv2plug.in/ns/ext/urid#map> ;\n\
+             lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol \"in\" ] ,\n\
+             [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" ] ,\n\
+             [ a lv2:InputPort , lv2:ControlPort ; lv2:index 2 ; lv2:symbol \"mute\" ; lv2:name \"Mute\" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ] ,\n\
+             [ a lv2:InputPort , lv2:ControlPort ; lv2:index 3 ; lv2:symbol \"enabled\" ; lv2:designation lv2:enabled ] .\n",
+        )
+        .unwrap();
+        let found = scan(&dir).unwrap();
+        assert_eq!(found.len(), 1);
+        let d = &found[0];
+        assert_eq!((d.name.as_str(), d.inputs, d.outputs), ("Test Gain", 1, 1));
+        assert!(d.param("mute").is_some_and(|p| p.kind == PluginParamKind::Toggle));
+        assert!(d.param("urn:test:gain:level").is_some_and(|p| p.min < p.default && p.default < p.max));
+        assert!(d.param("enabled").is_none(), "a designated port is not a parameter");
+        let b = &read_bundle(&dir).unwrap()[0];
+        assert_eq!(b.binary, dir.join("Test Gain.so"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plugin_needing_an_unknown_feature_is_reported() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-feature-{}", std::process::id()));
+        let dir = root.join("Needy.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n<urn:test:needy> a lv2:Plugin ; lv2:binary <n.so> ; lv2:requiredFeature <urn:test:unheard-of> ;\n\
+             lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ] , [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ] .\n",
+        )
+        .unwrap();
+        let e = scan(&dir).unwrap_err();
+        assert!(e.contains("urn:test:unheard-of"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
