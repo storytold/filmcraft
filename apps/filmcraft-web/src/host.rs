@@ -167,7 +167,7 @@ fn is_caption_sidecar_of(path: &str, media: &str) -> bool {
 pub struct Saves {
     /// Files written since the last frame: their paths (the bytes stay in the file table,
     /// [`crate::fs::mem_bytes`], so a large export is never copied a second time).
-    written: Rc<RefCell<Vec<String>>>,
+    written: Rc<RefCell<Vec<(String, u64)>>>,
     /// Deliveries whose hand-over failed, retried before newer writes; a caption sidecar
     /// waits behind its own media while unrelated saves proceed.
     pending: Rc<RefCell<VecDeque<PendingSave>>>,
@@ -284,7 +284,11 @@ impl Saves {
     /// A file the app wrote (saved project, export, …): queued for [`Saves::flush`], and a
     /// repaint in case the write happened outside a frame.
     fn wrote(&self, path: &str) {
-        self.written.borrow_mut().push(path.to_string());
+        // the write's place in the write order is taken now, not at the next flush: a host open
+        // arriving in between must cover it
+        let seq = self.next_seq.get();
+        self.next_seq.set(seq.wrapping_add(1));
+        self.written.borrow_mut().push((path.to_string(), seq));
         crate::repaint();
     }
 
@@ -299,13 +303,11 @@ impl Saves {
         if written.is_empty() && queue.is_empty() {
             return;
         }
-        for path in written {
+        for (path, seq) in written {
             let Some(bytes) = crate::fs::mem_bytes(&path) else {
                 log::warn!("host save {path}: the written bytes are gone");
                 continue;
             };
-            let seq = self.next_seq.get();
-            self.next_seq.set(seq.wrapping_add(1));
             queue.push_back(PendingSave { path, bytes, seq });
         }
         let current = session.path.clone();

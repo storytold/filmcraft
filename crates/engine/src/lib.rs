@@ -1122,6 +1122,36 @@ impl Session {
                 break;
             }
         }
+        // A cancelled job queued behind one that waits (a video whose media is still loading)
+        // settles now instead of waiting for that one: its step only reports the cancellation.
+        let mut i = 1;
+        while i < self.stepped.len() {
+            let j = &mut self.stepped[i];
+            if !j.progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                i += 1;
+                continue;
+            }
+            let outcome = j.exporter.step(&j.provider, &j.progress);
+            let job = j.job;
+            let offline = j.provider.offline_used();
+            match outcome {
+                Ok(filmcraft_export::Step::Done(r)) => *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r)),
+                Ok(_) => {
+                    i += 1;
+                    continue;
+                }
+                Err(e) => {
+                    let e = e.to_string();
+                    *j.progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
+                    j.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+                    *j.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(e));
+                }
+            }
+            self.stepped.remove(i);
+            if let Some(slot) = self.export_offline.get(&job) {
+                *slot.lock().unwrap_or_else(|x| x.into_inner()) = offline;
+            }
+        }
         // A job finishing its media publication is settled in this same call, so an ordinary
         // write cannot replace its reserved sidecar between media delivery and sidecar delivery.
         export_tools::pump_queue(self, false);

@@ -224,6 +224,15 @@ impl filmcraft_isobmff::ByteSource for ReaderSrc {
     }
 }
 
+/// Whether FilmCraft's own decoder can read the track `entry` describes: everything but
+/// field-coded (PAFF / MBAFF) H.264, which the software H.264 decoder refuses.
+fn software_decodes(entry: &filmcraft_isobmff::SampleEntry) -> bool {
+    !matches!(
+        filmcraft_codecs::hw::NalStreamInfo::from_entry(entry),
+        Some(Ok(n)) if n.codec == filmcraft_codecs::hw::NalCodec::H264 && n.interlaced
+    )
+}
+
 /// MP4/MOV with a WebCodecs-decodable video track → [`WcSource`].
 pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<Result<SharedSource, MediaError>> {
     if !filmcraft_codecs::mp4::sniff(head) {
@@ -245,8 +254,10 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     // not necessarily the first in the file
     let Some(entry) = file.tracks.get(track).and_then(|t| t.decoded_entry()) else { return Some(Ok(inner)) };
     // The browser decoder returns the coded picture; a track whose clean aperture actually crops
-    // must come from FilmCraft's decoder, which cuts it before the fields are deinterlaced.
-    if filmcraft_codecs::mp4::track_clean_aperture_crops(&file, track) {
+    // comes from FilmCraft's decoder, which cuts it before the fields are deinterlaced, when that
+    // decoder can read it. It can't read field-coded H.264, so such a track keeps the browser path
+    // (uncropped) instead of becoming unreadable.
+    if filmcraft_codecs::mp4::track_clean_aperture_crops(&file, track) && software_decodes(entry) {
         return Some(Ok(inner));
     }
     let fourcc = entry.format.to_string();
