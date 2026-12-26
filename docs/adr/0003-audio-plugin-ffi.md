@@ -61,9 +61,13 @@ renderer stay web-portable.
   plug-ins (or at least the scan) in a separate process is the known remedy and is left for later.
 - Libraries are never unloaded once loaded (unloading while an instance of any plug-in from it
   may still run is a common source of host crashes).
-- Only effects with audio in and out are listed; instruments are skipped. Their editor windows
-  are not opened: Effect Controls shows their parameters as ordinary controls, and they can be
-  keyframed like any effect parameter.
+- Only effects with audio in and out are listed; instruments are skipped. Effect Controls shows
+  their parameters as ordinary controls, and they can be keyframed like any effect parameter.
+- A plug-in's own editor window opens on Linux with X11 (CLAP, VST3, LV2). It runs on its own
+  instance (CLAP, VST3) or on none (LV2), on the format's UI thread, and only exchanges parameter
+  values with the project, so processing instances are never shared with a UI. The FFI it needs
+  (Xlib loaded at run time, the formats' GUI interfaces) stays in the crate's existing FFI modules.
+  Windows and macOS editor windows are not implemented.
 - Audio Units are hosted on macOS (`#[cfg(target_os = "macos")]`), found through the component
   registry rather than in folders. Where this was written they could only be compile-checked
   (`cargo check` and `clippy` for `aarch64-apple-darwin` and `x86_64-apple-darwin`); the layouts of

@@ -262,9 +262,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Effects panel under Audio Plug-ins, parameters in Effect Controls in the plug-in's own units and
   words (keyframeable), saved in the project, and shown as missing (audio passing through) where
   the plug-in is not installed; `plugins.scan` / `plugins.list` (#1699, #5411;
-  [audio-plugins.md](audio-plugins.md), [ADR 0003](adr/0003-audio-plugin-ffi.md)).
+  [audio-plugins.md](audio-plugins.md), [ADR 0003](adr/0003-audio-plugin-ffi.md)). On Linux with
+  X11 their own editor windows open (CLAP, VST3, LV2), so far run only with the test plug-in.
 - **Missing:** a run of the Audio Units and the Windows / macOS hosts with real plug-ins, plug-in
-  editor windows and saved plug-in state, out-of-process
+  editor windows on Windows and macOS, saved plug-in state, out-of-process
   scanning (a crashing plug-in takes FilmCraft with it), plug-ins in the Audio Track Mixer's insert
   UI, OpenFX, Premiere / After Effects plug-in APIs, UXP panels (#325). VST2 cannot be licensed.
 - **Impact:** many professional editors depend on third-party effects and audio plug-ins.

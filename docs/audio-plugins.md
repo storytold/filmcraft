@@ -52,9 +52,8 @@ Editor.
 
 On a clip, Effect Controls shows the plug-in's parameters as ordinary controls: numbers, switches
 and lists, under a **Parameters** section that is closed until you open it. They can be
-keyframed. A plug-in's own editor window is not opened. The names of plug-ins, of their
-parameters and of their choices are the vendor's and are shown as they are, in every interface
-language.
+keyframed. The names of plug-ins, of their parameters and of their choices are the vendor's and
+are shown as they are, in every interface language.
 
 Values are shown in the plug-in's own units:
 
@@ -71,6 +70,29 @@ Values are shown in the plug-in's own units:
 - The scale is saved with the project's copy of the plug-in, so a project shows the same numbers
   on a computer without the plug-in. Keyframes are in these numbers, so a ramp in dB is linear in
   dB.
+
+## The plug-in's own editor
+
+On Linux with an X11 display (XWayland included), a CLAP, VST3 or LV2 plug-in that has an X11
+editor can open it in its own window: **Open editor** on the clip's effect in Effect Controls, or
+**Open editor** in the menu of a mixer insert (double-clicking the insert opens it too, and the
+Track Fx Editor where there is no such window). The button is disabled, with the reason in its
+tooltip, where there is none: on Windows and macOS (editor windows are not opened there yet),
+without an X11 display, for Audio Units, and for plug-ins with no editor of a kind FilmCraft can
+embed. One window is open per effect; asking again brings it forward. It closes with its effect
+(removed, or undone) and with the project.
+
+The editor runs on its own instance of the plug-in, apart from the ones that process audio, and
+everything goes through the project's parameter values: what you do in the editor sets them, and
+they reach audio as any parameter change does; values changed in the project (undo, Effect
+Controls, the mixer) are sent back to the editor. One press-and-release of a control is one undo
+step; a plug-in that reports no gestures (every LV2 editor) gets one step for the values that come
+less than half a second apart. Anything an editor keeps that is not a parameter (a loaded sample,
+a preset name) is not saved with the project, and meters in the editor do not move, since no audio
+runs through its instance.
+
+An editor is opened only for a plug-in the scan of this computer found, like processing; an LV2
+editor's binary must also lie inside the plug-in's bundle.
 
 ## Projects
 
@@ -146,8 +168,8 @@ on (it may turn it off).
 
 - Plug-ins run inside FilmCraft: a plug-in that crashes takes FilmCraft with it, scans included.
 - Only effects with audio in and out are listed; instruments are not.
-- Plug-in editor windows are not opened; plug-in presets and saved plug-in state (beyond the
-  parameter values) are not kept yet.
+- Plug-in editor windows open only on Linux with X11; plug-in presets and saved plug-in state
+  (beyond the parameter values) are not kept yet.
 - A plug-in gets at most two channels: a mono plug-in fills both channels of a stereo pair, and the
   channels past a plug-in's own (the surrounds of a 5.1 clip) pass through unchanged. A plug-in
   with latency on audio wider than it writes would leave those channels out of sync: its audio
@@ -167,7 +189,8 @@ on (it may turn it off).
 - CLAP: the calls CLAP reserves for the main thread (creating, activating, deactivating and
   destroying a plug-in, its port and parameter queries, and the `on_main_thread` callbacks it asks
   for) run on one dedicated thread FilmCraft treats as the plug-ins' main thread; processing runs on
-  the renderer's threads. With no editor windows, no plug-in needs the app's own UI thread.
+  the renderer's threads. Editor windows are run by these dedicated threads (CLAP, VST3, LV2),
+  not by the app's UI thread.
 - Audio Units: version 2 units that open synchronously; version 3 units that only open
   asynchronously are skipped. They are compile-checked for macOS (x86_64 and arm64) but have not
   been run yet.
