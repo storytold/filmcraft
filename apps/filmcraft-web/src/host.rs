@@ -195,13 +195,16 @@ impl Bridge {
 
     /// The host's project opened: the host has this file as the document, so a Save of it goes
     /// out under its own name (`saveAs: false`).
-    ///
-    /// A save of this file that failed earlier holds bytes older than the project just opened, so
-    /// it is dropped instead of retried over them; retries for other files stay queued.
     fn opened_document(&self, path: &str) {
+        *self.saves.host_document.borrow_mut() = Some(path.to_string());
+    }
+
+    /// The host sent newer bytes for `path`: a save of it that failed earlier holds older bytes,
+    /// so it is dropped instead of retried over them. Done when the bytes arrive, before the open
+    /// starts, so no flush in between can hand the old bytes over; retries for other files stay.
+    fn superseded_by_host(&self, path: &str) {
         let mut unused = 0usize;
         retire_older_saves(&mut self.saves.pending.borrow_mut(), path, &mut unused);
-        *self.saves.host_document.borrow_mut() = Some(path.to_string());
     }
 
     /// The save queue shared with the web app.
@@ -345,6 +348,7 @@ fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
         }
         let bytes = array.to_vec();
         let path = format!("/projects/{name}");
+        bridge.superseded_by_host(&path);
         let opened = bridge.clone();
         wasm_bindgen_futures::spawn_local(async move {
             match crate::import::open_project_bytes(path.clone(), bytes).await {
