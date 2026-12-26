@@ -233,6 +233,13 @@ fn the_latency_a_setting_brings_is_known_before_the_first_block() {
     fx.set_param(&d.params[0].id, 0.5);
     let _ = level(&mut fx);
     assert_eq!(fx.latency(), 0, "VST3: a later change is seen too");
+    // automation that changes the value in every block: the latency is still read again
+    for i in 0..32 {
+        fx.set_param(&d.params[0].id, 0.1 + f32::from(i as u8) * 0.001);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        fx.process(&mut [&mut l, &mut r]);
+    }
+    assert_eq!(fx.latency(), 16, "VST3: a change under continuous automation is seen");
 }
 
 #[test]

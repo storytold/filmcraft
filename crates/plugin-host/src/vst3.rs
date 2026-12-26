@@ -1026,6 +1026,8 @@ struct Vst3Instance {
     latency: usize,
     /// Parameter changes reached the plug-in since its latency was read: read it again.
     latency_stale: bool,
+    /// Blocks in a row that delivered parameter changes since the latency was last read.
+    changed_blocks: u32,
     /// Activated again after a reset failed: never processed or reused. Why, for
     /// [`PluginInstance::failure`].
     broken: Option<&'static str>,
@@ -1053,7 +1055,11 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     if !ok(unsafe { component.initialize(host_unknown(&host)) }) {
         return Err("the component did not initialise".into());
     }
-    let processor = component.cast::<IAudioProcessor>().ok_or("the component is not an audio processor")?;
+    let Some(processor) = component.cast::<IAudioProcessor>() else {
+        // SAFETY: initialised above and not used again (terminated before it is released).
+        unsafe { component.terminate() };
+        return Err("the component is not an audio processor".into());
+    };
     let wanted = if channels == 1 { 1 } else { 2 };
     let mut ain = arrangement(wanted);
     let mut aout = arrangement(wanted);
@@ -1147,6 +1153,7 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
         position: 0,
         latency,
         latency_stale: false,
+        changed_blocks: 0,
         broken: None,
         active: true,
     };
@@ -1154,6 +1161,10 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max
     inst.out_ptrs = inst.outs.iter_mut().map(|c| c.as_mut_ptr()).collect();
     Ok(Box::new(inst))
 }
+
+/// While every block delivers parameter changes, the latency is read again every this many blocks
+/// (the renderer's drift check then sees a change automation made within that many blocks).
+const LATENCY_READ_BLOCKS: u32 = 8;
 
 /// Most audio buses a component may declare per direction.
 const MAX_BUSES: i32 = 64;
@@ -1293,10 +1304,16 @@ impl PluginInstance for Vst3Instance {
 
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         // read again on the first block after the changes stop (one UI-thread round trip per
-        // change, not one per automated block), and when the renderer settles new values
-        if !self.process_block(channels) {
-            self.read_latency_again();
+        // change, not one per automated block), every `LATENCY_READ_BLOCKS` blocks while they go
+        // on (continuous automation), and when the renderer settles new values
+        if self.process_block(channels) {
+            self.changed_blocks += 1;
+            if self.changed_blocks < LATENCY_READ_BLOCKS {
+                return;
+            }
         }
+        self.changed_blocks = 0;
+        self.read_latency_again();
     }
 
     fn refresh_latency(&mut self) {
