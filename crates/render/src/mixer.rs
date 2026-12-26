@@ -764,6 +764,14 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
         return false;
     }
     let mut drifted = false;
+    // an insert after ones with latency hears audio that much older: its values are those of the
+    // time it hears
+    let mut behind = Vec::with_capacity(chain.len());
+    let mut sum = 0i64;
+    for d in chain.iter() {
+        behind.push(sum);
+        sum += d.latency() as i64;
+    }
     let n = buf[0].len();
     // Reapply constant settings once per request (so live edits are picked up), not at every
     // 64-sample boundary. Animated inserts keep the absolute-grid evaluation below.
@@ -776,12 +784,14 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
     let mut i = 0usize;
     while i < n {
         let pos = x0 + i as i64;
-        let end = (((pos.div_euclid(PARAM_BLOCK) + 1) * PARAM_BLOCK - x0) as usize).min(n);
-        // parameters of the whole grid block (also when a request starts mid-block)
-        let t = Tick::from_units(pos.div_euclid(PARAM_BLOCK) * PARAM_BLOCK - lat as i64, sr as i64);
-        for ((d, e), refresh) in chain.iter_mut().zip(ins).zip(&refresh) {
-            if i == 0 || *refresh {
-                (e.map.apply)(d.as_mut(), &e.effect, t);
+        // the grid in each insert's own time (what it hears, after the latency ahead of it): a
+        // piece ends where any insert's grid block does
+        let end = behind.iter().map(|back| (((pos - back).div_euclid(PARAM_BLOCK) + 1) * PARAM_BLOCK + back - x0) as usize).min().unwrap_or(n).min(n);
+        for (((d, e), refresh), back) in chain.iter_mut().zip(ins).zip(&refresh).zip(&behind) {
+            // parameters of the whole grid block (also when a request starts mid-block)
+            if i == 0 || (*refresh && (pos - back).rem_euclid(PARAM_BLOCK) == 0) {
+                let t = (pos - back).div_euclid(PARAM_BLOCK) * PARAM_BLOCK - lat as i64;
+                (e.map.apply)(d.as_mut(), &e.effect, Tick::from_units(t, sr as i64));
             }
         }
         let mut ch: Vec<&mut [f32]> = buf.iter_mut().map(|c| &mut c[i..end]).collect();

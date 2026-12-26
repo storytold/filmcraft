@@ -443,14 +443,27 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
     let mut changed = false;
     let act = active(item);
     let n = input[0].len();
+    // an effect after ones with latency hears audio that much older: its values are those of
+    // the time it hears (as built, the latency the chain is compensated for)
+    let mut behind = Vec::with_capacity(chain.fx.len());
+    let mut sum = 0usize;
+    for d in &chain.fx {
+        behind.push(sum as i64);
+        sum += d.latency();
+    }
+    let b = BLOCK as i64;
     let mut i = 0;
     while i < n {
-        // absolute block grid: parameters update at the same samples however requests are cut
+        // absolute block grid, in each effect's own time (what it hears): its parameters update
+        // at the same samples however requests are cut, and whatever latency is ahead of it; a
+        // piece ends where any effect's block does
         let pos = in0 + i as i64;
-        let end = (((pos.div_euclid(BLOCK as i64) + 1) * BLOCK as i64 - in0) as usize).min(n);
-        let mt = item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64));
-        for ((e, m), d) in act.iter().zip(chain.fx.iter_mut()) {
-            (m.apply)(d.as_mut(), e, mt);
+        let end = behind.iter().map(|back| (((pos - back).div_euclid(b) + 1) * b + back - in0) as usize).min().unwrap_or(n).min(n);
+        for (((e, m), d), back) in act.iter().zip(chain.fx.iter_mut()).zip(&behind) {
+            if i == 0 || (pos - back).rem_euclid(b) == 0 {
+                let mt = item.source_time_at(Tick::from_units((pos - back).div_euclid(b) * b, sr as i64));
+                (m.apply)(d.as_mut(), e, mt);
+            }
         }
         let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
         for d in chain.fx.iter_mut() {
