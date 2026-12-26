@@ -116,10 +116,14 @@ impl FilmcraftApp {
             control_status: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
             dock_specs: craft::ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
+            dock_width_keep: craft::ui::contract::Tracked::new(std::collections::BTreeSet::new()),
+            dock_widened: None,
             dock_windows: Vec::new(),
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,
+            egui_ctx: ctx.clone(),
+            dock_layout_moved: None,
             dock_focus_pass: None,
             dock_raise: None,
             dock_raise_pass: None,
@@ -410,6 +414,8 @@ impl FilmcraftApp {
                     self.timeline_view_of = None;
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
+                    // a widened frame beside the Timeline would keep the sequence out of sight
+                    self.uncover_panel(PanelKind::Timeline);
                 }
                 filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
                     // a project clip in Source replaces Help's example
@@ -417,10 +423,15 @@ impl FilmcraftApp {
                     let cue = matches!(ev, filmcraft_engine::Event::CueSource(_));
                     let focused = self.ui.focused;
                     // a closed Source panel reopens, and another panel's maximize would hide it
-                    if !cue && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
-                        self.ui.keys.maximized = None;
+                    if !cue && !self.ui.keys.maximized_width && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
+                        self.ui.keys.unmaximize();
                     }
-                    self.show_panel(PanelKind::Source);
+                    // a cue leaves a widened frame alone
+                    if cue {
+                        self.bring_panel_forward(PanelKind::Source);
+                    } else {
+                        self.show_panel(PanelKind::Source);
+                    }
                     // an opened clip takes the keys too, so Space plays it (#3669): key focus moves
                     // into Source's group for one pass; a cue leaves it where it was
                     if cue {

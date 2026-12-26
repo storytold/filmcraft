@@ -6,15 +6,16 @@
 //! `ui.dock` stays the saved source of truth: the area shows a live `Workspace` that follows it
 //! and writes nothing itself, and every change it reports runs through `window.dockAction`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use craft::behavior::DockSide;
 use craft::behavior::dock::{Action, Layout, Node, Permissions};
 use craft::host::target::WindowKind;
-use craft::ui::contract::{Bind, BodyCx, Tracked};
+use craft::ui::contract::{Bind, BodyCx, Revision, Tracked};
 use craft::ui::docking::{
-    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, PanelSpec, PanelSpecs,
-    SourceKind, actions, move_actions,
+    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, HidePanels, PanelKey,
+    PanelSpec, PanelSpecs, SourceKind, actions, move_actions,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, WindowEvents};
@@ -47,6 +48,16 @@ const PANEL_COMMANDS: [&str; 9] = [
     "window.panel.minimize",
     "window.panel.layout",
 ];
+
+/// The workspace the dock area shows while the frame of `panel`, in a dock's column, is maximized across the width: a
+/// copy of `dock_live` at revision `of` with that column expanded and `width` wide. It is kept from pass to pass,
+/// because the dock area reads every spec again for a workspace it has not seen.
+pub(crate) struct WidenedColumn {
+    of: Revision,
+    panel: PanelKind,
+    width: f32,
+    pub(crate) workspace: Arc<dock::Workspace>,
+}
 
 /// The panels' specs the dock area reads: each panel's tab title and the kind of OS window it
 /// floats in. While no sequence is open the Timeline's tab says so.
@@ -103,7 +114,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
 }
 
 /// The panel named by `params[key]`, if given.
-fn panel_param(params: &Value, key: &str) -> Result<Option<PanelKind>, String> {
+pub(crate) fn panel_param(params: &Value, key: &str) -> Result<Option<PanelKind>, String> {
     match params.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_str().and_then(PanelKind::from_name).map(Some).ok_or_else(|| format!("unknown {key} panel")),
@@ -202,7 +213,10 @@ impl FilmcraftApp {
                 self.show_panel(panel);
                 return Ok(());
             }
-            return self.apply_dock(Action::activate(panel));
+            self.apply_dock(Action::activate(panel))?;
+            // a widened frame beside it would keep it out of sight
+            self.uncover_panel(panel);
+            return Ok(());
         }
         let command = match id {
             "window.panel.float" if params.get("group").and_then(Value::as_bool) == Some(true) => Some(DockCommands::FloatGroup),
@@ -263,10 +277,16 @@ impl FilmcraftApp {
 
     fn apply_dock_all(&mut self, actions: Vec<Action<PanelKind>>) -> Result<(), String> {
         let mut layout = self.ui.dock.clone();
-        let mut relocating = false;
+        let mut moved = Vec::new();
+        // Collapsing the column of a widened frame to icons ends the width maximize, which would show it expanded.
+        let widened = self.ui.keys.maximized.filter(|_| self.ui.keys.maximized_width);
+        let widened_column = widened.map(|panel| layout.dock_column_panels(panel)).unwrap_or_default();
+        let collapsing = actions.iter().any(|action| matches!(action, Action::SetIconic { panel, iconic: true, .. } if widened_column.contains(panel)));
         let mut closed_floating = self.ui.closed_floating.clone();
         for action in &actions {
-            relocating |= matches!(action, Action::Move { .. } | Action::Float { .. } | Action::MoveGroup { .. } | Action::MoveWindow { .. });
+            if let Action::Move { panel, .. } | Action::Float { panel, .. } | Action::MoveGroup { panel, .. } | Action::MoveWindow { panel, .. } = action {
+                moved.push(*panel);
+            }
             // a panel closed while floating remembers where; closed while docked, it forgets (#1985)
             for panel in layout.closed_by(action).map_err(|error| error.to_string())? {
                 closed_floating.retain(|(p, _)| *p != panel);
@@ -278,6 +298,14 @@ impl FilmcraftApp {
             layout.apply(action.clone()).map_err(|error| error.to_string())?;
             check_last_docked(&before, action, &layout)?;
         }
+        // A move or float ends a maximize; one across the width only where the panel lands with the widened frame, in its
+        // column or beside it, where it would be hidden. Above, below or floating, it shows and the frame stays wide.
+        let relocating = moved.iter().any(|panel| {
+            widened.is_none_or(|wide| {
+                let frame = tab_group(&layout, wide).unwrap_or_default();
+                *panel == wide || frame.contains(panel) || layout.dock_column_panels(wide).contains(panel) || layout.panels_beside(wide).contains(panel)
+            })
+        });
         self.ui.dock = layout;
         self.ui.closed_floating = closed_floating;
         // As in production, an applied Activate brings its panel forward: for a panel in a
@@ -294,8 +322,8 @@ impl FilmcraftApp {
         // The live workspace takes the same actions, so its floating windows keep their ids.
         let _ = Arc::make_mut(&mut self.dock_live).apply_all(actions, false, |_| Permissions::ALL);
         self.sync_live();
-        if relocating || self.ui.keys.maximized.is_some_and(|panel| !self.ui.dock.is_docked(panel)) {
-            self.ui.keys.maximized = None;
+        if relocating || collapsing || self.ui.keys.maximized.is_some_and(|panel| !self.ui.dock.is_docked(panel)) {
+            self.ui.keys.unmaximize();
         }
         Ok(())
     }
@@ -314,6 +342,45 @@ impl FilmcraftApp {
                     .map(|item| (id.0, item.name.clone()))
             })
             .collect()
+    }
+
+    /// The workspace the dock area shows: the live one, or with the frame of `widened`, in a dock's column, maximized
+    /// across the width, a copy. A column has a width of its own and leaves the rest empty: the copy shows it expanded
+    /// and `width` wide, so the layout keeps the width it had and whether it was collapsed to icons.
+    fn shown_workspace(&mut self, widened: Option<PanelKind>, width: f32) -> Arc<dock::Workspace> {
+        let Some(panel) = widened else {
+            self.dock_widened = None;
+            return Arc::clone(&self.dock_live);
+        };
+        let of = self.dock_live.revision();
+        if let Some(kept) = self.dock_widened.as_ref().filter(|kept| kept.of == of && kept.panel == panel && kept.width == width) {
+            return Arc::clone(&kept.workspace);
+        }
+        let mut copy = (*self.dock_live).clone();
+        if let Err(error) = copy.apply_all(vec![Action::set_iconic(panel, false), Action::resize_column(panel, width)], false, |_| Permissions::ALL) {
+            log::warn!("could not widen the column of the maximized frame: {error}");
+        }
+        let workspace = Arc::new(copy);
+        self.dock_widened = Some(WidenedColumn { of, panel, width, workspace: Arc::clone(&workspace) });
+        workspace
+    }
+
+    /// A maximize or restore just moved the panels: for this frame and the next, the control that has the key focus now is
+    /// not read as a move of the user's to the group it is reported in.
+    pub(crate) fn note_layout_moved(&mut self, ctx: &egui::Context) {
+        self.dock_layout_moved = Some((ctx.cumulative_frame_nr() + 1, ctx.memory(|m| m.focused())));
+    }
+
+    /// Whether `panel` is in front in the layout, or in a column collapsed to icons that a width maximize shows expanded.
+    /// The layout as it is now answers, not the copy last drawn: a panel closed since then is not in front.
+    pub(crate) fn is_in_front(&self, panel: PanelKind) -> bool {
+        let dock = &self.ui.dock;
+        let widened = self.ui.keys.maximized.filter(|wide| self.ui.keys.maximized_width && dock.dock_column_panels(*wide).contains(&panel));
+        dock.is_visible(panel)
+            || widened.is_some_and(|wide| {
+                let mut shown = dock.clone();
+                shown.apply(Action::set_iconic(wide, false)).is_ok() && shown.is_visible(panel)
+            })
     }
 
     pub(crate) fn dock_area(&mut self, ui: &mut egui::Ui, body: Rect) {
@@ -349,7 +416,18 @@ impl FilmcraftApp {
         }
         self.sync_live();
         let maximized = self.ui.keys.maximized.filter(|panel| self.ui.dock.is_docked(*panel));
-        let workspace = Arc::clone(&self.dock_live);
+        // Across the width only: the frame's row is its own, the rows above and below stay.
+        let widened = maximized.filter(|_| self.ui.keys.maximized_width);
+        if let Some(panel) = widened {
+            let beside = self.ui.dock.panels_beside(panel);
+            let keep: BTreeSet<PanelKey> = self.ui.dock.panels().into_iter().filter(|shown| !beside.contains(shown)).map(PanelKey::of).collect();
+            if *self.dock_width_keep != keep {
+                self.dock_width_keep.edit(|kept| *kept = keep);
+            }
+        }
+        let width_keep = std::mem::replace(&mut self.dock_width_keep, Tracked::new(BTreeSet::new()));
+        let widened_column = widened.map(|panel| self.ui.dock.dock_column_panels(panel)).unwrap_or_default();
+        let workspace = self.shown_workspace(widened.filter(|_| !widened_column.is_empty()), body.width());
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
         // a release over no target cancels, and a floating window's title bar only moves it. The
@@ -394,8 +472,10 @@ impl FilmcraftApp {
             program_visited: false,
         };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
-        if let Some(panel) = maximized {
-            area = area.maximized(panel);
+        match (maximized, widened) {
+            (_, Some(_)) => area = area.hide(HidePanels::Except(&width_keep)),
+            (Some(panel), None) => area = area.maximized(panel),
+            (None, None) => {}
         }
         if let Some(panel) = focus {
             area = area.focus(panel);
@@ -418,6 +498,7 @@ impl FilmcraftApp {
         // them over (a window runs no app input hook of its own), so run them as the main window's.
         self.run_forwarded_keys(&ctx, output.window_events);
         self.dock_specs = specs;
+        self.dock_width_keep = width_keep;
         self.dock_id = Some(output.response.id);
         self.dock_windows = output.windows;
         if output.float_space.is_some() {
@@ -450,7 +531,10 @@ impl FilmcraftApp {
             self.dock_last_frame_input = now;
         }
         let has_input = self.dock_frame_input;
-        let moved = key_focus.filter(|panel| !app_moved_focus && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
+        // a maximize or restore just moved the panels: the control that had the focus then is still reported in the group it
+        // was drawn in, or in the one now drawn in its place; another control that takes the focus meanwhile is a move
+        let layout_moved = self.dock_layout_moved.is_some_and(|(until, control)| frame <= until && ctx.memory(|m| m.focused()) == control);
+        let moved = key_focus.filter(|panel| !app_moved_focus && !layout_moved && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
         // The key focus blinks off for a pass between two frames of the same control: only a group it
         // names is remembered, so it coming back to the same group is no move.
         if key_focus.is_some() {
@@ -477,6 +561,8 @@ impl FilmcraftApp {
             match event {
                 DockEvent::ToggleMaximize { panel, .. } => {
                     panels::keyboard::toggle_maximize(self, panel);
+                    // as the keys' maximize: focus reported in the next pass is where the control was drawn before
+                    self.note_layout_moved(&ctx);
                 }
                 // FilmCraft asks for no destination: a panel or group moves by its tab or bar.
                 DockEvent::PanelCommand { .. } => self.ui.status = tl!("Drag the tab to move the panel").into(),
@@ -487,8 +573,12 @@ impl FilmcraftApp {
         // already in front: they ask for no new focus, or the request would repeat every pass.
         // A body's requests are the app's own and do.
         let focus = self.dock_focus;
-        let taken = output.actions.len();
-        for (index, action) in output.actions.into_iter().chain(output.requested).enumerate() {
+        let mut actions = output.actions;
+        // The edge of a widened column has nothing to give the width to: a drag of it would only change, unseen, the
+        // width the column has in the layout.
+        actions.retain(|action| !matches!(action, Action::ResizeColumn { panel, .. } if widened_column.contains(panel)));
+        let taken = actions.len();
+        for (index, action) in actions.into_iter().chain(output.requested).enumerate() {
             for action in self.close_keeping_timeline(action) {
                 if let Err(error) = self.dock_command(&ctx, action) {
                     self.ui.status = error;

@@ -5,7 +5,7 @@ use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::sections::Panel;
 
 use crate::FilmcraftApp;
-use crate::dock::{LayoutExt as _, PanelKind};
+use crate::dock::PanelKind;
 
 /// Meter key of the recording input.
 pub(crate) const INPUT_METER: u64 = u64::MAX - 1;
@@ -65,7 +65,7 @@ pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
     }
     // Nobody reads the loudness while the Audio Meters panel is not in front: skip the re-mix on the UI
     // thread, and drop the meter so its next reading starts fresh instead of integrating across the gap (#5807).
-    if !app.ui.dock.is_visible(PanelKind::AudioMeters) {
+    if !app.is_in_front(PanelKind::AudioMeters) {
         app.loudness = None;
         return;
     }
@@ -131,6 +131,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::LayoutExt as _;
     use egui_kittest::Harness;
     use serde_json::json;
 
@@ -180,5 +181,69 @@ mod tests {
         assert!(again > shown, "the new reading follows the playhead: {again} after {shown}");
         let sr = i64::from(harness.state().session.active_sequence().expect("sequence").settings.sample_rate);
         assert!(again <= harness.state().session.playhead().to_units_floor(sr), "no catch-up past the playhead");
+    }
+
+    /// Meters in a column collapsed to icons show while their frame is maximized across the width, which expands the
+    /// column on screen only: the loudness is fed then, and no longer once the column is icons again. The dock area
+    /// gets the same expanded workspace in every pass, so it reads no spec again.
+    #[test]
+    fn meters_of_a_collapsed_column_are_fed_while_widened() {
+        use craft::behavior::dock::{Action, DockEdge, Layout, Node, SplitSize, Target};
+        let mut harness = playing();
+        let tabs = |panel| Node::tabs(vec![panel], 0);
+        let row = Node::split(craft::behavior::flow::Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Timeline), tabs(PanelKind::AudioMeters));
+        let mut layout = Layout::new(Some(row), Vec::new());
+        layout.apply(Action::move_group(PanelKind::AudioMeters, Target::new_dock(DockEdge::End))).unwrap();
+        layout.apply(Action::set_iconic(PanelKind::AudioMeters, true)).unwrap();
+        harness.state_mut().ui.dock = layout;
+        frames(&mut harness, 12);
+        assert!(fed_to(&harness).is_none(), "the collapsed meters are not fed");
+
+        let toggle = |harness: &mut Harness<'static, FilmcraftApp>| {
+            let ctx = harness.ctx.clone();
+            crate::menus::invoke(harness.state_mut(), &ctx, "window.maximizeFrameWidth", json!({"panel": "AudioMeters"})).unwrap();
+            frames(harness, 12);
+        };
+        toggle(&mut harness);
+        assert!(harness.state().playback.playing && fed_to(&harness).is_some(), "the meters on screen are fed");
+        let shown = |harness: &Harness<'static, FilmcraftApp>| harness.state().dock_widened.as_ref().map(|widened| widened.workspace.revision());
+        let first = shown(&harness).expect("the column is widened");
+        frames(&mut harness, 3);
+        assert_eq!(shown(&harness), Some(first), "an unchanged layout keeps its widened workspace");
+
+        toggle(&mut harness);
+        assert!(shown(&harness).is_none() && fed_to(&harness).is_none(), "restored, the column is icons again and not fed");
+    }
+
+    /// Meters below a frame widened out of a collapsed column are fed through any change of the layout that leaves them on
+    /// screen, and from the moment they are closed they are not, before the dock area is drawn again.
+    #[test]
+    fn closing_the_meters_below_a_widened_frame_stops_the_feed_at_once() {
+        use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, SplitSize, Target};
+        let mut harness = playing();
+        let tabs = |panel| Node::tabs(vec![panel], 0);
+        let row = Node::split(craft::behavior::flow::Axis::X, SplitSize::Ratio(0.5), tabs(PanelKind::Program), tabs(PanelKind::Timeline));
+        let mut layout = Layout::new(Some(row), Vec::new());
+        for action in [
+            Action::move_group(PanelKind::Timeline, Target::new_dock(DockEdge::End)),
+            Action::open_at(PanelKind::AudioMeters, PanelKind::Timeline, DockPlacement::group(true, None)),
+            Action::open_at(PanelKind::Info, PanelKind::Program, DockPlacement::tab(None)),
+            Action::set_iconic(PanelKind::Timeline, true),
+        ] {
+            layout.apply(action).unwrap();
+        }
+        harness.state_mut().ui.dock = layout;
+        let ctx = harness.ctx.clone();
+        crate::menus::invoke(harness.state_mut(), &ctx, "window.maximizeFrameWidth", json!({"panel": "Timeline"})).unwrap();
+        frames(&mut harness, 12);
+        assert!(fed_to(&harness).is_some(), "the meters below the widened Timeline are fed");
+
+        let app = harness.state_mut();
+        app.apply_dock(Action::activate(PanelKind::Program)).unwrap();
+        feed_loudness(app);
+        assert!(app.loudness.is_some(), "a tab picked elsewhere keeps the reading");
+        app.apply_dock(Action::close(PanelKind::AudioMeters)).unwrap();
+        feed_loudness(app);
+        assert!(app.loudness.is_none(), "closed, they are not fed");
     }
 }
