@@ -1097,3 +1097,22 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
 }
+
+#[test]
+fn a_clip_whose_built_in_effects_alone_pass_the_latency_limit_is_silent() {
+    let pitch = filmcraft_project::find_effect("pitch_shifter").unwrap().instance();
+    let mut probe = crate::audio_fx::configured(&pitch, Tick::ZERO, SR as u32).unwrap();
+    probe.reset();
+    let each = probe.latency().max(1);
+    let past = (SR as usize * mixer::MAX_GRAPH_LATENCY_S) / each + 1;
+    let mut r = Rig::new(&[dc]);
+    r.track(0).items[0].effects.push(pitch.clone());
+    let [one, _] = r.mix(SR, 256);
+    assert!(one.iter().any(|v| v.abs() > 1e-3), "one runs");
+    r.track(0).items[0].effects = vec![pitch; past];
+    // refused before any read-ahead is sized for it, the same again from the remembered refusal
+    for _ in 0..2 {
+        let [l, rr] = r.mix(SR, 256);
+        assert!(l.iter().chain(&rr).all(|v| *v == 0.0), "{past} of them: silent");
+    }
+}

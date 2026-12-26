@@ -907,7 +907,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     }
     let lat_a = st.in_lat;
     run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr);
-    crate::plugins::report_pass_throughs(&st.pre, sources);
+    crate::plugins::report_pass_throughs(&mut st.pre, sources);
     let lat_b = st.in_lat + st.lat_pre;
     let c_b = x0 - lat_b as i64;
     let send = |tap: Tap, buf: &Bus, c0: i64, scratch: &mut [f32], st: &mut StripState, outs: &mut Vec<(usize, Bus)>| {
@@ -949,7 +949,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     apply_gain(&mut buf, g, &scratch);
     let meter: Vec<f32> = buf.iter().map(|c| c[skip.min(n)..].iter().fold(0f32, |a, x| a.max(x.abs()))).collect();
     run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr);
-    crate::plugins::report_pass_throughs(&st.post, sources);
+    crate::plugins::report_pass_throughs(&mut st.post, sources);
     let lat_c = lat_b + st.lat_post;
     let c_c = x0 - lat_c as i64;
     send(Tap::Post, &buf, c_c, &mut scratch, st, &mut outs);
@@ -1010,10 +1010,11 @@ pub(crate) fn mix_graph_at(
     mix_graph_try(project, seq, start, frames, sources, live, depth, true)
 }
 
-/// [`mix_graph_at`]; `continue_cached`: a cached graph may continue the request (false: a graph
-/// is built for it). An insert whose latency changed during the request leaves its samples
+/// [`mix_graph_at`]. An insert whose latency changed during the request leaves its samples
 /// misaligned with the compensation the graph was built for: the request is mixed again by a
-/// graph built for the new latencies, once.
+/// graph built for the new latencies, once. What the render is told about plug-ins comes from the
+/// attempt whose audio is returned; when the latency changed in the second attempt too, its
+/// plug-ins are reported out of sync ([`crate::plugins::OUT_OF_SYNC`]).
 #[allow(clippy::too_many_arguments)]
 fn mix_graph_try(
     project: &Project,
@@ -1025,6 +1026,35 @@ fn mix_graph_try(
     depth: u32,
     continue_cached: bool,
 ) -> AudioBuffer {
+    if !continue_cached {
+        // (a second attempt always returns its audio)
+        let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
+        return mix_graph_once(project, seq, start, frames, sources, live, depth, false).unwrap_or_else(|| AudioBuffer::silence(sr, 2, frames));
+    }
+    let held = crate::plugins::Deferred::new(sources);
+    match mix_graph_once(project, seq, start, frames, &held, live, depth, true) {
+        Some(out) => {
+            held.commit();
+            out
+        }
+        None => mix_graph_try(project, seq, start, frames, sources, live, depth, false),
+    }
+}
+
+/// One attempt of [`mix_graph_try`]; `continue_cached`: a cached graph may continue the request
+/// (false: a graph is built for it). `None`: an insert's latency changed during this first
+/// attempt, which is to be mixed again.
+#[allow(clippy::too_many_arguments)]
+fn mix_graph_once(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    live: Option<&LiveMix>,
+    depth: u32,
+    continue_cached: bool,
+) -> Option<AudioBuffer> {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
@@ -1051,7 +1081,7 @@ fn mix_graph_try(
             let at = Tick::from_units(start, sr as i64);
             let refusal = plan.refusal_key(key, at);
             if refusal.is_some_and(|k| lock(refused_graphs()).contains(&k)) {
-                return refused();
+                return Some(refused());
             }
             let Some(st) = build_state(&plan, sr, at) else {
                 if let Some(k) = refusal {
@@ -1061,7 +1091,7 @@ fn mix_graph_try(
                     }
                     r.insert(k);
                 }
-                return refused();
+                return Some(refused());
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
             (st, pre)
@@ -1142,9 +1172,17 @@ fn mix_graph_try(
         .iter()
         .any(|s| s.pre.iter().map(|d| d.latency()).sum::<usize>() != s.lat_pre || s.post.iter().map(|d| d.latency()).sum::<usize>() != s.lat_post);
     if latency_changed && continue_cached {
-        return mix_graph_try(project, seq, start, frames, sources, live, depth, false);
+        return None;
     }
-    if !latency_changed {
+    if latency_changed {
+        // changed again in the attempt made for it: returned, but said to be out of sync
+        for s in &st.strips {
+            if s.pre.iter().map(|d| d.latency()).sum::<usize>() != s.lat_pre || s.post.iter().map(|d| d.latency()).sum::<usize>() != s.lat_post {
+                crate::plugins::report_out_of_sync(&s.pre, sources);
+                crate::plugins::report_out_of_sync(&s.post, sources);
+            }
+        }
+    } else {
         let mut c = lock(cache());
         let v = c.entry(key).or_default();
         v.push(st);
@@ -1158,7 +1196,7 @@ fn mix_graph_try(
     if let Some(l) = live {
         l.post_meters(&meters);
     }
-    AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() }
+    Some(AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() })
 }
 
 #[cfg(test)]

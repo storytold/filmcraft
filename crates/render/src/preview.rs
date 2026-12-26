@@ -223,15 +223,96 @@ pub struct AudioSegment {
     pub hash: String,
 }
 
-/// The scan entry (or none) of every plug-in effect `seq` uses, by effect id, sorted.
-fn plugin_catalogue(seq: &filmcraft_project::Sequence) -> Vec<(String, Option<filmcraft_project::plugin::PluginDescriptor>)> {
+/// The files of a plug-in as they are on disk (each file's path inside it, size and modification
+/// time; at most [`STAMP_FILES`], [`STAMP_DEPTH`] folders deep, a folder's files before its
+/// sub-folders, resource folders last): an update that keeps the path and what the plug-in says
+/// of itself still changes these, so a preview its old version made is not taken for the new
+/// one's. Read once per path and scan ([`filmcraft_project::plugin::generation`]): this process
+/// keeps running the code it loaded until a rescan, which refuses a changed binary.
+fn binary_stamp(path: &str) -> Vec<(String, u64, u128)> {
+    type Stamps = std::collections::HashMap<String, Vec<(String, u64, u128)>>;
+    static MEMO: std::sync::Mutex<(u64, Option<Stamps>)> = std::sync::Mutex::new((0, None));
+    let generation = filmcraft_project::plugin::generation();
+    {
+        let memo = MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if memo.0 == generation
+            && let Some(s) = memo.1.as_ref().and_then(|m| m.get(path))
+        {
+            return s.clone();
+        }
+    }
+    let stamp = read_stamp(path);
+    let mut memo = MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if memo.0 != generation {
+        *memo = (generation, None);
+    }
+    memo.1.get_or_insert_with(Default::default).insert(path.to_string(), stamp.clone());
+    stamp
+}
+
+/// [`binary_stamp`], read from disk.
+fn read_stamp(path: &str) -> Vec<(String, u64, u128)> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, depth: usize, out: &mut Vec<(String, u64, u128)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        let mut dirs = Vec::new();
+        for p in paths {
+            match std::fs::metadata(&p) {
+                Ok(m) if m.is_file() && out.len() < STAMP_FILES => out.push(stamp_of(root, &p, &m)),
+                Ok(m) if m.is_dir() && depth < STAMP_DEPTH => dirs.push(p),
+                _ => {}
+            }
+        }
+        // the binaries' folders before resources (an LV2 modgui, a VST3 Resources folder)
+        let resources = |p: &std::path::Path| {
+            p.file_name().is_some_and(|n| matches!(n.to_string_lossy().to_ascii_lowercase().as_str(), "resources" | "modgui" | "presets"))
+        };
+        dirs.sort_by_key(|p| resources(p));
+        for d in dirs {
+            if out.len() >= STAMP_FILES {
+                return;
+            }
+            walk(root, &d, depth + 1, out);
+        }
+    }
+    fn stamp_of(root: &std::path::Path, p: &std::path::Path, m: &std::fs::Metadata) -> (String, u64, u128) {
+        let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        (p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned(), m.len(), time)
+    }
+    let root = std::path::Path::new(path);
+    let mut out = Vec::new();
+    match std::fs::metadata(root) {
+        Ok(m) if m.is_dir() => walk(root, root, 0, &mut out),
+        Ok(m) => out.push(stamp_of(root, root, &m)),
+        Err(_) => {}
+    }
+    out
+}
+
+/// Most files [`binary_stamp`] reads of one plug-in.
+const STAMP_FILES: usize = 64;
+
+/// Most folders deep [`binary_stamp`] reads (a VST3 bundle keeps its binary three down).
+const STAMP_DEPTH: usize = 4;
+
+/// The scan entry (or none) of every plug-in effect `seq` uses, by effect id, sorted, with its
+/// files as they are on disk ([`binary_stamp`]).
+#[allow(clippy::type_complexity)]
+fn plugin_catalogue(seq: &filmcraft_project::Sequence) -> Vec<(String, Option<filmcraft_project::plugin::PluginDescriptor>, Vec<(String, u64, u128)>)> {
     use filmcraft_project::plugin;
     let clip_fx = seq.all_tracks().flat_map(|t| t.items.iter()).flat_map(|c| c.effects.iter());
     let track_fx = seq.all_tracks().chain(&seq.submix_tracks).flat_map(|t| t.effects.iter());
     let mut ids: Vec<&str> = clip_fx.chain(track_fx).chain(&seq.master_effects).map(|e| e.effect.as_str()).filter(|id| plugin::is_plugin_id(id)).collect();
     ids.sort_unstable();
     ids.dedup();
-    ids.into_iter().map(|id| (id.to_string(), plugin::scanned_descriptor(id))).collect()
+    ids.into_iter()
+        .map(|id| {
+            let d = plugin::scanned_descriptor(id);
+            let stamp = d.as_ref().map(|d| binary_stamp(&d.path)).unwrap_or_default();
+            (id.to_string(), d, stamp)
+        })
+        .collect()
 }
 
 /// Audio segments of sequence `seq_id`: cut at every audio clip and audio transition edge. The

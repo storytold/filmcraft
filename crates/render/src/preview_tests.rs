@@ -322,9 +322,16 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     assert_eq!(s, 1);
 }
 
+/// This process's plug-in list is process-wide: the tests that set it take turns.
+fn plugin_list_turn() -> std::sync::MutexGuard<'static, ()> {
+    static T: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    T.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 fn a_rescan_changes_the_audio_previews_of_a_nest_whose_plug_in_it_changes() {
     use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
+    let _turn = plugin_list_turn();
     let (mut p, _, ocean, inner) = setup();
     place_kind(&mut p, inner, TrackKind::Audio, ocean, 0, 48);
     let settings = p.sequence(inner).unwrap().settings.clone();
@@ -352,4 +359,42 @@ fn a_rescan_changes_the_audio_previews_of_a_nest_whose_plug_in_it_changes() {
     filmcraft_project::plugin::set_scanned(Vec::new());
     assert_ne!(installed, missing, "the nest's plug-in now runs");
     assert_eq!(audio_hashes(&p, outer), missing, "the same scan entries, the same hashes");
+}
+
+#[test]
+fn a_plug_in_updated_in_place_changes_the_audio_previews() {
+    use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
+    let _turn = plugin_list_turn();
+    let (mut p, _, ocean, seq) = setup();
+    place_kind(&mut p, seq, TrackKind::Audio, ocean, 0, 48);
+    let dir = std::env::temp_dir().join(format!("filmcraft-stamp-{}", std::process::id()));
+    let bundle = dir.join("Stamp.lv2");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("stamp.so"), b"version one").unwrap();
+    std::fs::write(bundle.join("manifest.ttl"), b"same").unwrap();
+    let d = PluginDescriptor {
+        format: PluginFormat::Lv2,
+        uid: "urn:filmcraft:preview-stamp".into(),
+        name: "Stamp".into(),
+        vendor: String::new(),
+        version: "1".into(),
+        path: bundle.to_string_lossy().into_owned(),
+        params: Vec::new(),
+        inputs: 2,
+        outputs: 2,
+        native_layout: String::new(),
+    };
+    filmcraft_project::plugin::remember(&d);
+    let fx = find_effect(&d.effect_id()).unwrap().instance();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(fx);
+    filmcraft_project::plugin::set_scanned(vec![d.clone()]);
+    let before = audio_hashes(&p, seq);
+    assert_eq!(audio_hashes(&p, seq), before, "the same files, the same hashes");
+    // an update writes a new binary at the same path; the scan entry is the same
+    std::fs::write(bundle.join("stamp.so"), b"version two, longer").unwrap();
+    filmcraft_project::plugin::set_scanned(vec![d]);
+    let after = audio_hashes(&p, seq);
+    filmcraft_project::plugin::set_scanned(Vec::new());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(after, before, "the old version's previews are not the new one's");
 }

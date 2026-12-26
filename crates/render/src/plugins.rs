@@ -70,6 +70,16 @@ pub trait PluginInstance: Send {
     fn values_pending(&self) -> bool {
         false
     }
+    /// How many channels of a bus it writes (a mono plug-in fills a pair); those past it pass
+    /// through undelayed, so with latency they would be out of sync with the rest.
+    fn output_channels(&self) -> usize {
+        usize::MAX
+    }
+    /// Why the last [`Self::process`] call left its input as it was (the plug-in failed that block,
+    /// for now: a later block may run). `None` when it processed.
+    fn block_failure(&self) -> Option<&str> {
+        None
+    }
     /// Why it no longer processes (a failed restart): its audio passes through for good. `None`
     /// while it runs.
     fn failure(&self) -> Option<&str> {
@@ -133,6 +143,25 @@ pub struct PluginEffect {
     /// The instance stopped processing for good ([`PluginInstance::failure`]): kept only to be
     /// shut down, its audio passing through like a missing plug-in's.
     failed: bool,
+    /// Room for the reason of [`Self::failed`], made with the effect, so noting a failure while
+    /// processing does not allocate.
+    failure_text: String,
+    /// A block was left unprocessed since the render was last told
+    /// ([`AudioEffect::take_dry_block`]), and why (written into room made beforehand).
+    dry_pending: bool,
+    dry_text: String,
+}
+
+/// Writes `name: why` into `text` within the room it has (cut at a character boundary rather
+/// than grown: called while processing, where nothing allocates).
+fn write_reason(text: &mut String, name: &str, why: &str) {
+    text.clear();
+    let room = text.capacity();
+    for part in [name, ": ", why] {
+        let left = room - text.len();
+        let end = (0..=part.len().min(left)).rev().find(|&i| part.is_char_boundary(i)).unwrap_or(0);
+        text.push_str(&part[..end]);
+    }
 }
 
 impl PluginEffect {
@@ -162,16 +191,39 @@ impl PluginEffect {
         }
         inst.refresh_latency();
         self.note_failure();
+        self.refuse_partial_width();
     }
 
-    /// Takes the instance's permanent failure, once, as the reason it passes through.
+    /// A plug-in with latency that writes fewer channels than its bus has (a stereo plug-in on a
+    /// 5.1 clip) would leave the others undelayed, out of sync with what it wrote: its audio
+    /// passes through instead, with the reason (written into room made beforehand, as
+    /// [`Self::note_failure`]). The instance is kept (it works) and pooled when the chain ends.
+    fn refuse_partial_width(&mut self) {
+        if self.failed {
+            return;
+        }
+        let Some(inst) = self.instance.as_ref() else { return };
+        if inst.latency() == 0 || inst.output_channels() >= self.key.3 {
+            return;
+        }
+        let name = filmcraft_project::find_effect(&self.key.0).map_or(self.key.0.as_str(), |d| d.name);
+        let mut text = std::mem::take(&mut self.failure_text);
+        write_reason(&mut text, name, "it has latency but writes fewer channels than this audio has, which would leave the others out of sync");
+        self.why = Some(text);
+        self.failed = true;
+    }
+
+    /// Takes the instance's permanent failure, once, as the reason it passes through. Called
+    /// from `process`: written into room made beforehand, so it does not allocate.
     fn note_failure(&mut self) {
         if self.failed {
             return;
         }
         let Some(why) = self.instance.as_ref().and_then(|i| i.failure()) else { return };
         let name = filmcraft_project::find_effect(&self.key.0).map_or(self.key.0.as_str(), |d| d.name);
-        self.why = Some(format!("{name}: {why}"));
+        let mut text = std::mem::take(&mut self.failure_text);
+        write_reason(&mut text, name, why);
+        self.why = Some(text);
         self.failed = true;
     }
 }
@@ -247,6 +299,7 @@ impl AudioEffect for PluginEffect {
         }
         self.process_blocks(channels);
         self.note_failure();
+        self.refuse_partial_width();
     }
     fn latency(&self) -> usize {
         if self.failed {
@@ -269,11 +322,31 @@ impl AudioEffect for PluginEffect {
         }
         self.why.as_deref().map(|why| (self.key.0.as_str(), why))
     }
+    fn hosted_effect(&self) -> Option<&str> {
+        Some(&self.key.0)
+    }
+    fn take_dry_block(&mut self) -> Option<(&str, &str)> {
+        if !std::mem::take(&mut self.dry_pending) {
+            return None;
+        }
+        Some((self.key.0.as_str(), self.dry_text.as_str()))
+    }
 }
 
 impl PluginEffect {
     fn process_blocks(&mut self, channels: &mut [&mut [f32]]) {
         let Some(inst) = self.instance.as_mut() else { return };
+        let (dry_pending, dry_text) = (&mut self.dry_pending, &mut self.dry_text);
+        let key = &self.key.0;
+        let mut note_dry = |inst: &dyn PluginInstance| {
+            if let Some(why) = inst.block_failure()
+                && !*dry_pending
+            {
+                let name = filmcraft_project::find_effect(key).map_or(key.as_str(), |d| d.name);
+                write_reason(dry_text, name, why);
+                *dry_pending = true;
+            }
+        };
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         if n == 0 {
             return;
@@ -281,6 +354,7 @@ impl PluginEffect {
         if channels.iter().all(|c| c.len() == n) && n <= MAX_BLOCK {
             // the chain's own blocks: as they are
             inst.process(channels);
+            note_dry(inst.as_ref());
             return;
         }
         // longer or uneven: MAX_BLOCK pieces of the shortest length, the slices on the stack (no
@@ -294,15 +368,69 @@ impl PluginEffect {
                 *slot = &mut c[at..end];
             }
             inst.process(&mut part[..width]);
+            note_dry(inst.as_ref());
             at = end;
         }
     }
 }
 
 /// Tells `sources` (the render it serves) about each effect of `chain` that passed audio through.
-pub(crate) fn report_pass_throughs(chain: &[Box<dyn AudioEffect>], sources: &dyn crate::SourceProvider) {
-    for (effect, why) in chain.iter().filter_map(|d| d.passing_through()) {
-        sources.plugin_passed_through(effect, why);
+/// Also tells it of each block a running plug-in left unprocessed since the last report.
+pub(crate) fn report_pass_throughs(chain: &mut [Box<dyn AudioEffect>], sources: &dyn crate::SourceProvider) {
+    for d in chain.iter_mut() {
+        if let Some((effect, why)) = d.passing_through() {
+            sources.plugin_passed_through(effect, why);
+        } else if let Some((effect, why)) = d.take_dry_block() {
+            sources.plugin_passed_through(effect, why);
+        }
+    }
+}
+
+/// The prefix of the effect id under which a render is told a plug-in's audio may be out of
+/// sync ([`report_out_of_sync`]), rather than not run.
+pub const OUT_OF_SYNC: &str = "out-of-sync:";
+
+/// Tells `sources` that the hosted plug-ins of `chain` returned audio whose compensation did not
+/// hold: their latency changed again in the request rendered again for it.
+pub(crate) fn report_out_of_sync(chain: &[Box<dyn AudioEffect>], sources: &dyn crate::SourceProvider) {
+    for effect in chain.iter().filter_map(|d| d.hosted_effect()) {
+        let name = filmcraft_project::find_effect(effect).map_or(effect, |d| d.name);
+        sources.plugin_passed_through(
+            &format!("{OUT_OF_SYNC}{effect}"),
+            &format!("{name}: its latency changed again while this part rendered, so its audio may be out of sync"),
+        );
+    }
+}
+
+/// A render attempt's provider: what it is told about plug-ins is held, and passed on only for
+/// the attempt whose audio is kept ([`Self::commit`]); an attempt rendered again says nothing.
+pub(crate) struct Deferred<'a> {
+    inner: &'a dyn crate::SourceProvider,
+    held: Mutex<Vec<(String, String)>>,
+}
+
+impl<'a> Deferred<'a> {
+    pub(crate) fn new(inner: &'a dyn crate::SourceProvider) -> Self {
+        Deferred { inner, held: Mutex::new(Vec::new()) }
+    }
+    /// Passes on what this attempt was told.
+    pub(crate) fn commit(self) {
+        for (effect, why) in self.held.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            self.inner.plugin_passed_through(&effect, &why);
+        }
+    }
+}
+
+impl crate::SourceProvider for Deferred<'_> {
+    fn source(&self, item: filmcraft_project::ItemId) -> Option<filmcraft_media::SharedSource> {
+        self.inner.source(item)
+    }
+    fn plugin_passed_through(&self, effect: &str, why: &str) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        // allocates only the first time per effect
+        if !held.iter().any(|(e, _)| e == effect) {
+            held.push((effect.to_string(), why.to_string()));
+        }
     }
 }
 
@@ -419,7 +547,19 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
     // values are read in the units the project saved them in
     let saved = saved_descriptor(e);
     let params = layout_params.into_iter().map(|p| saved.and_then(|s| s.param(&p.id)).cloned().unwrap_or(p)).collect();
-    let mut fx = PluginEffect { key, params, index, sent, instance, why: why_passing, failed: false };
+    let room = filmcraft_project::find_effect(&key.0).map_or(key.0.len(), |d| d.name.len()) + 160;
+    let mut fx = PluginEffect {
+        key,
+        params,
+        index,
+        sent,
+        instance,
+        why: why_passing,
+        failed: false,
+        failure_text: String::with_capacity(room),
+        dry_pending: false,
+        dry_text: String::with_capacity(room),
+    };
     // a pooled instance holds another clip's values: send every value again
     if let Some(inst) = fx.instance.as_mut() {
         for (i, v) in fx.sent.iter().enumerate() {
@@ -501,6 +641,9 @@ mod tests {
             instance: Some(Box::new(Recorder(sent.clone()))),
             why: None,
             failed: false,
+            failure_text: String::new(),
+            dry_pending: false,
+            dry_text: String::new(),
         };
         let mut e = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
         e.params.clear();
@@ -525,7 +668,7 @@ mod tests {
         };
         filmcraft_project::plugin::remember(&d);
         let e = filmcraft_project::find_effect(&d.effect_id()).unwrap().instance();
-        let chain: Vec<Box<dyn AudioEffect>> = vec![Box::new(instantiate(&e, 48_000, 2))]; // not scanned
+        let mut chain: Vec<Box<dyn AudioEffect>> = vec![Box::new(instantiate(&e, 48_000, 2))]; // not scanned
         struct Render(Mutex<Vec<(String, String)>>);
         impl crate::SourceProvider for Render {
             fn source(&self, _: filmcraft_project::ItemId) -> Option<filmcraft_media::SharedSource> {
@@ -538,7 +681,7 @@ mod tests {
         // two renders run the same (cached) chain: each hears of it, whichever built it
         for _ in 0..2 {
             let render = Render(Mutex::new(Vec::new()));
-            report_pass_throughs(&chain, &render);
+            report_pass_throughs(&mut chain, &render);
             let told = render.0.into_inner().unwrap();
             assert!(told.len() == 1 && told[0].0 == e.effect && told[0].1.contains("not found"), "{told:?}");
         }

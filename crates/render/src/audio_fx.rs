@@ -476,8 +476,10 @@ pub(crate) fn process_for_source(
     process_try(item, a0, n, sr, read, source, sources, true)
 }
 
-/// [`process_for_source`]; `continue_cached`: a cached chain may continue the request (false: a
-/// chain is built for it).
+/// [`process_for_source`]. A plug-in whose latency changed during the request left its output
+/// offset from the timeline: the request is processed again (once) by a chain built for the new
+/// total. What the render is told about plug-ins comes from the attempt whose audio is returned;
+/// when the latency changed in the second attempt too, the plug-ins are reported out of sync.
 #[allow(clippy::too_many_arguments)]
 fn process_try(
     item: &TrackItem,
@@ -489,6 +491,50 @@ fn process_try(
     sources: &dyn crate::SourceProvider,
     continue_cached: bool,
 ) -> Vec<Vec<f32>> {
+    if !continue_cached {
+        // (a second attempt always returns its audio)
+        return process_once(item, a0, n, sr, read, source, sources, false).unwrap_or_default();
+    }
+    let held = crate::plugins::Deferred::new(sources);
+    match process_once(item, a0, n, sr, read, source, &held, true) {
+        Some(out) => {
+            held.commit();
+            out
+        }
+        None => process_try(item, a0, n, sr, read, source, sources, false),
+    }
+}
+
+/// Chains [`process_once`] refused (built-in effects past the latency limit), by
+/// [`refusal_key`]: not built again for every request.
+fn refused_chains() -> &'static Mutex<std::collections::HashSet<u64>> {
+    static R: std::sync::OnceLock<Mutex<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// The key a refused chain is remembered under: its structure and its values at `t` (`None` when
+/// keyframed: the refusal may not hold at another time).
+fn refusal_key(item: &TrackItem, sr: u32, width: usize, t: Tick) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (item.id.0, structure_hash(item), sr, width, values_key(item, t)?).hash(&mut h);
+    Some(h.finish())
+}
+
+/// One attempt of [`process_try`]; `continue_cached`: a cached chain may continue the request
+/// (false: a chain is built for it). `None`: a latency changed during this first attempt, which
+/// is to be processed again.
+#[allow(clippy::too_many_arguments)]
+fn process_once(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+    sources: &dyn crate::SourceProvider,
+    continue_cached: bool,
+) -> Option<Vec<Vec<f32>>> {
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = if !continue_cached {
@@ -508,6 +554,13 @@ fn process_try(
         None => {
             let act = active(item);
             let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
+            // built-in effects past the limit by themselves: refused, as the mixer refuses such a
+            // graph (silence), before any read-ahead is sized for them
+            let refusal = refusal_key(item, sr, width, mt);
+            let refused = || vec![vec![0.0f32; n]; width];
+            if refusal.is_some_and(|k| refused_chains().lock().unwrap_or_else(|e| e.into_inner()).contains(&k)) {
+                return Some(refused());
+            }
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
             for (e, m) in &act {
@@ -526,6 +579,20 @@ fn process_try(
                 bypassed_for = Some(values_key(item, mt));
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
+            if latency > limit {
+                log::warn!(
+                    "a clip's audio effects add {latency} samples of latency, more than the {} s compensated: the clip is silent",
+                    crate::mixer::MAX_GRAPH_LATENCY_S
+                );
+                if let Some(k) = refusal {
+                    let mut r = refused_chains().lock().unwrap_or_else(|e| e.into_inner());
+                    if r.len() >= 64 {
+                        r.clear();
+                    }
+                    r.insert(k);
+                }
+                return Some(refused());
+            }
             // at least the chain's latency: the samples it holds back at the start are from
             // before `a0`, not the opening of the request (a plug-in may report more than the
             // effects' pre-roll)
@@ -537,7 +604,7 @@ fn process_try(
     };
     let in0 = chain.next_out + chain.latency as i64;
     run(&mut chain, item, in0, &mut input, sr);
-    crate::plugins::report_pass_throughs(&chain.fx, sources);
+    crate::plugins::report_pass_throughs(&mut chain.fx, sources);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
     // a plug-in whose latency changed (a setting, a restart) during the request left its output
@@ -545,9 +612,11 @@ fn process_try(
     // ahead, for the new total; that chain serves the next request
     if chain.fx.iter().map(|d| d.latency()).sum::<usize>() != chain.latency {
         if continue_cached {
-            return process_try(item, a0, n, sr, read, source, sources, false);
+            return None;
         }
-        return out;
+        // changed again in the attempt made for it: returned, but said to be out of sync
+        crate::plugins::report_out_of_sync(&chain.fx, sources);
+        return Some(out);
     }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
@@ -558,7 +627,7 @@ fn process_try(
     if c.len() > 256 {
         c.clear();
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]

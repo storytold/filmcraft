@@ -138,6 +138,15 @@ pub trait AudioEffect: Send {
     fn passing_through(&self) -> Option<(&str, &str)> {
         None
     }
+    /// For a hosted plug-in that left a block's audio unprocessed since it was last asked (the
+    /// plug-in failed that block, not for good): its effect id and why, once. `None` otherwise.
+    fn take_dry_block(&mut self) -> Option<(&str, &str)> {
+        None
+    }
+    /// For a hosted plug-in: its effect id (whether it runs or not). `None` for built-in effects.
+    fn hosted_effect(&self) -> Option<&str> {
+        None
+    }
     /// Stops processing (a hosted plug-in the mix cannot compensate): its audio passes through
     /// from now on, and [`Self::passing_through`] says `why`. False for an effect that cannot.
     fn bypass(&mut self, _why: &str) -> bool {
