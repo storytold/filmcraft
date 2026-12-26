@@ -357,17 +357,25 @@ fn the_window_follows_its_effect_and_closes_with_it() {
     let id = listed.id.as_str();
     let (mut d, clip) = Driver::with_clip_plugin(id);
     let button = format!("effectControls.effect.{id}.openEditor");
+    // the plug-in after a limiter: [limiter, plug-in]
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "hard_limiter"}));
+    d.exec("effects.remove", json!({"clip": clip, "index": d.clip_index(clip, id)}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": id}));
+    d.frames(3);
     d.click(&button);
     let w = opened(0);
 
-    // an effect removed before it: the window stays on it
-    d.exec("effects.apply", json!({"clips": [clip], "effect": "hard_limiter"}));
-    d.exec("effects.apply", json!({"clips": [clip], "effect": id}));
-    d.frames(2);
+    // the effect before it removed: its place changes and the window stays on it
     let limiter = d.clip_index(clip, "hard_limiter");
+    assert!(limiter < d.clip_index(clip, id));
     d.exec("effects.remove", json!({"clip": clip, "index": limiter}));
     d.frames(2);
     assert!(!w.dropped.load(Ordering::SeqCst));
+    w.events.value(1, 0.25);
+    d.frames(40);
+    assert!((d.value(clip, id, "1") - -45.0).abs() < 1e-9, "{}", d.value(clip, id, "1"));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": id}));
+    d.frames(2);
 
     // removing the effect closes it
     let at = d.clip_index(clip, id);
