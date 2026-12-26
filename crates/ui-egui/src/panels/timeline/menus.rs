@@ -415,7 +415,11 @@ fn edit_point_nodes(app: &FilmcraftApp, target: EditPointTarget) -> Vec<Node> {
             let clip = clip.filter(|_| kind != "roll" || (target.left.is_some() && target.right.is_some()));
             let out = edge == filmcraft_edit::Edge::Out;
             let current = selected.is_some_and(|ep| Some(ep.clip) == clip && ep.out == out && serde_json::to_value(ep.kind).ok() == Some(json!(kind)));
-            let params = clip.map_or_else(|| json!({}), |c| json!({"clip": c.0, "edge": if out { "out" } else { "in" }, "kind": kind}));
+            // a row's id is its command and parameters, so a disabled row says its edge and kind too
+            let mut params = json!({"edge": if out { "out" } else { "in" }, "kind": kind});
+            if let Some(c) = clip {
+                params["clip"] = json!(c.0);
+            }
             Node::from(
                 Item::new(CommandRef::with_params("trim.selectEditPoint", params), I18N.t(lang(), label).to_string())
                     .enabled(clip.is_some())
