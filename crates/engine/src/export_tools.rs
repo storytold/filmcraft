@@ -680,11 +680,12 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         return Ok(id);
     }
     let run = move || {
+        let mark = filmcraft_render::plugins::outcome_mark();
         let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
             .map_err(|e| e.to_string())
             .map(|mut report| {
                 // never a silent success: a plug-in effect that did not run is in the report
-                report.warnings.extend(crate::audio_plugins::export_warnings(&project, seq));
+                report.warnings.extend(crate::audio_plugins::export_warnings(&project, seq, mark));
                 report
             });
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();

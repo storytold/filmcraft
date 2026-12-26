@@ -313,3 +313,36 @@ fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
     *crate::audio_plugins::data_dir().lock().unwrap() = None;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn export_warnings_say_what_the_render_did_not_what_the_scan_says_afterwards() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let e = s
+        .project
+        .sequence(seq)
+        .unwrap()
+        .all_tracks()
+        .flat_map(|t| t.items.iter())
+        .flat_map(|c| c.effects.iter())
+        .find(|e| e.effect == "plugin:clap:test.engine-gain")
+        .unwrap()
+        .clone();
+    // while the render runs, the plug-in is not installed: its chain passes the audio through
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
+    let mark = filmcraft_render::plugins::outcome_mark();
+    drop(filmcraft_render::plugins::instantiate(&e, 48_000, 2));
+    // installed again before the report is written: the report still says what the render did
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let warnings = crate::audio_plugins::export_warnings(&s.project, seq, mark);
+    assert!(warnings.len() == 1 && warnings[0].contains("Engine Test Gain"), "{warnings:?}");
+    // and a render whose chains ran it says nothing, whatever the scan says afterwards
+    let mark = filmcraft_render::plugins::outcome_mark();
+    drop(filmcraft_render::plugins::instantiate(&e, 48_000, 2));
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
+    assert!(crate::audio_plugins::export_warnings(&s.project, seq, mark).is_empty());
+}

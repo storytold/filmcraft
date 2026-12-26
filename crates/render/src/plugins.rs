@@ -246,6 +246,40 @@ fn start(
 /// What a host answers when the descriptor it was given is no longer the scan's entry.
 pub const LIST_CHANGED: &str = "the plug-in list changed while starting it";
 
+/// The last time each plug-in effect was started as a pass-through (it did not run), with why:
+/// what a render says about its own chains, whatever the scan says afterwards. One entry per
+/// effect id, so a long render never loses its own record to others.
+struct Outcomes {
+    next: u64,
+    by_effect: HashMap<String, (u64, String)>,
+}
+
+fn outcomes() -> &'static Mutex<Outcomes> {
+    static O: OnceLock<Mutex<Outcomes>> = OnceLock::new();
+    O.get_or_init(|| Mutex::new(Outcomes { next: 0, by_effect: HashMap::new() }))
+}
+
+fn passed_through(effect: &str, reason: String) {
+    let mut o = outcomes().lock().unwrap_or_else(|x| x.into_inner());
+    let n = o.next;
+    o.next += 1;
+    o.by_effect.insert(effect.to_string(), (n, reason));
+}
+
+/// A point in the pass-through record: [`passed_through_since`] it lists what was started after.
+pub fn outcome_mark() -> u64 {
+    outcomes().lock().unwrap_or_else(|x| x.into_inner()).next
+}
+
+/// The plug-in effects started as a pass-through since `mark`, as (effect id, latest why),
+/// sorted by id.
+pub fn passed_through_since(mark: u64) -> Vec<(String, String)> {
+    let o = outcomes().lock().unwrap_or_else(|x| x.into_inner());
+    let mut out: Vec<(String, String)> = o.by_effect.iter().filter(|(_, (n, _))| *n >= mark).map(|(id, (_, why))| (id.clone(), why.clone())).collect();
+    out.sort();
+    out
+}
+
 /// The chain effect for a plug-in effect instance: a running instance, or a pass-through that
 /// records why the plug-in could not run.
 pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> PluginEffect {
@@ -269,12 +303,17 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
     let (layout_desc, instance) = match (pooled, exec) {
         (Some(inst), Some(d)) => (Some(d), Some(inst)),
         (_, None) => {
-            // not scanned: pass through; the reason comes from `missing_reason`
+            // not scanned: pass through, and say so now (the scan may change before anyone asks)
+            let why = filmcraft_project::plugin::missing_reason(&e.effect, saved_descriptor(e))
+                .unwrap_or_else(|| format!("{} is not in your scanned plug-ins", e.effect));
+            passed_through(&e.effect, why);
             (saved_descriptor(e).cloned().or_else(|| filmcraft_project::plugin::descriptor(&e.effect)), None)
         }
         (None, Some(d)) => match host() {
             None => {
-                filmcraft_project::plugin::set_failure(&e.effect, Some(format!("{} ({}): plug-ins cannot be hosted in this build", d.name, d.format.name())));
+                let why = format!("{} ({}): plug-ins cannot be hosted in this build", d.name, d.format.name());
+                passed_through(&e.effect, why.clone());
+                filmcraft_project::plugin::set_failure(&e.effect, Some(why));
                 (Some(d), None)
             }
             Some(h) => match start(&*h, e, d, sample_rate, channels) {
@@ -284,7 +323,9 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
                 }
                 (d, Err(why)) => {
                     log::warn!("audio plug-in {}: {why}", d.name);
-                    filmcraft_project::plugin::set_failure(&e.effect, Some(format!("{} ({}): {why}", d.name, d.format.name())));
+                    let why = format!("{} ({}): {why}", d.name, d.format.name());
+                    passed_through(&e.effect, why.clone());
+                    filmcraft_project::plugin::set_failure(&e.effect, Some(why));
                     (Some(d), None)
                 }
             },
