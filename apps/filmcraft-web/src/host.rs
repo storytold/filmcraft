@@ -175,8 +175,9 @@ pub struct Saves {
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
     /// The host's project opens still running, each with the write order its bytes arrived at:
-    /// a failed save of that file written before it is not handed over while the open runs, and
-    /// is dropped once an open of it succeeds.
+    /// a failed save of that file written before it is not handed over while the open runs. Once
+    /// an open of it succeeds, every save of that file written before the project was installed
+    /// is dropped, including one the outgoing project wrote while the open was running.
     opens: Rc<RefCell<Vec<HostOpen>>>,
     /// The id the next host open gets.
     next_open: Rc<std::cell::Cell<u64>>,
@@ -232,32 +233,6 @@ impl Bridge {
         *self.saves.host_document.borrow_mut() = Some(path.to_string());
     }
 
-    /// The host sent newer bytes for `path`: until the open ends, a failed save of that file
-    /// written before now is not handed over, so its older bytes can't land on the newer project.
-    /// Returns the open's id for [`Self::settled_host_open`].
-    fn superseded_by_host(&self, path: &str) -> u64 {
-        let id = self.saves.next_open.get();
-        self.saves.next_open.set(id.wrapping_add(1));
-        let before = self.saves.next_seq.get();
-        self.saves.opens.borrow_mut().push(HostOpen { id, name: base_name(path).to_string(), before });
-        id
-    }
-
-    /// Host open `id` ended. Opened, the failed saves of that file written before its bytes arrived
-    /// are older than the project now open: they are dropped instead of retried over it. Refused,
-    /// they stay queued for retry, unless another open of the same file covers them. Saves written
-    /// after the bytes arrived are never touched.
-    fn settled_host_open(&self, id: u64, opened: bool) {
-        let open = {
-            let mut opens = self.saves.opens.borrow_mut();
-            let Some(at) = opens.iter().position(|o| o.id == id) else { return };
-            opens.remove(at)
-        };
-        if opened {
-            self.saves.pending.borrow_mut().retain(|save| !open.covers(save));
-        }
-    }
-
     /// The save queue shared with the web app.
     pub fn saves(&self) -> Saves {
         self.saves.clone()
@@ -275,6 +250,36 @@ impl Bridge {
 }
 
 impl Saves {
+    /// The host sent newer bytes for `path`: until the open ends, a failed save of that file
+    /// written before now is not handed over, so its older bytes can't land on the newer project.
+    /// Returns the open's id for [`Self::settled_host_open`].
+    fn superseded_by_host(&self, path: &str) -> u64 {
+        let id = self.next_open.get();
+        self.next_open.set(id.wrapping_add(1));
+        let before = self.next_seq.get();
+        self.opens.borrow_mut().push(HostOpen { id, name: base_name(path).to_string(), before });
+        id
+    }
+
+    /// Host open `id` ended; called in the UI action that installed (or refused) the project.
+    /// Opened, every save of that file written before now belongs to an older project: the ones
+    /// before the bytes arrived and the ones the outgoing project wrote while the open ran (its
+    /// project is replaced only now). They are dropped, retried or not yet handed over, instead
+    /// of landing on the project now open. Refused, they stay queued for retry, unless another
+    /// open of the same file covers them. Saves written after now are never touched.
+    fn settled_host_open(&self, id: u64, opened: bool) {
+        let open = {
+            let mut opens = self.opens.borrow_mut();
+            let Some(at) = opens.iter().position(|o| o.id == id) else { return };
+            opens.remove(at)
+        };
+        if opened {
+            let installed = HostOpen { before: self.next_seq.get(), ..open };
+            self.pending.borrow_mut().retain(|save| !installed.covers(save));
+            self.written.borrow_mut().retain(|(path, seq)| !(base_name(path) == installed.name && *seq < installed.before));
+        }
+    }
+
     /// Queue writes for delivery after the session has finished its commands.
     pub fn install(&self) {
         let saves = self.clone();
@@ -410,20 +415,18 @@ fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
         }
         let bytes = array.to_vec();
         let path = format!("/projects/{name}");
-        let open = bridge.superseded_by_host(&path);
+        let saves = bridge.saves();
+        let open = saves.superseded_by_host(&path);
         let opened = bridge.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match crate::import::open_project_bytes(path.clone(), bytes).await {
+            // Settled in the action that installs the project, so a Save the outgoing project
+            // writes before then is never retried over it.
+            let settle = move |ok: bool| saves.settled_host_open(open, ok);
+            match crate::import::open_project_bytes(path.clone(), bytes, settle).await {
                 // The host has this file as the document now: a Save of it goes out under its
                 // own name (`saveAs: false`).
-                Ok(_) => {
-                    opened.settled_host_open(open, true);
-                    opened.opened_document(&path);
-                }
-                Err(e) => {
-                    opened.settled_host_open(open, false);
-                    crate::post(move |w, _| w.app.status(e));
-                }
+                Ok(_) => opened.opened_document(&path),
+                Err(e) => crate::post(move |w, _| w.app.status(e)),
             }
         });
     } else {
@@ -454,7 +457,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Arc;
 
-    use super::{HostOpen, PendingSave, is_caption_sidecar_of, is_media_dependency, retire_older_saves};
+    use super::{HostOpen, PendingSave, Saves, is_caption_sidecar_of, is_media_dependency, retire_older_saves};
 
     #[test]
     fn a_delivered_save_retires_older_retries_for_its_path() {
@@ -490,6 +493,35 @@ mod tests {
         assert!(open.covers(&save("/projects/old/reel.fcproj", 0)), "the host knows the file by its name");
         assert!(!open.covers(&save("/projects/reel.fcproj", 5)), "a save written after the bytes arrived");
         assert!(!open.covers(&save("/projects/other.fcproj", 1)));
+    }
+
+    #[test]
+    fn an_opened_host_project_drops_saves_the_outgoing_project_wrote_while_it_opened() {
+        let saves = Saves::default();
+        let save = |path: &str, seq| PendingSave { path: path.to_string(), bytes: Arc::from(&[1u8][..]), seq };
+        let open = saves.superseded_by_host("/projects/reel.fcproj");
+        // While the open runs, the outgoing project saves under the same name: one hand-over is
+        // refused and retained, one is still waiting for the next flush.
+        saves.next_seq.set(3);
+        saves.pending.borrow_mut().extend([save("/projects/reel.fcproj", 0), save("/projects/reel.fcproj", 1), save("/exports/reel.mov", 2)]);
+        saves.written.borrow_mut().push(("/projects/reel.fcproj".to_string(), 2));
+        saves.settled_host_open(open, true);
+        let pending: Vec<_> = saves.pending.borrow().iter().map(|s| s.path.clone()).collect();
+        assert_eq!(pending, ["/exports/reel.mov"], "no save of the replaced project is retried over the new one");
+        assert!(saves.written.borrow().is_empty());
+        // A save after the project was installed is the new project's own.
+        saves.wrote("/projects/reel.fcproj");
+        assert_eq!(saves.written.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_host_project_keeps_the_saves_queued() {
+        let saves = Saves::default();
+        let open = saves.superseded_by_host("/projects/reel.fcproj");
+        saves.pending.borrow_mut().push_back(PendingSave { path: "/projects/reel.fcproj".to_string(), bytes: Arc::from(&[1u8][..]), seq: 0 });
+        saves.settled_host_open(open, false);
+        assert_eq!(saves.pending.borrow().len(), 1);
+        assert!(saves.opens.borrow().is_empty());
     }
 
     #[test]

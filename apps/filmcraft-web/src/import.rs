@@ -248,16 +248,19 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
 /// Open a `.fcproj` file picked or dropped by the user.
 pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
     let buf = JsFuture::from(file.array_buffer()).await.map_err(|e| format!("{e:?}"))?;
-    open_project_bytes(format!("/projects/{}", file.name()), js_sys::Uint8Array::new(&buf).to_vec()).await
+    open_project_bytes(format!("/projects/{}", file.name()), js_sys::Uint8Array::new(&buf).to_vec(), |_| {}).await
 }
 
 /// Open a `.fcproj` handed over as bytes (a host's `filmcraft:open`) at a virtual `/projects/`
 /// path, like a picked or dropped project: into the file table, then `file.open`. Both wait for the
 /// UI thread, which hands over what was saved before first: that may be at the same path.
-pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, String> {
+/// `settled` hears, in the same UI action, whether the project was installed.
+pub async fn open_project_bytes(path: String, bytes: Vec<u8>, settled: impl FnOnce(bool) + 'static) -> Result<Value, String> {
     on_ui(move |w, _| {
         fs::put(&path, bytes);
-        w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())
+        let result = w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string());
+        settled(result.is_ok());
+        result
     })
     .await
 }
