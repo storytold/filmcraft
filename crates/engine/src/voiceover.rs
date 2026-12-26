@@ -198,9 +198,19 @@ impl VoiceOver {
     pub fn recording(&self) -> bool {
         self.rec.is_some()
     }
+    /// Whether the microphone is still being captured: not once the take is stopped and waits to be saved.
+    pub fn capturing(&self) -> bool {
+        self.rec.is_some() && self.pending_stop.is_none()
+    }
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
         self.input.get_or_insert_with(|| Box::new(SyntheticInput::clicks()))
     }
+}
+
+/// The sequence of the open project that a take is being captured for. The take ends at that sequence's playhead, so it
+/// stays open until the take does.
+pub(crate) fn recording_sequence(s: &Session) -> Option<filmcraft_project::ItemId> {
+    s.voiceover.rec.as_ref().filter(|rec| s.voiceover.capturing() && rec.epoch == s.document_epoch).map(|rec| rec.seq)
 }
 
 /// While recording, post the input's peaks since the last call to the live mixer's input meter

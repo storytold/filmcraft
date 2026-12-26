@@ -514,6 +514,10 @@ impl FilmcraftApp {
             // the hook's record of a panic, else the payload of an unwind that did not panic (`injected_fault`)
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
+            // a voice-over take is placed now: with the transport off, the next play would capture it anew
+            if self.session.voiceover.capturing() {
+                self.stop();
+            }
             self.playback.playing = false;
         }
         // Leaving Lined Script leaves Help's practice; its session goes once no example shows in Source either.

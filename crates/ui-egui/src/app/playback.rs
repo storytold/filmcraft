@@ -18,6 +18,17 @@ impl FilmcraftApp {
         self.ui.mode = mode;
     }
 
+    /// Whether a voice-over take records with the transport running. Starting the transport over would capture the
+    /// take anew and lose what was said, and moving the playhead would place its end elsewhere.
+    pub(crate) fn take_running(&self) -> bool {
+        self.playback.playing && self.session.voiceover.capturing()
+    }
+
+    /// What is said to whoever asks for another speed, range or place while [`Self::take_running`].
+    pub(crate) fn take_running_refusal() -> &'static str {
+        tl!("A voice-over is recording: stop the take first.")
+    }
+
     pub fn toggle_play(&mut self, speed: f64) {
         if self.playback.playing {
             self.stop();
@@ -27,6 +38,10 @@ impl FilmcraftApp {
     }
 
     pub fn play(&mut self, speed: f64) {
+        if self.take_running() {
+            self.ui.status = Self::take_running_refusal().into();
+            return;
+        }
         // a live switching pass held open at the last stop ends before the next play records
         panels::multicam::end_held_pass(self);
         self.stop_source();
@@ -375,7 +390,8 @@ impl FilmcraftApp {
         let seq = self.session.active_sequence();
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
         let exporting = self.ui.mode == state::Mode::Export;
-        let looping = self.playback.looping && !exporting;
+        // not while a voice-over take records: starting over at the loop's end would drop what was recorded
+        let looping = self.playback.looping && !exporting && !self.session.voiceover.capturing();
         let (lo, hi) = if exporting {
             panels::export_mode::preview_bounds(self)
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
@@ -627,3 +643,6 @@ mod smooth_playhead_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod voiceover_take_tests;

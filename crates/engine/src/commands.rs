@@ -2833,6 +2833,9 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("sequence.close", "Close Sequence", [], None, r#"{"item":id?}"#, has_seq, |s, p| {
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
+            if crate::voiceover::recording_sequence(s) == Some(id) {
+                return Err(EngineError::Other("A voice-over is recording: stop the take first.".into()));
+            }
             s.state.open_sequences.retain(|x| *x != id);
             if s.state.active_sequence == Some(id) {
                 s.state.active_sequence = s.state.open_sequences.last().copied();
@@ -2843,6 +2846,9 @@ fn build() -> Vec<CommandSpec> {
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
             if !s.state.open_sequences.contains(&id) {
                 return Err(bad("sequence.closeOthers", "that sequence is not open"));
+            }
+            if crate::voiceover::recording_sequence(s).is_some_and(|rec| rec != id && s.state.open_sequences.contains(&rec)) {
+                return Err(EngineError::Other("A voice-over is recording: stop the take first.".into()));
             }
             let closed = s.state.open_sequences.len().saturating_sub(1);
             s.state.open_sequences = vec![id];

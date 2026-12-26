@@ -311,6 +311,26 @@ pub fn invoke_with_paste(
     route(app, ctx, id, params, pasted)
 }
 
+/// Whether the command would start a running voice-over take's capture over, or move the playhead under it: another
+/// speed, a marked range, a seek, or the host's own restart of the capture. Play/Stop, Stop and the frame and edit
+/// steps end the take first, and are left alone, as are the Source monitor's transport and marks.
+fn breaks_a_take(app: &FilmcraftApp, id: &str, params: &Value) -> bool {
+    let moves = matches!(
+        id,
+        "playback.forward"
+            | "playback.reverse"
+            | "playback.slowForward"
+            | "playback.slowReverse"
+            | "playback.inToOut"
+            | "playback.toOut"
+            | "playback.inToOutPreroll"
+            | "playhead.start"
+            | "playhead.end"
+    ) || id.starts_with("markers.goTo");
+    let source = targets_source(app, params) || params.get("target").and_then(Value::as_str) == Some("source");
+    matches!(id, "playhead.set" | "audio.voiceover.sync") || (moves && !source)
+}
+
 /// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and
 /// Copy. Select All and Paste have their own routes.
 fn text_field_chord(id: &str) -> Option<craft::keymap::Chord> {
@@ -745,6 +765,9 @@ fn route_command(
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     app.ui.project_panel.sync_project(&app.session.project_instance);
+    if app.take_running() && breaks_a_take(app, id, &params) {
+        return Err(FilmcraftApp::take_running_refusal().into());
+    }
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }

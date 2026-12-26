@@ -1035,6 +1035,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         }
         "ui.playback" => {
             match s("action").unwrap_or("toggle") {
+                "play" if app.take_running() => return err(FilmcraftApp::take_running_refusal()),
                 "play" => app.play(p.get("speed").and_then(Value::as_f64).unwrap_or(1.0)),
                 "stop" => app.stop(),
                 _ => app.toggle_play(1.0),
