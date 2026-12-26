@@ -128,7 +128,7 @@ pub fn prepare(app: &mut FilmcraftApp) {
         let project = match &app.eyedropper.snapshot {
             Some((asked, project)) if *asked == key => Arc::clone(project),
             _ => {
-                let mut project = (*app.session.project).clone();
+                let mut project = (**app.session.project).clone();
                 if let Some(effect) = project
                     .sequence_mut(seq)
                     .and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip)))

@@ -95,11 +95,11 @@ fn run(movie: &Path, out: &Path) -> Run {
     s.previews.set_dir(Some(out.join("previews")));
     // an effect: the clip is rendered for the export, and its span wants a render preview
     let clip = {
-        let mut p = (*s.project).clone();
+        let mut p = (**s.project).clone();
         let it = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
         it.effects.push(find_effect("tint").unwrap().instance());
         let id = it.id;
-        s.project = Arc::new(p);
+        s.set_project(Arc::new(p));
         id
     };
     let play = |s: &mut crate::Session, frames: [i64; 2]| frames.map(|f| frame_rgba(s, f, 1.0).2);

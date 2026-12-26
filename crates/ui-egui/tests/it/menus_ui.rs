@@ -375,7 +375,7 @@ fn project_display_does_not_follow_a_switch_to_another_sequence() {
     let before = d.app().session.project.clone();
     d.click("projectSettings.ok");
     assert!(d.dialog_open());
-    assert_eq!(*d.app().session.project, *before);
+    assert_eq!(**d.app().session.project, *before);
 }
 
 #[test]
@@ -392,7 +392,7 @@ fn project_display_rejects_a_reused_sequence_id_in_a_new_project() {
     assert_eq!(replace(&mut d), original);
     let before = d.app().session.project.clone();
     d.click("projectSettings.ok");
-    assert_eq!(*d.app().session.project, *before);
+    assert_eq!(**d.app().session.project, *before);
     assert!(d.dialog_open());
 }
 
@@ -410,7 +410,7 @@ fn project_display_rejects_a_reused_sequence_id_after_undo() {
     let before = d.app().session.project.clone();
     d.click("projectSettings.ok");
     assert!(d.dialog_open());
-    assert_eq!(*d.app().session.project, *before);
+    assert_eq!(**d.app().session.project, *before);
 }
 
 #[test]

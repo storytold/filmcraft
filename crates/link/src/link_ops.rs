@@ -557,7 +557,6 @@ fn delete_stale_previews(session: &Session, media: ItemId) -> usize {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use crate::fixtures::ProjectMut as _;
     use crate::fixtures::{linked_offline, record};
 
     fn offline(session: &mut Session, name: &str) -> ItemId {
@@ -592,13 +591,13 @@ mod tests {
         );
         assert!(has_dependents(&session.project, media), "a subclip is a dependent");
         assert!(!has_dependents(&session.project, sub), "nothing points at the subclip");
-        let mut project = (*session.project).clone();
+        let mut project = (**session.project).clone();
         assert_eq!(swap_back(&mut project, media, nested).unwrap(), 1);
         let kept = project.item(media).expect("the subclip's parent must stay");
         assert!(!kept.metadata.contains_key(LINK_KEY), "the link record goes");
         assert!(project.item(sub).is_some());
         // Without the subclip the item goes, as before.
-        let mut project = (*session.project).clone();
+        let mut project = (**session.project).clone();
         project.items.remove(&sub);
         assert_eq!(swap_back(&mut project, media, nested).unwrap(), 1);
         assert!(project.item(media).is_none());

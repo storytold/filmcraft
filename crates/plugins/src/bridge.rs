@@ -74,8 +74,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One undo or redo step: label, project, and the id of the command that made it.
-type Step = (String, Arc<Project>, Option<String>);
+/// One undo or redo step: label, project, the id of the command that made it, and the display peer.
+type Step = filmcraft_engine::HistoryStep;
 
 /// The document as a scope found it.
 pub struct Checkpoint {
@@ -406,7 +406,7 @@ fn fold_steps(s: &mut Session, before: usize) {
     if after > before.saturating_add(1)
         && let (Some(first), Some(last)) = (s.history.undo.get(before), s.history.undo.last())
     {
-        let folded = (last.0.clone(), Arc::clone(&first.1), first.2.clone());
+        let folded = (last.0.clone(), Arc::clone(&first.1), first.2.clone(), None);
         s.history.undo.truncate(before);
         s.history.undo.push(folded);
     }

@@ -110,7 +110,7 @@ fn a_format_still_imports_after_another_project_is_opened() {
     let host = PluginHost::start(&mut session, HostConfig::default()).unwrap();
     common::install(&host, &raw_package());
     assert!(import(&mut session, &file).is_ok());
-    session.execute("file.open", json!({"path": other})).unwrap();
+    session.execute("file.open", json!({"path": other, "force": true})).unwrap();
     assert!(import(&mut session, &file).is_ok(), "opening a project dropped the plug-in's formats");
     let _ = std::fs::remove_dir_all(&dir);
 }

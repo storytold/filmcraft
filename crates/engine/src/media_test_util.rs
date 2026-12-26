@@ -127,7 +127,7 @@ pub fn subclip_chain(start_frame: i64, end_frame: i64) -> (Session, ItemId, Item
     let it = s.project.item(subclip).unwrap();
     let label = it.label;
     let ItemKind::Subclip { range, restrict_trims, .. } = it.kind.clone() else { panic!("Make Subclip makes a subclip") };
-    let nested = Arc::make_mut(&mut s.project).add_item("Nested", label, ItemKind::Subclip { parent: subclip, range, restrict_trims }, None);
+    let nested = s.project_mut().add_item("Nested", label, ItemKind::Subclip { parent: subclip, range, restrict_trims }, None);
     (s, media, subclip, nested)
 }
 

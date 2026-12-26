@@ -451,21 +451,6 @@ pub struct History {
 }
 
 impl History {
-    /// Select `selection` when undo or redo switches to `snapshot` (a project in `undo` or `redo`).
-    /// Replaces an earlier entry for `snapshot` and forgets entries whose snapshot left both stacks.
-    pub fn remember_selection(&mut self, snapshot: &Arc<Project>, selection: Vec<ClipId>) {
-        let (undo, redo) = (&self.undo, &self.redo);
-        self.selection_memo
-            .retain(|(kept, _)| !Arc::ptr_eq(kept, snapshot) && undo.iter().chain(redo.iter()).any(|(_, project, ..)| Arc::ptr_eq(project, kept)));
-        self.selection_memo.push((Arc::clone(snapshot), selection));
-    }
-
-    /// The selection remembered for `snapshot`, which is not remembered again.
-    fn take_selection(&mut self, snapshot: &Arc<Project>) -> Option<Vec<ClipId>> {
-        let at = self.selection_memo.iter().position(|(kept, _)| Arc::ptr_eq(kept, snapshot))?;
-        Some(self.selection_memo.swap_remove(at).1)
-    }
-
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -479,7 +464,7 @@ impl History {
     pub fn remember_selection(&mut self, snapshot: &Arc<Project>, selection: Vec<ClipId>) {
         let (undo, redo) = (&self.undo, &self.redo);
         self.selection_memo
-            .retain(|(kept, _)| !Arc::ptr_eq(kept, snapshot) && undo.iter().chain(redo.iter()).any(|(_, project, _)| Arc::ptr_eq(project, kept)));
+            .retain(|(kept, _)| !Arc::ptr_eq(kept, snapshot) && undo.iter().chain(redo.iter()).any(|(_, project, ..)| Arc::ptr_eq(project, kept)));
         self.selection_memo.push((Arc::clone(snapshot), selection));
     }
 
@@ -487,7 +472,7 @@ impl History {
     /// one left behind keeps a whole discarded project alive. Call after any step is removed.
     fn prune_selection_memo(&mut self) {
         let (undo, redo) = (&self.undo, &self.redo);
-        self.selection_memo.retain(|(kept, _)| undo.iter().chain(redo.iter()).any(|(_, project, _)| Arc::ptr_eq(project, kept)));
+        self.selection_memo.retain(|(kept, _)| undo.iter().chain(redo.iter()).any(|(_, project, ..)| Arc::ptr_eq(project, kept)));
     }
 
     /// The selection remembered for `snapshot`, which is not remembered again.
@@ -1257,6 +1242,9 @@ impl Session {
         let Some(cmd) = self.registry.resolve(id) else {
             return Err(EngineError::UnknownCommand(id.to_string()));
         };
+        if id.starts_with("shortcuts.") {
+            self.shortcuts.sync_registry(&self.registry);
+        }
         // Idle fast path: nothing can observe this call, so skip the id allocation, the Hooks clone, cause, gates and depth.
         if self.hooks.is_idle() {
             return self.execute_resolved(id, None, params, cmd, origin);

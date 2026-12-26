@@ -65,7 +65,6 @@ mod tests {
     use filmcraft_engine::time::FrameRate;
 
     use super::*;
-    use crate::fixtures::ProjectMut as _;
     use crate::fixtures::linked_offline;
 
     const LINK: &str = "22222222-2222-4222-8222-222222222222";

@@ -2066,6 +2066,7 @@ mod plugin_fx_tests {
             post_fader: false,
             essential: false,
             layer: None,
+            analysis: None,
         };
         register_plugin_fx(
             "test.halve",

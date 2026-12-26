@@ -150,7 +150,6 @@ mod tests {
     use filmcraft_engine::time::{FrameRate, Tick};
 
     use super::*;
-    use crate::fixtures::ProjectMut as _;
 
     fn clip(id: u64, start: Tick, duration: Tick) -> TrackItem {
         TrackItem {

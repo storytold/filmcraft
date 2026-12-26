@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use filmcraft_project::TrackKind;
 use serde_json::Value;
 
-use crate::commands::{CommandSpec, NamedKeys, always, has_selection};
+use crate::commands::{CommandSpec, always, has_selection};
 use crate::{EngineError, Result, Session};
 
 /// What a Craft Link command runs.
@@ -40,7 +40,6 @@ fn run(s: &mut Session, params: &Value, pick: fn(&Runners) -> Runner) -> Result<
 }
 
 pub(crate) fn rows() -> Vec<CommandSpec> {
-    let named = NamedKeys::NONE;
     vec![
         CommandSpec {
             id: "link.editIn",
@@ -51,7 +50,7 @@ pub(crate) fn rows() -> Vec<CommandSpec> {
             enabled: edit_in_enabled,
             run: |s, p| run(s, p, |r| r.edit_in),
             journal: true,
-            named,
+            alt_shortcuts: &[],
         },
         CommandSpec {
             id: "link.focus",
@@ -62,7 +61,7 @@ pub(crate) fn rows() -> Vec<CommandSpec> {
             enabled: always,
             run: |s, p| run(s, p, |r| r.focus),
             journal: false,
-            named,
+            alt_shortcuts: &[],
         },
         CommandSpec {
             id: "link.unlink",
@@ -73,7 +72,7 @@ pub(crate) fn rows() -> Vec<CommandSpec> {
             enabled: has_selection,
             run: |s, p| run(s, p, |r| r.unlink),
             journal: true,
-            named,
+            alt_shortcuts: &[],
         },
         CommandSpec {
             id: "link.refresh",
@@ -84,7 +83,7 @@ pub(crate) fn rows() -> Vec<CommandSpec> {
             enabled: always,
             run: |s, p| run(s, p, |r| r.refresh),
             journal: false,
-            named,
+            alt_shortcuts: &[],
         },
     ]
 }

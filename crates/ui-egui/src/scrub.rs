@@ -505,7 +505,7 @@ mod tests {
         let items = &app.session.project.items;
         let audible = items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id;
         let silent = items.values().find(|i| i.id != audible && i.as_media().is_some_and(|m| m.info.has_video())).unwrap().id;
-        Arc::make_mut(&mut app.session.project).item_mut(silent).unwrap().as_media_mut().unwrap().info.audio_streams.clear();
+        app.session.project_mut().item_mut(silent).unwrap().as_media_mut().unwrap().info.audio_streams.clear();
         for (i, item) in [audible, silent].into_iter().enumerate() {
             app.session.execute("source.open", serde_json::json!({"item": item.0})).unwrap();
             let now = i as f64 * 0.1;

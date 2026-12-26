@@ -10,7 +10,7 @@
 use filmcraft_project::Label;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, NamedKeys, always, bad};
+use crate::commands::{CommandSpec, always, bad};
 use crate::{Result, Session};
 
 /// The id prefix; the rest is the label's built-in name in lowercase (`markers.add.rose`).
@@ -29,7 +29,7 @@ macro_rules! color_cmd {
             enabled: always,
             run: |s, p| add(s, p, $l),
             journal: true,
-            named: NamedKeys::NONE,
+            alt_shortcuts: &[],
         }
     };
 }

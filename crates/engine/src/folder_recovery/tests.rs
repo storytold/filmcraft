@@ -131,8 +131,8 @@ fn changed_nested_source_refuses_restore_without_touching_the_edit() {
     let before = s.project.clone();
     let args = json!({"revision":rev,"sequence":id});
     assert!(s.execute("project.restoreSequenceCopy", args.clone()).unwrap_err().to_string().contains("unsaved changes"));
-    assert_eq!(s.project, before);
+    assert_eq!(*s.project, before);
     s.execute("file.save", json!({})).unwrap();
     assert!(s.execute("project.restoreSequenceCopy", args).unwrap_err().to_string().contains("changed or is missing"));
-    assert_eq!(s.project, before);
+    assert_eq!(*s.project, before);
 }

@@ -142,7 +142,7 @@ fn a_consolidated_copy_is_named_for_what_it_holds() {
     let r = s.execute("file.import", json!({"paths": [sound_file.to_string_lossy()]})).unwrap();
     let sound = ItemId(r["items"][0].as_u64().unwrap_or_else(|| panic!("{r}")));
     let seq = s.state.active_sequence.unwrap();
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     let (after, length) = (p.item(movie).unwrap().duration(), p.item(sound).unwrap().duration());
     let placed = p.make_track_item(sound, TrackKind::Audio, after, TimeRange::new(Tick::ZERO, length), filmcraft_time::FrameRate::FPS_24).unwrap();
     p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(placed);
@@ -151,7 +151,7 @@ fn a_consolidated_copy_is_named_for_what_it_holds() {
     let (as_movie, as_sound) = (described(movie), described(sound));
     p.item_mut(movie).unwrap().as_media_mut().unwrap().info = as_sound;
     p.item_mut(sound).unwrap().as_media_mut().unwrap().info = as_movie;
-    s.project = std::sync::Arc::new(p);
+    s.set_project(std::sync::Arc::new(p));
     let dest = root.join("Consolidated");
     let r =
         s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "mode": "consolidate", "preset": "prores_hq", "wait": true})).unwrap();

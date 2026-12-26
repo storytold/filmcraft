@@ -857,9 +857,9 @@ fn clip_context_menu_adds_a_marker_at_the_playhead_with_one_undo() {
         assert_eq!(d.app().session.history.undo.len(), history + 1);
         let after = d.app().session.project.clone();
         d.exec("edit.undo", json!({}));
-        assert_eq!(serde_json::to_value(&*d.app().session.project).unwrap(), serde_json::to_value(&*before).unwrap());
+        assert_eq!(serde_json::to_value(&**d.app().session.project).unwrap(), serde_json::to_value(&*before).unwrap());
         d.exec("edit.redo", json!({}));
-        assert_eq!(serde_json::to_value(&*d.app().session.project).unwrap(), serde_json::to_value(&*after).unwrap());
+        assert_eq!(serde_json::to_value(&**d.app().session.project).unwrap(), serde_json::to_value(&*after).unwrap());
     }
 }
 

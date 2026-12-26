@@ -29,7 +29,7 @@ fn a_rollback_restores_the_path_the_document_saves_to() {
 
     let (path_during, outcome) = bridge.scoped(&mut session, || {
         let scope = bridge.begin();
-        bridge.execute("file.newProject", &json!({"name": "Replaced"})).expect("file.newProject");
+        bridge.execute("file.newProject", &json!({"name": "Replaced", "force": true})).expect("file.newProject");
         let during = bridge.with_session(|s| s.path.clone()).expect("session");
         (during, bridge.end(scope, true))
     });
@@ -88,7 +88,7 @@ fn a_rollback_keeps_a_dirty_document_dirty_after_the_call_made_it_clean() {
 
     let (clean_during, outcome) = bridge.scoped(&mut session, || {
         let scope = bridge.begin();
-        bridge.execute("file.newProject", &json!({"name": "Replaced"})).expect("file.newProject");
+        bridge.execute("file.newProject", &json!({"name": "Replaced", "force": true})).expect("file.newProject");
         let during = bridge.with_session(|s| !s.is_dirty()).expect("session");
         (during, bridge.end(scope, true))
     });

@@ -713,7 +713,7 @@ mod tests {
         let mut s = filmcraft_engine::Session::default();
         s.execute("file.newSequence", json!({"name": "Dense", "video": 1, "audio": 1})).unwrap();
         let id = s.state.active_sequence.unwrap();
-        let track = &mut Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().audio_tracks[0];
+        let track = &mut s.project_mut().sequence_mut(id).unwrap().audio_tracks[0];
         let track_id = ct::TrackId(track.id.0);
         for n in 0..2000 {
             let mut it = clip(1.0, false);
@@ -735,7 +735,7 @@ mod tests {
         let repeated = Storage::new(&app, seq);
         assert!(Arc::ptr_eq(&storage.index, &repeated.index));
         assert_eq!(sampled(), 1);
-        Arc::make_mut(&mut app.session.project).sequence_mut(id).unwrap().audio_tracks[0].items.last_mut().unwrap().effects.clear();
+        app.session.project_mut().sequence_mut(id).unwrap().audio_tracks[0].items.last_mut().unwrap().effects.clear();
         let seq = app.session.active_sequence().unwrap();
         let edited = Storage::new(&app, seq);
         assert!(!Arc::ptr_eq(&storage.index, &edited.index));

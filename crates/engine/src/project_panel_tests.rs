@@ -2,8 +2,6 @@
 //! sorting, view presets, Freeform positions / stacks / arrangements (undoable, saved with the
 //! project) and bin renames.
 
-use std::sync::Arc;
-
 use filmcraft_project::{BinEntry, ItemId, ItemKind, MediaClip, MediaRef};
 use serde_json::{Value, json};
 
@@ -309,7 +307,7 @@ fn usage_counts_sequence_uses() {
 #[test]
 fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
     fn clip(s: &mut Session, id: ItemId) -> &mut MediaClip {
-        Arc::make_mut(&mut s.project).item_mut(id).and_then(|i| i.as_media_mut()).unwrap()
+        s.project_mut().item_mut(id).and_then(|i| i.as_media_mut()).unwrap()
     }
     let mut s = demo();
     let id = media(&s)[0];

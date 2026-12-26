@@ -120,7 +120,7 @@ fn each_job_reports_the_kind_that_started_it() {
     let mut s = Session::default();
     s.previews.set_dir(Some(dir.0.join("previews")));
     let rate = FrameRate::FPS_24;
-    let mut project = (*s.project).clone();
+    let mut project = (**s.project).clone();
     let video = crate::demo::add_generator(
         &mut project,
         &s.media,
@@ -144,7 +144,7 @@ fn each_job_reports_the_kind_that_started_it() {
     let sequence = project.sequence_mut(seq).unwrap();
     sequence.video_tracks[0].items.push(video_item);
     sequence.audio_tracks[0].items.push(audio_item);
-    s.project = Arc::new(project);
+    s.set_project(Arc::new(project));
     s.state.active_sequence = Some(seq);
     s.state.open_sequences = vec![seq];
 

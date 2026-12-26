@@ -140,7 +140,7 @@ fn cmd_d_refuses_a_locked_track_in_the_selection() {
     let overlay = track_clips(&seq, 1)[0]["clip"].clone();
     d.exec("timeline.setTrack", json!({"track": "V2", "locked": true}));
     d.exec("timeline.select", json!({"clips": [shot, overlay]}));
-    let project = |d: &Driver| serde_json::to_value(&*d.harness.state().session.project).unwrap();
+    let project = |d: &Driver| serde_json::to_value(&**d.harness.state().session.project).unwrap();
     let (before, undo) = (project(&d), d.harness.state().session.history.undo.len());
     d.ok("ui.key", json!({"key": "Cmd+D"}));
     d.frames(2);

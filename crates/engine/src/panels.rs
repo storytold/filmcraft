@@ -508,7 +508,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: |s| if s.state.project_selection.is_empty() { Err("select clips in the Project panel".into()) } else { Ok(()) },
             run: edit_log,
             journal: true,
-            named: crate::commands::NamedKeys::NONE,
+            alt_shortcuts: &[],
         },
         q("metadata.get", "Get Metadata", r#"{"item":id?,"clip":id?}"#, metadata_get),
         CommandSpec {

@@ -19,9 +19,10 @@ impl Driver {
     fn new() -> Self {
         let mut s = Session::default();
         s.execute("file.newSequence", json!({"name":"Program clip","width":128,"height":72,"fps":24})).unwrap();
+        let media = std::sync::Arc::clone(&s.media);
         let item = filmcraft_engine::demo::add_generator(
-            Arc::make_mut(&mut s.project),
-            &s.media,
+            s.project_mut(),
+            &media,
             filmcraft_media::generators::GeneratorSource::new(
                 filmcraft_media::Generator::Demo(filmcraft_media::DemoScene::Aurora),
                 128,
@@ -210,7 +211,7 @@ fn exported_frame_timecode_matches_each_monitor_and_stays_captured() {
         let mut d = Driver::new();
         let session = &mut d.app().session;
         let seq = session.state.active_sequence.unwrap();
-        let settings = &mut Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().settings;
+        let settings = &mut session.project_mut().sequence_mut(seq).unwrap().settings;
         settings.frame_rate = rate;
         settings.drop_frame = drop_frame;
         settings.display = display;

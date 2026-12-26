@@ -487,7 +487,7 @@ fn metadata_keeps_the_timeline_item_when_its_tab_and_field_take_focus() {
     assert_eq!(d.label("metadata.header"), format!("Clip: {b_name}"));
     d.click("panel.tab.Metadata");
     assert_eq!(d.label("metadata.header"), format!("Clip: {b_name}"), "inspector focus must not reactivate the old Project selection");
-    let before = serde_json::to_value(&*d.app().session.project).unwrap();
+    let before = serde_json::to_value(&**d.app().session.project).unwrap();
     let undo = d.app().session.history.undo.len();
     d.click("metadata.field.Scene");
     d.ok("ui.type", json!({"text":"42B"}));
@@ -496,11 +496,11 @@ fn metadata_keeps_the_timeline_item_when_its_tab_and_field_take_focus() {
     assert_eq!(d.app().session.project.item(b).unwrap().metadata.get("Scene").map(String::as_str), Some("42B"));
     assert!(!d.app().session.project.item(a).unwrap().metadata.contains_key("Scene"));
     assert_eq!(d.app().session.history.undo.len(), undo + 1);
-    let after = serde_json::to_value(&*d.app().session.project).unwrap();
+    let after = serde_json::to_value(&**d.app().session.project).unwrap();
     d.exec("edit.undo", json!({}));
-    assert_eq!(serde_json::to_value(&*d.app().session.project).unwrap(), before);
+    assert_eq!(serde_json::to_value(&**d.app().session.project).unwrap(), before);
     d.exec("edit.redo", json!({}));
-    assert_eq!(serde_json::to_value(&*d.app().session.project).unwrap(), after);
+    assert_eq!(serde_json::to_value(&**d.app().session.project).unwrap(), after);
     d.snapshot("panels-metadata-timeline-selection", Some("metadata."));
 }
 
@@ -619,7 +619,7 @@ fn info_shows_a_drop_frame_items_duration_drop_frame() {
 fn dolby_vision_clip() -> (Driver, String) {
     let mut session = demo_session();
     let dv = filmcraft_engine::dolby_vision::DolbyVisionSummary::from_record(&[1, 0, 0x10, 0x25, 0x40]).expect("an 8.4 configuration");
-    let project = Arc::make_mut(&mut session.project);
+    let project = session.project_mut();
     let movie = project.items.values().filter(|i| i.as_media().is_some_and(|m| m.info.has_video())).map(|i| i.id).min().expect("a movie");
     let video = project.item_mut(movie).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()).expect("its video");
     video.dolby_vision = Some(dv);
@@ -735,7 +735,7 @@ fn middle_closing_an_inactive_project_tab_keeps_the_inspector_target() {
     d.click("panel.tab.Info");
     assert_eq!(d.label("info.item"), name);
     assert!(d.has("panel.tab.Project"), "the inactive Project tab must be visible before closing it");
-    let project = serde_json::to_value(&*d.app().session.project).unwrap();
+    let project = serde_json::to_value(&**d.app().session.project).unwrap();
     let state = d.exec("state.inspect", json!({}));
     let history = d.exec("history.list", json!({}));
     let revision = d.app().session.revision;
@@ -745,7 +745,7 @@ fn middle_closing_an_inactive_project_tab_keeps_the_inspector_target() {
     d.ok("ui.panel.close", json!({"panel": "Project"}));
     d.frames(3);
     assert!(!d.has("panel.tab.Project"), "closing the inactive tab removes it");
-    assert_eq!(serde_json::to_value(&*d.app().session.project).unwrap(), project);
+    assert_eq!(serde_json::to_value(&**d.app().session.project).unwrap(), project);
     assert_eq!(d.exec("state.inspect", json!({})), state);
     assert_eq!(d.exec("history.list", json!({})), history);
     assert_eq!(d.app().session.revision, revision);

@@ -409,10 +409,10 @@ fn selected_keyframes_move_together_and_undo_as_one_edit() {
     let (first, second) = (key_id(&mut d, &keys[0]), key_id(&mut d, &keys[1]));
     let from = center(d.rect(&first));
     let undo = d.harness.state().session.history.undo.len();
-    let before = serde_json::to_value(&d.harness.state().session.project).unwrap();
+    let before = serde_json::to_value(&**d.harness.state().session.project).unwrap();
     let to = from + egui::vec2(half_gap(&mut d, &first, &second), 0.0);
     d.press_drag(from, to, egui::Modifiers::NONE);
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before, "the preview does not edit the project");
+    assert_eq!(serde_json::to_value(&**d.harness.state().session.project).unwrap(), before, "the preview does not edit the project");
     d.release(to, egui::Modifiers::NONE);
     let selected = &d.harness.state().ui.keyframe_selection;
     assert_eq!(selected.len(), 3);
@@ -424,15 +424,15 @@ fn selected_keyframes_move_together_and_undo_as_one_edit() {
     }
     assert_eq!(d.harness.state().session.history.undo.len(), undo + 1);
     let moved = selected.clone();
-    let after = serde_json::to_value(&d.harness.state().session.project).unwrap();
+    let after = serde_json::to_value(&**d.harness.state().session.project).unwrap();
     d.exec("edit.undo", json!({}));
     d.frames(3);
     assert_eq!(d.harness.state().ui.keyframe_selection, keys);
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before);
+    assert_eq!(serde_json::to_value(&**d.harness.state().session.project).unwrap(), before);
     d.exec("edit.redo", json!({}));
     d.frames(3);
     assert_eq!(d.harness.state().ui.keyframe_selection, moved);
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), after);
+    assert_eq!(serde_json::to_value(&**d.harness.state().session.project).unwrap(), after);
 
     d.app().ui.keyframe_selection.clear();
     d.exec("edit.undo", json!({}));
@@ -504,11 +504,11 @@ fn alt_drag_copies_keyframes_in_effect_controls() {
     let (first, second) = (key_id(&mut d, &keys[0]), key_id(&mut d, &keys[1]));
     let from = center(d.rect(&first));
     let undo = d.harness.state().session.history.undo.len();
-    let before = serde_json::to_value(&d.harness.state().session.project).unwrap();
+    let before = serde_json::to_value(&**d.harness.state().session.project).unwrap();
     let to = from + egui::vec2(half_gap(&mut d, &first, &second), 0.0);
     let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
     d.press_drag(from, to, alt);
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before, "the preview does not edit the project");
+    assert_eq!(serde_json::to_value(&**d.harness.state().session.project).unwrap(), before, "the preview does not edit the project");
     d.release(to, alt);
     let selected = d.harness.state().ui.keyframe_selection.clone();
     assert_eq!(selected.len(), 2, "the copied keyframes become the new selection");
@@ -527,12 +527,12 @@ fn alt_drag_copies_keyframes_in_effect_controls() {
         assert!(motion.keyframes.iter().any(|k| k.time == copied.time), "copy {copied:?} lands");
     }
     assert_eq!(d.harness.state().session.history.undo.len(), undo + 1);
-    let after = serde_json::to_value(&d.harness.state().session.project).unwrap();
+    let after = serde_json::to_value(&**d.harness.state().session.project).unwrap();
     d.exec("edit.undo", json!({}));
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before);
+    assert_eq!(serde_json::to_value(&**d.harness.state().session.project).unwrap(), before);
     assert_eq!(d.parameter(&clip, "motion", "scale").keyframes.len(), 2);
     d.exec("edit.redo", json!({}));
-    assert_eq!(serde_json::to_value(&*d.harness.state().session.project).unwrap(), after);
+    assert_eq!(serde_json::to_value(&**d.harness.state().session.project).unwrap(), after);
 }
 
 /// #1916: with three Scale keyframes selected, the interpolation chosen in the right-click menu

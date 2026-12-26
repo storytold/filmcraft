@@ -83,7 +83,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: has_seq,
             run: stabilize,
             journal: true,
-            named: crate::commands::NamedKeys::NONE,
+            alt_shortcuts: &[],
         },
         CommandSpec {
             id: "effects.stopStabilize",
@@ -94,7 +94,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: has_seq,
             run: stop,
             journal: true,
-            named: crate::commands::NamedKeys::NONE,
+            alt_shortcuts: &[],
         },
     ]
 }
@@ -566,10 +566,10 @@ fn background_edit(s: &mut Session, seq: ItemId, clip: ClipId, effect: usize, f:
         }
         return found;
     }
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     let Some(changed) = target(&mut p) else { return false };
     if changed {
-        s.project = Arc::new(p);
+        s.set_project(Arc::new(p));
         s.bump();
     }
     true

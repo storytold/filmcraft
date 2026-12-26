@@ -295,9 +295,9 @@ const WHOLE_READ_MAX: u64 = 256 << 20;
 /// notes and the document each stored path came from. [`MediaPool::snapshot`] takes it and
 /// [`MediaPool::restore`] puts it back, so a command that clears the pool in place can be undone.
 pub struct PoolSnapshot {
-    sources: HashMap<ItemId, CachedSource>,
-    proxies: HashMap<ItemId, (String, SharedSource)>,
-    offline: HashMap<ItemId, OfflineStatus>,
+    cached: HashMap<ItemId, CachedSource>,
+    proxies: HashMap<ItemId, (String, SharedSource, String)>,
+    offline: HashMap<ItemId, Option<OfflineStatus>>,
     stored: HashMap<String, Option<PathBuf>>,
 }
 
@@ -669,18 +669,22 @@ impl MediaPool {
 
     /// The document dependent state of the pool, for [`Self::restore`].
     pub fn snapshot(&self) -> PoolSnapshot {
-        let read = |lock: &RwLock<HashMap<ItemId, (String, SharedSource)>>| lock.read().unwrap_or_else(PoisonError::into_inner).clone();
         PoolSnapshot {
-            sources: self.sources.read().unwrap_or_else(PoisonError::into_inner).clone(),
-            proxies: read(&self.proxies),
+            cached: self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.clone(),
+            proxies: self.proxies.read().unwrap_or_else(PoisonError::into_inner).clone(),
             offline: self.offline.read().unwrap_or_else(PoisonError::into_inner).clone(),
             stored: self.stored.read().unwrap_or_else(PoisonError::into_inner).clone(),
         }
     }
 
-    /// Put back what [`Self::snapshot`] took. Openers and the proxy switch are not part of it.
+    /// Put back what [`Self::snapshot`] took. Openers and the proxy switch are not part of it. An
+    /// open begun before the restore neither caches nor records anything, as after [`Self::clear`].
     pub fn restore(&self, snapshot: PoolSnapshot) {
-        *self.sources.write().unwrap_or_else(PoisonError::into_inner) = snapshot.sources;
+        {
+            let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+            sources.clear();
+            sources.cached = snapshot.cached;
+        }
         *self.proxies.write().unwrap_or_else(PoisonError::into_inner) = snapshot.proxies;
         *self.offline.write().unwrap_or_else(PoisonError::into_inner) = snapshot.offline;
         *self.stored.write().unwrap_or_else(PoisonError::into_inner) = snapshot.stored;

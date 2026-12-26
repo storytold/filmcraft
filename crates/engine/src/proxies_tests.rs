@@ -718,9 +718,9 @@ fn proxies_keep_the_source_timecode_reel_and_channels() {
         let info = s.project.item(items[0]).unwrap().as_media().unwrap().info.clone();
         assert_eq!((info.start_timecode, info.audio().map(|a| a.channels)), (Some(c.start), Some(c.channels)), "{}: the source", c.name);
         if let Some(r) = c.interpret {
-            let mut p = (*s.project).clone();
+            let mut p = (**s.project).clone();
             p.item_mut(items[0]).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(r);
-            s.project = std::sync::Arc::new(p);
+            s.set_project(std::sync::Arc::new(p));
         }
         s.execute("metadata.set", json!({"item": items[0].0, "field": "Tape Name", "value": "A001"})).unwrap();
         for preset in c.presets {
@@ -920,11 +920,11 @@ fn a_proxy_is_made_from_its_file_whatever_the_project_stores_of_it() {
         }),
     ];
     for (name, store) in stored {
-        let mut p = (*s.project).clone();
+        let mut p = (**s.project).clone();
         let m = p.item_mut(item).and_then(|i| i.as_media_mut()).unwrap();
         (m.info, m.interpret) = (file.info.clone(), file.interpret.clone());
         store(m);
-        s.project = std::sync::Arc::new(p);
+        s.set_project(std::sync::Arc::new(p));
         let (size, sound, picture) = proxy_made(&mut s, item);
         assert_eq!((size, sound), (truly.0, truly.1), "{name}: the proxy's size and sound are its file's");
         let q = psnr(&picture, &truly.2);
@@ -958,7 +958,7 @@ fn create_proxies_skips_an_item_whose_file_has_no_video_and_proxies_the_rest() {
     let r = s.execute("file.import", json!({"paths": [movie_file.to_string_lossy(), sound_file.to_string_lossy()]})).unwrap();
     let [movie, sound] = [0, 1].map(|k| ItemId(r["items"][k].as_u64().unwrap_or_else(|| panic!("{r}"))));
     let described = s.project.item(movie).unwrap().as_media().unwrap().info.clone();
-    std::sync::Arc::make_mut(&mut s.project).item_mut(sound).unwrap().as_media_mut().unwrap().info = described.clone();
+    s.project_mut().item_mut(sound).unwrap().as_media_mut().unwrap().info = described.clone();
     let r = s.execute("media.createProxies", json!({"items": [movie.0, sound.0], "preset": "prores_proxy_half", "wait": true})).unwrap();
     let outputs = r["outputs"].as_array().unwrap_or_else(|| panic!("{r}"));
     let made = outputs.iter().find(|o| o["item"] == json!(movie.0)).and_then(|o| o["path"].as_str()).unwrap_or_else(|| panic!("{r}"));
@@ -1016,7 +1016,7 @@ fn ingest_transcode_takes_no_item_whose_file_has_no_video() {
     let r = s.execute("file.import", json!({"paths": [movie_file.to_string_lossy(), sound_file.to_string_lossy()]})).unwrap();
     let [movie, sound] = [0, 1].map(|k| ItemId(r["items"][k].as_u64().unwrap_or_else(|| panic!("{r}"))));
     let described = s.project.item(movie).unwrap().as_media().unwrap().info.clone();
-    std::sync::Arc::make_mut(&mut s.project).item_mut(sound).unwrap().as_media_mut().unwrap().info = described;
+    s.project_mut().item_mut(sound).unwrap().as_media_mut().unwrap().info = described;
     let dest = root.join("Ingested");
     s.execute("project.ingestSettings", json!({"enabled": true, "action": "transcode", "destination": dest.to_string_lossy(), "preset": "prores_proxy_half"}))
         .unwrap();
@@ -1041,9 +1041,9 @@ fn an_item_changed_since_the_job_started_is_not_the_same_source() {
     let out = job_output(&s, items[0], &root.path().join("a_Proxy.mov"));
     assert!(unchanged_since_start(&s.project, &out, &started));
     let before = s.project.clone();
-    std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap().info.duration = clip.info.duration + clip.info.duration;
+    s.project_mut().item_mut(items[0]).unwrap().as_media_mut().unwrap().info.duration = clip.info.duration + clip.info.duration;
     assert!(!unchanged_since_start(&s.project, &out, &started));
-    s.project = before;
+    s.set_project(before);
     // another movie of the same length written over the first and read again: the stored length
     // is still the first's, and a proxy of the first is not one of it
     let other = root.path().join("other.mov");
@@ -1493,7 +1493,7 @@ fn a_proxy_attached_to_an_item_without_an_identity_is_stale_once_linked_to_anoth
             stale_after("proxy-no-identity", |s, item, a, b| {
                 let proxy = s.project.item(item).unwrap().as_media().unwrap().proxy.clone();
                 s.execute("media.detachProxies", json!({"items": [item.0]})).unwrap();
-                let m = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+                let m = s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap();
                 m.identity = None;
                 if !read_has_identity {
                     m.last_read.as_mut().unwrap().identity = None;
@@ -1600,7 +1600,7 @@ fn a_proxy_never_attaches_to_an_item_that_is_not_file_media() {
 #[test]
 fn a_proxy_attached_by_an_older_build_is_never_stale() {
     let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied("proxy-older-build");
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy_made_from = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().proxy_made_from = None;
     replace_on_disk(&mut s, item, &a, &b);
     assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the proxy is still read");
     assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
@@ -1642,7 +1642,7 @@ fn a_generated_proxy_records_what_its_job_encoded_even_when_the_original_is_gone
     let copy = copy_now(&s, item);
     make_movie(&out, DemoScene::Plasma, W / 4, H / 4, 12);
     std::fs::rename(&a, a.with_extension("away")).unwrap();
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
     queue_finished(&mut s, item, crate::proxies::OnDone::AttachProxies, &out, copy);
     crate::proxies::poll(&mut s);
     assert_eq!(s.project.item(item).unwrap().as_media().unwrap().proxy, Some(MediaRef::File { path: out.to_string_lossy().into_owned() }));
@@ -1940,7 +1940,7 @@ fn each_output_of_a_job_is_checked_against_the_copy_it_was_encoded_from() {
         match case {
             Item::NotReadAgain => {}
             Item::ReadAgain => assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0])),
-            Item::Unrecorded => std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None,
+            Item::Unrecorded => s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None,
         }
         let kept = if case == Item::ReadAgain { &second } else { &first };
         queue_outputs(&mut s, item, crate::proxies::OnDone::AttachProxies, vec![first.clone(), second.clone()]);
@@ -1959,7 +1959,7 @@ fn each_output_of_a_job_is_checked_against_the_copy_it_was_encoded_from() {
 #[test]
 fn each_output_of_a_job_attaches_with_the_record_of_its_own_copy() {
     let Proxied { mut s, item, root, a, .. } = proxied_at("proxy-two-copies", 2, 48, Path::to_path_buf);
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
     let first = job_output(&s, item, &root.join("a_Proxy.mov"));
     edit_in_place(&a, None);
     let second = job_output(&s, item, &root.join("a_Proxy_1.mov"));
@@ -2019,7 +2019,7 @@ fn reconnecting_decides_from_the_records_whatever_can_be_read_of_the_previous_or
     // doesn't have, so what the proxy was made from is kept
     let Proxied { mut s, item, root: _root, b, proxy, .. } = proxied("proxy-reconnect-unknown");
     let made_from = s.project.item(item).unwrap().as_media().unwrap().proxy_made_from.clone();
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
     s.execute("media.reconnectFullRes", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
     assert_eq!(s.project.item(item).unwrap().as_media().unwrap().proxy_made_from, made_from, "what the proxy was made from is kept");
     assert_stale(&mut s, item, &proxy);
@@ -2061,19 +2061,19 @@ fn a_transcode_takes_its_items_place_only_when_the_records_say_it_is_a_copy_of_i
     let item = items[0];
     let transcoded = job_output(&s, item, &out);
     let recorded = s.project.clone();
-    let unread = |s: &mut Session| std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    let unread = |s: &mut Session| s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
     unread(&mut s);
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().identity = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().identity = None;
     queue_outputs(&mut s, item, crate::proxies::OnDone::ReplaceMedia, vec![transcoded.clone()]);
     crate::proxies::poll(&mut s);
     assert_eq!(media_file(&s, item), a.to_string_lossy(), "not known to be a copy of the item's file: not linked");
-    s.project = recorded.clone();
+    s.set_project(recorded.clone());
     unread(&mut s);
     queue_outputs(&mut s, item, crate::proxies::OnDone::ReplaceMedia, vec![transcoded.clone()]);
     crate::proxies::poll(&mut s);
     assert_eq!(media_file(&s, item), out.to_string_lossy(), "a copy by the identity import took: linked");
-    s.project = recorded;
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().identity = None;
+    s.set_project(recorded);
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().identity = None;
     std::fs::rename(&a, a.with_extension("away")).unwrap();
     queue_outputs(&mut s, item, crate::proxies::OnDone::ReplaceMedia, vec![transcoded]);
     crate::proxies::poll(&mut s);
@@ -2117,7 +2117,7 @@ fn a_project_opened_takes_back_no_read_made_for_the_project_before() {
     for unread_and_missing in [false, true] {
         let Proxied { mut s, item, root, a, .. } = proxied("proxy-reads-forgotten");
         if unread_and_missing {
-            std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+            s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
         }
         let saved = root.join("p.fcproj").to_string_lossy().into_owned();
         s.execute("file.saveAs", json!({"path": saved})).unwrap();
@@ -2292,7 +2292,7 @@ fn a_copy_through_a_link_retargeted_at_its_open_records_the_file_it_opened() {
 fn a_proxy_attached_while_its_original_is_missing_is_stale_once_linked_to_another_file() {
     let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied("proxy-attached-missing");
     s.execute("media.detachProxies", json!({"items": [item.0]})).unwrap();
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
     std::fs::rename(&a, a.with_extension("away")).unwrap();
     s.execute("media.findMissing", json!({})).unwrap();
     assert!(s.offline.missing.contains(&item), "missing");
@@ -2394,7 +2394,7 @@ fn collect_files_takes_a_proxy_along_only_while_it_is_current() {
             }
             EditedWhileCopied | EditedWhileCopiedWithNoStampMadeFrom => {
                 if case == EditedWhileCopiedWithNoStampMadeFrom {
-                    let m = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+                    let m = s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap();
                     m.proxy_made_from.as_mut().unwrap().stamp = None;
                     assert!(!reported_stale(&mut s, item), "the premise: current by its identity");
                 }
@@ -2570,7 +2570,7 @@ fn opening_a_project_reads_only_the_files_its_proxies_need_once_each() {
 /// The item's record of its file, saved without the file's identity, as a read that couldn't take
 /// it leaves it: a project opened, or an import that finds the file again, reads it anew.
 fn forget_identity_read(s: &mut Session, item: ItemId) {
-    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read.as_mut().unwrap().identity = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read.as_mut().unwrap().identity = None;
 }
 
 /// `item`'s original, moved away and found missing, comes back as another file at its size and
@@ -2763,7 +2763,7 @@ fn opening_a_project_on_a_host_without_file_times_reads_each_proxied_file_anew()
     for (replaced, recorded_without_times) in [(false, false), (true, false), (false, true), (true, true)] {
         let Proxied { mut s, item, root, a, b, proxy, .. } = proxied("proxy-untimed-open");
         if recorded_without_times {
-            let m = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+            let m = s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap();
             for record in [m.last_read.as_mut(), m.proxy_made_from.as_mut()].into_iter().flatten() {
                 record.stamp = None;
             }
@@ -3087,9 +3087,9 @@ fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
     make_mxf(&a, FrameRate::FPS_24, 86_400, false, 1);
     let (mut s, items, _) = session_with(&[&a]);
     let item = items[0];
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     p.item_mut(item).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(FrameRate::FPS_25);
-    s.project = std::sync::Arc::new(p);
+    s.set_project(std::sync::Arc::new(p));
     let proxy_start = |s: &mut Session| {
         let r = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
         let out = r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();

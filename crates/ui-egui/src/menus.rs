@@ -455,6 +455,12 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
             defs.push(CommandDef::new(CommandRef::new(id), spec.label, Scope::app()));
         }
     }
+    // the commands plug-ins registered: no table lists them, so the palette and the menus take them from the registry
+    for (id, label, _) in app.session.menu_command_rows() {
+        if known.insert(id.clone()) {
+            defs.push(CommandDef::new(CommandRef::new(id), label, Scope::app()));
+        }
+    }
     // the transcript strip and the captions tool row show their commands as production's glyphs
     for &(id, icon) in crate::panels::text::TRANSCRIPT_GLYPHS.iter().chain(crate::panels::text::CAPTION_GLYPHS) {
         if let Some(def) = defs.iter_mut().find(|def| def.command.id == id) {
@@ -720,7 +726,35 @@ fn route(
     result
 }
 
+/// Run a UI or engine command inside the plug-in gate. The registry gates the ids it resolves
+/// inside `Session::execute`. The gate here is only for ids the registry does not resolve.
 fn route_command(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    params: Value,
+    pasted: Option<craft::ui::runtime::commands::ClipContent>,
+) -> Result<Value, String> {
+    if app.session.registry.resolve(id).is_some() {
+        return route_body(app, ctx, id, params, pasted);
+    }
+    let gate = app.session.open_ui(id, &params)?;
+    let params = gate.params.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route_body(app, ctx, id, params, pasted)));
+    match result {
+        Ok(value) => {
+            let outcome = if value.is_ok() { filmcraft_engine::UiOutcome::Ok } else { filmcraft_engine::UiOutcome::Err };
+            app.session.close_ui(gate, outcome);
+            value
+        }
+        Err(payload) => {
+            app.session.close_ui(gate, filmcraft_engine::UiOutcome::Panicked);
+            std::panic::resume_unwind(payload)
+        }
+    }
+}
+
+fn route_body(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
     id: &str,

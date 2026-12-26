@@ -1190,7 +1190,7 @@ mod tests {
         let seq_id = s.state.active_sequence.expect("the demo has an active sequence");
         let before = sequence_audio_key(&s.project, seq_id);
         assert_eq!(sequence_audio_key(&s.project, seq_id), before, "the same sequence keeps its key");
-        let mut project = (*s.project).clone();
+        let mut project = (**s.project).clone();
         let clip = project.sequence_mut(seq_id).and_then(|q| q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).next()).expect("the demo has an audio clip");
         clip.start += Tick(TICKS_PER_SECOND);
         assert_ne!(sequence_audio_key(&project, seq_id), before, "moving a sound is a new sound");
@@ -1213,7 +1213,7 @@ mod tests {
         let media = |s: &filmcraft_engine::Session, name: &str| s.project.items.values().find(|i| i.name == name).map(|i| i.id);
         let (first, second) =
             (media(&session, "Bars and Tone").expect("the demo's tone"), media(&session, "Universal Counting Leader").expect("the demo's leader"));
-        let sub = Arc::make_mut(&mut session.project).add_item(
+        let sub = session.project_mut().add_item(
             "relinked",
             Label::Lavender,
             ItemKind::Subclip { parent: first, range: TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), restrict_trims: false },
@@ -1231,7 +1231,7 @@ mod tests {
         // Relink it to an unavailable source: its parent is gone, so the source lookup gives None.
         // The old waveform must be hidden, though it stays cached for the source it was made from.
         {
-            let project = Arc::make_mut(&mut app.session.project);
+            let project = app.session.project_mut();
             let ItemKind::Subclip { parent, .. } = &mut project.item_mut(sub).unwrap().kind else { panic!("still a subclip") };
             *parent = ItemId(999_999);
         }
@@ -1241,7 +1241,7 @@ mod tests {
 
         // Relink it to another source: the next ask scans that one, and only its waveform appears.
         {
-            let project = Arc::make_mut(&mut app.session.project);
+            let project = app.session.project_mut();
             let ItemKind::Subclip { parent, .. } = &mut project.item_mut(sub).unwrap().kind else { panic!("still a subclip") };
             *parent = second;
         }

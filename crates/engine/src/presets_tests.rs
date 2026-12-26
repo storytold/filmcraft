@@ -590,7 +590,7 @@ fn applying_a_preset_does_not_reuse_a_missing_pin_target_of_an_untouched_layer()
     let (a, b) = (clips[0], clips[1]);
     let set_layer = |s: &mut Session, clip: ClipId, effect: &str, uid: u64, pin: Option<u64>| {
         let sid = s.state.active_sequence.unwrap();
-        let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
+        let it = s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
         let e = it.effects.iter_mut().find(|e| e.effect == effect).unwrap();
         e.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra {
             uid,
@@ -641,7 +641,7 @@ fn applying_a_preset_without_layer_keeps_the_clicked_uid() {
     let bi = item(&s, b).effects.iter().position(|e| e.effect == "tint").unwrap();
     {
         let sid = s.state.active_sequence.unwrap();
-        let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1;
+        let it = s.project_mut().sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1;
         it.effects[bi].layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra { uid: 2, ..Default::default() }));
     }
     s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "plain tint"})).unwrap();
@@ -653,7 +653,7 @@ fn applying_a_preset_without_layer_keeps_the_clicked_uid() {
 
 fn set_test_layer(s: &mut Session, clip: ClipId, effect: &str, uid: u64) {
     let sid = s.state.active_sequence.unwrap();
-    let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
+    let it = s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
     let e = it.effects.iter_mut().find(|e| e.effect == effect).unwrap();
     e.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra { uid, ..Default::default() }));
 }

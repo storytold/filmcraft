@@ -478,7 +478,7 @@ fn os_file_hover_of_a_known_file_previews_a_fresh_import() {
     d.exec("mediaBrowser.import", json!({"paths": [key]}));
     let session = &mut d.app().session;
     let item = filmcraft_engine::media_browser::item_for_path(session, &key).expect("imported");
-    let media = std::sync::Arc::make_mut(&mut session.project).item_mut(item).and_then(|i| i.as_media_mut()).unwrap();
+    let media = session.project_mut().item_mut(item).and_then(|i| i.as_media_mut()).unwrap();
     media.interpret.audio_channels =
         Some(filmcraft_engine::project::AudioChannelMap { format: filmcraft_engine::project::AudioChannels::Mono, clips: vec![vec![0], vec![0]] });
 

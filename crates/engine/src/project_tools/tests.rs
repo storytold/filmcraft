@@ -750,7 +750,7 @@ fn drop_frame_sources_show_their_timecode_drop_frame() {
         let duration = crate::project_panel::cell(&s.project, it, "Media Duration").0;
         assert_eq!(filmcraft_project::find::column_text(&s.project, it, "Media Duration"), duration, "{name}: Find matches the Project panel");
         // so does a subclip of it, which counts at the media's rate
-        let mut p = (*s.project).clone();
+        let mut p = (**s.project).clone();
         let range = filmcraft_time::TimeRange::new(Tick::ZERO, filmcraft_time::FrameRate::FPS_29_97.tick_of(3));
         let sub = p.add_item("sub", filmcraft_project::Label::Iris, ItemKind::Subclip { parent: items[0], range, restrict_trims: false }, None);
         let sub = p.item(sub).unwrap();

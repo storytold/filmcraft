@@ -5910,7 +5910,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     if let Err(e) = written {
         // nothing was saved: the project keeps its name
         if let Some((name, root)) = renamed_from {
-            let p = std::sync::Arc::make_mut(&mut s.project);
+            let p = s.project_mut();
             p.name = name;
             p.root.name = root;
         }
@@ -5976,7 +5976,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         install_project(s, project, path.clone(), true);
         s.note_recent_project();
     } else {
-        s.project = std::sync::Arc::new(project);
+        s.set_project(std::sync::Arc::new(project));
         s.begin_document();
         s.history = Default::default();
         s.history.limit = 200;
@@ -5984,9 +5984,9 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         if s.path.take().is_some() {
             s.previews.reset_temp();
         }
-        s.revision += 1;
+        let hooks = s.hooks.clone();
+        hooks.with_cause(craft_command::Cause::Load, || s.bump());
         s.saved_revision = s.revision;
-        s.events.push(crate::Event::ProjectChanged { revision: s.revision });
     }
     // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
     Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot, "path": path}))

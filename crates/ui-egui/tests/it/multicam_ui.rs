@@ -358,9 +358,9 @@ fn synchronize_says_how_many_clips_it_left_in_place() {
     let mut s = Session::default();
     let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
     let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     let seq = p.new_sequence("Cut", SequenceSettings { frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 2, None);
-    s.project = Arc::new(p);
+    s.set_project(Arc::new(p));
     s.state.active_sequence = Some(seq);
     s.state.open_sequences = vec![seq];
     let mut d = Driver::new(s);

@@ -989,7 +989,7 @@ mod tests {
         assert_eq!(app.ui.script.shown_revision, revision, "an unrelated edit is no new version of the shown script");
         assert_eq!(app.ui.script.search_results.as_ptr(), results, "unrelated edits must not rescan the script");
         let session_revision = app.session.revision;
-        Arc::make_mut(&mut app.session.project).item_mut(ItemId(item)).unwrap().as_script_mut().unwrap().lines[0].text = "Thread".into();
+        app.session.project_mut().item_mut(ItemId(item)).unwrap().as_script_mut().unwrap().lines[0].text = "Thread".into();
         assert_eq!(app.session.revision, session_revision, "document identity must work independently of the global revision");
         draw(&mut app);
         assert_ne!(app.ui.script.shown_revision, revision, "an in-place edit of the same length is a new version");

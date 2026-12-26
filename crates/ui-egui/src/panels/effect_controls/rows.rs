@@ -359,7 +359,7 @@ mod tests {
         session.execute("file.openDemoProject", json!({})).unwrap();
         let seq = session.state.active_sequence.unwrap();
         let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
-        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let item = session.project_mut().sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
         let mut old = filmcraft_project::find_effect("vr_color_gradients").unwrap().instance();
         let start = item.start;
         let mid = item.effect_time_at(start + Tick::from_seconds_f64(0.5));

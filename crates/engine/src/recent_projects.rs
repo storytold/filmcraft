@@ -74,7 +74,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         enabled: always,
         run: list,
         journal: false,
-        named: crate::commands::NamedKeys::NONE,
+        alt_shortcuts: &[],
     }]
 }
 

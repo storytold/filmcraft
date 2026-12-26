@@ -191,7 +191,7 @@ fn marker_editor_start_and_duration_follow_the_sequence_display_format() {
             d.set_text("markerProperties.duration", "0");
             d.click("markerProperties.apply");
             assert!(d.app().ui.marker_properties.is_some(), "a checked range refuses zero duration");
-            assert_eq!(d.app().session.project, saved);
+            assert_eq!(*d.app().session.project, saved);
             assert_eq!(d.app().session.history.undo.len(), history + 1);
             d.click("markerProperties.range");
             d.click("markerProperties.apply");
@@ -200,12 +200,12 @@ fn marker_editor_start_and_duration_follow_the_sequence_display_format() {
             assert_eq!((marker.start, marker.duration), (rate.tick_of(52), filmcraft_time::Tick::ZERO));
             assert_eq!(d.app().session.history.undo.len(), history + 2);
             d.exec("edit.undo", json!({}));
-            assert_eq!(d.app().session.project, saved);
+            assert_eq!(*d.app().session.project, saved);
         } else {
             d.click("markerProperties.cancel");
         }
         d.exec("edit.undo", json!({}));
-        assert_eq!(d.app().session.project, before, "one Undo restores the original point marker");
+        assert_eq!(*d.app().session.project, before, "one Undo restores the original point marker");
     }
 }
 
@@ -1340,7 +1340,7 @@ fn sequence_settings_hold_width_while_editing_dimensions() {
 #[test]
 fn sequence_settings_dialog_applies_in_one_undo_step() {
     let mut d = Driver::demo();
-    let before = (*d.app().session.project).clone();
+    let before = (**d.app().session.project).clone();
     let motion = |d: &mut Driver| {
         let q = d.app().session.active_sequence().unwrap();
         let m = q.video_tracks.iter().flat_map(|t| &t.items).find_map(|i| i.effect("motion")).unwrap().clone();
@@ -1371,7 +1371,7 @@ fn sequence_settings_dialog_applies_in_one_undo_step() {
     let k = 2.0 / 3.0;
     assert!((x1 - x0 * k).abs() < 1e-9 && (y1 - y0 * k).abs() < 1e-9 && (s1 - s0 * k).abs() < 1e-9, "{x0},{y0},{s0} -> {x1},{y1},{s1}");
     d.exec("edit.undo", json!({}));
-    assert_eq!(*d.app().session.project, before, "one undo step for the whole dialog");
+    assert_eq!(**d.app().session.project, before, "one undo step for the whole dialog");
     // a display-only change keeps a non-drop-frame choice
     d.exec("sequence.settings", json!({"fps": 30_000.0 / 1001.0, "dropFrame": false}));
     d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));

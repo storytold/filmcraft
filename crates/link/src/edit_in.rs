@@ -210,7 +210,7 @@ impl Snapshot {
     }
 
     fn restore(self, session: &mut Session) {
-        session.project = self.project;
+        session.set_project(self.project);
         session.history.undo.truncate(self.undo_len);
         session.history.redo = self.redo;
         session.state = self.state;
@@ -609,7 +609,6 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::fixtures::ProjectMut as _;
     use crate::fixtures::{TempProject, clip, project_json, session_with, video_session};
     use crate::host::Headless;
     use crate::notice::{self, LinkNotice};

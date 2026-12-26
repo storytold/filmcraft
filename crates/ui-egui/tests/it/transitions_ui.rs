@@ -352,7 +352,8 @@ fn set_transition_duration_and_alignment_menu() {
 fn flicker_resets_hold_and_blend_separately_in_both_editors() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
     tr.effect = find_transition("Flicker", EffectKind::VideoTransition).unwrap().instance();
@@ -385,7 +386,8 @@ fn flicker_resets_hold_and_blend_separately_in_both_editors() {
 fn liquid_dissolve_resets_without_changing_the_warp() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
     tr.effect = find_transition("Liquid Distortion", EffectKind::VideoTransition).unwrap().instance();
@@ -417,7 +419,8 @@ fn liquid_dissolve_resets_without_changing_the_warp() {
 fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
     use filmcraft_engine::project::{EffectKind, ParamValue, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
     tr.effect = find_transition("Chaos", EffectKind::VideoTransition).unwrap().instance();
@@ -453,7 +456,8 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
 fn roll_style_keeps_cube_edits_and_whole_passes() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
     tr.effect = find_transition("roll_3d", EffectKind::VideoTransition).unwrap().instance();
@@ -488,7 +492,8 @@ fn roll_style_keeps_cube_edits_and_whole_passes() {
 fn plateau_style_preserves_step_settings_and_resets_only_one_lift() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
     tr.effect = find_transition("plateau_wipe", EffectKind::VideoTransition).unwrap().instance();
@@ -525,7 +530,8 @@ fn plateau_style_preserves_step_settings_and_resets_only_one_lift() {
 fn stretch_wipe_custom_angle_survives_direction_changes() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
     tr.effect = find_transition("stretch_wipe", EffectKind::VideoTransition).unwrap().instance();
@@ -589,7 +595,8 @@ fn transition_settings_in_effect_controls() {
 fn kaleidoscope_edits_one_center_axis_at_a_time_in_both_editors() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let mid_y = f64::from(seq.settings.height) / 2.0;
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
@@ -832,7 +839,8 @@ fn set_as_default_transition_from_the_effects_panel_feeds_cmd_d() {
 fn radial_style_preserves_corner_and_resets_center_and_roundness_independently() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
-    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let active = session.state.active_sequence.unwrap();
+    let seq = session.project_mut().sequence_mut(active).unwrap();
     let mid = json!({"Vec2":{"x":f64::from(seq.settings.width)/2.0,"y":f64::from(seq.settings.height)/2.0}});
     let (width, height) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();

@@ -57,9 +57,9 @@ fn one_step(label: &str, cmd: &str, setup: impl Fn(&mut Session) -> Value) {
         steps.push(label);
         assert_eq!(labels(&s), steps, "{cmd} with room for {room}");
         run(&mut s, "edit.undo", json!({}));
-        assert!(*s.project == *before, "{cmd} with room for {room}: one undo takes all of it back");
+        assert!(**s.project == *before, "{cmd} with room for {room}: one undo takes all of it back");
         run(&mut s, "edit.redo", json!({}));
-        assert!(*s.project == *after, "{cmd} with room for {room}: one redo brings it back");
+        assert!(**s.project == *after, "{cmd} with room for {room}: one redo brings it back");
         run(&mut s, "edit.undo", json!({}));
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.root.name != before.root.name, "{cmd} with room for {room}: the edit before it can be undone");
@@ -81,7 +81,7 @@ fn fails_whole(cmd: &str, setup: impl Fn(&mut Session) -> Value) {
         let history = (steps(&s.history.undo), steps(&s.history.redo));
         assert_eq!((history.0.len(), history.1.len()), if redo { (LIMIT - 1, 1) } else { (LIMIT, 0) });
         s.execute(cmd, p).expect_err(cmd);
-        assert!(*s.project == *before, "{cmd}, redo {redo}: nothing is left of it");
+        assert!(**s.project == *before, "{cmd}, redo {redo}: nothing is left of it");
         assert_eq!((steps(&s.history.undo), steps(&s.history.redo)), history, "{cmd}, redo {redo}");
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.root.name != before.root.name, "{cmd}, redo {redo}: the edit before it can be undone");
@@ -279,7 +279,7 @@ fn template_export_adds_no_step() {
         let (before, steps) = (Arc::clone(&s.project), s.history.undo.len());
         let path = tmp_dir("one-step-export").join("t.fcgt");
         run(&mut s, "graphics.template.export", json!({"clip": clip, "name": "T", "path": path.to_string_lossy()}));
-        assert!(*s.project != *before, "the layers got their ids");
+        assert!(**s.project != *before, "the layers got their ids");
         assert_eq!((s.history.undo.len(), s.history.undo.last().unwrap().1.root.name.clone()), (steps, format!("Edit {}", LIMIT as i64 - room as i64 - 2)));
     }
 }

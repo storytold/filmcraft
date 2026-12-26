@@ -33,7 +33,7 @@ impl Driver {
         session.execute("file.openDemoProject", json!({})).unwrap();
         let host = PluginHost::start(&mut session, cfg).unwrap();
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         app.hooks.open_path = Some(Box::new(|_, _| Ok(())));
         let per_frame_host = Arc::clone(&host);
         app.hooks.per_frame = Some(Box::new(move |ctx, session| filmcraft_plugins::ui::frame(&per_frame_host, ctx, session)));

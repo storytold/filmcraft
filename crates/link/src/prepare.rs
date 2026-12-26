@@ -600,7 +600,6 @@ mod tests {
     use filmcraft_media::Generator;
 
     use super::*;
-    use crate::fixtures::ProjectMut as _;
     use crate::fixtures::generator_nest;
 
     #[test]

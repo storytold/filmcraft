@@ -97,7 +97,7 @@ fn an_interchange_document_lands_in_the_bin_it_was_imported_into() {
         }
         // one undo takes the import back
         s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(*s.project, *before, "{doc}");
+        assert_eq!(**s.project, *before, "{doc}");
         assert!(s.project.root.find_bin(kordex).is_some_and(|b| b.children.is_empty()), "{doc}");
     }
     let _ = std::fs::remove_dir_all(&d);

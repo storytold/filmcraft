@@ -536,7 +536,7 @@ mod lane_tests {
             properties_panel(app, ui, right);
         });
         for duration in [0, -5 * filmcraft_time::TICKS_PER_SECOND] {
-            let project = std::sync::Arc::make_mut(&mut harness.state_mut().session.project);
+            let project = harness.state_mut().session.project_mut();
             project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.duration = Tick(duration);
             let ctx = harness.ctx.clone();
             crate::framework::before_input(&ctx, harness.state_mut());
@@ -564,7 +564,7 @@ mod graph_drag_tests {
         session.execute("file.openDemoProject", json!({})).unwrap();
         let seq = session.state.active_sequence.unwrap();
         let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
-        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let item = session.project_mut().sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
         let mut first = Keyframe::new(item.source_in + Tick(item.duration.0 / 4), ParamValue::Vec2(Vec2::new(400.0, 300.0)));
         let mut second = Keyframe::new(item.source_in + Tick(item.duration.0 * 3 / 4), ParamValue::Vec2(Vec2::new(800.0, 500.0)));
         first.interp = Interpolation::Bezier;
@@ -620,7 +620,7 @@ mod graph_drag_tests {
         session.execute("file.openDemoProject", json!({})).unwrap();
         let seq = session.state.active_sequence.unwrap();
         let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
-        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let item = session.project_mut().sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
         let first = Keyframe::new(item.source_in + Tick(item.duration.0 / 4), ParamValue::Float(20.0));
         let second = Keyframe::new(item.source_in + Tick(item.duration.0 * 3 / 4), ParamValue::Float(80.0));
         let index = item.effects.iter().position(|effect| effect.effect == "motion").unwrap();
@@ -704,7 +704,7 @@ mod frame_hold_tests {
             s.execute("clip.frameHoldOptions", json!({"clips": [v.id.0], "holdOn": "in", "holdFilters": hold_filters})).unwrap();
         }
         let seq = s.state.active_sequence.unwrap();
-        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+        let q = s.project_mut().sequence_mut(seq).unwrap();
         let it = q.find_item_mut(v.id).unwrap().1;
         animate(it, "motion", "position", ParamValue::Vec2(Vec2::new(400.0, 300.0)), ParamValue::Vec2(Vec2::new(800.0, 500.0)));
         animate(it, "lumetri", "saturation", ParamValue::Float(50.0), ParamValue::Float(150.0));

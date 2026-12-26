@@ -191,10 +191,10 @@ mod tests {
         let imported = session.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
         let media = ItemId(imported["items"][0].as_u64().unwrap());
         let range = TimeRange::new(Tick::ZERO, session.project.item(media).unwrap().as_media().unwrap().duration());
-        let mut project = (*session.project).clone();
+        let mut project = (**session.project).clone();
         let subclip = project.add_item("Subclip", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: false }, None);
         let nested = project.add_item("Nested", Label::Iris, ItemKind::Subclip { parent: subclip, range, restrict_trims: false }, None);
-        session.project = Arc::new(project);
+        session.set_project(Arc::new(project));
         (FilmcraftApp::new(session, &egui::Context::default()), [media, subclip, nested], dir)
     }
 

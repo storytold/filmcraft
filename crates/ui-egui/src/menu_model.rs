@@ -87,26 +87,25 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         _ => false,
     };
     let mut rows: Vec<Row> = Vec::new();
-    for c in filmcraft_engine::command_specs() {
-        if c.menu.is_empty() {
-            continue;
-        }
-        let row = match label_choice_of(c.id) {
+    // The registry rows: the built-in commands and the ones plug-ins added, in registry order.
+    for (id, label, path) in app.session.menu_command_rows() {
+        let menu: Vec<&str> = path.iter().map(String::as_str).collect();
+        let row = match label_choice_of(&id) {
             // Edit ▸ Label and Markers ▸ Add Colored Marker items carry the names and colours from Settings ▸ Labels:
             // a name the user typed is shown as typed, a name FilmCraft ships is translated
             Some(l) => {
                 let name = prefs.labels.name(l);
-                Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l)).english(name).swatch(crate::panels::labels::rgba(
+                Row::new(&menu, id.as_str(), crate::panels::labels::menu_name(&prefs.labels, l)).english(name).swatch(crate::panels::labels::rgba(
                     &prefs.labels,
                     l,
                     None,
                 ))
             }
             // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
-            None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
-                Row::new(c.menu, c.id, translate("Unlink")).english("Unlink")
+            None if id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
+                Row::new(&menu, id.as_str(), translate("Unlink")).english("Unlink")
             }
-            None => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
+            None => Row::new(&menu, id.as_str(), translate(&label)).english(label.as_str()),
         };
         rows.push(hint(row));
     }
@@ -159,7 +158,13 @@ fn current_theme(app: &FilmcraftApp) -> ThemeChoice {
 
 /// The menu bar of the app's current state.
 pub fn build(app: &FilmcraftApp) -> MenuBar {
-    let mut bar = from_items(&MENUS, &rows(app));
+    let rows = rows(app);
+    // Plug-ins add their own top-level menu ("Plugins") when a command asks for it.
+    let mut titles = MENUS.to_vec();
+    if rows.iter().any(|r| r.path.first().map(String::as_str) == Some("Plugins")) {
+        titles.push("Plugins");
+    }
+    let mut bar = from_items(&titles, &rows);
     for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]
     {
         bar.tag_menu(title, role);

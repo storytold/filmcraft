@@ -1561,7 +1561,7 @@ mod tests {
     /// Size ascending.
     fn app_with_sizes(clips: &[(&str, u64)]) -> (FilmcraftApp, Vec<ItemId>) {
         let mut session = filmcraft_engine::Session::default();
-        let mut project = (*session.project).clone();
+        let mut project = (**session.project).clone();
         let ids: Vec<ItemId> = clips
             .iter()
             .map(|(name, bytes)| {
@@ -1592,7 +1592,7 @@ mod tests {
                 project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
             })
             .collect();
-        session.project = std::sync::Arc::new(project);
+        session.set_project(std::sync::Arc::new(project));
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.session.execute("project.view.set", json!({"view": "list"})).unwrap();
         app.session.execute("project.sort", json!({"column": "File Size", "descending": false})).unwrap();

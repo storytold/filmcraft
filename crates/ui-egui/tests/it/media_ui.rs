@@ -299,7 +299,7 @@ fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
     for (width, height) in [(1600.0, 980.0), (1024.0, 768.0), (800.0, 600.0)] {
         let mut s = Session::default();
         s.execute("file.openDemoProject", json!({})).unwrap();
-        let mut p = (*s.project).clone();
+        let mut p = (**s.project).clone();
         let template = p.items.values().find_map(|i| i.as_media()).unwrap().clone();
         for n in 0..100 {
             let mut media = template.clone();
@@ -308,7 +308,7 @@ fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
             let id = p.add_item(&format!("Missing clip {n}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
             s.offline.missing.push(id);
         }
-        s.project = Arc::new(p);
+        s.set_project(Arc::new(p));
         let (h, tx) = crate::support::launch(s, builder().with_size(egui::vec2(width, height)));
         let mut d = crate::support::start(Driver::from_parts(h, tx));
         d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
@@ -409,7 +409,7 @@ fn link_media_with_only_proxies_missing_opens_no_dialog_and_counts_them() {
         std::fs::remove_file(&clip.proxy).unwrap();
     }
     let mut s = Session::default();
-    s.project = project;
+    s.set_project(project);
     let mut d = Driver::new(s);
     // The route itself, not the control channel: a dialog opened empty closes within the same frame, so only the
     // window's dialogs right after the route show whether it opened.
@@ -438,7 +438,7 @@ fn link_media_with_a_missing_file_and_a_missing_proxy_lists_only_the_file() {
     std::fs::remove_file(&clips[0].proxy).unwrap();
     std::fs::remove_file(&clips[1].media).unwrap();
     let mut s = Session::default();
-    s.project = project;
+    s.set_project(project);
     let mut d = Driver::new(s);
     d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
     d.frames(3);
@@ -457,7 +457,7 @@ fn link_media_with_only_a_proxy_out_of_date_opens_no_dialog_and_says_so() {
     let root = tmp_dir("link-proxy-stale");
     let (project, clips) = proxied_clips(&root, 2);
     let mut s = Session::default();
-    s.project = project;
+    s.set_project(project);
     // The watcher remembers the files, then reads the replaced one again.
     s.execute("media.refreshChanged", json!({})).unwrap();
     let other = root.join("Other.mov");

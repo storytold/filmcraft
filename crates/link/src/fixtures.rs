@@ -1,23 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Session fixtures for the tests in this crate.
 
-use std::sync::Arc;
-
 use filmcraft_engine::Session;
-use filmcraft_engine::project::Project;
 use filmcraft_engine::project::{ClipId, ItemId, Label, SequenceSettings, TimeInterpolation, TrackItem};
 use filmcraft_engine::time::{FrameRate, Tick};
-
-/// The session's project, copied first when something else (an undo step) holds it.
-pub trait ProjectMut {
-    fn project_mut(&mut self) -> &mut Project;
-}
-
-impl ProjectMut for Session {
-    fn project_mut(&mut self) -> &mut Project {
-        Arc::make_mut(&mut self.project)
-    }
-}
 
 pub fn clip(id: u64, start: Tick, duration: Tick) -> TrackItem {
     TrackItem {

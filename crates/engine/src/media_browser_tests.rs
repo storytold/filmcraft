@@ -967,9 +967,9 @@ fn check_one_undo_step(s: &mut Session, before: &filmcraft_project::Project, lab
     let steps: Vec<&str> = s.history.undo.iter().map(|h| h.0.as_str()).collect();
     assert_eq!(steps, ["Newer", label]);
     s.execute("edit.undo", json!({})).unwrap();
-    assert!(*s.project == *before, "undo takes the whole import back");
+    assert!(**s.project == *before, "undo takes the whole import back");
     s.execute("edit.redo", json!({})).unwrap();
-    assert!(*s.project == *imported, "redo brings the whole import back");
+    assert!(**s.project == *imported, "redo brings the whole import back");
     for item in s.project.items.values().filter(|i| i.as_media().is_some()) {
         assert!(s.source(item.id).is_some(), "{} plays after redo", item.name);
     }

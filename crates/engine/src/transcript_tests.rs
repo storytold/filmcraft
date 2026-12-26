@@ -740,18 +740,18 @@ fn generate_uses_an_online_proxy_after_the_original_was_missing() {
         s.execute("file.newOfflineFile", json!({"name": "Missing Original", "seconds": 4, "video": true, "audio": true})).unwrap()["item"].as_u64().unwrap(),
     );
     {
-        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        let media = s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap();
         media.media = MediaRef::File { path: "missing-original.testav".into() };
         media.offline = false;
     }
     s.services = Arc::new(MissingOriginalWithProxy);
-    s.media.register_opener(online_proxy_opener);
+    s.media.register_opener(filmcraft_media::opener_of(online_proxy_opener));
 
     let slate = s.source(item).unwrap();
     assert!(slate.is_offline_slate());
     assert_eq!(s.media.offline_status(item).unwrap().reason, filmcraft_render::offline::OfflineReason::Missing);
 
-    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "online-proxy.testproxy".into() });
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "online-proxy.testproxy".into() });
     s.media.set_use_proxies(true);
     let proxy = s.source(item).unwrap();
     assert!(!proxy.is_offline_slate());
@@ -759,7 +759,7 @@ fn generate_uses_an_online_proxy_after_the_original_was_missing() {
 
     let proxy_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
     assert!(proxy_identity.starts_with("online-proxy.testproxy|"), "resume identity must use the audio actually read: {proxy_identity}");
-    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "replacement-proxy.testproxy".into() });
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "replacement-proxy.testproxy".into() });
     let replacement_identity = crate::transcript::test_audio_source_identity(&s, item).unwrap().unwrap();
     assert!(replacement_identity.starts_with("replacement-proxy.testproxy|"), "a changed proxy must not reuse old parts: {replacement_identity}");
     assert_ne!(proxy_identity, replacement_identity);
@@ -886,13 +886,13 @@ fn generate_keeps_audio_when_only_video_decode_is_unreadable() {
     );
     let path = "unsupported-video-with-readable-audio.testav";
     let info = {
-        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        let media = s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap();
         media.media = MediaRef::File { path: path.into() };
         media.offline = false;
         media.info.clone()
     };
     s.services = Arc::new(TestMediaServices);
-    s.media.register_opener(unsupported_video_opener);
+    s.media.register_opener(filmcraft_media::opener_of(unsupported_video_opener));
     assert!(info.has_audio());
     let src = s.source(item).unwrap();
 

@@ -17,7 +17,7 @@ use filmcraft_engine::project::{ClipId, ItemId};
 use filmcraft_engine::time::FrameRate;
 use serde_json::{Value, json};
 
-use crate::fixtures::{ProjectMut as _, ScratchDir, TempProject, project_json, video_session};
+use crate::fixtures::{ScratchDir, TempProject, project_json, video_session};
 use crate::host::{Headless, Host, LaunchProgress, Launched, Launcher};
 use crate::link_ops::{LINK_KEY, find_link};
 use crate::prompt::{self, Prompt};

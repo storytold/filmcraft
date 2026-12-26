@@ -310,7 +310,7 @@ impl CommandHost for Host {
     fn run_script_step(&mut self, index: usize) -> u64 {
         let _ = self.session.hooks.change_bus::<Arc<Project>>().drain(self.sub);
         let before = self.session.revision;
-        let result = self.session.execute("file.newProject", json!({"name": format!("Step {index}")}));
+        let result = self.session.execute("file.newProject", json!({"name": format!("Step {index}"), "force": true}));
         let count = self.session.hooks.change_bus::<Arc<Project>>().drain(self.sub).len() as u64;
         assert!(result.is_ok(), "file.newProject failed: {result:?}");
         assert!(self.session.revision > before, "file.newProject did not bump");

@@ -713,8 +713,7 @@ fn a_split_edit_shorter_than_a_sequence_frame_moves_the_playhead_past_it() {
     // both split Ins on the subclip's last frame (one range), and the Audio In a frame earlier (two)
     for audio_back in [0, 1] {
         let (mut s, media, subclip, _) = crate::media_test_util::subclip_chain(10, 90);
-        std::sync::Arc::make_mut(&mut s.project).item_mut(media).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate =
-            Some(filmcraft_time::FrameRate::FPS_119_88);
+        s.project_mut().item_mut(media).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(filmcraft_time::FrameRate::FPS_119_88);
         let (rate, fd) = (s.project.item_rate(subclip), s.sequence_rate().frame_duration());
         assert_eq!(s.sequence_rate().snap_nearest(Tick(2 * rate.frame_duration().0)), Tick::ZERO, "two movie frames round to no sequence frame");
         let (_, _, range) = s.project.resolve_media(subclip).unwrap();

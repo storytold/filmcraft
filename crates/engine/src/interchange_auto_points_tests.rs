@@ -143,9 +143,9 @@ fn a_linked_clip_gets_its_anchor_from_the_real_size_of_the_media() {
     // one undo step takes the import back with the real size and the anchor it gave its clip
     let linked = s.project.clone();
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(*s.project, *before);
+    assert_eq!(**s.project, *before);
     s.execute("edit.redo", json!({})).unwrap();
-    assert_eq!(*s.project, *linked);
+    assert_eq!(**s.project, *linked);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -174,7 +174,7 @@ fn an_import_that_links_more_files_than_the_history_holds_is_one_undo_step() {
     let imported = s.project.clone();
 
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(*s.project, *before, "one undo takes the import back");
+    assert_eq!(**s.project, *before, "one undo takes the import back");
     s.execute("edit.redo", json!({})).unwrap();
     // the missing shot's anchor is still "auto" (NaN != NaN, so compare what is written)
     assert_eq!(filmcraft_format::encode(&s.project, false), filmcraft_format::encode(&imported, false), "one redo brings it back");
@@ -281,7 +281,7 @@ fn relinking_leaves_the_auto_points_measured_in_the_frame() {
     let explicit = Vec2::new(12.0, 34.0);
     let clips = [(demo_seq, other.id), (seq, missing.id)];
     for (sq, clip) in clips {
-        let it = std::sync::Arc::make_mut(&mut s.project).sequence_mut(sq).unwrap().find_item_mut(clip).unwrap().1;
+        let it = s.project_mut().sequence_mut(sq).unwrap().find_item_mut(clip).unwrap().1;
         it.effects.extend(saved(explicit));
     }
     let effects = |s: &Session, (sq, clip): (ItemId, filmcraft_project::ClipId)| s.project.sequence(sq).unwrap().find_item(clip).unwrap().1.effects.clone();

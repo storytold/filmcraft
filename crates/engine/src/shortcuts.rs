@@ -126,13 +126,18 @@ fn category_of(id: &str, menu: &[&str]) -> String {
 
 /// Engine commands worth binding: undoable actions that need no required parameters.
 fn bindable(c: &CommandSpec) -> bool {
-    if !c.journal || c.id.starts_with("shortcuts.") || c.id.starts_with("prefs.") || c.id == "trim.tick" {
+    bindable_view(c.journal, c.id, c.shortcut, c.params)
+}
+
+/// Same rule as [`bindable`], on a registry row or a static spec.
+fn bindable_view(journal: bool, id: &str, shortcut: Option<&str>, params: &str) -> bool {
+    if !journal || id.starts_with("shortcuts.") || id.starts_with("prefs.") || id == "trim.tick" {
         return false;
     }
-    if c.shortcut.is_some() {
+    if shortcut.is_some() {
         return true;
     }
-    let body = c.params.trim().trim_start_matches('{').trim_end_matches('}');
+    let body = params.trim().trim_start_matches('{').trim_end_matches('}');
     if body.trim().is_empty() {
         return true;
     }
@@ -467,6 +472,8 @@ pub struct Shortcuts {
     /// Bumped on every change (frontends rebuild key maps and menus).
     revision: u64,
     external: Vec<CommandInfo>,
+    /// Commands a plug-in registered in the live registry (not in the static table), see [`Self::sync_registry`].
+    dynamic: Vec<CommandInfo>,
     /// Overrides the app fixes for keys it owns itself; folded into [`Self::overrides_for_current`].
     fixed: Overrides,
     dir: Option<PathBuf>,
@@ -510,6 +517,7 @@ impl Shortcuts {
             redo: Vec::new(),
             revision: 0,
             external: Vec::new(),
+            dynamic: Vec::new(),
             fixed: Overrides::new(),
             dir: None,
             unreadable: None,
@@ -858,7 +866,7 @@ impl Shortcuts {
     pub fn commands(&self) -> Vec<CommandInfo> {
         let mut v: Vec<CommandInfo> =
             crate::commands::command_specs().iter().filter(|c| bindable(c)).map(|c| CommandInfo::new(c.id, c.label, c.menu, c.shortcut)).collect();
-        for e in &self.external {
+        for e in self.external.iter().chain(&self.dynamic) {
             if !v.iter().any(|c| c.id == e.id) {
                 v.push(e.clone());
             }
@@ -871,7 +879,31 @@ impl Shortcuts {
     }
 
     fn known(&self, id: &str) -> bool {
-        crate::commands::find(id).is_some() || self.external.iter().any(|c| c.id == id)
+        crate::commands::find(id).is_some() || self.external.iter().chain(&self.dynamic).any(|c| c.id == id)
+    }
+
+    /// Make the commands a plug-in registered in the live registry bindable. Built-in rows are skipped; the catalog is rebuilt only when the plug-in rows changed.
+    pub(crate) fn sync_registry(&mut self, registry: &craft_command::Registry<Session, EngineError>) {
+        let mut found: Vec<CommandInfo> = Vec::new();
+        registry.for_each(|view| {
+            // A plug-in command is bindable whether or not it journals: the plug-in decides.
+            if !view.dynamic {
+                return;
+            }
+            let menu: Vec<&str> = match view.menu {
+                craft_command::Menu::Static(parts) => parts.to_vec(),
+                craft_command::Menu::Shared(parts) => parts.iter().map(|part| part.as_ref()).collect(),
+            };
+            found.push(CommandInfo::new(view.id, view.label, &menu, view.shortcut));
+        });
+        let same = found.len() == self.dynamic.len() && found.iter().zip(&self.dynamic).all(|(a, b)| a.id == b.id && a.label == b.label);
+        if same {
+            return;
+        }
+        self.dynamic = found;
+        if self.rebuild() {
+            self.persist();
+        }
     }
 
     /// Commands owned by the frontend (tools, transport, panels…). The catalog and the built-in sets
@@ -1467,7 +1499,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 enabled: always,
                 run: $run,
                 journal: $journal,
-                named: crate::commands::NamedKeys::NONE,
+                alt_shortcuts: &[],
             }
         };
     }

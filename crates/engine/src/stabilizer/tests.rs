@@ -85,7 +85,7 @@ fn set_param_turns_stabilize_on_only_with_a_usable_analysis() {
     // a trimmed clip no longer matches the analysis: it cannot be switched on from the old one
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "stabilize", "value": false})).unwrap();
     let sid = s.state.active_sequence.unwrap();
-    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.source_in += Tick(1);
+    s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.source_in += Tick(1);
     assert!(on(&mut s, false).is_err());
     assert!(!flag(&s, clip, idx));
 }
@@ -147,14 +147,14 @@ fn a_refused_press_leaves_no_flag_and_no_undo_entry() {
     // no picture: the clip's media is gone
     let sid = s.state.active_sequence.unwrap();
     let media = item(&s, clip).item;
-    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.item = filmcraft_project::ItemId(media.0 + 9_999);
+    s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.item = filmcraft_project::ItemId(media.0 + 9_999);
     let undo_after_setup = s.history.undo.len();
     assert_eq!(undo, undo_after_setup);
     assert!(s.execute("effects.stabilize", json!({"clip": clip.0, "effect": idx, "wait": true})).is_err());
     assert!(!flag(&s, clip, idx));
     assert_eq!(s.history.undo.len(), undo, "a refused press is not an undo step");
     // already running
-    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.item = media;
+    s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.item = media;
     flag_by_hand(&mut s, clip, idx);
     pending_for_test(&mut s, clip, idx, false, None, None);
     let undo = s.history.undo.len();
@@ -170,7 +170,7 @@ fn a_press_whose_thread_is_refused_leaves_no_job_and_keeps_the_stored_analysis()
     let (mut s, clip, idx) = with_stabilizer();
     let stored = fake_analysis(&s, clip);
     let sid = s.state.active_sequence.unwrap();
-    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.effects[idx].analysis = Some(stored.clone());
+    s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.effects[idx].analysis = Some(stored.clone());
     let jobs = s.jobs.len();
     crate::export_tools::REFUSE_NEXT_SPAWN.set(true);
     assert!(s.execute("effects.stabilize", json!({"clip": clip.0, "effect": idx})).is_err());
@@ -308,11 +308,11 @@ fn moving_a_stabilized_clip_keeps_its_analysis_and_trimming_needs_a_new_one() {
     assert!(!needs_analysis(&s, clip, idx));
     let sid = s.state.active_sequence.unwrap();
     // moving it on the timeline (the start is not part of the source range)
-    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.start += Tick::from_seconds_f64(500.0);
+    s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.start += Tick::from_seconds_f64(500.0);
     assert!(analysis_ready(s.active_sequence().unwrap(), &item(&s, clip), idx), "a moved clip keeps its analysis");
     assert!(!needs_analysis(&s, clip, idx));
     // a different in-point is a different picture: the Stabilize row says so
-    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.source_in += Tick(1);
+    s.project_mut().sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1.source_in += Tick(1);
     assert!(flag(&s, clip, idx));
     assert!(!analysis_ready(s.active_sequence().unwrap(), &item(&s, clip), idx));
     assert!(needs_analysis(&s, clip, idx));

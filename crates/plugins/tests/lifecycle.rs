@@ -1,7 +1,7 @@
 //! The life of a plug-in in a FilmCraft session wired the way `apps/filmcraft/src/main.rs` wires it.
 //! The plug-in is the `edits` WAT guest of `tests/common/guests.rs`.
 //!
-//! The wiring matters. `craft.link` registers native dynamic commands. The plug-in host lends the
+//! The wiring matters. `filmcraft_link::commands::install` sets the runners of the static `link.*` rows. The plug-in host lends the
 //! session to a guest call only (`Services::lend_session`), so those commands keep the real session.
 //! A rig that skips the link install would never notice if that broke.
 
@@ -41,7 +41,7 @@ impl Drop for Scratch {
 /// What `main.rs` builds: the link commands first, then the plug-in host over a plug-in directory.
 fn app_session(store: &Scratch) -> (Session, std::sync::Arc<PluginHost>) {
     let mut session = Session::default();
-    filmcraft_link::commands::install(&mut session);
+    filmcraft_link::commands::install();
     session.execute("file.openDemoProject", json!({})).expect("demo project");
     let cfg = HostConfig { store_dir: Some(store.0.join("Plug-ins")), ..HostConfig::default() };
     let host = PluginHost::start(&mut session, cfg).expect("plug-in host");
@@ -96,11 +96,10 @@ fn offline_link(session: &mut Session) -> ItemId {
     item
 }
 
-/// `plugin.craft.link.refresh` must find the item the link record sits on. Run while a plug-in is
+/// `link.refresh` must find the item the link record sits on. Run while a plug-in is
 /// installed, so the host's session scope is live.
 fn assert_link_answers(session: &mut Session, when: &str) {
-    let reply =
-        session.execute("plugin.craft.link.refresh", json!({"link_id": LINK_ID, "epoch": 1})).unwrap_or_else(|e| panic!("craft.link.refresh {when}: {e}"));
+    let reply = session.execute("link.refresh", json!({"link_id": LINK_ID, "epoch": 1})).unwrap_or_else(|e| panic!("craft.link.refresh {when}: {e}"));
     assert_eq!(reply["link_id"], LINK_ID, "{when}: {reply}");
 }
 
@@ -161,5 +160,5 @@ fn a_plugin_lives_a_whole_life_next_to_craft_ipc() {
     session.execute("plugin.app.filmcraft.remove", json!({"id": EDITS})).expect("remove");
     assert!(session.registry.resolve(&ok).is_none() && host.manager.info(EDITS).is_none());
     assert_link_answers(&mut session, "after the plug-in is gone");
-    assert!(session.registry.resolve("plugin.craft.link.focus").is_some() && session.registry.resolve("plugin.craft.link.unlink").is_some());
+    assert!(session.registry.resolve("link.focus").is_some() && session.registry.resolve("link.unlink").is_some());
 }

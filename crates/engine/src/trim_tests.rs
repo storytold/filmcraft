@@ -80,7 +80,7 @@ fn shortened_fades_leave_the_neighbour_or_gap_visible_and_undo_together() {
         assert_eq!(rgb(&s, 3), if ripple { green_rgb } else { [0; 3] }, "first frame outside the shortened clip, ripple={ripple}");
         assert_eq!(s.history.undo.len(), undo + 1);
         s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(s.project, before);
+        assert_eq!(*s.project, before);
     }
 }
 

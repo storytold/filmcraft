@@ -211,11 +211,11 @@ fn copied_look(s: &mut Session) -> (TrackItem, TrackItem) {
     }
     s.execute("masks.add", json!({"clip": a, "effect": "opacity", "shape": "ellipse"})).unwrap();
     let (seq, from) = (s.state.active_sequence.unwrap(), clip(s, a));
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     let scale = p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.effect_mut("motion").unwrap().param_mut("scale").unwrap();
     scale.put_keyframe(from.source_in, filmcraft_project::ParamValue::Float(100.0));
     scale.put_keyframe(from.source_out(), filmcraft_project::ParamValue::Float(200.0));
-    s.project = std::sync::Arc::new(p);
+    s.set_project(std::sync::Arc::new(p));
     select(s, &[a]);
     s.execute("edit.copy", json!({})).unwrap();
     select(s, &[b]);
@@ -288,7 +288,7 @@ fn paste_attributes_takes_the_label_and_markers_when_asked() {
     select(&mut s, &[a]);
     s.execute("edit.label.rose", json!({})).unwrap();
     let (seq, from) = (s.state.active_sequence.unwrap(), clip(&s, a));
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     let id = filmcraft_project::MarkerId(p.alloc_id());
     p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.markers.push(filmcraft_project::Marker {
         url: String::new(),
@@ -302,7 +302,7 @@ fn paste_attributes_takes_the_label_and_markers_when_asked() {
         kind: Default::default(),
         color: Label::Rose,
     });
-    s.project = std::sync::Arc::new(p);
+    s.set_project(std::sync::Arc::new(p));
     s.execute("edit.copy", json!({})).unwrap();
     select(&mut s, &[b]);
     let before = clip(&s, b);
@@ -328,7 +328,7 @@ fn paste_attributes_keeps_markers_that_share_a_name_and_a_time() {
     let mut s = demo();
     let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
     let (seq, from) = (s.state.active_sequence.unwrap(), clip(&s, a));
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     for comment in ["first take", "second take"] {
         let id = filmcraft_project::MarkerId(p.alloc_id());
         p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.markers.push(filmcraft_project::Marker {
@@ -344,7 +344,7 @@ fn paste_attributes_keeps_markers_that_share_a_name_and_a_time() {
             color: Label::Rose,
         });
     }
-    s.project = std::sync::Arc::new(p);
+    s.set_project(std::sync::Arc::new(p));
     select(&mut s, &[a]);
     s.execute("edit.copy", json!({})).unwrap();
     select(&mut s, &[b]);
@@ -553,7 +553,7 @@ fn duplicate_copies_an_items_metadata_and_split_marks_but_not_its_freeform_card(
     let ocean = item_named(&s, "Ocean_Sunset.mp4");
     s.execute("metadata.set", json!({"item": ocean.0, "fields": {"Tape Name": "A001", "Scene": "12", "Take": "3", "Lens": "35mm"}})).unwrap();
     s.execute("edit.label", json!({"items": [ocean.0], "label": "#12ABCD"})).unwrap();
-    let source = std::sync::Arc::make_mut(&mut s.project).item_mut(ocean).unwrap();
+    let source = s.project_mut().item_mut(ocean).unwrap();
     source.metadata.insert(crate::keyboard::POSTER_FRAME_KEY.into(), TICKS_PER_SECOND.to_string());
     source.metadata.insert(FREEFORM_POS.into(), "40,40".into());
     source.metadata.insert(FREEFORM_STACK.into(), ocean.0.to_string());
@@ -1845,7 +1845,7 @@ fn toggle_animation_starts_a_missing_parameter_from_its_rendered_value() {
     let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
     s.execute("effects.apply", serde_json::json!({"clips": [clip.0], "effect": "camera_blur"})).unwrap();
     {
-        let p = std::sync::Arc::make_mut(&mut s.project);
+        let p = s.project_mut();
         let q = p.sequence_mut(seq).unwrap();
         let (_, it) = q.find_item_mut(clip).unwrap();
         let e = it.effects.iter_mut().find(|e| e.effect == "camera_blur").unwrap();

@@ -421,6 +421,7 @@ impl Session {
             return Ok(json!({"refreshed": []}));
         }
         let mut refreshed: Vec<ItemId> = Vec::new();
+        let p = Arc::make_mut(self.project.write());
         for (id, path, info, record, src) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
                 m.info = info;
@@ -687,7 +688,7 @@ impl Session {
         if newer.is_empty() {
             return;
         }
-        let p = Arc::make_mut(&mut self.project);
+        let p = Arc::make_mut(self.project.write());
         for (id, read) in newer {
             if let Some(m) = p.item_mut(id).and_then(|it| it.as_media_mut()) {
                 m.last_read = Some(read);

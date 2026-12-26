@@ -676,7 +676,7 @@ mod search_bin_tests {
     #[test]
     fn search_bin_matches_are_found_once_per_pass() {
         let mut session = filmcraft_engine::Session::default();
-        let project = std::sync::Arc::make_mut(&mut session.project);
+        let project = session.project_mut();
         let a = project.new_sequence("Beach A", SequenceSettings::default(), 1, 1, None);
         project.new_sequence("Interview", SequenceSettings::default(), 1, 1, None);
         let b = project.new_sequence("Beach B", SequenceSettings::default(), 1, 1, None);
@@ -716,7 +716,7 @@ mod badge_tests {
     fn a_subclip_of_a_subclip_of_missing_media_shows_its_media_badge() {
         let mut session = filmcraft_engine::Session::default();
         let media = ItemId(session.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap());
-        let project = std::sync::Arc::make_mut(&mut session.project);
+        let project = session.project_mut();
         let range = TimeRange::new(Tick::ZERO, project.item(media).unwrap().duration());
         let subclip = project.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: true }, None);
         let nested = project.add_item("Sub of Sub", Label::Iris, ItemKind::Subclip { parent: subclip, range, restrict_trims: true }, None);

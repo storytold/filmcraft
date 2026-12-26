@@ -207,7 +207,7 @@ mod tests {
         assert!(values(&session, &keys[2]).is_empty());
         assert_eq!(session.history.undo.len(), undo + 1);
         session.undo();
-        assert_eq!(serde_json::to_value(&session.project).unwrap(), serde_json::to_value(original).unwrap());
+        assert_eq!(serde_json::to_value(&**session.project).unwrap(), serde_json::to_value(original).unwrap());
     }
 
     #[test]
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(interps(&s, &keys[2]), [Interpolation::Hold]);
         assert_eq!(s.history.undo.len(), undo + 1);
         s.undo();
-        assert_eq!(serde_json::to_value(&**s.project).unwrap(), serde_json::to_value(&project).unwrap());
+        assert_eq!(serde_json::to_value(&**s.project).unwrap(), serde_json::to_value(&*project).unwrap());
 
         let before = s.project.clone();
         let mut invalid = keys[1].clone();

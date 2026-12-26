@@ -422,7 +422,7 @@ fn new_project_snapshots_a_dirty_never_saved_project_first() {
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
     assert!(s.is_dirty());
-    let before = (*s.project).clone();
+    let before = (**s.project).clone();
     let r = s.execute("file.newProject", json!({"name": "Next"})).unwrap();
     let snap = r["snapshot"].as_str().expect("returns the snapshot path").to_string();
     assert_eq!(listed_auto_saves(&mut s, DEMO), vec![snap.clone()]);
@@ -452,7 +452,7 @@ fn open_snapshots_a_dirty_project_first() {
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
     assert!(s.is_dirty());
-    let before = (*s.project).clone();
+    let before = (**s.project).clone();
     let r = s.execute("file.open", json!({"path": other})).unwrap();
     let snap = r["snapshot"].as_str().expect("snapshot path").to_string();
     assert_eq!(listed_auto_saves(&mut s, DEMO).len(), 1);
@@ -603,7 +603,7 @@ fn a_snapshot_keeps_document_relative_media_pointing_at_the_original_files() {
     s.execute("file.openDemoProject", json!({})).unwrap();
     let id = *s.project.items.iter().find(|(_, i)| i.as_media().is_some()).map(|(id, _)| id).unwrap();
     let relative = "media/clip.mp4";
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     p.items.get_mut(&id).and_then(|i| i.as_media_mut()).unwrap().media = filmcraft_project::MediaRef::File { path: relative.into() };
     let cut = films.join("cut.fcproj").to_string_lossy().to_string();
     std::fs::write(&cut, filmcraft_format::encode(&p, false)).unwrap();
@@ -639,16 +639,16 @@ fn the_demo_project_does_not_replace_unsaved_changes_silently() {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
-    let before = (*s.project).clone();
+    let before = (**s.project).clone();
     // nowhere to keep a copy: refused with the structured kind, nothing replaced
     let e = s.execute("file.openDemoProject", json!({})).unwrap_err();
     assert!(matches!(e, crate::EngineError::UnsavedChanges(_)), "{e:?}");
-    assert_eq!(*s.project, before);
+    assert_eq!(**s.project, before);
     // with an auto-save location the project is snapshotted first
     let (mut t, _d) = snapshot_session("snap-demo");
     t.execute("file.openDemoProject", json!({})).unwrap();
     t.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
-    let edited = (*t.project).clone();
+    let edited = (**t.project).clone();
     let snap = t.execute("file.openDemoProject", json!({})).unwrap()["snapshot"].as_str().expect("snapshot path").to_string();
     assert_eq!(filmcraft_format::decode(&std::fs::read(&snap).unwrap()).unwrap().project, edited);
     // dropping the changes on purpose
@@ -678,7 +678,7 @@ fn a_snapshot_and_an_auto_save_in_the_same_second_both_survive() {
     let (mut s, _d) = snapshot_session("snap-vs-worker");
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
-    let replaced = (*s.project).clone();
+    let replaced = (**s.project).clone();
     // a project of the same name, so both write `FilmCraft Demo-<second>`
     let snap = s.execute("file.newProject", json!({"name": DEMO})).unwrap()["snapshot"].as_str().unwrap().to_string();
     s.execute("file.newSequence", json!({"name": "S", "width": 1280, "height": 720, "fps": 24})).unwrap();
@@ -698,10 +698,10 @@ fn reopening_the_open_project_keeps_its_unsaved_edits() {
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("file.saveAs", json!({"path": path})).unwrap();
     s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
-    let edited = (*s.project).clone();
+    let edited = (**s.project).clone();
     let r = s.execute("file.open", json!({"path": path})).unwrap();
     assert!(!s.is_dirty(), "the saved file is open again");
-    assert_ne!(*s.project, edited, "the edit is not in the saved file");
+    assert_ne!(**s.project, edited, "the edit is not in the saved file");
     let snap = r["snapshot"].as_str().expect("the edits were kept").to_string();
     assert!(listed_auto_saves(&mut s, "film").contains(&snap), "listed with the project's versions");
     assert!(s.drain_events().iter().any(|e| matches!(e, Event::Toast { message, .. } if message.contains("auto-save"))), "the user is told");

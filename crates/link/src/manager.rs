@@ -843,7 +843,6 @@ mod tests {
     use filmcraft_media::FrameRequest as MediaFrameRequest;
 
     use super::*;
-    use crate::fixtures::ProjectMut as _;
     use crate::fixtures::{TempProject, linked_offline, write_scene_movie};
 
     /// 2x2 frames: premultiplied red 90, opaque, with the epoch the fake EffectCraft is at.

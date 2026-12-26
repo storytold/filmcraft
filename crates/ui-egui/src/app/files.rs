@@ -243,31 +243,6 @@ impl FilmcraftApp {
             let _ = export_to(app, &id, p, path);
         })
     }
-
-    /// The Save As dialog of `file.save`, `file.saveAs` or `file.saveCopy`, then the save itself.
-    ///
-    /// With a host that shows dialogs without blocking, this returns `{"dialog": "open"}` before the
-    /// user answers, so work that needs the saved project goes in `after`. It runs once the dialog
-    /// has answered, on the same frame as the save, or at once when the host's picker is synchronous.
-    pub(crate) fn save_project_dialog(&mut self, id: &str, after: Option<AfterSave>) -> Result<Value, String> {
-        let suggested =
-            if id == "file.saveCopy" { format!("{} copy.fcproj", self.session.project.name) } else { format!("{}.fcproj", self.session.project.name) };
-        let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
-        self.pick(FileDialog::SaveProject { name: suggested }, move |app, paths| {
-            let saved = paths.into_iter().next().map(|path| {
-                let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
-                match &r {
-                    Ok(_) => crate::menus::saved_status(app, cmd, &path),
-                    Err(e) => app.ui.status = e.clone(),
-                }
-                r
-            });
-            match after {
-                Some(after) => after(app, saved),
-                None => saved.unwrap_or(Ok(Value::Null)),
-            }
-        })
-    }
 }
 
 /// Runs the export command `id` with `params` to `path`; the outcome goes to the status line.

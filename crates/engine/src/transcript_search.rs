@@ -519,7 +519,7 @@ mod tests {
             .filter(|i| matches!(&i.kind, ItemKind::Media(m) if m.info.has_audio()) && !s.project.transcripts.contains_key(&i.id))
             .count();
         let item = s.project.item(a).unwrap().clone();
-        let project = Arc::make_mut(&mut s.project);
+        let project = s.project_mut();
         for i in 0..200 {
             let mut it = item.clone();
             it.id = ItemId(1_000_000 + i);
@@ -559,7 +559,7 @@ mod tests {
         let (mut s, a, b) = session();
         let words = [json!({"text":"x".repeat(9000),"start":0,"end":90}), json!({"text":"hello","start":100,"end":190})];
         s.execute("transcript.set", json!({"item":a.0,"transcript":{"words":words}})).unwrap();
-        let project = Arc::make_mut(&mut s.project);
+        let project = s.project_mut();
         let beyond = Arc::make_mut(project.transcripts.get_mut(&b).unwrap());
         let last = beyond.words.iter().rposition(|w| w.normalized() == "hello").unwrap();
         beyond.words[last].end = Tick(i64::MAX);

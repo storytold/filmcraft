@@ -361,7 +361,7 @@ fn recorder_camera_and_music_at(at: [(usize, i64); 3]) -> (Session, [ItemId; 3])
     let mut s = Session::default();
     let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let items = import(&mut s, &refs);
-    let mut p = (*s.project).clone();
+    let mut p = (**s.project).clone();
     let rate = FrameRate::FPS_24;
     let seq = p.new_sequence("Sync", filmcraft_project::SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 3, None);
     for (it, (track, frame)) in items.iter().zip(at) {
@@ -369,7 +369,7 @@ fn recorder_camera_and_music_at(at: [(usize, i64); 3]) -> (Session, [ItemId; 3])
         let clip = p.make_track_item(*it, filmcraft_project::TrackKind::Audio, rate.tick_of(frame), range, rate).unwrap();
         p.sequence_mut(seq).unwrap().audio_tracks[track].items.push(clip);
     }
-    s.project = std::sync::Arc::new(p);
+    s.set_project(std::sync::Arc::new(p));
     s.state.active_sequence = Some(seq);
     let all: Vec<u64> = s.project.sequence(seq).unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
     s.execute("timeline.select", json!({"clips": all})).unwrap();
@@ -441,7 +441,7 @@ fn synchronize_refuses_to_move_a_clip_onto_one_it_leaves_in_place() {
     };
     assert!(err.contains(&music_clip.name) && err.contains(&format!("clip {}", music_clip.id.0)), "names the clip left in place: {err}");
     assert!(err.contains(&format!("clip {}", cam_clip.id.0)), "and the one that would move onto it: {err}");
-    assert!(*s.project == *before, "nothing changed");
+    assert!(**s.project == *before, "nothing changed");
     assert_eq!(s.history.undo.len(), undo, "no undo step");
     // with `moveUnreliable` nothing is left in place, so nothing is refused
     let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1", "moveUnreliable": true})).unwrap();
@@ -517,7 +517,7 @@ fn merging_sound_alone_runs_at_the_rate_its_reference_plays_at() {
     let mut s = Session::default();
     let sound = |s: &mut Session| ItemId(s.execute("file.newOfflineFile", json!({"video": false, "audio": true})).unwrap()["item"].as_u64().unwrap());
     let (reference, other) = (sound(&mut s), sound(&mut s));
-    std::sync::Arc::make_mut(&mut s.project).item_mut(reference).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(FrameRate::FPS_25);
+    s.project_mut().item_mut(reference).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(FrameRate::FPS_25);
     assert_ne!(s.project.item_rate(reference), FrameRate::default(), "the reference plays at a rate of its own");
     let r = on_items(&mut s, "clip.mergeClips", &[reference, other], json!({"method": "in"})).unwrap();
     let merged = s.project.sequence(ItemId(r["item"].as_u64().unwrap())).unwrap();
@@ -893,7 +893,7 @@ fn assert_multicam_fades_survive_timing_edits(s: &mut Session, after: &[Vec<f32>
             assert!((expected - actual).abs() < 1e-5, "the internal roll must preserve the gain ramp");
         }
         s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(s.project, before_edits, "one Undo restores the cut and its fades");
+        assert_eq!(*s.project, before_edits, "one Undo restores the cut and its fades");
     }
 
     s.execute("timeline.rateStretch", json!({"clip": first, "edge": "out", "deltaFrames": -3, "linked": false})).unwrap();
@@ -912,7 +912,7 @@ fn assert_multicam_fades_survive_timing_edits(s: &mut Session, after: &[Vec<f32>
     assert_eq!(clipped[0][beyond_gap.clone()], dry[0][beyond_gap], "the requested fade stops at the break in continuity");
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(s.project, before_edits);
+    assert_eq!(*s.project, before_edits);
 }
 
 #[test]

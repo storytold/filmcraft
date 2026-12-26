@@ -131,7 +131,7 @@ impl KeyMoves {
         for stack in [&session.history.undo, &session.history.redo] {
             let Some(index) = stack.iter().rposition(|s| Arc::as_ptr(&s.1) == previous.as_ptr()) else { continue };
             let mut from = &stack[index].1;
-            for to in stack[index + 1..].iter().map(|s| &s.1).chain([&session.project]) {
+            for to in stack[index + 1..].iter().map(|s| &s.1).chain([&*session.project]) {
                 self.remap(from, to, selected);
                 from = to;
             }

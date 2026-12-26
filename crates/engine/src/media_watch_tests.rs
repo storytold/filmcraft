@@ -447,7 +447,7 @@ fn a_file_replaced_while_made_offline_is_read_again_when_an_item_with_no_record_
     let (mut s, items, _) = session_with(&[&a]);
     let item = items[0];
     let length = s.project.item(item).unwrap().duration();
-    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
     s.media_stamps.clear();
     assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the premise: the file is remembered by its stamp");
     s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
@@ -473,7 +473,7 @@ fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_an
     let (mut s, items, _) = session_with(&[&a]);
     let item = items[0];
     let length = s.project.item(item).unwrap().duration();
-    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.project_mut().item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
     s.media_stamps.clear();
     refresh(&mut s);
     rerender(&a, DemoScene::CityNight, 24);

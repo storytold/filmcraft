@@ -186,7 +186,7 @@ fn trim_monitor_button_rolls_linked_audio_once() {
     d.exec("edit.undo", json!({}));
     assert_eq!(**d.app().session.project, *before);
     d.exec("edit.redo", json!({}));
-    assert_eq!(*d.app().session.project, *after);
+    assert_eq!(**d.app().session.project, *after);
 }
 
 /// A moved clip stays under the point it was grabbed by. It used to lag behind the pointer by the
@@ -262,7 +262,7 @@ fn locating_a_one_frame_clip_returns_points_that_hit_its_edges() {
     let frame = d.frame();
     let session = &mut d.harness.state_mut().session;
     let active = session.state.active_sequence.unwrap();
-    let sequence = std::sync::Arc::make_mut(&mut session.project).sequence_mut(active).unwrap();
+    let sequence = session.project_mut().sequence_mut(active).unwrap();
     sequence.find_item_mut(ClipId(clip)).unwrap().1.duration = filmcraft_time::Tick(frame);
     d.frames(3);
     let (_, _, y) = d.edges(clip);
@@ -517,7 +517,7 @@ fn locked_move_keeps_the_original_preview(audio: bool, destination: bool, linked
         modifiers: Default::default(),
     });
     d.frames(2);
-    assert_eq!(serde_json::to_value(&*d.app().session.project).unwrap(), serde_json::to_value(&*before).unwrap());
+    assert_eq!(serde_json::to_value(&**d.app().session.project).unwrap(), serde_json::to_value(&*before).unwrap());
     assert_eq!(d.app().session.history.undo.len(), undo);
 }
 

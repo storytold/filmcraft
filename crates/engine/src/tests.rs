@@ -242,10 +242,10 @@ fn sequence_settings_video_display_format() {
     assert!(s.undo().is_some());
     assert_eq!(s.active_sequence().unwrap().settings.display, TimeDisplay::Timecode, "one undo step");
     // only the video formats; a refused value changes nothing
-    let before = (*s.project).clone();
+    let before = (**s.project).clone();
     for bad in ["samples", "seconds", "nope"] {
         assert!(s.execute("sequence.settings", json!({"videoDisplay": bad})).is_err(), "{bad}");
-        assert_eq!(*s.project, before);
+        assert_eq!(**s.project, before);
     }
 }
 
@@ -274,7 +274,7 @@ fn a_display_format_change_keeps_the_render_revision() {
 
     s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
     let id = s.state.active_sequence.unwrap();
-    std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().settings.width = 640;
+    s.project_mut().sequence_mut(id).unwrap().settings.width = 640;
     let changed = s.render_revision();
     s.undo().unwrap();
     assert!(s.render_revision() > changed, "the live snapshot changed since the format edit");
@@ -317,10 +317,10 @@ fn sequence_settings_without_params_reports_the_settings() {
         json!({"fps":29.97,"dropFrame":true,"width":1280,"height":720,"mix":"Mono","sampleRate":44100,"workingSpace":"rec2100-hlg"}),
     )
     .unwrap();
-    let before = (*s.project).clone();
+    let before = (**s.project).clone();
     let history = s.history.undo.len();
     let r = s.execute("sequence.settings", json!({})).unwrap();
-    assert_eq!(*s.project, before);
+    assert_eq!(**s.project, before);
     assert_eq!(s.history.undo.len(), history, "no undo step");
     assert_eq!(r, json!({"settings": s.execute("sequence.inspect", json!({})).unwrap()["settings"]}), "{r}");
     assert_eq!((r["settings"]["width"].clone(), r["settings"]["height"].clone()), (json!(1280), json!(720)), "{r}");
@@ -1231,7 +1231,7 @@ fn ripple_trim_to_playhead_q_w() {
 fn demo_with_gap() -> (Session, Tick, Tick) {
     let mut s = demo();
     let seq = s.state.active_sequence.unwrap();
-    let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    let q = s.project_mut().sequence_mut(seq).unwrap();
     for t in q.video_tracks.iter_mut().skip(1).chain(q.audio_tracks.iter_mut()) {
         t.items.clear();
         t.transitions.clear();
@@ -1282,7 +1282,7 @@ fn ripple_trim_previous_closes_a_gap_at_the_sequence_start() {
     let rate = s.sequence_rate();
     let seq = s.state.active_sequence.unwrap();
     let lead = rate.tick_of(20);
-    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().for_each(|i| i.start += lead);
+    s.project_mut().sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().for_each(|i| i.start += lead);
     let ph = rate.tick_of(10);
     s.execute("playhead.set", json!({"time": ph.0})).unwrap();
     s.execute("trim.ripplePrevious", json!({})).unwrap();
@@ -1331,7 +1331,7 @@ fn ripple_trim_in_a_gap_refuses_to_cut_a_sync_locked_caption() {
     let mut track = CaptionTrack::new(TrackId(9_001), "Captions".into(), CaptionFormat::default());
     let caption: Caption = serde_json::from_value(json!({"id": 9_002, "start": a.0, "duration": (b - a).0, "text": "Over the gap"})).unwrap();
     track.captions.push(caption);
-    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().caption_tracks.push(track);
+    s.project_mut().sequence_mut(seq).unwrap().caption_tracks.push(track);
     s.execute("playhead.set", json!({"time": ph.0})).unwrap();
     let before = s.active_sequence().unwrap().clone();
     for command in ["trim.ripplePrevious", "trim.rippleNext"] {
@@ -1339,7 +1339,7 @@ fn ripple_trim_in_a_gap_refuses_to_cut_a_sync_locked_caption() {
         assert_eq!(s.active_sequence().unwrap(), &before, "{command} changed nothing");
         assert_eq!(s.playhead(), ph, "{command}");
     }
-    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().caption_tracks[0].sync_lock = false;
+    s.project_mut().sequence_mut(seq).unwrap().caption_tracks[0].sync_lock = false;
     s.execute("trim.rippleNext", json!({})).unwrap();
     assert_eq!(v1(&s)[1].1, ph, "an unsynced caption track stays put and doesn't stand in the way");
 }
@@ -1360,9 +1360,9 @@ fn ripple_trim_with_no_gap_to_close_changes_nothing() {
     };
     let end = s.active_sequence().unwrap().duration();
     refuses(&mut s, end + rate.tick_of(10), "trim.rippleNext");
-    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().for_each(|i| i.start += rate.tick_of(20));
+    s.project_mut().sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().for_each(|i| i.start += rate.tick_of(20));
     refuses(&mut s, Tick::ZERO, "trim.ripplePrevious");
-    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items.clear();
+    s.project_mut().sequence_mut(seq).unwrap().video_tracks[0].items.clear();
     refuses(&mut s, rate.tick_of(10), "trim.ripplePrevious");
     refuses(&mut s, rate.tick_of(10), "trim.rippleNext");
 }
@@ -1374,7 +1374,7 @@ fn ripple_trim_in_a_gap_refuses_to_cut_sync_locked_material() {
     let mut s = demo();
     let seq = s.state.active_sequence.unwrap();
     let (a, b) = {
-        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+        let q = s.project_mut().sequence_mut(seq).unwrap();
         q.video_tracks[0].transitions.clear();
         q.video_tracks[0].items.remove(1);
         (q.video_tracks[0].items[0].end(), q.video_tracks[0].items[1].start)
@@ -1848,9 +1848,9 @@ fn applying_a_transition_respects_the_alignment() {
         s.execute("edit.undo", json!({})).unwrap();
     }
     // a bad alignment is refused, and nothing is applied
-    let before = (*s.project).clone();
+    let before = (**s.project).clone();
     assert!(s.execute("sequence.applyVideoTransition", json!({"clip": clip.0, "edge": "in", "align": "middle"})).is_err());
-    assert_eq!(*s.project, before);
+    assert_eq!(**s.project, before);
 }
 
 /// #484: Enable flips each selected clip on its own, as in Premiere. With one enabled and one
@@ -1959,7 +1959,7 @@ fn a_remembered_selection_does_not_outlive_the_step_it_belongs_to() {
     })
     .unwrap();
     assert!(
-        s.history.selection_memo.iter().all(|(snap, _)| s.history.undo.iter().chain(s.history.redo.iter()).any(|(_, p, _)| std::sync::Arc::ptr_eq(p, snap)))
+        s.history.selection_memo.iter().all(|(snap, _)| s.history.undo.iter().chain(s.history.redo.iter()).any(|(_, p, ..)| std::sync::Arc::ptr_eq(p, snap)))
     );
 }
 

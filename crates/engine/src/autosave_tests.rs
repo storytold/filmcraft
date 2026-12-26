@@ -236,7 +236,7 @@ fn recovery_preserves_original(tag: &str, block: Option<&str>, journal_enabled: 
     let d = temp_dir(tag);
     let old_dir = autosave::recovery_root(&d).join("1-1");
     std::fs::create_dir_all(&old_dir).unwrap();
-    let project = (*demo().project).clone();
+    let project = (**demo().project).clone();
     let bytes = filmcraft_format::encode(&project, false);
     let original = old_dir.join("snapshot.fcproj");
     std::fs::write(&original, &bytes).unwrap();
@@ -256,7 +256,7 @@ fn recovery_preserves_original(tag: &str, block: Option<&str>, journal_enabled: 
     assert_eq!(s.recovery_candidates().len(), 1, "the original must remain discoverable");
     assert!(s.persistence.as_ref().unwrap().is_running(), "ordinary journal errors must not mark the worker stopped");
     assert!(result.is_err(), "lack of a confirmed replacement must be reported");
-    assert_eq!(*s.project, project, "the recovered project remains open for Save As");
+    assert_eq!(**s.project, project, "the recovered project remains open for Save As");
     assert!(s.is_dirty());
     s.shutdown();
     let found = autosave::scan_candidates(&d, None);
@@ -284,7 +284,7 @@ fn recovery_can_retry_after_a_failed_journal_write() {
     let d = temp_dir("recover-retry");
     let old_dir = autosave::recovery_root(&d).join("1-1");
     std::fs::create_dir_all(&old_dir).unwrap();
-    let project = (*demo().project).clone();
+    let project = (**demo().project).clone();
     std::fs::write(old_dir.join("snapshot.fcproj"), filmcraft_format::encode(&project, false)).unwrap();
     let mut s = Session::default();
     let mut cfg = autosave::AutosaveConfig::new(&d);
@@ -299,7 +299,7 @@ fn recovery_can_retry_after_a_failed_journal_write() {
     assert!(!old_dir.exists());
     assert!(s.recovery_candidates().is_empty());
     let replacement = std::fs::read(&obstruction).unwrap();
-    assert_eq!(filmcraft_format::decode(&replacement).unwrap().project, *project);
+    assert_eq!(filmcraft_format::decode(&replacement).unwrap().project, project);
     assert_eq!(journaled(&mut s), s.revision);
     s.shutdown();
     std::fs::remove_dir_all(&d).unwrap();

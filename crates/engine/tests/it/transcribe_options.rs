@@ -185,7 +185,7 @@ fn one_channel_is_read_when_only_the_picture_fails_to_decode() {
     let file = dir.join("picture-fails.bin");
     std::fs::write(&file, [PICTURE_FAILS, &wav].concat()).unwrap();
     let mut s = Session::default();
-    s.media.register_opener(open_picture_fails);
+    s.media.register_opener(filmcraft_media::opener_of(open_picture_fails));
     let r = s.execute("file.import", json!({"paths": [file.to_string_lossy()]})).unwrap();
     let item = ItemId(r["items"][0].as_u64().unwrap_or_else(|| panic!("{r}")));
     s.transcriber = Some(Arc::new(Ears));
