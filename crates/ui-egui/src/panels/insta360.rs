@@ -30,9 +30,13 @@ pub(crate) fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             Badge::new(tl!("360°")).tooltip(tl!("Insta360 360° recording")).show(ui);
             // The Flat/360 toggle, as the Reframe panel's Viewfinder.
-            let out = Segmented::new(tl!("Viewfinder"), Bind::given(view.flat), &[Entry::new(true, tl!("Flat")), Entry::new(false, tl!("360"))])
-                .automation_key("monitor.360.viewfinder")
-                .show(ui);
+            let out = Segmented::new(
+                tl!("Viewfinder"),
+                Bind::given(view.flat),
+                &[Entry::new(true, tl!("Flat")).key("flat"), Entry::new(false, tl!("360")).key("360")],
+            )
+            .automation_key("monitor.360.viewfinder")
+            .show(ui);
             if let Some(flat) = out.value()
                 && *flat != view.flat
             {

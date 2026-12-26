@@ -154,7 +154,7 @@ fn section(app: &mut FilmcraftApp, ui: &mut egui::Ui, name: &str, mut body: impl
 /// The viewfinder: Flat's perspective view or the unwrapped sphere, as Studio's Viewfinder
 /// toggle. Writes the mode; the view's angles stay as they were.
 fn viewfinder(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View) {
-    let out = Segmented::new(tl!("Viewfinder"), Bind::given(view.flat), &[Entry::new(true, tl!("Flat")), Entry::new(false, tl!("360"))])
+    let out = Segmented::new(tl!("Viewfinder"), Bind::given(view.flat), &[Entry::new(true, tl!("Flat")).key("flat"), Entry::new(false, tl!("360")).key("360")])
         .sizing(Sizing::FillWidth)
         .automation_key("reframe.viewfinder")
         .show(ui);
