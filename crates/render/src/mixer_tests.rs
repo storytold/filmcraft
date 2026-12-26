@@ -859,11 +859,7 @@ fn a_reference_graphic_eq_crossing_the_latency_limit_is_a_refusal_not_silence() 
     r.track(0).mixer.output = Some(chain[0]);
     let seq = r.p.sequence(r.seq).unwrap();
     assert_eq!(graph_latency(seq), 0, "the graph is refused, not built");
-    assert_eq!(
-        mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None),
-        Err(MixError::GraphTooLarge),
-        "the checked mix reports the refusal"
-    );
+    assert_eq!(mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None), Err(MixError::GraphTooLarge), "the checked mix reports the refusal");
     // The plain entry point keeps playback's silent fallback (now logged).
     let [l, _] = r.mix(0, 1_000);
     assert!(l.iter().all(|s| *s == 0.0));

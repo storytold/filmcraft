@@ -41,7 +41,13 @@ pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize
 
 /// [`mix_sequence`] that reports a refused mixer graph as [`crate::mixer::MixError`]
 /// instead of returning silence, for callers that write the mix down (export).
-pub fn mix_sequence_checked(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider) -> Result<AudioBuffer, crate::mixer::MixError> {
+pub fn mix_sequence_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+) -> Result<AudioBuffer, crate::mixer::MixError> {
     Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, Layout::Stereo, Mixdown::FrontRear))
 }
 

@@ -948,7 +948,14 @@ pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, s
 /// [`mix_graph`] that reports a refused graph as [`MixError`] instead of returning silence,
 /// so export (and any caller that writes the mix down) fails rather than writing a silent
 /// file for a sequence whose inserts exceed the latency or compensation limits.
-pub fn mix_graph_checked(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> Result<AudioBuffer, MixError> {
+pub fn mix_graph_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    live: Option<&LiveMix>,
+) -> Result<AudioBuffer, MixError> {
     // The desktop mix-ahead thread must not queue its track work behind video
     // renders (e.g. opacity masks). Nested mixes inherit this pool too. Leave
     // offline work on the caller's pool and web playback on its single thread.
