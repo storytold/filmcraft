@@ -65,6 +65,7 @@ pub mod script;
 pub mod sequence_settings;
 pub mod settings;
 pub(crate) mod shortcuts;
+mod shortcuts_gestures;
 pub mod slip_monitor;
 pub mod speech_model;
 pub mod text;
