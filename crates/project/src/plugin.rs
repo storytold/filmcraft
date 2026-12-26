@@ -657,4 +657,24 @@ mod tests {
         assert_eq!(scanned_descriptor("plugin:clap:dup").map(|d| d.name), Some("Zeta".into()), "the first found");
         set_scanned(Vec::new());
     }
+
+    #[test]
+    fn a_plugin_is_found_by_its_id_never_by_a_name_an_import_gives() {
+        let _turn = turn();
+        let d = PluginDescriptor {
+            format: PluginFormat::Clap,
+            uid: "named".into(),
+            name: "Gaussian Reverb".into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: "/p/named.clap".into(),
+            params: Vec::new(),
+            inputs: 2,
+            outputs: 2,
+        };
+        set_scanned(vec![d]);
+        assert!(crate::effect::find_effect_by_name("Gaussian Reverb").is_none(), "a foreign effect's name selects no plug-in");
+        assert!(crate::effect::find_effect_by_name("plugin:clap:named").is_some(), "its own id does");
+        set_scanned(Vec::new());
+    }
 }

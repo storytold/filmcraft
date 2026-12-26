@@ -1151,7 +1151,9 @@ pub fn find_effect(id: &str) -> Option<&'static EffectDef> {
     effect_defs().iter().find(|e| e.id == id).or_else(|| crate::plugin::find_def(id))
 }
 
-/// Case-insensitive lookup by id or display name.
+/// Case-insensitive lookup by id or display name. A plug-in effect is found only by its own id
+/// (`plugin:<format>:<id>`), never by its display name: an imported file naming a foreign effect
+/// must not select a plug-in that happens to share the name (the import skips it, with a warning).
 pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     let n = name.to_ascii_lowercase();
     // Old human-readable names are import/automation aliases, never display labels.
@@ -1163,7 +1165,6 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
         .and_then(find_effect)
         .or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
         .or_else(|| crate::plugin::find_def(name))
-        .or_else(|| crate::plugin::find_def_by_name(name))
 }
 
 /// Names a user may type into the Effects panel search for an effect whose display label
