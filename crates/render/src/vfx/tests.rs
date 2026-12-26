@@ -745,28 +745,33 @@ fn ultra_halves(key: [f32; 3], screen: [f32; 3], tweak: impl Fn(&mut EffectInsta
     (o.get(1, 0)[3], o.get(6, 0)[3])
 }
 
-/// #3618: at the default Setting the sliders drive the matte (the preset used to override them), and
+/// #3618: with Setting at Custom, where a changed slider puts it, the sliders drive the matte, and
 /// a blue or neutral key colour keys out its half.
 #[test]
 fn ultra_key_sliders_and_key_colours() {
     let green = [0.0, 0.8, 0.2];
-    let at = |tol: f64| ultra_halves(green, green, |e| setf(e, "tolerance", tol));
+    let custom = |e: &mut EffectInstance, id: &str, v: f64| {
+        set(e, "setting", ParamValue::Choice(3));
+        setf(e, id, v);
+    };
+    let at = |tol: f64| ultra_halves(green, green, |e| custom(e, "tolerance", tol));
     // a screen a little off the key colour: Tolerance decides whether it keys
-    let off = |tol: f64| ultra_halves(green, [0.45, 0.65, 0.3], |e| setf(e, "tolerance", tol));
+    let off = |tol: f64| ultra_halves(green, [0.45, 0.65, 0.3], |e| custom(e, "tolerance", tol));
     assert!(at(0.0).0 < 0.05 && at(100.0).0 < 0.05);
-    assert!((off(0.0).0 - off(100.0).0).abs() > 0.2, "Tolerance did nothing at the Default Setting: {:?} {:?}", off(0.0), off(100.0));
+    assert!((off(0.0).0 - off(100.0).0).abs() > 0.2, "Tolerance did nothing: {:?} {:?}", off(0.0), off(100.0));
     // Transparency changes the matte too
-    let tr = |v: f64| ultra_halves(green, [0.45, 0.65, 0.3], |e| setf(e, "transparency", v)).0;
+    let tr = |v: f64| ultra_halves(green, [0.45, 0.65, 0.3], |e| custom(e, "transparency", v)).0;
     assert!((tr(0.0) - tr(100.0)).abs() > 0.05, "Transparency did nothing");
     // an untouched Aggressive Setting still applies its preset
     let (s_def, _) = ultra_halves(green, [0.45, 0.65, 0.3], |_| {});
     let (s_ag, _) = ultra_halves(green, [0.45, 0.65, 0.3], |e| set(e, "setting", ParamValue::Choice(2)));
     assert!((s_def - s_ag).abs() > 1e-4);
-    // the Setting command writes Aggressive's values into the sliders: from then on they are the
-    // user's, including an edit back to the Default's value and edits of every differing slider
+    // the Setting command writes Aggressive's values into the sliders, and a changed slider sets
+    // Custom: from then on they are the user's, including an edit back to the Default's value and
+    // edits of every differing slider
     let written = |edit: &dyn Fn(&mut EffectInstance)| {
         ultra_halves(green, [0.45, 0.65, 0.3], |e| {
-            set(e, "setting", ParamValue::Choice(2));
+            set(e, "setting", ParamValue::Choice(3));
             for (id, v) in filmcraft_project::effect::ultra_key_setting(2).unwrap() {
                 setf(e, id, *v);
             }
@@ -786,6 +791,43 @@ fn ultra_key_sliders_and_key_colours() {
     for key in [[0.0, 0.2, 0.9], [0.5, 0.5, 0.5]] {
         let (screen, fg) = ultra_halves(key, key, |_| {});
         assert!(screen < 0.05 && fg > 0.95, "key {key:?}: screen {screen} fg {fg}");
+    }
+}
+
+/// A project that only names a ready Setting, or stores other slider values under it, renders the
+/// Setting's values; a slider with keyframes follows them, and the others stay at the Setting's.
+#[test]
+fn ultra_key_setting_stands_for_the_sliders_without_keyframes() {
+    let green = [0.0, 0.8, 0.2];
+    let screen = [0.45, 0.65, 0.3];
+    let alpha = |tweak: &dyn Fn(&mut EffectInstance)| ultra_halves(green, screen, |e| tweak(e)).0;
+    for setting in 0..3 {
+        let rows = filmcraft_project::effect::ultra_key_setting(setting).unwrap();
+        let written = |e: &mut EffectInstance, custom: u32| {
+            set(e, "setting", ParamValue::Choice(custom));
+            for (id, v) in rows {
+                setf(e, id, *v);
+            }
+        };
+        let shown = alpha(&|e| written(e, 3));
+        assert_eq!(alpha(&|e| set(e, "setting", ParamValue::Choice(setting))), shown, "Setting {setting} only named");
+        let stale = |e: &mut EffectInstance| {
+            set(e, "setting", ParamValue::Choice(setting));
+            for (id, _) in rows {
+                setf(e, id, 1.0);
+            }
+        };
+        assert_eq!(alpha(&stale), shown, "other values stored under Setting {setting}");
+        let keyed = alpha(&|e| {
+            stale(e);
+            e.params.get_mut("tolerance").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(100.0));
+        });
+        let tolerance_100 = alpha(&|e| {
+            written(e, 3);
+            setf(e, "tolerance", 100.0);
+        });
+        assert_eq!(keyed, tolerance_100, "keyframes under Setting {setting}");
+        assert_ne!(keyed, shown, "keyframes do nothing under Setting {setting}");
     }
 }
 
@@ -811,6 +853,9 @@ fn ultra_key_matte_is_continuous_across_the_neutral_boundary() {
     }
     assert!(worst < 0.15, "alpha jumps by {worst} for a 0.0005 change of the key colour");
     assert!(alpha(0.5) < 0.05, "a grey key keys the grey pixel");
+    // inside the band the matte is a mix of the two
+    let inside = alpha(0.525);
+    assert!(inside > 0.05 && inside < 0.95, "a nearly grey key: {inside}");
 }
 
 /// 4-Color Gradient has a position for each colour (#3682); the old fixed ones are the defaults.

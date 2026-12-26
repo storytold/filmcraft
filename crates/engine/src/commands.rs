@@ -4091,6 +4091,9 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    if mask_arg.is_none() {
+                        leave_ultra_key_preset(e, &pid);
+                    }
                     let (keyframes, v) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
@@ -4123,14 +4126,7 @@ fn build() -> Vec<CommandSpec> {
                         && let ParamValue::Choice(setting) = v
                         && let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting)
                     {
-                        for (id, value) in rows {
-                            if let Some(p) = e.param_mut(id) {
-                                p.value = ParamValue::Float(*value);
-                                p.keyframes.clear();
-                            } else {
-                                e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
-                            }
-                        }
+                        write_ultra_key_rows(e, rows);
                     }
                     Ok((keyframes, accepted_value))
                 })?;
@@ -4180,6 +4176,9 @@ fn build() -> Vec<CommandSpec> {
                         && let Some(v) = e.def().and_then(|d| d.param(&pid)).map(|d| e.missing_value(d).clone())
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
+                    }
+                    if p.get("mask").is_none_or(Value::is_null) {
+                        leave_ultra_key_preset(e, &pid);
                     }
                     // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
                     let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
@@ -4248,8 +4247,16 @@ fn build() -> Vec<CommandSpec> {
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
+                leave_ultra_key_preset(e, &pid);
                 if !reset_params(e, Some(&pid), frame, source, mt) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
+                }
+                // a reset Setting is the Default preset chosen again: the sliders show what renders
+                if e.effect == "ultra_key"
+                    && pid == "setting"
+                    && let Some(rows) = filmcraft_project::effect::ultra_key_setting(0)
+                {
+                    write_ultra_key_rows(e, rows);
                 }
                 Ok(())
             })?;
@@ -4658,6 +4665,40 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     any
 }
 
+/// Stores the values of an Ultra Key preset in the sliders that stand still. An animated one keeps its keyframes, which
+/// it follows under every preset.
+fn write_ultra_key_rows(e: &mut filmcraft_project::EffectInstance, rows: &[(&str, f64)]) {
+    for (id, value) in rows {
+        if let Some(p) = e.param_mut(id) {
+            if !p.is_animated() {
+                p.value = ParamValue::Float(*value);
+            }
+        } else {
+            e.params.insert((*id).to_string(), filmcraft_project::Param::new(ParamValue::Float(*value)));
+        }
+    }
+}
+
+/// Before a change of `pid` on an Ultra Key: under a preset the sliders it fills render at its values, whatever is
+/// stored, except the animated ones. So a change of one of them stores all of those values, keeps what is animated and
+/// sets Setting to Custom. The picture stays as it was until the change itself.
+pub(crate) fn leave_ultra_key_preset(e: &mut filmcraft_project::EffectInstance, pid: &str) {
+    const CUSTOM: u32 = 3;
+    if e.effect != "ultra_key" {
+        return;
+    }
+    // read as the renderer reads it: no Setting is the first preset
+    let setting = match e.param("setting").map(|p| &p.value) {
+        Some(ParamValue::Choice(c)) => *c,
+        _ => 0,
+    };
+    let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting).filter(|rows| rows.iter().any(|(id, _)| *id == pid)) else {
+        return;
+    };
+    write_ultra_key_rows(e, rows);
+    e.params.entry("setting".into()).or_insert_with(|| filmcraft_project::Param::new(ParamValue::Choice(CUSTOM))).value = ParamValue::Choice(CUSTOM);
+}
+
 /// The `interpolation` parameter; a missing or unknown name is linear.
 pub(crate) fn interpolation_p(p: &Value) -> filmcraft_project::Interpolation {
     str_p(p, "interpolation").map(parse_interpolation).unwrap_or_default()
@@ -4720,6 +4761,15 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             None
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        // a first keyframe starts from the value a preset shows, and the last one deleted leaves its value behind
+        let changes_keys = match op {
+            "add" => true,
+            "delete" => mtime.is_some_and(|t| e.params.get(&pid).is_some_and(|x| x.keyframes.iter().any(|k| k.time == t))),
+            _ => false,
+        };
+        if p.get("mask").is_none_or(Value::is_null) && changes_keys {
+            leave_ultra_key_preset(e, &pid);
+        }
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {

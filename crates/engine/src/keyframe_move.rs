@@ -151,6 +151,13 @@ pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(DELETE, "duplicate or invalid keyframe reference"));
     }
     s.edit_sequence("Delete Keyframes", |sequence, _, _| {
+        // a slider whose last keyframe goes stays at its value, as with `effects.deleteKeyframe`; all lanes leave their
+        // preset before the first key is removed, while it still shows which sliders are animated
+        for key in keys.iter().filter(|key| key.mask.is_none()) {
+            if let Some(e) = sequence.find_item_mut(ClipId(key.clip)).and_then(|(_, it)| it.effects.get_mut(key.effect)) {
+                crate::commands::leave_ultra_key_preset(e, &key.param);
+            }
+        }
         for key in &keys {
             let lane = (key.clip, key.effect, key.mask, key.param.clone());
             let param = param_mut(sequence, &lane, DELETE)?;

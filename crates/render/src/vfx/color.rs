@@ -164,15 +164,12 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let neutral = 1.0 - smoothstep(0.005, 0.015, (k[1] * k[1] + k[2] * k[2]).sqrt());
     let kmag2 = (k[1] * k[1] + k[2] * k[2]).max(1e-6);
     let setting = chv(e, "setting");
-    // A Setting preset stands in for the sliders only while none of them was touched (an instance
-    // that merely names the Setting). The Setting command writes the preset's values into the
-    // sliders, so from then on the stored values are the user's, whatever they are: whether a
-    // slider was edited is never guessed from one value, which would flip with animation.
-    let preset = filmcraft_project::effect::ultra_key_setting(setting).filter(|_| {
-        let defaults = filmcraft_project::effect::ultra_key_setting(0).unwrap_or(&[]);
-        defaults.iter().all(|(id, d)| (fv(e, id, cx) - *d as f32).abs() < 1e-4)
-    });
-    let pf = |id: &str, fallback: f32| preset.and_then(|rows| rows.iter().find(|(k, _)| *k == id).map(|(_, v)| *v as f32)).unwrap_or(fallback);
+    let preset = filmcraft_project::effect::ultra_key_setting(setting);
+    // a preset gives the sliders its values, except those with keyframes. Whether a still slider was edited is decided
+    // where it is changed (`effects.setParam` and its like leave the preset), never guessed here from its value
+    let animated = |id: &str| e.param(id).is_some_and(filmcraft_project::Param::is_animated);
+    let row = |id: &str| preset?.iter().find(|(k, _)| *k == id).map(|(_, v)| *v as f32);
+    let pf = |id: &str, own: f32| if animated(id) { own } else { row(id).unwrap_or(own) };
     let transparency = pf("transparency", fv(e, "transparency", cx)) / 100.0;
     let highlight = pf("highlight", fv(e, "highlight", cx)) / 100.0;
     let shadow = pf("shadow", fv(e, "shadow", cx)) / 100.0;
