@@ -823,9 +823,11 @@ fn session_for(setting: Setting) -> Session {
     s
 }
 
-/// The rows the open dialog shows under Fixed Keys, as a screen reader reads them: each group's name, then its rows.
-/// The window is tall enough for every row.
+/// All the rows the open dialog shows under Fixed Keys, as a screen reader reads them: each group's name, then its rows.
+/// They come from the table itself, not from the cases, so a new group or key cannot go unnoticed. The window is tall
+/// enough for every row.
 fn listed(setting: Setting) -> Vec<(String, String)> {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     let mut d = Driver::open(session_for(setting), builder().with_size(vec2(1600.0, 4000.0)));
     // the dialog's language names need fonts the test build does not have
@@ -834,17 +836,25 @@ fn listed(setting: Setting) -> Vec<(String, String)> {
     d.frames(4);
     d.click("shortcuts.context");
     d.click_settle("shortcuts.context.fixed", 6);
-    let groups: BTreeSet<&str> = cases().iter().map(|c| c.group).collect();
     // the tree does not keep headers and rows in one order: read them from top to bottom
-    let mut nodes: Vec<(f64, String)> =
-        d.harness.root().children_recursive().filter_map(|node| Some((node.accesskit_node().bounding_box()?.y0, node.accesskit_node().label()?))).collect();
+    let mut nodes: Vec<(f64, Role, String)> = d
+        .harness
+        .root()
+        .children_recursive()
+        .filter(|node| std::iter::successors(node.accesskit_node().parent(), |n| n.parent()).any(|n| n.role() == Role::Table))
+        .filter_map(|node| {
+            let node = node.accesskit_node();
+            matches!(node.role(), Role::Heading | Role::Row).then_some(())?;
+            Some((node.bounding_box()?.y0, node.role(), node.label()?))
+        })
+        .collect();
     nodes.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut group = String::new();
     let mut rows = Vec::new();
-    for (_, label) in nodes {
-        if groups.contains(label.as_str()) {
+    for (_, role, label) in nodes {
+        if role == Role::Heading {
             group = label;
-        } else if !group.is_empty() && ["none", "same", "shift", "alt", "cmd", "cmd+shift"].iter().any(|k| label.ends_with(&format!(": {}", held(k)))) {
+        } else {
             rows.push((group.clone(), label));
         }
     }
