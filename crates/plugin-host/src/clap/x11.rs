@@ -265,6 +265,41 @@ impl Drop for Window {
     }
 }
 
+/// A descriptor with something to do.
+pub(crate) struct Ready {
+    pub(crate) fd: c_int,
+    pub(crate) readable: bool,
+    pub(crate) writable: bool,
+    pub(crate) failed: bool,
+}
+
+/// Which of the descriptors an editor registered (`fd`, wants to read, wants to write) are ready
+/// now; nothing is waited for.
+pub(crate) fn ready(fds: &[(c_int, bool, bool)]) -> Vec<Ready> {
+    const IN: i16 = 0x1;
+    const OUT: i16 = 0x4;
+    const ERR: i16 = 0x8 | 0x10;
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: i16,
+        revents: i16,
+    }
+    unsafe extern "C" {
+        fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
+    }
+    let mut list: Vec<PollFd> =
+        fds.iter().map(|&(fd, read, write)| PollFd { fd, events: if read { IN } else { 0 } | if write { OUT } else { 0 }, revents: 0 }).collect();
+    // SAFETY: `list` holds `len` entries, and a zero timeout returns at once.
+    if list.is_empty() || unsafe { poll(list.as_mut_ptr(), list.len() as c_ulong, 0) } <= 0 {
+        return Vec::new();
+    }
+    list.iter()
+        .filter(|p| p.revents != 0)
+        .map(|p| Ready { fd: p.fd, readable: p.revents & IN != 0, writable: p.revents & OUT != 0, failed: p.revents & ERR != 0 })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

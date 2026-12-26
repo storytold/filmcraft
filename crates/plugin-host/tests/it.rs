@@ -1038,3 +1038,26 @@ fn an_editor_opens_only_for_a_plugin_the_scan_found() {
     let host = filmcraft_plugin_host::Host;
     assert!(host.open_editor(&planted, "x", &[0.0], Arc::new(Heard::default())).is_err(), "not the scanned library");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vst3_editor_reports_gestures_serves_the_run_loop_and_takes_project_values() {
+    let _turn = turn();
+    if !display() {
+        return;
+    }
+    let (_root, report) = scanned("vst3-editor");
+    let vst3 = find(&report, PluginFormat::Vst3);
+    let host = filmcraft_plugin_host::Host;
+    assert!(host.has_editor(vst3));
+    let heard = Arc::new(Heard::default());
+    let mut window = host.open_editor(vst3, "Gain - A1", &[1.0], heard.clone()).expect("an editor");
+    window.set_param(0, 0.125);
+    assert_eq!(heard.take(4), ["begin 0", "value 0 0.25", "value 0 0.5", "end 0"]);
+    // a value sent from a run loop timer
+    window.set_param(0, 0.375);
+    assert_eq!(heard.take(1), ["value 0 0.75"]);
+    assert!(window.is_open());
+    drop(window);
+    let _again = host.open_editor(vst3, "Gain - A1", &[1.0], heard).expect("a second editor");
+}

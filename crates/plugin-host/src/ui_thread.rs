@@ -2,7 +2,9 @@
 //! loading, initialising, configuring, activating and shutting plug-ins down. The renderer's
 //! threads hand those calls over and wait; processing stays on them.
 
-use std::sync::mpsc::{Sender, channel, sync_channel};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
 
@@ -16,17 +18,28 @@ struct Ui {
 fn ui(name: &'static str, cell: &'static OnceLock<Option<Ui>>) -> Option<&'static Ui> {
     cell.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
-        let thread = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                for job in rx {
-                    job();
-                }
-            })
-            .ok()?;
+        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run_jobs(&rx)).ok()?;
         Some(Ui { jobs: Mutex::new(tx), id: thread.thread().id() })
     })
     .as_ref()
+}
+
+/// The thread's loop: jobs as they come and, while it has editor windows, their ticks between.
+fn run_jobs(rx: &Receiver<Job>) {
+    loop {
+        #[cfg(target_os = "linux")]
+        if crate::editor::any() {
+            match rx.recv_timeout(crate::editor::TICK) {
+                Ok(job) => job(),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            crate::editor::tick_all();
+            continue;
+        }
+        let Ok(job) = rx.recv() else { return };
+        job();
+    }
 }
 
 /// A UI thread of its own, started on first use.
@@ -38,6 +51,18 @@ pub(crate) struct UiThread {
 impl UiThread {
     pub(crate) const fn new(name: &'static str) -> UiThread {
         UiThread { name, cell: OnceLock::new() }
+    }
+
+    /// Queues `job` on this UI thread without waiting for it (at once when already there).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post(&'static self, job: Job) {
+        let Some(ui) = ui(self.name, &self.cell) else { return };
+        if std::thread::current().id() == ui.id {
+            job();
+            return;
+        }
+        // a send fails only once the thread is gone, with nothing left to do for it
+        let _ = ui.jobs.lock().unwrap_or_else(|e| e.into_inner()).send(job);
     }
 
     /// Runs `f` on this UI thread and waits for its result (`None` when the thread could not be

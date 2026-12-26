@@ -980,6 +980,9 @@ fn scan_here(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
     Ok(out)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod editor;
+
 // ------------------------------------------------------------------ processing
 
 fn arrangement(channels: u32) -> SpeakerArrangement {

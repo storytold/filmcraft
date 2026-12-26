@@ -427,6 +427,8 @@ impl IProcessContextRequirementsTrait for GainProcessor {
 
 struct GainController {
     gain: Cell<f64>,
+    handler: std::rc::Rc<std::cell::RefCell<Option<vst3::ComPtr<IComponentHandler>>>>,
+    attached: std::rc::Rc<Cell<bool>>,
 }
 
 impl Class for GainController {
@@ -439,6 +441,8 @@ impl GainController {
     fn new() -> GainController {
         GainController {
             gain: Cell::new(1.0),
+            handler: Default::default(),
+            attached: Default::default(),
         }
     }
 }
@@ -556,18 +560,145 @@ impl IEditControllerTrait for GainController {
         match id {
             0 => {
                 self.gain.set(value);
+                self.act(value);
                 kResultOk
             }
             _ => kInvalidArgument,
         }
     }
 
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        let next = ComRef::from_raw(handler).map(|h| h.to_com_ptr());
+        let previous = self.handler.replace(next);
+        drop(previous);
         kResultOk
     }
 
     unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {
-        ptr::null_mut()
+        let view = View {
+            handler: self.handler.clone(),
+            attached: self.attached.clone(),
+            frame: Default::default(),
+            timer: Default::default(),
+        };
+        ComWrapper::new(view).to_com_ptr::<IPlugView>().unwrap().into_raw()
+    }
+}
+
+// The editor draws nothing. The host's tests drive it through normalized gain values it is given:
+// 0.125 makes it move the knob (a gesture to 0.25 then 0.5), 0.375 registers a run loop timer
+// that sends 0.75 with no gesture and resizes the view.
+impl GainController {
+    fn act(&self, value: f64) {
+        if !self.attached.get() {
+            return;
+        }
+        if value == 0.125 {
+            if let Some(h) = self.handler.borrow().as_ref() {
+                unsafe {
+                    h.beginEdit(0);
+                    h.performEdit(0, 0.25);
+                    h.performEdit(0, 0.5);
+                    h.endEdit(0);
+                }
+            }
+        } else if value == 0.375 {
+            ARM.with(|a| a.set(true));
+        }
+    }
+}
+
+thread_local! {
+    static ARM: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The run loop timer: sends a value once when armed.
+struct Timer {
+    handler: std::rc::Rc<std::cell::RefCell<Option<vst3::ComPtr<IComponentHandler>>>>,
+}
+
+impl Class for Timer {
+    type Interfaces = (Linux::ITimerHandler,);
+}
+
+impl Linux::ITimerHandlerTrait for Timer {
+    unsafe fn onTimer(&self) {
+        if ARM.with(|a| a.replace(false)) {
+            if let Some(h) = self.handler.borrow().as_ref() {
+                h.performEdit(0, 0.75);
+            }
+        }
+    }
+}
+
+struct View {
+    handler: std::rc::Rc<std::cell::RefCell<Option<vst3::ComPtr<IComponentHandler>>>>,
+    attached: std::rc::Rc<Cell<bool>>,
+    frame: std::cell::RefCell<Option<vst3::ComPtr<IPlugFrame>>>,
+    timer: std::cell::RefCell<Option<vst3::ComPtr<Linux::ITimerHandler>>>,
+}
+
+impl Class for View {
+    type Interfaces = (IPlugView,);
+}
+
+impl IPlugViewTrait for View {
+    unsafe fn isPlatformTypeSupported(&self, r#type: FIDString) -> tresult {
+        let wanted = std::ffi::CStr::from_ptr(kPlatformTypeX11EmbedWindowID);
+        if std::ffi::CStr::from_ptr(r#type) == wanted {
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+    unsafe fn attached(&self, parent: *mut c_void, r#type: FIDString) -> tresult {
+        if parent.is_null() || self.isPlatformTypeSupported(r#type) != kResultOk {
+            return kResultFalse;
+        }
+        // a timer on the host's run loop, asked of the frame as real editors do
+        if let Some(run_loop) = self.frame.borrow().as_ref().and_then(|f| f.cast::<Linux::IRunLoop>()) {
+            use Linux::IRunLoopTrait;
+            let timer = ComWrapper::new(Timer { handler: self.handler.clone() }).to_com_ptr::<Linux::ITimerHandler>().unwrap();
+            run_loop.registerTimer(timer.as_ptr(), 20);
+            *self.timer.borrow_mut() = Some(timer);
+        }
+        self.attached.set(true);
+        kResultOk
+    }
+    unsafe fn removed(&self) -> tresult {
+        self.attached.set(false);
+        kResultOk
+    }
+    unsafe fn onWheel(&self, _distance: f32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyDown(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyUp(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        *size = ViewRect { left: 0, top: 0, right: 320, bottom: 200 };
+        kResultOk
+    }
+    unsafe fn onSize(&self, _size: *mut ViewRect) -> tresult {
+        kResultOk
+    }
+    unsafe fn onFocus(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
+        let next = ComRef::from_raw(frame).map(|f| f.to_com_ptr());
+        let previous = self.frame.replace(next);
+        drop(previous);
+        kResultOk
+    }
+    unsafe fn canResize(&self) -> tresult {
+        kResultFalse
+    }
+    unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
+        kResultFalse
     }
 }
 

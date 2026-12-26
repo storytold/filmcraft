@@ -164,50 +164,23 @@ unsafe extern "C" fn unregister_fd(host: *const clap_host, fd: c_int) -> bool {
     fds.len() != before
 }
 
-/// The registered descriptors that are ready, with what is ready on each (none waited for).
-fn ready(fds: &[(c_int, u32)]) -> Vec<(c_int, u32)> {
-    const IN: i16 = 0x1;
-    const OUT: i16 = 0x4;
-    const ERR: i16 = 0x8 | 0x10;
-    #[repr(C)]
-    struct PollFd {
-        fd: c_int,
-        events: i16,
-        revents: i16,
-    }
-    unsafe extern "C" {
-        fn poll(fds: *mut PollFd, n: std::ffi::c_ulong, timeout: c_int) -> c_int;
-    }
-    let mut list: Vec<PollFd> = fds
-        .iter()
-        .map(|&(fd, flags)| {
-            let mut events = 0;
-            if flags & CLAP_POSIX_FD_READ != 0 {
-                events |= IN;
-            }
-            if flags & CLAP_POSIX_FD_WRITE != 0 {
-                events |= OUT;
-            }
-            PollFd { fd, events, revents: 0 }
-        })
-        .collect();
-    // SAFETY: `list` holds `len` entries, and a zero timeout returns at once.
-    if list.is_empty() || unsafe { poll(list.as_mut_ptr(), list.len() as std::ffi::c_ulong, 0) } <= 0 {
-        return Vec::new();
-    }
-    list.iter()
-        .filter_map(|p| {
+/// The registered descriptors that are ready, with what is ready on each.
+fn ready_flags(fds: &[(c_int, u32)]) -> Vec<(c_int, u32)> {
+    let wanted: Vec<(c_int, bool, bool)> = fds.iter().map(|&(fd, f)| (fd, f & CLAP_POSIX_FD_READ != 0, f & CLAP_POSIX_FD_WRITE != 0)).collect();
+    x11::ready(&wanted)
+        .into_iter()
+        .map(|r| {
             let mut flags = 0;
-            if p.revents & IN != 0 {
+            if r.readable {
                 flags |= CLAP_POSIX_FD_READ;
             }
-            if p.revents & OUT != 0 {
+            if r.writable {
                 flags |= CLAP_POSIX_FD_WRITE;
             }
-            if p.revents & ERR != 0 {
+            if r.failed {
                 flags |= CLAP_POSIX_FD_ERROR;
             }
-            (flags != 0).then_some((p.fd, flags))
+            (r.fd, flags)
         })
         .collect()
 }
@@ -310,7 +283,7 @@ impl Editor {
             }
         }
         if let Some(on_fd) = self.plugin.extension::<clap_plugin_posix_fd_support>(CLAP_EXT_POSIX_FD_SUPPORT).and_then(|f| f.on_fd) {
-            for (fd, flags) in ready(&fds) {
+            for (fd, flags) in ready_flags(&fds) {
                 // SAFETY: as above.
                 unsafe { on_fd(raw, fd, flags) };
             }
