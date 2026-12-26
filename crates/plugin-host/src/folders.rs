@@ -114,7 +114,7 @@ pub(crate) fn find(format: PluginFormat, folder: &Path) -> (Vec<PathBuf>, Vec<(P
             return (out, errors);
         }
     };
-    let mut visited = std::collections::HashSet::new();
+    let mut visited = std::collections::HashMap::new();
     walk(format, &root, 0, &mut visited, &mut out, &mut errors);
     out.sort();
     out.dedup();
@@ -136,14 +136,16 @@ fn walk(
     format: PluginFormat,
     dir: &Path,
     depth: usize,
-    visited: &mut std::collections::HashSet<PathBuf>,
+    visited: &mut std::collections::HashMap<PathBuf, usize>,
     out: &mut Vec<PathBuf>,
     errors: &mut Vec<(PathBuf, String)>,
 ) {
-    // `dir` is canonical: a folder reached again through a link is not searched twice
-    if !visited.insert(dir.to_path_buf()) {
+    // `dir` is canonical: a folder reached again (through a link) is searched again only from a shallower path (more depth left below it); never twice at the
+    // same depth or deeper, which also ends link loops
+    if visited.get(dir).is_some_and(|&d| d <= depth) {
         return;
     }
+    visited.insert(dir.to_path_buf(), depth);
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -223,6 +225,21 @@ mod tests {
         let (found, _) = find(PluginFormat::Lv2, &root.join("alias/again"));
         let canonical_root = std::fs::canonicalize(&root).unwrap();
         assert_eq!(found, vec![canonical_root.join("Vendor/Fx.lv2")], "one canonical path, found once");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_first_reached_through_a_deep_link_is_searched_again_from_its_own_path() {
+        let root = std::env::temp_dir().join(format!("fc-plugin-depth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("z-real/Nested/Gain.lv2")).unwrap();
+        // `a/b/c/d/e/alias` sorts first and reaches `z-real` with no depth left for `Nested`
+        std::fs::create_dir_all(root.join("a/b/c/d/e")).unwrap();
+        std::os::unix::fs::symlink(root.join("z-real"), root.join("a/b/c/d/e/alias")).unwrap();
+        let (found, _) = find(PluginFormat::Lv2, &root);
+        let real = std::fs::canonicalize(&root).unwrap().join("z-real/Nested/Gain.lv2");
+        assert_eq!(found, vec![real]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
