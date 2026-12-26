@@ -1081,6 +1081,27 @@ fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, labe
     })
 }
 
+/// `timeline.place`'s times, checked before [`edit_matching_sequence`] changes the settings: that
+/// edit is rolled back when the placement is refused, but the revision has moved, so the project
+/// would count as changed. The times on the sequence are read at the rate and count `first`, the
+/// first item, gives it, as the placement reads them.
+fn check_times_before_match(s: &Session, p: &Value, first: Option<ItemId>) -> Result<()> {
+    let cmd = "timeline.place";
+    let Some(item) = first.filter(|_| bool_p(p, "matchSequence") == Some(true)) else { return Ok(()) };
+    let Some(st) = clip_mismatch(s, item) else { return Ok(()) };
+    let src_rate = crate::clip_ops::source_view(s, item).map_or(st.frame_rate, |v| v.rate);
+    for (key, t) in [
+        ("time", time_p_at(p, "", st.frame_rate, st.drop_frame, s.playhead(), cmd)?),
+        ("`duration`", tick_or_time_p(p, "duration", st.frame_rate, st.drop_frame, cmd)?),
+        ("`sourceIn`", tick_or_time_p(p, "sourceIn", src_rate, false, cmd)?),
+    ] {
+        if t.is_some_and(|t| t < Tick::ZERO) {
+            return Err(bad(cmd, format!("{key} must not be negative")));
+        }
+    }
+    Ok(())
+}
+
 /// Import bytes as a media item (engine-level; the UI reads files through services).
 pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
@@ -3496,6 +3517,7 @@ fn build() -> Vec<CommandSpec> {
             |s, p| {
                 let first = item_p(p, "item").or_else(|| p.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId));
                 let label = if p.get("items").is_some() { "Place Clips" } else { "Place Clip" };
+                check_times_before_match(s, p, first)?;
                 edit_matching_sequence(s, p, first, label, |s| match p.get("items") {
                     Some(items) => place_items(s, p, items),
                     None => place_one(s, p),

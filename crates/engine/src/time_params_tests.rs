@@ -263,3 +263,89 @@ fn a_source_timecode_is_read_against_the_clip_not_the_sequence() {
     let rate = s.project.item(crate::ItemId(item.as_u64().unwrap())).unwrap().frame_rate();
     assert_eq!(r["clips"][0]["hold"], json!(rate.tick_of(1800).0));
 }
+
+/// A saved, empty sequence (24 fps, or 29.97 drop-frame) with a step to redo, and a clip of `fps`.
+fn saved_empty_sequence(drop_frame: bool, fps: f64) -> (Session, u64) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Match", "fps": if drop_frame { 29.97 } else { 24.0 }})).unwrap();
+    if drop_frame {
+        s.execute("sequence.settings", json!({"dropFrame": true})).unwrap();
+    }
+    let clip = json!({"name": "C001", "audio": false, "fps": fps, "seconds": 100});
+    let item = s.execute("file.newOfflineFile", clip).unwrap()["item"].as_u64().unwrap();
+    s.execute("file.newBin", json!({"name": "Undone"})).unwrap();
+    s.undo();
+    s.saved_revision = s.revision;
+    s.events.clear();
+    (s, item)
+}
+
+/// `matchSequence` gives an empty sequence the clip's settings before the clip is placed. A wrong
+/// time is refused before that, so a saved project stays saved: its content, revision, undo and
+/// redo are as they were (rolling the settings back moved the revision on).
+#[test]
+fn a_wrong_time_is_refused_before_match_sequence_changes_the_settings() {
+    let mut wrong = Vec::new();
+    for (drop_frame, fps, list, params) in [
+        (false, 25.0, false, json!({"time": {"seconds": 1}})),
+        (false, 25.0, false, json!({"frame": 1.5})),
+        (false, 25.0, false, json!({"seconds": "1"})),
+        (false, 25.0, false, json!({"timecode": 5})),
+        (false, 25.0, false, json!({"timecode": "nope"})),
+        (false, 25.0, false, json!({"time": 0, "frame": "x"})),
+        (false, 25.0, false, json!({"frame": -1})),
+        (false, 25.0, true, json!({"time": {"seconds": 1}})),
+        (false, 25.0, false, json!({"time": 0, "duration": {"seconds": "1"}})),
+        (false, 25.0, false, json!({"time": 0, "sourceIn": "1"})),
+        // a timecode at 29.97 drop-frame, and none at the 59.94 the sequence would take
+        (true, 59.94, false, json!({"timecode": "00:01:00:02"})),
+        (true, 59.94, false, json!({"time": 0, "duration": {"timecode": "00:01:00:02"}})),
+    ] {
+        let (mut s, item) = saved_empty_sequence(drop_frame, fps);
+        let mut p = params;
+        if list {
+            p["items"] = json!([item, item]);
+        } else {
+            p["item"] = json!(item);
+        }
+        p["track"] = json!("V1");
+        p["matchSequence"] = json!(true);
+        let (project, revision, history) = (s.project.clone(), s.revision, (s.history.undo.len(), s.history.redo.len()));
+        assert!(!s.is_dirty() && history.1 == 1);
+        refused(&mut s, "timeline.place", p.clone());
+        if s.revision != revision || s.is_dirty() || !s.events.is_empty() {
+            wrong.push(format!("{p}: revision {revision} -> {}, dirty {}", s.revision, s.is_dirty()));
+        }
+        if *s.project != *project || (s.history.undo.len(), s.history.redo.len()) != history {
+            wrong.push(format!("{p}: the project or its history changed"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// With `matchSequence`, a frame or a timecode counts at the rate the sequence takes from the clip.
+#[test]
+fn match_sequence_reads_the_time_at_the_clips_rate() {
+    for (params, frame) in [
+        (json!({"frame": 50}), 50),
+        // no timecode in the 29.97 drop-frame the sequence has, and right at the clip's 25 fps
+        (json!({"timecode": "00:01:00:00"}), 1500),
+    ] {
+        let (mut s, item) = saved_empty_sequence(true, 25.0);
+        let (project, undo) = (s.project.clone(), s.history.undo.len());
+        let mut p = params;
+        p["item"] = json!(item);
+        p["track"] = json!("V1");
+        p["duration"] = json!({"timecode": "00:01:00:00"});
+        p["matchSequence"] = json!(true);
+        s.execute("timeline.place", p.clone()).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let q = s.active_sequence().unwrap();
+        let rate = q.settings.frame_rate;
+        assert_eq!(rate, filmcraft_time::FrameRate::new(25, 1), "{p}");
+        let clip = &q.video_tracks[0].items[0];
+        assert_eq!((clip.start, clip.duration), (rate.tick_of(frame), rate.tick_of(1500)), "{p}");
+        assert_eq!(s.history.undo.len(), undo + 1, "{p}: one undo step");
+        s.undo();
+        assert_eq!(*s.project, *project, "{p}");
+    }
+}
