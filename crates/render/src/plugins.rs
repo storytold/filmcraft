@@ -115,7 +115,24 @@ impl PluginEffect {
     pub fn is_running(&self) -> bool {
         self.instance.is_some()
     }
+
+    /// Lets the values set so far take effect before the latency is read for compensation: a
+    /// plug-in reports the latency its settings bring (a look-ahead, say) only once it has run, so
+    /// one short silent block runs through it.
+    pub fn settle(&mut self) {
+        let Some(inst) = self.instance.as_mut() else { return };
+        let width = self.key.3.clamp(1, MAX_CHANNELS);
+        let mut silence = [[0.0f32; SETTLE_FRAMES]; MAX_CHANNELS];
+        let mut part: [&mut [f32]; MAX_CHANNELS] = Default::default();
+        for (slot, c) in part.iter_mut().zip(silence.iter_mut()) {
+            *slot = &mut c[..];
+        }
+        inst.process(&mut part[..width]);
+    }
 }
+
+/// Frames of the silent block [`PluginEffect::settle`] runs.
+const SETTLE_FRAMES: usize = 64;
 
 impl Drop for PluginEffect {
     fn drop(&mut self) {

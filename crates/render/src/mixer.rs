@@ -575,8 +575,11 @@ struct GraphState {
 }
 
 /// The graph's state, or None when its latency or compensation delays are past the limits above.
-fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
-    let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> { v.iter().filter_map(|i| crate::audio_fx::create(&i.effect, &i.map, sr, w)).collect() };
+/// `at`: the timeline time the graph starts at, whose values the inserts start with (so their
+/// latency is the one of those values).
+fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
+    let mk =
+        |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> { v.iter().filter_map(|i| crate::audio_fx::create_at(&i.effect, &i.map, sr, w, at)).collect() };
     let mut strips: Vec<StripState> = plan
         .strips
         .iter()
@@ -631,7 +634,7 @@ fn refused_graphs() -> &'static Mutex<std::collections::HashSet<u64>> {
 /// is read so its output lines up.
 pub fn graph_latency(seq: &Sequence) -> usize {
     let plan = Plan::build(seq, &HashMap::new());
-    build_state(&plan, seq.settings.sample_rate).map_or(0, |st| st.latency)
+    build_state(&plan, seq.settings.sample_rate, Tick::ZERO).map_or(0, |st| st.latency)
 }
 
 // ------------------------------------------------------------------------------------- processing
@@ -949,7 +952,7 @@ pub(crate) fn mix_graph_at(
             if lock(refused_graphs()).contains(&key) {
                 return refused();
             }
-            let Some(st) = build_state(&plan, sr) else {
+            let Some(st) = build_state(&plan, sr, Tick::from_units(start, sr as i64)) else {
                 let mut r = lock(refused_graphs());
                 if r.len() >= 64 {
                     r.clear();
@@ -1028,7 +1031,13 @@ pub(crate) fn mix_graph_at(
         }
     }
     st.next_out = start + frames as i64;
-    {
+    // an insert whose latency changed (a setting, a restart) is compensated anew: the graph is
+    // built again for the next request, with routes and read-ahead for the new latencies
+    let latency_changed = st
+        .strips
+        .iter()
+        .any(|s| s.pre.iter().map(|d| d.latency()).sum::<usize>() != s.lat_pre || s.post.iter().map(|d| d.latency()).sum::<usize>() != s.lat_post);
+    if !latency_changed {
         let mut c = lock(cache());
         let v = c.entry(key).or_default();
         v.push(st);

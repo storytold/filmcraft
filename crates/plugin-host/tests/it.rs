@@ -214,6 +214,15 @@ fn the_latency_plugins_report_reaches_the_chain() {
 }
 
 #[test]
+fn the_latency_a_setting_brings_is_known_before_the_first_block() {
+    let _turn = turn();
+    let (_root, report) = scanned("latency-setting");
+    let mut fx = running(&effect(find(&report, PluginFormat::Lv2), &[("gain", -24.0)]));
+    fx.settle();
+    assert_eq!(fx.latency(), 16, "the latency of the project's value, not the default's");
+}
+
+#[test]
 fn a_missing_plugin_passes_the_audio_through_and_says_why() {
     let _turn = turn();
     let (root, report) = scanned("missing");

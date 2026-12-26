@@ -124,7 +124,8 @@ unsafe extern "C" fn run(h: *mut c_void, n: u32) {
         read_messages(g);
         let gain_db = *g.ports[4];
         let enabled = *g.ports[7] > 0.5;
-        *g.ports[6] = LATENCY;
+        // a setting that brings latency, as a look-ahead does: twice as much below -18 dB
+        *g.ports[6] = if gain_db < -18.0 { 2.0 * LATENCY } else { LATENCY };
         let k = if enabled { crate::db(gain_db + g.trim_db) } else { 1.0 };
         for ch in 0..2 {
             let src = std::slice::from_raw_parts(g.ports[ch], n as usize);

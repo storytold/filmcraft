@@ -47,6 +47,20 @@ pub(crate) fn create(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels
     filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels)
 }
 
+/// [`create`] with the project's values at `t` already in effect, so its latency (read for
+/// compensation right after) is the one of those values, not of the defaults.
+pub(crate) fn create_at(e: &EffectInstance, m: &Mapping, sample_rate: u32, channels: usize, t: Tick) -> Option<Box<dyn AudioEffect>> {
+    if m.dsp == PLUGIN_DSP {
+        let mut fx = crate::plugins::instantiate(e, sample_rate, channels);
+        (m.apply)(&mut fx, e, t);
+        fx.settle();
+        return Some(Box::new(fx));
+    }
+    let mut fx = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels)?;
+    (m.apply)(fx.as_mut(), e, t);
+    Some(fx)
+}
+
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     if filmcraft_project::plugin::is_plugin_id(id) {
         return Some(Mapping { dsp: PLUGIN_DSP, preroll: |_, _| crate::plugins::PREROLL_S, apply: crate::plugins::apply });
@@ -456,7 +470,7 @@ pub(crate) fn process_for_source(
             let pre = (pre_s * sr as f64).ceil() as usize;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
             for (e, m) in &act {
-                if let Some(d) = create(e, m, sr, width) {
+                if let Some(d) = create_at(e, m, sr, width, mt) {
                     fx.push(d);
                 }
             }
@@ -470,6 +484,11 @@ pub(crate) fn process_for_source(
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
+    // a plug-in whose latency changed (a setting, a restart) is compensated anew: the chain is
+    // built again, read ahead by the new total, for the next request
+    if chain.fx.iter().map(|d| d.latency()).sum::<usize>() != chain.latency {
+        return out;
+    }
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     let v = c.entry(key).or_default();
     v.push(chain);
