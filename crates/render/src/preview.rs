@@ -366,6 +366,12 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
             if kind == TrackKind::Audio {
                 // the nest's sound is the nested sequence's whole mix (see `audio_segments`)
                 h.json(&("mix", s.master_volume_db, &s.master_effects, &s.master_mixer, &s.submix_tracks, &s.multicam));
+                // what this computer's plug-ins make of the nest's plug-in effects (deeper nests
+                // add theirs through `hash_item`, under the same depth limit)
+                let catalogue = plugin_catalogue(s);
+                if !catalogue.is_empty() {
+                    h.json(&("plugins", &catalogue));
+                }
                 for (ti, tr) in s.audio_tracks.iter().enumerate() {
                     h.json(&("track", ti, tr.muted, tr.solo, tr.volume_db, tr.pan, tr.channels, &tr.effects, &tr.mixer, tr.items.len()));
                     for it in &tr.items {

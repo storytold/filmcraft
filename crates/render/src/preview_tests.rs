@@ -321,3 +321,34 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
 }
+
+#[test]
+fn a_rescan_changes_the_audio_previews_of_a_nest_whose_plug_in_it_changes() {
+    use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
+    let (mut p, _, ocean, inner) = setup();
+    place_kind(&mut p, inner, TrackKind::Audio, ocean, 0, 48);
+    let settings = p.sequence(inner).unwrap().settings.clone();
+    let outer = p.new_sequence("outer", settings, 1, 1, None);
+    place_kind(&mut p, outer, TrackKind::Audio, inner, 0, 48);
+    let d = PluginDescriptor {
+        format: PluginFormat::Clap,
+        uid: "preview.nested.test".into(),
+        name: "Nested".into(),
+        vendor: String::new(),
+        version: String::new(),
+        path: "/nonexistent/nested.clap".into(),
+        params: Vec::new(),
+        inputs: 2,
+        outputs: 2,
+    };
+    filmcraft_project::plugin::remember(&d);
+    let fx = find_effect(&d.effect_id()).unwrap().instance();
+    p.sequence_mut(inner).unwrap().audio_tracks[0].effects.push(fx);
+    let missing = audio_hashes(&p, outer);
+    // the plug-in, only inside the nest, is installed and found by a rescan: other audio
+    filmcraft_project::plugin::set_scanned(vec![d]);
+    let installed = audio_hashes(&p, outer);
+    filmcraft_project::plugin::set_scanned(Vec::new());
+    assert_ne!(installed, missing, "the nest's plug-in now runs");
+    assert_eq!(audio_hashes(&p, outer), missing, "the same scan entries, the same hashes");
+}
