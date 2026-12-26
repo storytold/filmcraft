@@ -1249,7 +1249,28 @@ fn a_label_preset_import_that_cannot_be_written_keeps_the_saved_preset() {
     assert!(again.len() == 1 && again[0].1.is_file() && again[0].0 != after[0].0, "an import over a file named but for case: {again:?}");
 }
 
-/// An import over a saved preset that is a link to a file outside the folder does not replace that file.
+/// An import replaces every saved file of that name, also one the presets list hides behind another,
+/// so deleting the imported preset afterwards does not bring an older one back (#6662).
+#[test]
+fn a_label_preset_import_replaces_every_saved_file_of_that_name() {
+    let dir = tmp_dir("label-preset-import-duplicates");
+    let mut s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let folder = dir.join("Label Presets");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Team.json"), preset_json("Team", 16, "#102030")).unwrap();
+    // The list shows one file per name, so at least one of these two is hidden whatever the folder order.
+    std::fs::write(folder.join("left over.json"), preset_json("TEAM", 16, "#203040")).unwrap();
+    std::fs::write(folder.join("older copy.json"), preset_json("team", 16, "#304050")).unwrap();
+    let src = dir.join("from someone.json");
+    std::fs::write(&src, preset_json("Team", 16, "#405060")).unwrap();
+    s.import_label_preset(&src).unwrap();
+    assert!(!folder.join("left over.json").exists() && !folder.join("older copy.json").exists(), "the hidden duplicates are gone too");
+    s.execute("labels.deletePreset", json!({"name": "Team"})).unwrap();
+    assert!(!s.label_presets().iter().any(|(p, _)| p.name.eq_ignore_ascii_case("team")), "no older preset of that name comes back after the delete");
+}
+
+/// An import over a saved preset that is a link replaces the link with the imported file and leaves
+/// the file it pointed to, outside the folder, unchanged.
 #[cfg(unix)]
 #[test]
 fn a_label_preset_import_does_not_write_through_a_linked_preset() {
@@ -1263,8 +1284,12 @@ fn a_label_preset_import_does_not_write_through_a_linked_preset() {
     let src = dir.join("from someone.json");
     std::fs::write(&src, preset_json("Team", 16, "#405060")).unwrap();
     let before = std::fs::read(&outside).unwrap();
-    assert!(s.import_label_preset(&src).is_err(), "the saved preset is a link");
+    let imported = s.import_label_preset(&src).unwrap();
     assert_eq!(std::fs::read(&outside).unwrap(), before, "the file the link points to is unchanged");
+    let link = folder.join("Team.json");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_file(), "the link is now the imported file");
+    assert_eq!(settings::LabelPreset::read(&link).unwrap(), imported);
+    assert!(!folder.join(".Team.importing").exists(), "no staging file is left");
 }
 
 /// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.
