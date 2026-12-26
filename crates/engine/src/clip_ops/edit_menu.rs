@@ -292,15 +292,23 @@ fn wants_effect(sel: &AttrSel, e: &filmcraft_project::EffectInstance) -> bool {
     sel.effects.as_ref().is_none_or(|ids| ids.contains(&e.effect))
 }
 
+/// Those of `clips` on a locked track. Paste / Remove Attributes work their change out like the others and put them
+/// back, so the command knows whether the lock held anything.
+fn on_locked_tracks(s: &Session, clips: &[ClipId]) -> BTreeSet<ClipId> {
+    let Some(q) = s.active_sequence() else { return BTreeSet::new() };
+    clips.iter().copied().filter(|c| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|t| t.locked))).collect()
+}
+
 pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel("edit.pasteAttributes", p)?;
     let scale = bool_p(p, "scaleTimes").unwrap_or(true);
     let src_v = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Video).map(|c| c.2.clone());
     let src_a = s.state.clipboard.iter().find(|c| c.0 == TrackKind::Audio).map(|c| c.2.clone());
     let targets = with_links(s, &clips_p(s, p));
+    let locked = on_locked_tracks(s, &targets);
     let (frame, sizes) = clip_sizes(s, &targets)?;
     let n = s.edit_sequence("Paste Attributes", |q, ctx, _| {
-        let mut n = 0;
+        let (mut n, mut held) = (0, false);
         for c in &targets {
             let Some((tid, _)) = q.find_item(*c) else { continue };
             let kind = q.track(tid).map(|t| t.kind).unwrap_or_default();
@@ -336,20 +344,31 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
                 dst.markers.sort_by_key(|m| m.start);
             }
             if *dst != before {
-                n += 1;
+                if locked.contains(c) {
+                    *dst = before;
+                    held = true;
+                } else {
+                    n += 1;
+                }
             }
+        }
+        // nothing changed and a lock is why: refused, so no undo step is left that undoes nothing
+        if n == 0 && held {
+            return Err(filmcraft_edit::EditError::Locked.into());
         }
         Ok(n)
     })?;
-    Ok(json!({"clips": n}))
+    Ok(json!({"clips": n, "skippedLocked": locked.len()}))
 }
 
 pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel("edit.removeAttributes", p)?;
-    let targets = with_links(s, &crate::commands::target_clips_p(s, p, "edit.removeAttributes")?.unwrap_or_else(|| s.state.selection.clone()));
+    let picked = crate::commands::target_clips_p(s, p, "edit.removeAttributes")?.unwrap_or_else(|| s.state.selection.clone());
+    let targets = with_links(s, &picked);
+    let locked = on_locked_tracks(s, &targets);
     let (frame, sizes) = clip_sizes(s, &targets)?;
     let n = s.edit_sequence("Remove Attributes", |q, _, _| {
-        let mut n = 0;
+        let (mut n, mut held) = (0, false);
         for c in &targets {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
             let before = it.clone();
@@ -364,10 +383,18 @@ pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {
                 it.markers.clear();
             }
             if *it != before {
-                n += 1;
+                if locked.contains(c) {
+                    *it = before;
+                    held = true;
+                } else {
+                    n += 1;
+                }
             }
+        }
+        if n == 0 && held {
+            return Err(filmcraft_edit::EditError::Locked.into());
         }
         Ok(n)
     })?;
-    Ok(json!({"clips": n}))
+    Ok(json!({"clips": n, "skippedLocked": locked.len()}))
 }

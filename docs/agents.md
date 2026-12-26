@@ -147,6 +147,12 @@ An unrecognized name uses linear. When `interp` is omitted, `effects.setParam` i
 key's interpolation if there is one, provided the new key was inserted without `keyframe: true`. Other
 new keys start as linear. Use `effects.setInterpolation` with `interpolation` to change an existing key.
 
+### Attributes and locked tracks
+
+`edit.pasteAttributes` and `edit.removeAttributes` leave clips on locked tracks as they are and count them in
+`skippedLocked`. When the only clips the command would have changed are locked, it is refused and leaves no undo
+step. A locked clip with nothing to take or lose does not refuse it.
+
 ### From an installed release
 
 The release packages ship `filmcraft-cli` alongside the desktop app, so no build is needed:
