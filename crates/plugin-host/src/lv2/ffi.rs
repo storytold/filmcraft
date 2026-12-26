@@ -126,10 +126,18 @@ fn libraries() -> &'static Mutex<Vec<(PathBuf, Arc<Library>)>> {
     L.get_or_init(Default::default)
 }
 
+/// The identity each loaded binary had when it was loaded, by path: what [`executable_identity`]
+/// reads, under a lock of its own (the library list's lock is held while a library loads and
+/// runs its static initialisers, which a playback thread must not wait for).
+fn loaded_identities() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>> {
+    static L: OnceLock<Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
 /// The identity of an LV2 binary as loaded, or as on disk while it is not loaded.
 pub(crate) fn executable_identity(binary: &Path) -> Option<(String, u64, u128)> {
-    let list = libraries().lock().unwrap_or_else(|e| e.into_inner());
-    let loaded = list.iter().find(|(p, _)| p == binary).map(|(_, l)| l.identity);
+    let list = loaded_identities().lock().unwrap_or_else(|e| e.into_inner());
+    let loaded = list.iter().find(|(p, _)| p == binary).map(|(_, id)| *id);
     drop(list);
     crate::folders::identity_for_key(binary, loaded.unwrap_or_else(|| identity(binary)))
 }
@@ -167,6 +175,7 @@ fn open(binary: &Path) -> Result<Arc<Library>, String> {
     }
     let l = Arc::new(Library { _lib: lib, descriptors, identity: loaded_identity });
     list.push((binary.to_path_buf(), Arc::clone(&l)));
+    loaded_identities().lock().unwrap_or_else(|e| e.into_inner()).push((binary.to_path_buf(), loaded_identity));
     Ok(l)
 }
 
@@ -635,6 +644,20 @@ impl Drop for Lv2Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_executable_identity_does_not_wait_for_a_library_loading() {
+        // a scan holds the library list while a library loads (its initialisers may be slow)
+        let held = libraries().lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = executable_identity(Path::new("/nonexistent/identity-test.so"));
+            let _ = tx.send(());
+        });
+        let answered = rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+        drop(held);
+        assert!(answered, "the identity is read without the library list's lock");
+    }
 
     #[test]
     fn a_cv_input_starts_at_its_default_scaled_by_the_sample_rate_when_it_says_so() {

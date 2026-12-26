@@ -180,6 +180,14 @@ fn modules() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)
     M.get_or_init(Default::default)
 }
 
+/// The identity each loaded module's binary had when it was loaded, by path: what
+/// [`executable_identity`] reads, under a lock of its own (the module list's lock is held while a
+/// library loads and runs its entry code, which a playback thread must not wait for).
+fn loaded_identities() -> &'static Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>> {
+    static L: OnceLock<Mutex<Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
 /// The binary of a `.clap` bundle (macOS) or the file itself.
 fn binary_of(path: &Path) -> PathBuf {
     if cfg!(target_os = "macos") && path.is_dir() {
@@ -192,8 +200,8 @@ fn binary_of(path: &Path) -> PathBuf {
 /// The identity of the module's binary as loaded, or as on disk while it is not loaded.
 pub(crate) fn executable_identity(path: &Path) -> Option<(String, u64, u128)> {
     let exe = binary_of(path);
-    let list = modules().lock().unwrap_or_else(|e| e.into_inner());
-    let loaded = list.iter().find(|(p, _, _)| p == path).map(|(_, id, _)| *id);
+    let list = loaded_identities().lock().unwrap_or_else(|e| e.into_inner());
+    let loaded = list.iter().find(|(p, _)| p == path).map(|(_, id)| *id);
     drop(list);
     crate::folders::identity_for_key(&exe, loaded.unwrap_or_else(|| crate::folders::identity(&exe)))
 }
@@ -237,6 +245,7 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
     }
     let module = Arc::new(Module { factory, _lib: lib });
     list.push((path.to_path_buf(), loaded, Arc::clone(&module)));
+    loaded_identities().lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), loaded));
     Ok(module)
 }
 
@@ -879,5 +888,24 @@ impl Drop for ClapInstance {
             }
             drop(plugin);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_executable_identity_does_not_wait_for_a_module_loading() {
+        // a scan holds the module list while a library loads (its entry code may be slow)
+        let held = modules().lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = executable_identity(Path::new("/nonexistent/identity-test"));
+            let _ = tx.send(());
+        });
+        let answered = rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+        drop(held);
+        assert!(answered, "the identity is read without the module list's lock");
     }
 }
