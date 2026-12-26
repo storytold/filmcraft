@@ -175,11 +175,149 @@ fn ripple_delete_and_conflict() {
     fx.put(v1, 10, 10, 0);
     ripple_delete_items(&mut fx.seq, &[a]).unwrap();
     assert_eq!(fx.spans(v1), vec![(0, 10)]);
-    // audio under the gap blocks the ripple
+    // a clip that would land on another one blocks the ripple
     let b = fx.put(v1, 20, 10, 0);
+    fx.put(a1, 5, 10, 0);
     fx.put(a1, 22, 3, 0);
-    assert_eq!(ripple_delete_items(&mut fx.seq, &[b]), Err(EditError::SyncLockConflict("A1".into())), "names the track in the way");
+    let refused = ripple_delete_items(&mut fx.seq, &[b]).unwrap_err();
+    assert!(matches!(&refused, EditError::RippleBlocked(clips) if clips.contains("A1")), "names the track in the way: {refused}");
     assert_eq!(fx.spans(v1), vec![(0, 10), (20, 10)], "unchanged on failure");
+}
+
+/// A music bed across a gap used to refuse Ripple Delete, for the gap and for the clip alike: it stays put now, and
+/// what starts in or after the gap moves on every sync-locked track.
+#[test]
+fn a_ripple_delete_leaves_a_clip_that_starts_before_the_gap_and_moves_the_rest_together() {
+    for of_a_gap in [true, false] {
+        let mut fx = Fx::new();
+        let (v1, v2, a1, a2) = (fx.v(0), fx.v(1), fx.a(0), fx.a(1));
+        fx.put(v1, 0, 20, 0);
+        let gone = (!of_a_gap).then(|| fx.put(v1, 20, 10, 0));
+        fx.put(v1, 30, 10, 0);
+        fx.put(v2, 35, 5, 0);
+        fx.put(a1, 0, 100, 0);
+        fx.put(a2, 22, 3, 0);
+        fx.put(a2, 50, 5, 0);
+        match gone {
+            Some(clip) => assert_eq!(ripple_delete_items(&mut fx.seq, &[clip]).unwrap(), vec![TimeRange::new(f(20), f(10))]),
+            None => {
+                assert_eq!(closable_gap(&fx.seq, v1, f(25)), Ok(TimeRange::new(f(20), f(10))), "the menu offers it");
+                close_gap(&mut fx.seq, v1, f(25)).unwrap();
+            }
+        }
+        assert_eq!(fx.spans(v1), vec![(0, 20), (20, 10)]);
+        assert_eq!(fx.spans(v2), vec![(25, 5)]);
+        assert_eq!(fx.spans(a1), vec![(0, 100)], "the music bed stays");
+        assert_eq!(fx.spans(a2), vec![(12, 3), (40, 5)], "a sound that starts in the gap moves with what follows");
+    }
+}
+
+#[test]
+fn a_ripple_delete_keeps_linked_picture_and_sound_together() {
+    let mut fx = Fx::new();
+    let (v1, a1, a2) = (fx.v(0), fx.a(0), fx.a(1));
+    let link = |fx: &mut Fx, clips: &[ClipId], link: u64| {
+        for t in fx.seq.all_tracks_mut() {
+            t.items.iter_mut().filter(|i| clips.contains(&i.id)).for_each(|i| i.link = Some(link));
+        }
+    };
+    let before = fx.put(v1, 0, 20, 0);
+    let after = fx.put(v1, 40, 20, 0);
+    // the sound of the picture before the gap runs on into it (an L cut); the sound of the one after it starts before
+    // the gap (a J cut)
+    let tail = fx.put(a1, 0, 30, 0);
+    let lead = fx.put(a2, 35, 25, 0);
+    link(&mut fx, &[before, tail], 1);
+    link(&mut fx, &[after, lead], 2);
+    close_gap(&mut fx.seq, v1, f(30)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 20), (20, 20)]);
+    assert_eq!(fx.spans(a1), vec![(0, 30)]);
+    assert_eq!(fx.spans(a2), vec![(15, 25)]);
+
+    // also where the sound starts before the gap itself, or the picture's own tail starts inside it
+    let mut fx = Fx::new();
+    let (v1, a1, a2) = (fx.v(0), fx.a(0), fx.a(1));
+    let before = fx.put(v1, 0, 20, 0);
+    let after = fx.put(v1, 40, 20, 0);
+    let late = fx.put(a1, 22, 3, 0);
+    let early = fx.put(a2, 18, 40, 0);
+    link(&mut fx, &[before, late], 1);
+    link(&mut fx, &[after, early], 2);
+    // (a sound moved past the start of the sequence would refuse)
+    close_gap(&mut fx.seq, v1, f(30)).unwrap_err();
+    assert_eq!(fx.spans(v1), vec![(0, 20), (40, 20)]);
+    let mut fx2 = Fx { seq: fx.seq.clone(), next: fx.next };
+    for t in fx2.seq.all_tracks_mut() {
+        t.items.iter_mut().for_each(|i| i.start += f(10));
+    }
+    close_gap(&mut fx2.seq, v1, f(40)).unwrap();
+    assert_eq!(fx2.spans(v1), vec![(10, 20), (30, 20)]);
+    assert_eq!(fx2.spans(a1), vec![(32, 3)], "stays with the picture before the gap");
+    assert_eq!(fx2.spans(a2), vec![(8, 40)], "moves with the picture after it");
+
+    // the gap on a sound track: the sound there decides for its picture, which starts before the gap
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    fx.put(a1, 0, 30, 0);
+    let sound = fx.put(a1, 40, 20, 0);
+    let picture = fx.put(v1, 25, 35, 0);
+    link(&mut fx, &[sound, picture], 1);
+    close_gap(&mut fx.seq, a1, f(35)).unwrap();
+    assert_eq!((fx.spans(a1), fx.spans(v1)), (vec![(0, 30), (30, 20)], vec![(15, 35)]));
+}
+
+#[test]
+fn a_refused_ripple_delete_names_every_clip_in_the_way() {
+    let mut fx = Fx::new();
+    let (v1, a1, a2) = (fx.v(0), fx.a(0), fx.a(1));
+    fx.put(v1, 0, 20, 0);
+    fx.put(v1, 40, 20, 0);
+    for track in [a1, a2] {
+        fx.put(track, 0, 30, 0);
+        fx.put(track, 30, 30, 0);
+    }
+    let names: Vec<String> = [a1, a2].iter().map(|t| fx.seq.track(*t).unwrap().items[1].name.clone()).collect();
+    let before = fx.seq.clone();
+    let shown = closable_gap(&fx.seq, v1, f(30)).unwrap_err();
+    assert_eq!(close_gap(&mut fx.seq, v1, f(30)), Err(shown.clone()), "the greyed-out menu gives the same reason");
+    assert_eq!(fx.seq, before);
+    let shown = shown.to_string();
+    for part in ["A1", "A2", &names[0], &names[1]] {
+        assert!(shown.contains(part), "{part} in: {shown}");
+    }
+    // a track that is locked, or not sync-locked, stays as it is and is in nobody's way
+    for track in fx.seq.audio_tracks.iter_mut() {
+        if track.id == a1 { track.locked = true } else { track.sync_lock = false }
+    }
+    close_gap(&mut fx.seq, v1, f(30)).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 20), (20, 20)]);
+    assert_eq!((fx.spans(a1), fx.spans(a2)), (vec![(0, 30), (30, 30)], vec![(0, 30), (30, 30)]));
+}
+
+#[test]
+fn a_ripple_delete_takes_a_moved_clips_fades_along() {
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    fx.put(v1, 0, 20, 0);
+    fx.put(v1, 40, 20, 0);
+    let bed = fx.put(a1, 0, 25, 0);
+    let sound = fx.put(a1, 45, 10, 0);
+    let fade = |id, from, to, start: i64| Transition {
+        id: TransitionId(id),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: f(start),
+        duration: f(4),
+        from,
+        to,
+        align: Default::default(),
+        reverse: false,
+    };
+    let track = fx.seq.track_mut(a1).unwrap();
+    track.transitions = vec![fade(1, Some(bed), None, 21), fade(2, None, Some(sound), 45), fade(3, Some(sound), None, 51)];
+    close_gap(&mut fx.seq, v1, f(30)).unwrap();
+    let starts: Vec<Tick> = fx.seq.track(a1).unwrap().transitions.iter().map(|t| t.start).collect();
+    assert_eq!(fx.spans(a1), vec![(0, 25), (25, 10)]);
+    assert_eq!(starts, vec![f(21), f(25), f(31)], "the bed's fade out stays, the sound's fades move");
 }
 
 #[test]
@@ -348,13 +486,14 @@ fn ripple_delete_sync_locked_caption_tracks() {
     let _v2 = fx.put(v1, 20, 10, 0);
     let v3_clip = fx.put(v1, 30, 10, 0);
     let _v4 = fx.put(v1, 40, 10, 0);
+    fx.put(a1, 0, 5, 0);
     fx.put(a1, 12, 5, 0);
     fx.add_caption(c1, 2, 4, "cap_before");
     fx.add_caption(c1, 12, 4, "cap_inside");
     fx.add_caption(c1, 42, 4, "cap_after");
 
     let before = fx.seq.clone();
-    assert_eq!(ripple_delete_items(&mut fx.seq, &[v1_clip, v3_clip]), Err(EditError::SyncLockConflict("A1".into())));
+    assert!(matches!(ripple_delete_items(&mut fx.seq, &[v1_clip, v3_clip]), Err(EditError::RippleBlocked(_))));
     assert_eq!(fx.seq, before, "conflict restores the complete sequence after a later span was processed");
 }
 
