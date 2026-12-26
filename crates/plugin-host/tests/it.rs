@@ -421,6 +421,20 @@ fn a_clap_plugin_that_asks_for_a_restart_is_restarted_with_its_new_latency() {
 }
 
 #[test]
+fn an_lv2_bundle_edited_after_the_scan_is_not_run_with_its_new_ports() {
+    let _turn = turn();
+    let (root, report) = scanned("lv2-edited");
+    let d = find(&report, PluginFormat::Lv2).clone();
+    let host = filmcraft_plugin_host::Host;
+    assert!(host.instantiate(&d, SR as f32, 2, 1024).is_ok());
+    // the gain port's range changes on disk: the scan's layout no longer describes it
+    let dsp = root.join("lv2/Test Gain.lv2/dsp.ttl");
+    std::fs::write(&dsp, DSP_TTL.replace("lv2:maximum 12.0", "lv2:maximum 24.0")).unwrap();
+    let refused = host.instantiate(&d, SR as f32, 2, 1024).err();
+    assert!(refused.as_deref().is_some_and(|r| r.contains("rescan")), "{refused:?}");
+}
+
+#[test]
 fn an_effect_runs_only_the_plugin_its_own_id_names() {
     let _turn = turn();
     let (_root, report) = scanned("identity");

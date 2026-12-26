@@ -53,7 +53,10 @@ pub(crate) enum PortKind {
     Audio,
     Control,
     Atom,
-    /// CV and anything else: connected to a scratch buffer.
+    /// `lv2:CVPort`: audio-rate control, connected to a scratch buffer.
+    Cv,
+    /// A port of a type the host does not know (an `ev:EventPort`, say): left unconnected (null)
+    /// when `lv2:connectionOptional`, else the plug-in is refused.
     Other,
 }
 
@@ -88,6 +91,11 @@ pub(crate) struct Port {
     pub integer: bool,
     pub enumeration: Vec<(String, f64)>,
     pub unit: String,
+    /// `lv2:connectionOptional`: the plug-in runs with the port unconnected.
+    pub optional: bool,
+    /// `lv2:sampleRate`: its default and bounds are fractions of the sample rate (the value the
+    /// port gets is the fraction times the processing rate).
+    pub sample_rate: bool,
 }
 
 /// A plug-in as its bundle describes it.
@@ -183,6 +191,8 @@ fn read_port(g: &Graph, p: &Node) -> Option<Port> {
         PortKind::Control
     } else if is(ATOM_PORT) {
         PortKind::Atom
+    } else if is(&lv2("CVPort")) {
+        PortKind::Cv
     } else {
         PortKind::Other
     };
@@ -202,7 +212,9 @@ fn read_port(g: &Graph, p: &Node) -> Option<Port> {
         toggled: g.has(p, &lv2("portProperty"), &lv2("toggled")),
         integer: g.has(p, &lv2("portProperty"), &lv2("integer")),
         enumeration: if g.has(p, &lv2("portProperty"), &lv2("enumeration")) { scale_points(g, p) } else { Vec::new() },
-        unit: unit_symbol(g, p),
+        unit: if g.has(p, &lv2("portProperty"), &lv2("sampleRate")) { "× sample rate".to_string() } else { unit_symbol(g, p) },
+        sample_rate: g.has(p, &lv2("portProperty"), &lv2("sampleRate")),
+        optional: g.has(p, &lv2("portProperty"), &lv2("connectionOptional")),
     })
 }
 
@@ -310,8 +322,12 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Vec<Bundle>, String> {
         ports.sort_by_key(|x| x.index);
         ports.dedup_by_key(|x| x.index);
         let (params, value_types) = writable_params(&g, &p);
-        let unsupported =
+        let mut unsupported: Vec<String> =
             g.objects(&p, &lv2("requiredFeature")).filter_map(Node::iri).filter(|f| !SUPPORTED_FEATURES.contains(f)).map(str::to_string).collect();
+        // a port of a type the host cannot give a buffer of the right kind must be optional
+        for port in ports.iter().filter(|x| x.kind == PortKind::Other && !x.optional) {
+            unsupported.push(format!("port {} ({}) of a type FilmCraft does not support", port.index, port.symbol));
+        }
         let vendor = g.object(&p, DOAP_MAINTAINER).and_then(|m| text(&g, m, FOAF_NAME)).unwrap_or_default();
         let name = text(&g, &p, DOAP_NAME).unwrap_or_else(|| uri.clone());
         out.push(Bundle { uri, name, vendor, binary, bundle: dir.to_path_buf(), ports, params, value_types, unsupported });
@@ -383,6 +399,10 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
     if !bundle.unsupported.is_empty() {
         return Err(format!("needs unsupported features: {}", bundle.unsupported.join(", ")));
     }
+    // the ports and parameters are the ones the scan admitted: a bundle edited since is scanned again
+    if bundle.descriptor() != *d {
+        return Err(format!("{} changed since the plug-ins were scanned; rescan the plug-in folders", d.path));
+    }
     ffi::start(&bundle, d, sample_rate, channels, max_block)
 }
 
@@ -441,6 +461,33 @@ mod tests {
         let (found, refused) = scan(&dir).unwrap();
         assert!(found.is_empty());
         assert!(refused.len() == 1 && refused[0].contains("urn:test:unheard-of"), "{refused:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_mandatory_port_of_an_unknown_type_is_refused_an_optional_one_left_unconnected() {
+        let root = std::env::temp_dir().join(format!("fc-lv2-ports-{}", std::process::id()));
+        let dir = root.join("Events.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle = |optional: &str| {
+            format!(
+                "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n@prefix ev: <http://lv2plug.in/ns/ext/event#> .\n\
+                 <urn:test:events> a lv2:Plugin ; lv2:binary <e.so> ;\n\
+                 lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol \"in\" ] ,\n\
+                 [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol \"out\" ] ,\n\
+                 [ a lv2:InputPort , lv2:CVPort ; lv2:index 2 ; lv2:symbol \"cv\" ] ,\n\
+                 [ a lv2:InputPort , ev:EventPort ; lv2:index 3 ; lv2:symbol \"events\" {optional} ] .\n"
+            )
+        };
+        std::fs::write(dir.join("manifest.ttl"), bundle("")).unwrap();
+        let (found, refused) = scan(&dir).unwrap();
+        assert!(found.is_empty());
+        assert!(refused.len() == 1 && refused[0].contains("port 3 (events)"), "{refused:?}");
+        std::fs::write(dir.join("manifest.ttl"), bundle("; lv2:portProperty lv2:connectionOptional")).unwrap();
+        let (found, refused) = scan(&dir).unwrap();
+        assert_eq!((found.len(), refused.len()), (1, 0), "{refused:?}");
+        let b = &read_bundle(&dir).unwrap()[0];
+        assert_eq!(b.ports.iter().map(|p| p.kind).collect::<Vec<_>>(), vec![PortKind::Audio, PortKind::Audio, PortKind::Cv, PortKind::Other]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

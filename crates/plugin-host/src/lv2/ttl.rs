@@ -148,9 +148,11 @@ impl Parser<'_> {
         }
     }
 
+    /// `w` (any case) as a whole token: not the start of a longer name nor a prefixed name
+    /// (`base:gain`, `true:x`).
     fn starts_with_word(&self, w: &str) -> bool {
         let rest = &self.s[self.i..];
-        rest.len() >= w.len() && rest[..w.len()].eq_ignore_ascii_case(w.as_bytes()) && rest.get(w.len()).is_none_or(|c| !is_name_char(*c))
+        rest.len() >= w.len() && rest[..w.len()].eq_ignore_ascii_case(w.as_bytes()) && rest.get(w.len()).is_none_or(|c| !is_name_char(*c) && *c != b':')
     }
 
     fn document(&mut self, g: &mut Graph) -> Result<(), String> {
@@ -246,7 +248,8 @@ impl Parser<'_> {
     fn predicate_object_list(&mut self, g: &mut Graph, subject: &Node, depth: usize) -> Result<(), String> {
         loop {
             self.skip_ws();
-            let predicate = if self.peek() == Some(b'a') && self.s.get(self.i + 1).is_none_or(|c| !is_name_char(*c) || *c == b'.') {
+            // `a` alone is rdf:type; `a:port` is a prefixed name
+            let predicate = if self.peek() == Some(b'a') && self.s.get(self.i + 1).is_none_or(|c| !is_name_char(*c) && *c != b':' && *c != b'.') {
                 self.i += 1;
                 RDF_TYPE.to_string()
             } else {
@@ -336,8 +339,10 @@ impl Parser<'_> {
                 Ok(self.labels.entry(name).or_insert_with(|| g.blank()).clone())
             }
             Some(_) => {
-                if self.starts_with_word("true") || self.starts_with_word("false") {
-                    let t = self.starts_with_word("true");
+                // the boolean keywords are lower case
+                let exact = |s: &Self, w: &str| s.starts_with_word(w) && s.s[s.i..].starts_with(w.as_bytes());
+                if exact(self, "true") || exact(self, "false") {
+                    let t = exact(self, "true");
                     self.i += if t { 4 } else { 5 };
                     return Ok(Node::Literal(if t { "true" } else { "false" }.into()));
                 }
@@ -394,8 +399,12 @@ impl Parser<'_> {
 
     fn number(&mut self) -> Node {
         let start = self.i;
+        let at = |s: &Self, k: usize| s.s.get(s.i + k).copied();
+        // a point belongs to the number before a digit, or before an exponent (`1.e-3`); otherwise
+        // it ends the statement
+        let exponent_after_point = |s: &Self| matches!(at(s, 1), Some(b'e' | b'E')) && at(s, 2).is_some_and(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-'));
         while self.peek().is_some_and(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'e' | b'E'))
-            || (self.peek() == Some(b'.') && self.s.get(self.i + 1).is_some_and(u8::is_ascii_digit))
+            || (self.peek() == Some(b'.') && (at(self, 1).is_some_and(|c| c.is_ascii_digit()) || exponent_after_point(self)))
         {
             self.i += 1;
         }
@@ -529,6 +538,25 @@ mod tests {
         let a = Node::Iri("urn:a".into());
         let num = |p: &str| g.object(&a, p).and_then(Node::number);
         assert_eq!((num("urn:min"), num("urn:max"), num("urn:half")), (Some(-0.5), Some(0.25), Some(0.5)));
+    }
+
+    #[test]
+    fn a_alone_is_rdf_type_and_prefixed_names_starting_with_a_are_names() {
+        let mut g = Graph::default();
+        parse_into(&mut g, "@prefix a: <urn:a#> .\n<urn:s> a <urn:T> ; a:port 1.e-3 ; a:n 2 .", "file:///b/x.lv2/dsp.ttl").unwrap();
+        let s = Node::Iri("urn:s".into());
+        assert!(g.has(&s, RDF_TYPE, "urn:T"));
+        assert_eq!(g.object(&s, "urn:a#port").and_then(Node::number), Some(0.001));
+        assert_eq!(g.object(&s, "urn:a#n").and_then(Node::number), Some(2.0), "a point after a number still ends the statement");
+    }
+
+    #[test]
+    fn keywords_are_whole_tokens_not_the_prefix_of_a_name() {
+        let mut g = Graph::default();
+        parse_into(&mut g, "@prefix base: <urn:p:> .\n@prefix true: <urn:t:> .\nbase:gain <urn:p> true:x , true .", "file:///b/x.lv2/dsp.ttl").unwrap();
+        let s = Node::Iri("urn:p:gain".into());
+        let objects: Vec<_> = g.objects(&s, "urn:p").collect();
+        assert_eq!(objects, vec![&Node::Iri("urn:t:x".into()), &Node::Literal("true".into())]);
     }
 
     #[test]

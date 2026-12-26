@@ -105,10 +105,20 @@ fn atom(t: &str) -> u32 {
 
 struct Library {
     _lib: libloading::Library,
-    descriptor_fn: unsafe extern "C" fn(u32) -> *const Descriptor,
+    /// Every descriptor the library has, by URI, read once while it was loaded (discovery may not
+    /// run alongside any other call into the library, so it is never called again).
+    descriptors: Vec<(Vec<u8>, *const Descriptor)>,
+    /// The binary file as it was loaded (size, modification time).
+    identity: Option<(u64, std::time::SystemTime)>,
 }
 
-// SAFETY: `lv2_descriptor` may be called from any thread; the library is only kept loaded.
+fn identity(binary: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(binary).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+// SAFETY: the descriptors are read once, under the libraries lock, before any instance exists;
+// they are plain data that lives as long as the library, which is only kept loaded.
 unsafe impl Send for Library {}
 // SAFETY: as above.
 unsafe impl Sync for Library {}
@@ -122,35 +132,42 @@ fn libraries() -> &'static Mutex<Vec<(PathBuf, Arc<Library>)>> {
 fn open(binary: &Path) -> Result<Arc<Library>, String> {
     let mut list = libraries().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, l)) = list.iter().find(|(p, _)| p == binary) {
+        // the binary loaded is the one the bundle has now: never an old binary with a new manifest
+        if l.identity != identity(binary) {
+            return Err(format!("{} changed since FilmCraft loaded it; restart FilmCraft to use the new version", binary.display()));
+        }
         return Ok(Arc::clone(l));
     }
+    let loaded_identity = identity(binary);
     // SAFETY: loading a shared library runs its static initialisers. That is inherent to hosting
     // plug-ins; we only load the binary an LV2 bundle in a plug-in folder (or a project) names.
     let lib = unsafe { libloading::Library::new(binary) }.map_err(|e| format!("{e}"))?;
     type DescriptorFn = unsafe extern "C" fn(u32) -> *const Descriptor;
     // SAFETY: `lv2_descriptor` is the LV2 entry point with this signature.
     let descriptor_fn = *unsafe { lib.get::<DescriptorFn>(b"lv2_descriptor\0") }.map_err(|e| format!("{e}"))?;
-    let l = Arc::new(Library { _lib: lib, descriptor_fn });
+    // discovery, once, while no instance of the library exists (the lock is held)
+    let mut descriptors = Vec::new();
+    for i in 0..4096 {
+        // SAFETY: the LV2 entry point; it returns null past the last plug-in.
+        let d = unsafe { descriptor_fn(i) };
+        if d.is_null() {
+            break;
+        }
+        // SAFETY: a non-null descriptor is valid while the library is loaded; its URI is a C string.
+        let du = unsafe { (*d).uri };
+        if !du.is_null() {
+            // SAFETY: as above (null checked).
+            descriptors.push((unsafe { CStr::from_ptr(du) }.to_bytes().to_vec(), d));
+        }
+    }
+    let l = Arc::new(Library { _lib: lib, descriptors, identity: loaded_identity });
     list.push((binary.to_path_buf(), Arc::clone(&l)));
     Ok(l)
 }
 
 /// The descriptor of `uri` in the library (descriptors live as long as the library).
 fn find_descriptor(lib: &Library, uri: &str) -> Option<*const Descriptor> {
-    for i in 0..4096 {
-        // SAFETY: the LV2 entry point; it returns null past the last plug-in.
-        let d = unsafe { (lib.descriptor_fn)(i) };
-        if d.is_null() {
-            return None;
-        }
-        // SAFETY: a non-null descriptor is valid while the library is loaded; its URI is a C string.
-        let du = unsafe { (*d).uri };
-        // SAFETY: as above (null checked).
-        if !du.is_null() && unsafe { CStr::from_ptr(du) }.to_bytes() == uri.as_bytes() {
-            return Some(d);
-        }
-    }
-    None
+    lib.descriptors.iter().find(|(u, _)| u == uri.as_bytes()).map(|(_, d)| *d)
 }
 
 // ------------------------------------------------------------------ the instance
@@ -182,22 +199,19 @@ fn features(max_block: usize, sample_rate: f32, sequence: usize) -> Features {
         opt("http://lv2plug.in/ns/ext/parameters#sampleRate", (&*rate as *const f32).cast(), atom("Float")),
         OptionsOption { context: 0, subject: 0, key: 0, size: 0, kind: 0, value: std::ptr::null() },
     ]);
-    let uris: Vec<CString> = [
-        "http://lv2plug.in/ns/ext/urid#map",
-        "http://lv2plug.in/ns/ext/urid#unmap",
-        "http://lv2plug.in/ns/ext/options#options",
-        "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength",
-    ]
-    .iter()
-    .filter_map(|u| CString::new(*u).ok())
-    .collect();
-    let data: [*mut c_void; 4] = [
-        (&*map_feature as *const UridMap).cast_mut().cast(),
-        (&*unmap as *const UridUnmap).cast_mut().cast(),
-        options.as_ptr().cast_mut().cast(),
-        std::ptr::null_mut(),
-    ];
-    let list: Vec<Feature> = uris.iter().zip(data).map(|(u, d)| Feature { uri: u.as_ptr(), data: d }).collect();
+    // every feature the scan accepts as required is passed (those without data: null): the first
+    // three carry the URID maps and the options, the others are promises the host keeps (bounded
+    // blocks, real-time use, separate input and output buffers)
+    let uris: Vec<CString> = super::SUPPORTED_FEATURES.iter().filter_map(|u| CString::new(*u).ok()).collect();
+    let data_of = |uri: &str| -> *mut c_void {
+        match uri {
+            "http://lv2plug.in/ns/ext/urid#map" => (&*map_feature as *const UridMap).cast_mut().cast(),
+            "http://lv2plug.in/ns/ext/urid#unmap" => (&*unmap as *const UridUnmap).cast_mut().cast(),
+            "http://lv2plug.in/ns/ext/options#options" => options.as_ptr().cast_mut().cast(),
+            _ => std::ptr::null_mut(),
+        }
+    };
+    let list: Vec<Feature> = uris.iter().map(|u| Feature { uri: u.as_ptr(), data: data_of(&u.to_string_lossy()) }).collect();
     let mut f = Features { _map: map_feature, _unmap: unmap, _options: options, _values: values, _rate: rate, _uris: uris, list, ptrs: Vec::new() };
     f.ptrs = f.list.iter().map(|x| x as *const Feature).chain(std::iter::once(std::ptr::null())).collect();
     f
@@ -205,8 +219,9 @@ fn features(max_block: usize, sample_rate: f32, sequence: usize) -> Features {
 
 /// Where a descriptor parameter goes.
 enum Target {
-    /// The control port at this index into `controls`.
-    Port(usize),
+    /// The control port at this index into `controls`, and the factor its values take (the sample
+    /// rate for an `lv2:sampleRate` port, else 1).
+    Port(usize, f32),
     /// A `patch:Set` of this URID, its value sent as the parameter's own atom type.
     Patch {
         urid: u32,
@@ -330,6 +345,8 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
                 let v = match p.designation {
                     Designation::Enabled => 1.0,
                     Designation::FreeWheeling => 0.0,
+                    // a fraction of the sample rate
+                    _ if p.sample_rate => p.default * sample_rate,
                     _ => p.default,
                 };
                 let i = next_control;
@@ -344,18 +361,21 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
                 (&mut inst.controls[i] as *mut f32).cast()
             }
             PortKind::Atom => {
-                inst.atoms.push((vec![0u64; atom_size / 8], p.input));
+                // whole words, never less than the size the plug-in asked for
+                inst.atoms.push((vec![0u64; atom_size.div_ceil(8)], p.input));
                 let i = inst.atoms.len() - 1;
                 if p.input && (p.designation == Designation::Control || inst.control_atom.is_none()) {
                     inst.control_atom = Some(i);
                 }
                 inst.atoms[i].0.as_mut_ptr().cast()
             }
-            PortKind::Other => {
+            PortKind::Cv => {
                 inst._other.push(vec![0.0; max_block]);
                 let n = inst._other.len() - 1;
                 inst._other[n].as_mut_ptr().cast()
             }
+            // an optional port of an unknown type (the scan refuses mandatory ones): unconnected
+            PortKind::Other => std::ptr::null_mut(),
         };
         // SAFETY: a valid descriptor of a loaded library.
         let connect = unsafe { (*descriptor).connect_port };
@@ -370,7 +390,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         .params
         .iter()
         .map(|prm| match control_index.get(&prm.id) {
-            Some(&i) => Target::Port(i),
+            Some(&i) => Target::Port(i, if b.ports.iter().any(|p| p.symbol == prm.id && p.sample_rate) { sample_rate } else { 1.0 }),
             None if prm.id.contains(':') => {
                 Target::Patch { urid: map(&prm.id), ty: b.value_types.iter().find(|(id, _)| *id == prm.id).map_or(ValueType::Float, |(_, t)| *t) }
             }
@@ -508,9 +528,9 @@ fn join(a: [u8; 4], b: [u8; 4]) -> [u8; 8] {
 impl PluginInstance for Lv2Instance {
     fn set_param(&mut self, index: usize, value: f64) {
         match self.targets.get(index) {
-            Some(Target::Port(i)) => {
+            Some(Target::Port(i, scale)) => {
                 if let Some(c) = self.controls.get_mut(*i) {
-                    *c = value as f32;
+                    *c = value as f32 * *scale;
                 }
             }
             Some(Target::Patch { urid, ty }) => {
@@ -581,6 +601,18 @@ impl Drop for Lv2Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_feature_the_scan_accepts_is_passed_to_the_plugin() {
+        let f = features(1024, 48_000.0, 16 * 1024);
+        assert!(f.ptrs.last().is_some_and(|p| p.is_null()), "the list ends with null");
+        // SAFETY: the URIs are the C strings `f` keeps.
+        let uri = |x: &Feature| unsafe { CStr::from_ptr(x.uri) }.to_string_lossy().into_owned();
+        for wanted in super::super::SUPPORTED_FEATURES {
+            assert!(f.list.iter().any(|x| uri(x) == *wanted), "{wanted} is accepted but not passed");
+        }
+        assert!(f.list.iter().find(|x| uri(x).ends_with("urid#map")).is_some_and(|x| !x.data.is_null()), "the URID map has its data");
+    }
 
     const U: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
