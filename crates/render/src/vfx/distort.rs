@@ -244,7 +244,8 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let n = if bv(e, "shutter_override") && angle > 0.5 { 7 } else { 1 };
     let span = (angle as f64 / 360.0) / fps;
     motion_blurred(img, n, |im, k| {
-        let t = cx.t + Tick::from_seconds_f64(k * span);
+        // the keyframes are in media time, which passes faster or slower than the shutter's on a clip at another speed
+        let t = cx.t + Tick::from_seconds_f64(k * span * cx.speed);
         let cx2 = FxCtx {
             t,
             px_scale: cx.px_scale,
@@ -255,6 +256,7 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             project: cx.project,
             env: cx.env,
             frame_rate: cx.frame_rate,
+            speed: cx.speed,
             working: cx.working,
         };
         let anchor = crate::effects::point(e, "anchor", &cx2, im);

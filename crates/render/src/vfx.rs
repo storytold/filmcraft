@@ -134,6 +134,7 @@ impl FxEnv for ItemEnv<'_> {
             project: Some(self.project),
             env: None,
             frame_rate: self.seq.settings.frame_rate.as_f64(),
+            speed: self.item.effect_speed(),
             working: self.seq.settings.color.working,
         };
         for e in &self.item.effects {
