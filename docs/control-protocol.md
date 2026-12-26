@@ -123,7 +123,9 @@ override go, nothing is committed; `clipMixer.release` takes `cancel` too),
 `mixer.addInsert` / `removeInsert` / `setInsert`, `mixer.setDucking` / `removeDucking` (live ducking: the
 strip goes down by `amountDb` while the audio tracks in `listen` sound above `thresholdDb`, with `attackMs`,
 `holdMs`, `releaseMs`; worked out at each play and export, so it follows edits; stored as the track effect
-`ducking`, its track list as the text parameter `listen`, which `setInsert` refuses to change),
+`ducking`, its track list as the text parameter `listen`, which `setInsert` refuses to change; it hears a
+listed track through that track's input map and mono fold; OTIO keeps it on audio tracks and the Mix, and an
+export that leaves it out says so in its report),
 `mixer.addSend` / `setSend` / `removeSend`,
 `mixer.setKeyframe` / `deleteKeyframe` / `moveKeyframe` / `clearLane`, `mixer.writeAutomation`
 (`setKeyframe` takes `keys: [[ticks, value]]` instead of `time` and `value` to write several keyframes in one

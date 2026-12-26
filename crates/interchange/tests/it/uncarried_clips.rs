@@ -4,7 +4,7 @@
 
 use crate::support;
 
-use filmcraft_interchange::{ExportOptions, Format, Report, export, import};
+use filmcraft_interchange::{ExportOptions, Format, Report, export, export_edl_per_track, import};
 use filmcraft_project::{ItemId, ItemKind, Label, ParamValue, Project, TrackKind, find_effect};
 use filmcraft_time::FrameRate;
 use support::*;
@@ -159,4 +159,48 @@ fn fcpxml_has_no_empty_ref_for_a_title() {
     assert!(xml.contains("<asset-clip ref=\"r"), "{xml}");
     assert!(report.mentions(&format!("{TITLE} is not supported in FCPXML: it is left out")), "{report}");
     assert!(report.mentions(&format!("{LAYER} is not supported in FCPXML: it is written as a gap")), "{report}");
+}
+
+/// The live Ducking is an effect of a track, a submix or the Mix: OTIO alone has a place for it, on a track or the Mix.
+#[test]
+fn an_export_says_that_a_live_ducking_is_left_out() {
+    let (mut p, inner) = project_with_a_title();
+    let music = media(&mut p, "/m/music.wav", false, true, RATE);
+    clip(&mut p, inner, TrackKind::Audio, 0, music, 0..48, 0);
+    let about_ducking = |report: &Report| report.warnings().filter(|e| e.message.contains("Ducking")).map(|e| e.count).collect::<Vec<_>>();
+    let all = [Format::Fcp7Xml, Format::Fcpxml, Format::Edl, Format::Aaf, Format::Omf];
+    let mut duck = find_effect("ducking").unwrap().instance();
+    duck.enabled = false;
+    let q = p.sequence_mut(inner).unwrap();
+    q.audio_tracks[0].effects.push(duck.clone());
+    for format in all {
+        assert!(about_ducking(&export_report(&p, inner, format).1).is_empty(), "{format:?}: a Ducking that is off changes nothing");
+    }
+    let q = p.sequence_mut(inner).unwrap();
+    q.audio_tracks[0].effects[0].enabled = true;
+    duck.enabled = true;
+    q.master_effects.push(duck);
+    for format in all {
+        let report = export_report(&p, inner, format).1;
+        assert_eq!(about_ducking(&report), [2], "{format:?}: {report}");
+    }
+    let (_, report) = export_edl_per_track(&p, inner, &ExportOptions::default()).unwrap();
+    assert_eq!(about_ducking(&report), [2], "once for all the lists: {report}");
+    assert!(about_ducking(&export_report(&p, inner, Format::Otio).1).is_empty());
+    // nested: written as a timeline of its own in XML and AAF
+    let outer = sequence(&mut p, "Outer", RATE, false);
+    clip(&mut p, outer, TrackKind::Video, 0, inner, 0..48, 0);
+    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Aaf] {
+        let report = export_report(&p, outer, format).1;
+        assert_eq!(about_ducking(&report), [2], "{format:?}: {report}");
+    }
+    // OTIO has no submixes: the Ducking of one is left out, those of the track and the Mix are not
+    let id = filmcraft_project::TrackId(p.alloc_id());
+    let mut bus = filmcraft_project::Track::new(id, TrackKind::Audio, "Bus".into());
+    bus.effects.push(find_effect("ducking").unwrap().instance());
+    p.sequence_mut(inner).unwrap().submix_tracks.push(bus);
+    for root in [inner, outer] {
+        let report = export_report(&p, root, Format::Otio).1;
+        assert_eq!(about_ducking(&report), [1], "{report}");
+    }
 }

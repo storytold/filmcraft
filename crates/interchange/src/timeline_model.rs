@@ -1172,7 +1172,7 @@ fn warn_saved_fft_curves(project: &film::Project, seq: film::ItemId, report: &mu
 /// in a stable order. A sequence no clip reaches is not written, so it is not listed. Cycle-safe
 /// through the visited set alone, with no depth cap: `to_project` writes a nested child at any depth.
 /// Same signature and semantics as `written_sequences` in PR #6488, so the two merge to one.
-fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+pub(crate) fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     let mut level = vec![root];

@@ -50,6 +50,34 @@ use serde::{Deserialize, Serialize};
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
 
+/// Warns about the strips (audio tracks, submixes, the Mix) of `sequences`, the ones written as timelines, that a live
+/// Ducking turns down: only FilmCraft's own data holds the effect.
+fn warn_ducking_loss(project: &Project, sequences: &[ItemId], report: &mut Report) {
+    let strips: usize = sequences
+        .iter()
+        .filter_map(|&id| project.sequence(id))
+        .map(|q| q.audio_tracks.iter().chain(&q.submix_tracks).filter(|t| ducks(&t.effects)).count() + usize::from(ducks(&q.master_effects)))
+        .sum();
+    if strips > 0 {
+        let text = "This format does not keep the live Ducking of an audio track, submix or the Mix: what it turns down is written at its full level.";
+        report.push_n(Level::Warning, text, u32::try_from(strips).unwrap_or(u32::MAX));
+    }
+}
+
+/// Warns about the submixes of `sequences` that a live Ducking turns down, for OTIO: it keeps the effect on audio tracks
+/// and the Mix, but has no submixes.
+fn warn_submix_ducking_loss(project: &Project, sequences: &[ItemId], report: &mut Report) {
+    let submixes: usize = sequences.iter().filter_map(|&id| project.sequence(id)).map(|q| q.submix_tracks.iter().filter(|t| ducks(&t.effects)).count()).sum();
+    if submixes > 0 {
+        let text = "This format does not keep submixes, so the live Ducking of a submix is left out: what it turns down is written at its full level.";
+        report.push_n(Level::Warning, text, u32::try_from(submixes).unwrap_or(u32::MAX));
+    }
+}
+
+fn ducks(effects: &[EffectInstance]) -> bool {
+    effects.iter().any(|e| e.enabled && e.effect == filmcraft_project::mixer::DUCKING_EFFECT)
+}
+
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
 fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     if !project.custom_colors.is_empty() {
@@ -590,6 +618,13 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         return omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() });
     }
     let mut report = Report::default();
+    match format {
+        Format::Fcp7Xml | Format::Fcpxml => warn_ducking_loss(project, &timeline_model::written_sequences(project, sequence), &mut report),
+        Format::Otio => warn_submix_ducking_loss(project, &timeline_model::written_sequences(project, sequence), &mut report),
+        // an EDL holds the one sequence; a nested one is a single event in it
+        Format::Edl => warn_ducking_loss(project, &[sequence], &mut report),
+        Format::Aaf | Format::Omf | Format::Prproj => {}
+    }
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
         Format::Fcp7Xml => timeline_model::export_fcp7(project, sequence, opts, &mut report)?,
@@ -607,6 +642,7 @@ pub fn export_edl_per_track(project: &Project, sequence: ItemId, opts: &ExportOp
     let seq = project.sequence(sequence).ok_or(Error::NoSequence(sequence))?;
     let mut report = Report::default();
     let mut out = Vec::new();
+    warn_ducking_loss(project, &[sequence], &mut report);
     for (i, t) in seq.video_tracks.iter().enumerate() {
         if t.items.is_empty() {
             continue;
