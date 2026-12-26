@@ -306,6 +306,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .switch_parts([(stack::LOCK, "locked"), (stack::OUTPUT, "enabled"), (stack::MUTE, "muted")])
                     .tool(timeline_tool(shared.ui.tool))
                     .snap(shared.session.state.snapping)
+                    .snap_playhead(prefs.timeline.snap_playhead)
                     .linked_selection(shared.session.state.linked_selection)
                     .no_modifier_trims(prefs.trim.selection_tool_roll_ripple)
                     .follow(follow, shared.playback.playing)
