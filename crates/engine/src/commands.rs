@@ -979,10 +979,33 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     out
 }
 
-/// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
-/// clamped by each one's media and neighbours.
+/// `delta` for a trim of `clips` that takes a picture, so the picture's moved edge (its end, in a ripple trim of the
+/// In edge, which keeps the start) goes by frames. A whole number of frames moves it by as many. A delta that already
+/// puts it on a frame is kept, also from an edge between two frames. Any other delta puts it on the nearest frame.
+/// Linked sound moves by as much. Sound on its own keeps `delta` as asked. The media and neighbour limits apply
+/// afterwards.
+fn whole_frame_delta(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick) -> Tick {
+    let picture = clips.iter().find_map(|c| {
+        let (track, item) = q.find_item(*c)?;
+        q.track(track).filter(|t| t.kind != TrackKind::Audio && !t.locked)?;
+        Some(item)
+    });
+    let Some(picture) = picture else { return delta };
+    let rate = q.settings.frame_rate;
+    // a positive delta of a ripple In trim shortens the clip from its end
+    let from_end = edge == Edge::In && mode == TrimMode::Ripple;
+    let at = if edge == Edge::Out || from_end { picture.end() } else { picture.start };
+    let shift = if from_end { delta.0.saturating_neg() } else { delta.0 };
+    // whole frames are counted from the frame the edge stands on, so they stay whole at any rate
+    let base = if rate.snap_nearest(delta) == delta { rate.snap_nearest(at) } else { at };
+    let moved = rate.snap_nearest(Tick(base.0.saturating_add(shift))).0.saturating_sub(base.0);
+    Tick(if from_end { moved.saturating_neg() } else { moved })
+}
+
+/// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`, held to
+/// frames if there is a picture ([`whole_frame_delta`]), clamped by each one's media and neighbours.
 fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
-    let mut d = delta;
+    let mut d = whole_frame_delta(q, clips, edge, mode, delta);
     let mut any = false;
     for c in clips {
         match edit::clamp_trim(q, *c, edge, mode, d, ctx) {

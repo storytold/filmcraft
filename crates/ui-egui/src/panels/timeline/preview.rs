@@ -261,8 +261,11 @@ impl ClipGesture {
                 }
                 g.deltas.push((*clip, *delta));
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
+                let mode = if matches!(kind, TrimKind::Ripple) { filmcraft_edit::TrimMode::Ripple } else { filmcraft_edit::TrimMode::Regular };
+                // whole frames of a picture, inside the media and the neighbours, as the commit; a caption keeps the delta
+                let delta = &filmcraft_engine::commands::trim_delta_linked(&app.session, *clip, engine_edge(*edge), mode, *delta, *linked).unwrap_or(*delta);
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
                         g.edge_moved(it, engine_edge(*edge), *delta);
@@ -395,9 +398,35 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_trim_is_drawn_where_the_release_lands() {
+        let (_, seq) = demo();
+        let rate = seq.settings.frame_rate;
+        let five_and_a_third = Tick(rate.tick_of(5).0 + rate.frame_duration().0 / 3);
+        let clips = &seq.video_tracks[0].items;
+        let (first, last) = (clips[0].id, clips[clips.len() - 1].id);
+        // between two frames, and into the next clip
+        for (clip, kind, delta) in
+            [(last, TrimKind::Trim, -five_and_a_third), (last, TrimKind::Ripple, -five_and_a_third), (first, TrimKind::Trim, rate.tick_of(10))]
+        {
+            let (mut app, _) = demo();
+            // without sync lock, the ripple is not refused for the music under the cut
+            for t in seq.all_tracks() {
+                app.session.execute("timeline.setTrack", serde_json::json!({"track": t.id.0, "syncLock": false})).unwrap();
+            }
+            let shown = update(&app, ClipEdit::Trim { clip: fw_clip(clip), edge: ClipEdge::Out, kind, delta, linked: true }).delta(clip);
+            let mode = if matches!(kind, TrimKind::Ripple) { "ripple" } else { "regular" };
+            let r = app.session.execute("timeline.trim", serde_json::json!({"clip": clip.0, "edge": "out", "mode": mode, "delta": delta.0})).unwrap();
+            assert_eq!(r["delta"].as_i64(), shown.map(|d| d.0), "{mode} by {delta:?}");
+        }
+    }
+
+    #[test]
     fn trimming_the_music_keeps_its_waveform_in_place() {
-        let (app, seq) = demo();
-        let music = music(&seq);
+        let (mut app, seq) = demo();
+        // the music starts the sequence: cut its head first, so its In edge has room to be pulled back out
+        let id = music(&seq).id;
+        app.session.execute("timeline.trim", serde_json::json!({"clip": id.0, "edge": "in", "delta": 2 * TICKS_PER_SECOND})).unwrap();
+        let music = music(app.session.active_sequence().unwrap());
         for (edge, delta) in [(ClipEdge::In, 5), (ClipEdge::Out, -5), (ClipEdge::In, -1)] {
             let delta = Tick(delta * TICKS_PER_SECOND);
             let p = update(&app, ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta, linked: true });
