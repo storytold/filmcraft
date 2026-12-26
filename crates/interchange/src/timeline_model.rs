@@ -100,7 +100,7 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         })
         .collect::<Result<_, serde_json::Error>>()?;
     let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
-    Ok(film::EffectInstance {
+    let mut instance = film::EffectInstance {
         effect: effect.effect.clone(),
         enabled: effect.enabled,
         params,
@@ -109,7 +109,17 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         essential: ext.get("essential").and_then(serde_json::Value::as_bool).unwrap_or(false),
         layer: ext.get("layer").and_then(|v| serde_json::from_value(v.clone()).ok()),
         analysis: ext.get("analysis").and_then(|v| serde_json::from_value(v.clone()).ok()),
-    })
+    };
+    // Another program's effect starts from our definition, with every parameter: only one FilmCraft saved can lack some.
+    instance.upgrade_saved();
+    Ok(instance)
+}
+
+/// The effects of a track or the Mix, which FilmCraft's metadata holds as the project file does.
+fn saved_effects(value: Option<&serde_json::Value>) -> Option<Vec<film::EffectInstance>> {
+    let mut effects: Vec<film::EffectInstance> = serde_json::from_value(value?.clone()).ok()?;
+    effects.iter_mut().for_each(film::EffectInstance::upgrade_saved);
+    Some(effects)
 }
 
 fn to_marker(marker: &film::Marker) -> Result<shared::Marker, serde_json::Error> {
@@ -341,7 +351,7 @@ fn from_track(t: &shared::Track, builder: &mut crate::common::Builder) -> Result
         out.solo = meta.get("solo").and_then(serde_json::Value::as_bool).unwrap_or(out.solo);
         out.volume_db = meta.get("volume_db").and_then(serde_json::Value::as_f64).unwrap_or(out.volume_db);
         out.pan = meta.get("pan").and_then(serde_json::Value::as_f64).unwrap_or(out.pan);
-        if let Some(effects) = meta.get("effects").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+        if let Some(effects) = saved_effects(meta.get("effects")) {
             out.effects = effects;
         }
     }
@@ -362,7 +372,7 @@ fn from_sequence(seq: &shared::Sequence, ext: &shared::Ext, builder: &mut crate:
             out.settings = settings;
         }
         out.master_volume_db = meta.get("master_volume_db").and_then(serde_json::Value::as_f64).unwrap_or(out.master_volume_db);
-        if let Some(effects) = meta.get("master_effects").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+        if let Some(effects) = saved_effects(meta.get("master_effects")) {
             out.master_effects = effects;
         }
     }

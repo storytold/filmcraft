@@ -550,17 +550,18 @@ pub fn parse_file_detailed(bytes: &[u8]) -> std::result::Result<crate::prfpset::
     if !trimmed.starts_with('{') {
         return Err("not an effect preset file (expected Premiere XML or FilmCraft JSON)".into());
     }
-    let f: PresetFile = serde_json::from_str(text).map_err(|e| format!("not an effect preset file: {e}"))?;
+    let mut f: PresetFile = serde_json::from_str(text).map_err(|e| format!("not an effect preset file: {e}"))?;
     if f.format != FILE_FORMAT {
         return Err(format!("not an effect preset file (format `{}`)", f.format));
     }
     if f.version > 1 {
         return Err(format!("preset file version {} is newer than this build reads (1)", f.version));
     }
-    for p in &f.presets {
+    for p in &mut f.presets {
         if p.effects.iter().any(|e| e.def().is_none()) {
             return Err(format!("preset `{}` uses an effect this build doesn't have", p.name));
         }
+        p.effects.iter_mut().for_each(EffectInstance::upgrade_saved);
     }
     Ok(crate::prfpset::PrfpsetImport { presets: f.presets, skipped: Vec::new(), warnings: Vec::new() })
 }
