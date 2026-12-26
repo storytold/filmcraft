@@ -157,6 +157,7 @@ impl FilmcraftApp {
             timeline_view_last: None,
             timeline_setup: None,
             timeline_setup_unsaved: false,
+            timeline_setup_written: None,
             fps: 60.0,
             last_time: 0.0,
             tl: Default::default(),
@@ -499,7 +500,10 @@ impl FilmcraftApp {
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
             self.apply_prefs(&ctx);
-            self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
+            let (pointer_down, time) = ctx.input(|i| (i.pointer.any_down(), i.time));
+            if let Some(due) = self.keep_timeline_setup(pointer_down, time, false) {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(due));
+            }
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             self.ui.project_panel.sync_project(&self.session.project_instance);
@@ -574,7 +578,7 @@ impl eframe::App for FilmcraftApp {
     fn on_exit(&mut self) {
         self.cancel_control();
         self.remember_layout();
-        self.keep_timeline_setup(false, true);
+        self.keep_timeline_setup(false, 0.0, true);
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.
         self.session.shutdown();
