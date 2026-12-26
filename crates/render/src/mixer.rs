@@ -1108,7 +1108,11 @@ fn mix_graph_once(
             // setting (another latency) is tried again
             let at = Tick::from_units(start, sr as i64);
             let refusal = plan.refusal_key(key, at);
+            // the plug-in inserts of a refused graph did not run: the render is told
+            let report =
+                || crate::plugins::report_refused(plan.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| i.effect.effect.as_str()), sources);
             if refusal.is_some_and(|k| lock(refused_graphs()).contains(&k)) {
+                report();
                 return Some(refused());
             }
             let Some(st) = build_state(&plan, sr, at) else {
@@ -1119,6 +1123,7 @@ fn mix_graph_once(
                     }
                     r.insert(k);
                 }
+                report();
                 return Some(refused());
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);

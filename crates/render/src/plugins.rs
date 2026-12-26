@@ -402,6 +402,22 @@ pub(crate) fn report_pass_throughs(chain: &mut [Box<dyn AudioEffect>], sources: 
     }
 }
 
+/// Tells `sources` that the plug-in effects among `effects` (effect ids) did not run: the chain or
+/// graph they are in was refused for its latency (and is silent). A render that keeps its audio
+/// (Render Audio) then does not keep this silence as theirs.
+pub(crate) fn report_refused<'a>(effects: impl IntoIterator<Item = &'a str>, sources: &dyn crate::SourceProvider) {
+    for effect in effects.into_iter().filter(|e| filmcraft_project::plugin::is_plugin_id(e)) {
+        let name = filmcraft_project::find_effect(effect).map_or(effect, |d| d.name);
+        sources.plugin_passed_through(
+            effect,
+            &format!(
+                "{name}: the effects with it add more latency than the {} s FilmCraft compensates, so that audio is silent",
+                crate::mixer::MAX_GRAPH_LATENCY_S
+            ),
+        );
+    }
+}
+
 /// The prefix of the effect id under which a render is told a plug-in's audio may be out of
 /// sync ([`report_out_of_sync`]), rather than not run.
 pub const OUT_OF_SYNC: &str = "out-of-sync:";

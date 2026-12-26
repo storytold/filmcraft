@@ -1116,3 +1116,79 @@ fn a_clip_whose_built_in_effects_alone_pass_the_latency_limit_is_silent() {
         assert!(l.iter().chain(&rr).all(|v| *v == 0.0), "{past} of them: silent");
     }
 }
+
+/// A render that records what it is told of its plug-ins.
+struct Told<'a>(&'a SourceMap, std::sync::Mutex<Vec<(String, String)>>);
+
+impl crate::SourceProvider for Told<'_> {
+    fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        crate::SourceProvider::source(self.0, item)
+    }
+    fn plugin_passed_through(&self, effect: &str, why: &str) {
+        self.1.lock().unwrap().push((effect.into(), why.into()));
+    }
+}
+
+/// A plug-in effect this computer does not have (no host, not scanned).
+fn absent_plugin(uid: &str) -> filmcraft_project::EffectInstance {
+    let d = filmcraft_project::plugin::PluginDescriptor {
+        format: filmcraft_project::plugin::PluginFormat::Clap,
+        uid: uid.into(),
+        name: "Absent".into(),
+        vendor: String::new(),
+        version: String::new(),
+        path: "/nonexistent/absent.clap".into(),
+        params: Vec::new(),
+        inputs: 2,
+        outputs: 2,
+        native_layout: String::new(),
+    };
+    filmcraft_project::plugin::remember(&d);
+    let mut e = filmcraft_project::find_effect(&d.effect_id()).unwrap().instance();
+    e.plugin = Some(Box::new(d));
+    e
+}
+
+#[test]
+fn a_refused_clip_chain_tells_the_render_of_its_plugin_fresh_and_remembered() {
+    let pitch = filmcraft_project::find_effect("pitch_shifter").unwrap().instance();
+    let mut probe = crate::audio_fx::configured(&pitch, Tick::ZERO, SR as u32).unwrap();
+    probe.reset();
+    let past = (SR as usize * mixer::MAX_GRAPH_LATENCY_S) / probe.latency().max(1) + 1;
+    let mut r = Rig::new(&[dc]);
+    let absent = absent_plugin("render.refused.clip");
+    let mut fx = vec![pitch; past];
+    fx.push(absent.clone());
+    r.track(0).items[0].effects = fx;
+    for round in 0..2 {
+        let told = Told(&r.map, Default::default());
+        let b = mix_graph(&r.p, r.p.sequence(r.seq).unwrap(), SR, 256, &told, None);
+        assert!(b.channels.iter().flatten().all(|v| *v == 0.0), "silent");
+        let told = told.1.into_inner().unwrap();
+        assert!(told.iter().any(|(e, _)| *e == absent.effect), "round {round}: the plug-in is reported: {told:?}");
+    }
+}
+
+#[test]
+fn a_refused_graph_tells_the_render_of_its_plugin_inserts_fresh_and_remembered() {
+    let mut r = Rig::new(&[dc]);
+    let mut lim = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+    lim.param_mut("max").unwrap().value = ParamValue::Float(0.0);
+    let chain: Vec<_> = (0..600).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    for (i, id) in chain.iter().enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(lim.clone());
+        }
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+    }
+    r.track(0).mixer.output = Some(chain[0]);
+    let absent = absent_plugin("render.refused.graph");
+    r.track(0).effects.push(absent.clone());
+    for round in 0..2 {
+        let told = Told(&r.map, Default::default());
+        let b = mix_graph(&r.p, r.p.sequence(r.seq).unwrap(), round * 1_000, 1_000, &told, None);
+        assert!(b.channels.iter().flatten().all(|v| *v == 0.0), "silent");
+        let told = told.1.into_inner().unwrap();
+        assert!(told.iter().any(|(e, why)| *e == absent.effect && why.contains("latency")), "round {round}: {told:?}");
+    }
+}

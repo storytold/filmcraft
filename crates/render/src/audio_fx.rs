@@ -581,6 +581,7 @@ fn process_once(
             let refusal = refusal_key(item, sr, width, mt);
             let refused = || vec![vec![0.0f32; n]; width];
             if refusal.is_some_and(|k| refused_chains().lock().unwrap_or_else(|e| e.into_inner()).contains(&k)) {
+                crate::plugins::report_refused(act.iter().map(|(e, _)| e.effect.as_str()), sources);
                 return Some(refused());
             }
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
@@ -618,6 +619,9 @@ fn process_once(
                     }
                     r.insert(k);
                 }
+                // (a plug-in that did not start says why first)
+                crate::plugins::report_pass_throughs(&mut fx, sources);
+                crate::plugins::report_refused(act.iter().map(|(e, _)| e.effect.as_str()), sources);
                 return Some(refused());
             }
             // at least the chain's latency: the samples it holds back at the start are from
