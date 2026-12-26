@@ -207,6 +207,32 @@ struct PicturePass<'a> {
     name: &'a str,
 }
 
+/// A double-click on the Source picture: both clicks primary, the second, and inside the
+/// document — a press on the letterbox background is the canvas's, not the clip's. The monitor
+/// shows the clip's name as the status when this is one.
+fn source_double_click(pass: &craft::ui::canvas::ToolPass, doc: craft::behavior::kurbo::Rect) -> bool {
+    use craft::behavior::{PointerButton, PressPhase};
+    matches!(pass.press.phase, PressPhase::Release { start, click: true, .. }
+    if start.button == PointerButton::Primary && start.clicks == 2
+        && pass.space.as_ref().is_some_and(|space| {
+            let point = space.view.to_doc(start.origin);
+            point.x >= 0.0 && point.y >= 0.0 && point.x < doc.x1 && point.y < doc.y1
+        }))
+}
+
+/// The 360 view tool's gesture, polled after every canvas pass: `clip`'s drag that turned the
+/// camera becomes its writes (one undo step, its release commits, Escape takes it back), at the
+/// picture's measured width (`picture_width`; the area's when no paint ran yet). With no 360
+/// picture the tool stands down: a pending gesture commits and the tool goes.
+fn poll_view360(app: &mut FilmcraftApp, which: Which, clip: Option<filmcraft_project::ClipId>, picture_width: f32, area: egui::Rect) {
+    let Some(clip) = clip else {
+        crate::panels::view360_tool::end(app, which);
+        return;
+    };
+    let width = if picture_width > 0.0 { picture_width } else { area.width() };
+    crate::panels::view360_tool::drive(app, which, clip, width);
+}
+
 fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePass<'_>) {
     let PicturePass { area, which, mv, frame, texture, reference, cinema, name } = picture;
     use craft::behavior::{
@@ -271,8 +297,14 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     options.layers = false;
     options.selection = false;
     let targets = SnapTargets::new().with_document(&options, doc, guides.iter().map(|g| (g.along, g.position)), None);
+    // A selected 360 clip showing its Flat view: the Program picture *is* the camera's view, so a
+    // drag on the picture turns the camera (the 360 view tool below) and the wheel over the
+    // picture zooms the field of view. While that runs the canvas's own wheel use is the Scroll
+    // scheme, which a fitted picture has no room to move with, and the body claims the share for
+    // the camera; Alt + wheel stays the canvas's own zoom.
+    let view360 = if which == Which::Program && !reference && !cinema { crate::panels::view360_tool::target(app) } else { None };
     let mut navigation = NavigationOptions::default();
-    navigation.wheel = WheelScheme::Zoom;
+    navigation.wheel = if view360.is_some() { WheelScheme::Scroll } else { WheelScheme::Zoom };
     let mut zero = Point::ZERO;
     let rulers = (mv.show_rulers && !reference && !cinema).then(|| {
         // The monitors' rulers count from the frame's corner, as production's did: no zero point to drag.
@@ -307,7 +339,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
     let mut hosted = None;
     let mut background = false;
-    let mut source_double_click = false;
+    let mut double_clicked = false;
+    // The picture's width on screen, for the 360 tool's degrees per point: the paint closure
+    // measures it from the quad it paints in, as the grid's rectangle is measured there.
+    let mut picture_width = 0.0f32;
     let output = canvas
         .show_at(ui, area, |ui, body| {
             if !reference && !cinema && mv.show_guides {
@@ -317,21 +352,21 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 crate::panels::graphics::canvas_controls(app, ui, body);
                 crate::panels::graphics::session::show(app, ui);
                 crate::panels::masks::canvas_controls(app, ui);
-                crate::panels::transform_handles::canvas_controls(app, ui, frame);
+                // the 360 view tool holds the picture's drag while a 360 clip shows its Flat view
+                if view360.is_none() {
+                    crate::panels::transform_handles::canvas_controls(app, ui, frame);
+                }
             }
             if !reference && !cinema {
                 if let Some(space) = canvas_space(&body.env) {
                     background = which == Which::Program && space.background().pressed.is_some();
+                    if let Some(clip) = view360 {
+                        crate::panels::view360_tool::wheel(app, ui, clip, &space, doc);
+                    }
                 }
                 if let Some(pass) = tool_pass(&body.env) {
                     if which == Which::Source {
-                        use craft::behavior::{PointerButton, PressPhase};
-                        source_double_click = matches!(pass.press.phase, PressPhase::Release { start, click: true, .. }
-                        if start.button == PointerButton::Primary && start.clicks == 2
-                            && pass.space.as_ref().is_some_and(|space| {
-                                let point = space.view.to_doc(start.origin);
-                                point.x >= 0.0 && point.y >= 0.0 && point.x < doc.x1 && point.y < doc.y1
-                            }));
+                        double_clicked = source_double_click(&pass, doc);
                     }
                     if armed {
                         if let Some(tool) = crate::panels::eyedropper::tool(app) {
@@ -345,6 +380,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     } else if app.ui.tool == crate::state::Tool::Hand {
                         let tool = runtime_mut(app, which).hand_tool.get_or_insert_with(|| HandTool::new(navigation));
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
+                    } else if view360.is_some() {
+                        // the 360 view tool: a drag on the picture turns the camera of the selected
+                        // 360 clip's Flat view, one gesture one undo step
+                        hosted = Some(ToolHost::new().run(ui, &pass, &mut runtime_mut(app, which).view360_tool));
                     } else if which == Which::Source {
                         let response = ToolHost::new().run(ui, &pass, &mut runtime_mut(app, which).drag_tool);
                         if matches!(pass.press.phase, craft::behavior::PressPhase::DragStart { .. })
@@ -366,6 +405,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             let paint = AppPaint::new(|painter: &craft::ui::primitives::ContentPainterCx<'_>, view: craft::behavior::CanvasView| {
                 let rect = Rect::from_points(&view.quad(doc));
                 picture_rect = Some(rect);
+                picture_width = rect.width();
                 if cinema {
                     painter.painter.rect_filled(view.rect, 0.0, egui::Color32::BLACK);
                 }
@@ -423,7 +463,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             crate::panels::masks::pen_events(app);
             crate::panels::graphics::finish(app);
         }
-        if source_double_click {
+        if double_clicked {
             app.ui.status = name.to_owned();
         }
         if mv.show_guides && guides != shown_guides {
@@ -446,6 +486,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             saved.pan = [pan.x, pan.y];
         }
     }
+    poll_view360(app, which, view360, picture_width, area);
     if armed {
         app.eyedropper.focus = false;
         crate::panels::eyedropper::finish(app);

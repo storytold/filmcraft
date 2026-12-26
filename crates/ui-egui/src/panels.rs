@@ -82,6 +82,7 @@ pub mod transform_handles;
 pub mod transition_controls;
 pub mod trim_monitor;
 pub mod tts;
+pub(crate) mod view360_tool;
 pub mod voiceover;
 pub mod workspaces;
 
