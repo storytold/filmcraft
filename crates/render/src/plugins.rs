@@ -116,6 +116,9 @@ pub struct PluginEffect {
     /// The value last sent per parameter (plug-in units), so unchanged values are not sent again.
     sent: Vec<f64>,
     instance: Option<Box<dyn PluginInstance>>,
+    /// A pass-through's entry in the record: marked used by every block it passes, so a render
+    /// that reuses a cached chain still reports the plug-in that did not run.
+    passing: Option<Arc<Used>>,
 }
 
 impl PluginEffect {
@@ -194,7 +197,12 @@ impl AudioEffect for PluginEffect {
         }
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
-        let Some(inst) = self.instance.as_mut() else { return };
+        let Some(inst) = self.instance.as_mut() else {
+            if let Some(u) = &self.passing {
+                u.mark(); // no lock, no allocation
+            }
+            return;
+        };
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         if n == 0 {
             return;
@@ -265,32 +273,58 @@ pub const LIST_CHANGED: &str = "the plug-in list changed while starting it";
 /// what a render says about its own chains, whatever the scan says afterwards. One entry per
 /// effect id, so a long render never loses its own record to others.
 struct Outcomes {
-    next: u64,
-    by_effect: HashMap<String, (u64, String)>,
+    by_effect: HashMap<String, Arc<Used>>,
+}
+
+/// One effect's entry: when it last passed audio through (started or ran so), and why.
+pub(crate) struct Used {
+    at: std::sync::atomic::AtomicU64,
+    why: Mutex<String>,
+}
+
+/// The record's clock: every start and every block passed through takes the next tick.
+static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Used {
+    fn mark(&self) {
+        use std::sync::atomic::Ordering;
+        self.at.store(CLOCK.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+    }
 }
 
 fn outcomes() -> &'static Mutex<Outcomes> {
     static O: OnceLock<Mutex<Outcomes>> = OnceLock::new();
-    O.get_or_init(|| Mutex::new(Outcomes { next: 0, by_effect: HashMap::new() }))
+    O.get_or_init(|| Mutex::new(Outcomes { by_effect: HashMap::new() }))
 }
 
-fn passed_through(effect: &str, reason: String) {
+fn passed_through(effect: &str, reason: String) -> Arc<Used> {
     let mut o = outcomes().lock().unwrap_or_else(|x| x.into_inner());
-    let n = o.next;
-    o.next += 1;
-    o.by_effect.insert(effect.to_string(), (n, reason));
+    let u = o
+        .by_effect
+        .entry(effect.to_string())
+        .or_insert_with(|| Arc::new(Used { at: std::sync::atomic::AtomicU64::new(0), why: Mutex::new(String::new()) }))
+        .clone();
+    *u.why.lock().unwrap_or_else(|x| x.into_inner()) = reason;
+    u.mark();
+    u
 }
 
-/// A point in the pass-through record: [`passed_through_since`] it lists what was started after.
+/// A point in the pass-through record: [`passed_through_since`] it lists what passed audio
+/// through after (started so, or ran so from a cached chain).
 pub fn outcome_mark() -> u64 {
-    outcomes().lock().unwrap_or_else(|x| x.into_inner()).next
+    CLOCK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The plug-in effects started as a pass-through since `mark`, as (effect id, latest why),
+/// The plug-in effects that passed audio through since `mark`, as (effect id, latest why),
 /// sorted by id.
 pub fn passed_through_since(mark: u64) -> Vec<(String, String)> {
     let o = outcomes().lock().unwrap_or_else(|x| x.into_inner());
-    let mut out: Vec<(String, String)> = o.by_effect.iter().filter(|(_, (n, _))| *n >= mark).map(|(id, (_, why))| (id.clone(), why.clone())).collect();
+    let mut out: Vec<(String, String)> = o
+        .by_effect
+        .iter()
+        .filter(|(_, u)| u.at.load(std::sync::atomic::Ordering::Relaxed) >= mark)
+        .map(|(id, u)| (id.clone(), u.why.lock().unwrap_or_else(|x| x.into_inner()).clone()))
+        .collect();
     out.sort();
     out
 }
@@ -317,19 +351,20 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
     };
     // stopped outside the lock: stopping a plug-in may wait for its main thread
     drop(retired);
+    let mut passing = None;
     let (layout_desc, instance) = match (pooled, exec) {
         (Some(inst), Some(d)) => (Some(d), Some(inst)),
         (_, None) => {
             // not scanned: pass through, and say so now (the scan may change before anyone asks)
             let why = filmcraft_project::plugin::missing_reason(&e.effect, saved_descriptor(e))
                 .unwrap_or_else(|| format!("{} is not in your scanned plug-ins", e.effect));
-            passed_through(&e.effect, why);
+            passing = Some(passed_through(&e.effect, why));
             (saved_descriptor(e).cloned().or_else(|| filmcraft_project::plugin::descriptor(&e.effect)), None)
         }
         (None, Some(d)) => match host() {
             None => {
                 let why = format!("{} ({}): plug-ins cannot be hosted in this build", d.name, d.format.name());
-                passed_through(&e.effect, why.clone());
+                passing = Some(passed_through(&e.effect, why.clone()));
                 filmcraft_project::plugin::set_failure_at(&e.effect, generation, Some(why));
                 (Some(d), None)
             }
@@ -341,7 +376,7 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
                 (d, Err(why)) => {
                     log::warn!("audio plug-in {}: {why}", d.name);
                     let why = format!("{} ({}): {why}", d.name, d.format.name());
-                    passed_through(&e.effect, why.clone());
+                    passing = Some(passed_through(&e.effect, why.clone()));
                     filmcraft_project::plugin::set_failure_at(&e.effect, generation, Some(why));
                     (Some(d), None)
                 }
@@ -356,7 +391,7 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
     // values are read in the units the project saved them in
     let saved = saved_descriptor(e);
     let params = layout_params.into_iter().map(|p| saved.and_then(|s| s.param(&p.id)).cloned().unwrap_or(p)).collect();
-    let mut fx = PluginEffect { key, params, index, sent, instance };
+    let mut fx = PluginEffect { key, params, index, sent, instance, passing };
     // a pooled instance holds another clip's values: send every value again
     if let Some(inst) = fx.instance.as_mut() {
         for (i, v) in fx.sent.iter().enumerate() {
@@ -436,11 +471,39 @@ mod tests {
             index: [("count".to_string(), 0)].into_iter().collect(),
             sent: vec![0.0],
             instance: Some(Box::new(Recorder(sent.clone()))),
+            passing: None,
         };
         let mut e = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
         e.params.clear();
         e.params.insert("count".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(16_777_217.0)));
         apply(&mut fx, &e, filmcraft_time::Tick::ZERO);
         assert_eq!(*sent.lock().unwrap(), vec![16_777_217.0]);
+    }
+
+    #[test]
+    fn a_cached_pass_through_reports_every_render_it_passes_audio_through_for() {
+        let d = filmcraft_project::plugin::PluginDescriptor {
+            format: filmcraft_project::plugin::PluginFormat::Clap,
+            uid: "render.cached.pass-through".into(),
+            name: "Absent".into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: "/nonexistent/absent.clap".into(),
+            params: Vec::new(),
+            inputs: 2,
+            outputs: 2,
+            native_layout: String::new(),
+        };
+        filmcraft_project::plugin::remember(&d);
+        let e = filmcraft_project::find_effect(&d.effect_id()).unwrap().instance();
+        let mut fx = instantiate(&e, 48_000, 2); // not scanned: a pass-through
+        assert!(!fx.is_running());
+        // a later render (an export) starts after the chain was built and reuses it
+        let mark = outcome_mark();
+        assert!(!passed_through_since(mark).iter().any(|(id, _)| *id == e.effect));
+        let (mut l, mut r) = (vec![0.5f32; 256], vec![0.5f32; 256]);
+        fx.process(&mut [&mut l, &mut r]);
+        let reported = passed_through_since(mark);
+        assert!(reported.iter().any(|(id, why)| *id == e.effect && !why.is_empty()), "{reported:?}");
     }
 }
