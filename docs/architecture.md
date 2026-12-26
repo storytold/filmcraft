@@ -826,7 +826,9 @@ Video encoders implement `export::VideoEncoder`. Codec crates plug in with `regi
 Timelines can be exchanged as EDL, FCP7 XML, FCPXML, OTIO, AAF or OMF, and Premiere Pro projects
 (`.prproj`, found by their extension) can be imported, not written. `file.import` detects these
 formats and merges the result into the project as one undoable step (AAF / OMF embedded audio is
-written next to the document first). `file.import {replace: true}` starts from an empty project
+written next to the document first). FilmCraft's own OTIO says which media is an image sequence, and
+the import links it as one; the document's `report` names pictures that are missing or that the
+document didn't have. `file.import {replace: true}` starts from an empty project
 with the same name (`file.newProject`) so a headless import→export round-trip contains only the
 imported timeline. `file.exportInterchange`, `file.exportEdl`,
 `file.exportFcpxml`, `file.exportOtio`, `file.exportAaf` and `file.exportOmf` write them.
