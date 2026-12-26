@@ -27,6 +27,7 @@ pub mod home;
 pub mod import_mode;
 pub mod info;
 pub(crate) mod info_dialogs;
+pub(crate) mod insta360;
 pub mod interchange_export;
 pub mod keyboard;
 pub(crate) mod labels;

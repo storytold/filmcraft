@@ -634,6 +634,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
             .footer(|ui, _| {
                 let mut app = app.borrow_mut();
                 crate::panels::monitor_controls::controls(&mut app, ui, which, &strip);
+                // The 360 row stands under the controls bar for a selected 360 clip, as the fork's.
+                crate::panels::insta360::row(&mut app, ui);
                 // The strip stands in from the panel's sides as the controls bar's content does, as production's.
                 Stack::new()
                     .fill_width()

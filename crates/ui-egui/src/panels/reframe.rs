@@ -28,8 +28,9 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
-/// Run a command, reporting its error in the status bar; whether it ran.
-fn command(app: &mut FilmcraftApp, name: &str, params: Value) -> bool {
+/// Run a command, reporting its error in the status bar; whether it ran. Shared with the
+/// monitor's 360 row ([`super::insta360`]).
+pub(crate) fn command(app: &mut FilmcraftApp, name: &str, params: Value) -> bool {
     match app.session.execute(name, params) {
         Ok(_) => true,
         Err(error) => {
@@ -55,6 +56,14 @@ pub(crate) fn target(app: &FilmcraftApp) -> Option<ClipId> {
         }
     }
     fallback
+}
+
+/// The selected clip that is a 360 one — the monitor's 360 row's target: the row is the 360
+/// controls, so a selection without a 360 clip shows no row. [`target`]'s 360-first pick,
+/// without its fallback.
+pub(crate) fn target_360(app: &FilmcraftApp) -> Option<ClipId> {
+    let q = app.session.active_sequence()?;
+    app.session.state.selection.iter().find(|c| q.find_item(**c).is_some_and(|(_, it)| is_360(app, it))).copied()
 }
 
 /// Whether `it` carries a 360 source — the engine's `is_360_item` on the media, not on the clip's
@@ -233,8 +242,9 @@ fn view_angles(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &V
 
 /// The keyframe controls: the view angles' add / remove / previous / next, as Studio's
 /// stopwatch row. Hidden in the 360 (equirect) view, where the angles do not show — Studio's
-/// own hint. Shared with the monitor's 360 row (step 4).
-pub(crate) fn keyframe_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View) {
+/// own hint. Shared with the monitor's 360 row ([`super::insta360`]), which passes its own
+/// automation key so the two navigators stay told apart.
+pub(crate) fn keyframe_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, view: &View, key: &str) {
     if !view.flat {
         Text::new(tl!("Keyframes are hidden in the 360 view")).shade(Shade::Muted).show(ui);
         return;
@@ -243,7 +253,7 @@ pub(crate) fn keyframe_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     let has_previous = times.iter().any(|t| *t < view.now);
     let has_next = times.iter().any(|t| *t > view.now);
     let at_key = times.contains(&view.now);
-    let out = KeyframeNavigator::new(tl!("View angles"), has_previous, has_next, at_key).animated(view.animated).automation_key("reframe.keyframes").show(ui);
+    let out = KeyframeNavigator::new(tl!("View angles"), has_previous, has_next, at_key).animated(view.animated).automation_key(key).show(ui);
     if out.previous {
         command(app, "clip.360KeyframePrev", json!({"clip": clip.0}));
     }
@@ -370,7 +380,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: egui::Rect) {
         viewfinder(app, ui, clip, &view);
         presets(app, ui, clip);
         section(app, ui, "View", |app, ui| view_angles(app, ui, clip, &view));
-        section(app, ui, "Keyframes", |app, ui| keyframe_controls(app, ui, clip, &view));
+        section(app, ui, "Keyframes", |app, ui| keyframe_controls(app, ui, clip, &view, "reframe.keyframes"));
         section(app, ui, "Reorient", |app, ui| reorient(app, ui, clip, &view));
         section(app, ui, "Stabilization", |app, ui| stabilization(app, ui, clip, &view));
         section(app, ui, "Output", |app, ui| output(app, ui, clip, &view));
