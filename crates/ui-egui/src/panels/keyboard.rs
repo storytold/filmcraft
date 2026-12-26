@@ -712,7 +712,7 @@ fn apply_pending_monitor_fullscreen_for(app: &FilmcraftApp, ctx: &egui::Context,
 /// A maximize or restore just moved the panels: for this frame and the next, key focus the dock area reports in another
 /// group is not a move of the user's. The focused control's group is still the one it was drawn in before the change
 /// (a widened Timeline is drawn in the slot of the group beside it), so a restore read as a move to that group and the
-/// next Shift+` widened it instead of the Timeline.
+/// next Alt+Shift+` widened it instead of the Timeline.
 fn layout_moved(app: &mut FilmcraftApp, ctx: &egui::Context, reply: Value) -> Value {
     app.note_layout_moved(ctx);
     reply
