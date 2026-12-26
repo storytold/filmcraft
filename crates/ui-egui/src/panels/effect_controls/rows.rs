@@ -23,6 +23,8 @@ pub(crate) enum RowContent {
     ParamGroup { effect: usize, group: &'static str },
     /// The button opening an effect's custom editor.
     CustomSetup { effect: usize },
+    /// Why an audio plug-in effect cannot run here.
+    PluginMissing { effect: usize },
     /// The mask creation tools for an effect.
     MaskTools { effect: usize },
     /// A mask's group row.
@@ -70,8 +72,11 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         let open = !app.ui.collapsed_fx.contains(&format!("{}:{idx}", clip.0));
         let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
         let content = RowContent::Group { effect: idx };
+        let missing =
+            filmcraft_project::plugin::is_plugin_id(&e.effect).then(|| filmcraft_project::plugin::missing_reason(&e.effect, e.plugin.as_deref())).flatten();
+        let title = if missing.is_some() { tlf!("{name} (missing)", name = def.name) } else { crate::i18n::t(def.name).to_owned() };
         b.infos.push(
-            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), crate::i18n::t(def.name).to_owned())
+            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), title)
                 .selected(selected)
                 .separator_above(separator)
                 .automation_key(format!("effectControls.effect.{}", e.effect)),
@@ -80,6 +85,16 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         b.lanes.push(LaneKeys::default());
         if !open {
             continue;
+        }
+        if let Some(reason) = missing {
+            let content = RowContent::PluginMissing { effect: idx };
+            b.infos.push(
+                PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, tlf!("Missing plug-in: {reason}. The audio passes through unchanged.", reason))
+                    .depth(1)
+                    .automation_key(format!("effectControls.effect.{}.missing", e.effect)),
+            );
+            b.content.push(content);
+            b.lanes.push(LaneKeys::default());
         }
         if crate::panels::audio_fx_editor::has_editor(&e.effect) {
             let content = RowContent::CustomSetup { effect: idx };

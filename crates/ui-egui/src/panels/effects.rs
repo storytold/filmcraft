@@ -114,6 +114,10 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     let defs = filmcraft_project::effect_defs();
     for &top in filmcraft_project::vtransition::EFFECT_TOP_FOLDERS {
+        // the audio plug-ins on this computer follow the built-in audio effects
+        if top == "Audio Transitions" {
+            rows.extend(plugin_rows(app, filter));
+        }
         if top == "Presets" {
             let matching = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter));
             if !filter.is_empty() && !matching {
@@ -201,6 +205,55 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
     rows
 }
 
+/// The Audio Plug-ins folder: one sub-folder per format with the effects found in it, and a row
+/// that scans the plug-in folders again. Absent where plug-ins cannot be hosted (the web build).
+fn plugin_rows(app: &FilmcraftApp, filter: &str) -> Vec<Row> {
+    use filmcraft_project::plugin::{FOLDER, PluginDescriptor};
+    let mut rows = Vec::new();
+    let formats = filmcraft_engine::audio_plugins::formats();
+    if formats.is_empty() {
+        return rows;
+    }
+    let matches = |d: &PluginDescriptor| crate::i18n::matches_query(&d.name, filter) || crate::i18n::matches_query(&d.vendor, filter);
+    let found: Vec<PluginDescriptor> = filmcraft_project::plugin::scanned().into_iter().filter(|d| matches(d)).collect();
+    if !filter.is_empty() && found.is_empty() {
+        return rows;
+    }
+    let open = is_open(app, FOLDER, filter);
+    rows.push(Row::folder(FOLDER.into(), FOLDER.into(), 0, open, false));
+    if !open {
+        return rows;
+    }
+    for format in formats {
+        let items: Vec<&PluginDescriptor> = found.iter().filter(|d| d.format == format).collect();
+        if items.is_empty() {
+            continue;
+        }
+        let key = format!("{FOLDER}/{}", format.name());
+        let open = is_open(app, &key, filter);
+        let mut folder = Row::folder(key, format.name().into(), 1, open, false);
+        folder.translate = false;
+        rows.push(folder);
+        if !open {
+            continue;
+        }
+        for d in items {
+            let mut row = Row::leaf(RowKind::Effect(d.effect_id()), d.name.clone(), 2);
+            row.translate = false;
+            row.tip = Some(if d.vendor.is_empty() { d.path.clone() } else { format!("{} — {}", d.vendor, d.path) });
+            rows.push(row);
+        }
+    }
+    if filter.is_empty() {
+        let label = if found.is_empty() { "No plug-ins found: Rescan Plug-in Folders" } else { "Rescan Plug-in Folders" };
+        rows.push(Row::leaf(RowKind::Action(PLUGIN_RESCAN.into()), label.into(), 1));
+    }
+    rows
+}
+
+/// The Audio Plug-ins folder's rescan row runs this command.
+const PLUGIN_RESCAN: &str = "plugins.scan";
+
 fn payload(kind: &RowKind) -> Option<crate::drag::DragPayload> {
     match kind {
         RowKind::Effect(id) => Some(crate::drag::DragPayload::Effect(id.clone())),
@@ -218,6 +271,7 @@ fn activate(app: &mut FilmcraftApp, ctx: &egui::Context, kind: &RowKind) {
             super::presets::run(app, ctx, "presets.apply", name);
             None
         }
+        RowKind::Action(cmd) if cmd == PLUGIN_RESCAN => Some((PLUGIN_RESCAN, json!({}))),
         RowKind::Action(cmd) => {
             super::presets::run(app, ctx, cmd, "");
             None
@@ -310,6 +364,11 @@ fn set_folder_open(app: &mut FilmcraftApp, key: &str, open: bool) {
 
 fn pick_row(app: &mut FilmcraftApp, ctx: &egui::Context, key: &RowKind, filter: &str) {
     match key {
+        RowKind::Action(cmd) if cmd == PLUGIN_RESCAN => {
+            if let Err(e) = app.session.execute(PLUGIN_RESCAN, json!({})) {
+                app.ui.status = e.to_string();
+            }
+        }
         RowKind::Action(cmd) => super::presets::run(app, ctx, cmd, ""),
         RowKind::Folder(key, _) if filter.is_empty() => set_folder_open(app, key, !is_open(app, key, filter)),
         _ => {}

@@ -670,6 +670,43 @@ impl<'a> SettingsModel<'a> {
         false
     }
 
+    /// Rescan beside "Scan the plug-in folders at every startup", and what the last scan found.
+    fn audio_plugin_scan(&mut self, ui: &mut Ui) -> bool {
+        if !filmcraft_engine::audio_plugins::available() {
+            text_line(ui, tl!("Audio plug-ins cannot be hosted in this build."));
+            return false;
+        }
+        let mut clicked = false;
+        craft::ui::form::Field::new(UiLabel::from(tl!("Plug-in folders").to_string())).show(ui, |ui, _| {
+            clicked = Button::new(UiLabel::from(tl!("Rescan").to_string())).automation_key("settings.plugins.rescan").show(ui).clicked();
+        });
+        if clicked && let Err(e) = self.app.session.execute("plugins.scan", json!({})) {
+            self.app.ui.status = e.to_string();
+        }
+        let found = filmcraft_project::plugin::scanned();
+        let scan = filmcraft_engine::audio_plugins::last_scan();
+        if scan.scanned_at == 0 && found.is_empty() {
+            text_line(ui, tl!("The plug-in folders have not been scanned yet."));
+            return false;
+        }
+        let count = |f: filmcraft_project::plugin::PluginFormat| found.iter().filter(|d| d.format == f).count();
+        use filmcraft_project::plugin::PluginFormat as F;
+        text_line(
+            ui,
+            &tlf!(
+                "Audio plug-ins found: {total} (VST3 {vst3}, CLAP {clap}, LV2 {lv2}).",
+                total = found.len(),
+                vst3 = count(F::Vst3),
+                clap = count(F::Clap),
+                lv2 = count(F::Lv2)
+            ),
+        );
+        if !scan.failures.is_empty() {
+            text_line(ui, &tlf!("{n} plug-in file(s) could not be read; see the log for why.", n = scan.failures.len()));
+        }
+        false
+    }
+
     /// The chosen speech model on this computer, with a way to remove it (G19).
     fn speech_model_info(&mut self, ui: &mut Ui) -> bool {
         let id = choice_text(get(&self.draft.values, "mediaAnalysis.whisperModel"));
@@ -833,6 +870,7 @@ impl PreferencesModel for SettingsModel<'_> {
             "appearanceModes" => self.appearance(ui),
             "agents" => self.agents_page(ui),
             "speechModelInfo" => self.speech_model_info(ui),
+            "audioPluginScan" => self.audio_plugin_scan(ui),
             "memoryInfo" | "mediaCacheInfo" | "outputMapping" | "autoSaveStatus" => {
                 self.info(ui, key);
                 false
