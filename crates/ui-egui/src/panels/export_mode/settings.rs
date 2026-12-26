@@ -17,7 +17,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
-use craft::ui::text::{NumberField, TextField};
+use craft::ui::text::{NumberField, NumberValue, TextField};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------------------------
@@ -32,6 +32,53 @@ fn unlabelled(name: &str) -> Field<'static> {
 /// Shows `field` and returns the number it was edited to, for a stored number of another type or scale.
 fn edited(ui: &mut egui::Ui, field: NumberField<'_>) -> Option<f64> {
     field.show(ui).value().copied().flatten()
+}
+
+/// A frame width or height as the file can have it, in multiples of `STEP`; `None` while the field is blank. The field
+/// rounds every number it proposes (typed, stepped or dragged) to a whole pixel and then down to a multiple, so the
+/// settings never hold another number than the proposed one: the field would read that as an outside change and end a
+/// running drag.
+#[derive(Clone, Copy, PartialEq)]
+struct FramePixels<const STEP: u32>(Option<f64>);
+
+impl<const STEP: u32> NumberValue for FramePixels<STEP> {
+    fn number(&self) -> Option<f64> {
+        self.0
+    }
+    fn of_number(number: f64) -> Self {
+        let step = f64::from(STEP);
+        // a typed calculation may land a hair under the whole number it means (720*0.7)
+        Self(Some((number.round() / step).floor() * step))
+    }
+    fn blank() -> Option<Self> {
+        // taken, so that leaving the field empty shows the number again instead of an empty field
+        Some(Self(None))
+    }
+    fn named(&self) -> Option<u32> {
+        None
+    }
+    fn from_name(_: u32) -> Option<Self> {
+        None
+    }
+}
+
+/// The Width or Height field, for a format whose sizes go in steps of `step` (1 or 2); returns the size it shows.
+fn frame_size_field(ui: &mut egui::Ui, label: &'static str, key: &'static str, value: u32, step: u32) -> u32 {
+    fn field<const STEP: u32>(ui: &mut egui::Ui, label: &'static str, key: &'static str, value: u32) -> Option<f64> {
+        let field = NumberField::named(label, Bind::given(FramePixels::<STEP>(Some(f64::from(value)))))
+            .range(16.0..=8192.0)
+            // one arrow press or wheel notch reaches the next size the file can have
+            .step(f64::from(STEP))
+            // a drag moves one pixel per point, whatever the step
+            .scrub_step(1.0)
+            .fixed_decimals(0)
+            // typed digits wait for Enter, Tab or a click elsewhere, so Escape keeps the size from before them
+            .commit_typed(true)
+            .automation_key(key);
+        field.show(ui).value().and_then(|pixels| pixels.0)
+    }
+    let shown = if step == 2 { field::<2>(ui, label, key, value) } else { field::<1>(ui, label, key, value) };
+    shown.map_or(value, |v| v.round() as u32)
 }
 
 fn select_reasons(
@@ -440,26 +487,22 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             }
         });
     });
-    if let Some((w, h)) = s.frame_size.as_mut() {
+    if let Some((w, h)) = s.frame_size {
+        // The fields show the size the file gets, also for an odd size nobody typed here: an odd sequence with Match
+        // Source off, or a size left from a format that stores odd ones. Each stored number stays until its own field changes.
+        let shown = s.stored_frame_size(w, h);
+        let step = s.frame_size_step();
+        let mut typed = shown;
         unlabelled(tl!("Frame Size")).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
-                let width = NumberField::new(tl!("Width"), Bind::given(Some(f64::from(*w))))
-                    .range(16.0..=8192.0)
-                    .fixed_decimals(0)
-                    .automation_key("export.video.width");
-                if let Some(value) = edited(ui, width) {
-                    *w = value.round() as u32;
-                }
+                typed.0 = frame_size_field(ui, tl!("Width"), "export.video.width", shown.0, step);
                 Text::new("×").show(ui);
-                let height = NumberField::new(tl!("Height"), Bind::given(Some(f64::from(*h))))
-                    .range(16.0..=8192.0)
-                    .fixed_decimals(0)
-                    .automation_key("export.video.height");
-                if let Some(value) = edited(ui, height) {
-                    *h = value.round() as u32;
-                }
+                typed.1 = frame_size_field(ui, tl!("Height"), "export.video.height", shown.1, step);
             });
         });
+        if typed != shown {
+            s.frame_size = Some((if typed.0 != shown.0 { typed.0 } else { w }, if typed.1 != shown.1 { typed.1 } else { h }));
+        }
     }
     // frame rate
     Field::new(tl!("Frame Rate")).show(ui, |ui, _| {

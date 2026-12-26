@@ -650,16 +650,26 @@ impl ExportSettings {
         self.format.is_image_sequence()
     }
 
+    /// The step between the frame widths and heights the format stores: 1 for image sequences and GIF, 2 for the
+    /// formats whose chroma subsampling takes pixels in pairs.
+    pub fn frame_size_step(&self) -> u32 {
+        if self.is_image_sequence() || self.format == Format::Gif { 1 } else { 2 }
+    }
+
+    /// The frame size the file gets for a frame of `w`×`h`: at least 2×2, rounded down to
+    /// [`ExportSettings::frame_size_step`].
+    pub fn stored_frame_size(&self, w: u32, h: u32) -> (u32, u32) {
+        let (w, h) = (w.max(2), h.max(2));
+        let step = self.frame_size_step();
+        (w - w % step, h - h % step)
+    }
+
     /// Output size, rate, audio format and bitrate for a sequence of `seq_w`×`seq_h` at `seq_rate`.
     pub fn resolve(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32) -> Resolved {
-        let (mut w, mut h) = match self.frame_size {
-            Some((w, h)) => (w.max(2), h.max(2)),
-            None => (((seq_w as f32 * self.scale).round() as u32).max(2), ((seq_h as f32 * self.scale).round() as u32).max(2)),
+        let (w, h) = match self.frame_size {
+            Some((w, h)) => self.stored_frame_size(w, h),
+            None => self.stored_frame_size((seq_w as f32 * self.scale).round() as u32, (seq_h as f32 * self.scale).round() as u32),
         };
-        if !self.is_image_sequence() && self.format != Format::Gif {
-            w &= !1;
-            h &= !1;
-        }
         let rate = self.frame_rate.filter(|r| r.num > 0 && r.den > 0).unwrap_or(seq_rate);
         let fps = rate.num as f64 / rate.den as f64;
         let target = match self.adaptive_bitrate {
