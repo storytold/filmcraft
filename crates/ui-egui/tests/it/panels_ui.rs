@@ -803,6 +803,8 @@ fn opening_presets_folder_scans_the_library() {
 
     d.click("effects.folder.Presets");
     assert!(d.app().session.presets.all().iter().any(|p| p.name == name), "opening Presets loads the dropped file");
+    // the dropped preset holds Blur In's Gaussian Blur, so it is listed in that effect's group
+    d.click("effects.presetFolder.Presets/gaussian_blur");
     // The list shows only the rows in view (next's dock gives the panel a shorter body): scroll it a row at a time
     // until the newly scanned preset, the last of the Presets folder, comes into view.
     let list = d.element("effects.list").expect("the effects list");
@@ -816,8 +818,8 @@ fn opening_presets_folder_scans_the_library() {
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with(name)), "{:?}", d.ids("effects.preset."));
 }
 
-/// A folder of presets (a `Folder ▸ Name` preset) is keyed `effects.presetFolder.Presets/<path>`, apart from the
-/// Effects folders, and opens to its presets.
+/// A folder of presets (a `Folder ▸ Name` preset) is keyed `effects.presetFolder.Presets/<effect id>/<path>` inside
+/// its effect's group, apart from the Effects folders, and opens to its presets.
 #[test]
 fn a_preset_folder_keeps_its_own_key() {
     let data = tempfile::tempdir().unwrap();
@@ -832,9 +834,10 @@ fn a_preset_folder_keeps_its_own_key() {
     d.ok("ui.panel.show", json!({"panel": "Effects"}));
     d.frames(3);
     d.click("effects.folder.Presets");
-    assert!(d.has("effects.presetFolder.Presets/Wedding"), "{:?}", d.ids("effects."));
-    assert!(!d.has("effects.folder.Presets/Wedding"));
-    d.click("effects.presetFolder.Presets/Wedding");
+    d.click("effects.presetFolder.Presets/gaussian_blur");
+    assert!(d.has("effects.presetFolder.Presets/gaussian_blur/Wedding"), "{:?}", d.ids("effects."));
+    assert!(!d.has("effects.folder.Presets/gaussian_blur/Wedding"));
+    d.click("effects.presetFolder.Presets/gaussian_blur/Wedding");
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with("Warm Glow")), "{:?}", d.ids("effects.preset."));
 }
 
