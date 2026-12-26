@@ -208,7 +208,9 @@ closed with Delete, which moves the later clips.
 
 On a volume line, a Ctrl/Command or Alt/Option click with the Selection tool adds a keyframe and does not change the
 selection. A trim that would break sync on a sync-locked track is refused, for example an Alt/Option ripple trim of a
-clip whose linked sound has a clip after it. A locked track takes clicks that select, not drags that edit.
+clip whose linked sound has a clip after it. On a locked track a click with the Selection tool anywhere on a clip selects
+the clip, also at its end, on a transition or on its volume line. A gap takes no click there, and drags that edit are
+refused.
 
 ### Every tool
 

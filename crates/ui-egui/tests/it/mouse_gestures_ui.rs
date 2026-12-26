@@ -2,8 +2,8 @@
 //! which plays the gesture in the Timeline and checks what the row says; a row without a case fails. The Selection
 //! tool's rows about a clip's end or a cut are played again with the trim setting on.
 //!
-//! These tests take far over a second, up to about a minute together: there are some 80 rows, and each is played in an
-//! app of its own, so that no gesture meets what another left behind. The parts run in parallel.
+//! These tests take far over a second, one to two minutes together on a busy computer: there are some 80 rows, and each
+//! is played in an app of its own, so that no gesture meets what another left behind. The parts run in parallel.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
