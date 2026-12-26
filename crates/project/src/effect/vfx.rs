@@ -514,6 +514,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 pct("threshold", "Threshold", 5.0),
                 pct("softness", "Softness", 10.0),
                 b("unmultiply", "Remove Fringe", true),
+                b("keep_colors", "Keep Logo Colors", false),
                 b("invert", "Invert", false),
             ],
         ),
