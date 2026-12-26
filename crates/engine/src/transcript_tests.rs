@@ -187,6 +187,63 @@ fn transcript_markers_stay_on_their_words_across_bulk_cuts() {
     }
 }
 
+fn locked_transcript_session() -> Session {
+    let (mut s, item, start) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("markers.clearAll", json!({})).unwrap();
+    s.execute("markers.rippleSequenceMarkers", json!({"on": true})).unwrap();
+    // Inside "um", inside the pause, and after both.
+    for offset in [0.7, 2.0, 3.8] {
+        s.execute("markers.add", json!({"time": (start + Tick::from_seconds_f64(offset)).0})).unwrap();
+    }
+    s.edit_sequence("Lock tracks", |q, _, _| {
+        for track in q.all_tracks_mut() {
+            track.locked = true;
+        }
+        for track in &mut q.caption_tracks {
+            track.locked = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn transcript_markers_survive_extract_on_locked_tracks() {
+    let mut s = locked_transcript_session();
+    let before = s.active_sequence().unwrap().markers.clone();
+    s.execute("transcript.extract", json!({"from": 1})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().markers, before);
+}
+
+#[test]
+fn transcript_markers_survive_bulk_cuts_on_locked_tracks() {
+    let mut s = locked_transcript_session();
+    let before = s.active_sequence().unwrap().markers.clone();
+    for command in ["transcript.removeFillers", "transcript.removePauses"] {
+        let result = s.execute(command, json!({})).unwrap();
+        assert_eq!(s.active_sequence().unwrap().markers, before, "{command}");
+        assert_eq!(result["removed"], 0, "{command}");
+        assert_eq!(result["ticks"], 0, "{command}");
+    }
+}
+
+#[test]
+fn transcript_markers_follow_a_caption_only_ripple() {
+    let mut s = locked_transcript_session();
+    s.execute("transcript.createCaptions", json!({})).unwrap();
+    let before = s.active_sequence().unwrap();
+    let caption = before.caption_tracks[0].captions.last().unwrap().start;
+    let marker = before.markers.last().unwrap().start;
+    let result = s.execute("transcript.removePauses", json!({})).unwrap();
+    let cut = Tick(result["ticks"].as_i64().unwrap());
+    assert!(cut > Tick::ZERO);
+    let after = s.active_sequence().unwrap();
+    assert_eq!(after.caption_tracks[0].captions.last().unwrap().start, caption - cut);
+    assert_eq!(after.markers.last().unwrap().start, marker - cut);
+}
+
 #[test]
 fn remove_fillers_pauses_and_create_captions() {
     let (mut s, item, _) = session();

@@ -442,19 +442,29 @@ pub fn lift(seq: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut 
 
 /// Extract: remove `range` on targeted and sync-locked tracks and close the gap.
 pub fn extract(seq: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut EditCtx) -> Vec<ClipId> {
+    extract_with_change(seq, tracks, range, ctx).0
+}
+
+/// Like [`extract`], also reporting whether any clip or caption was cut or moved.
+/// Closing an empty gap can move later material without removing any clip IDs.
+pub fn extract_with_change(seq: &mut Sequence, tracks: &[TrackId], range: TimeRange, ctx: &mut EditCtx) -> (Vec<ClipId>, bool) {
     let mut links = HashMap::new();
     let mut removed = Vec::new();
+    let mut changed = false;
     for tr in seq.all_tracks_mut() {
         if tr.locked || !(tracks.contains(&tr.id) || tr.sync_lock) {
             continue;
         }
+        // Items are sorted and non-overlapping. Anything past the start is cut or shifted.
+        changed |= tr.items.last().is_some_and(|item| item.end() > range.start);
         removed.extend(clear_track_range(tr, range, ctx, &mut links));
         shift_track_from(tr, range.end(), -range.duration);
     }
     for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        changed |= ct.captions.last().is_some_and(|caption| caption.end() > range.start);
         captions::extract_range(ct, range);
     }
-    removed
+    (removed, changed && !range.is_empty())
 }
 
 /// Delete track items (leaving gaps).

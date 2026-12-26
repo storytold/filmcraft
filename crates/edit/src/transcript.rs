@@ -383,13 +383,15 @@ pub fn ripple_delete_ranges(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mu
 /// caller can move sequence markers by exactly the gaps that closed.
 pub fn ripple_delete_ranges_with_spans(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mut EditCtx) -> (Tick, Vec<TimeRange>) {
     let tracks: Vec<TrackId> = seq.all_tracks().filter(|t| !t.locked).map(|t| t.id).collect();
-    let mut spans = merge_ranges(ranges);
-    spans.retain(|r| r.duration > Tick::ZERO);
+    let mut spans = Vec::new();
     let mut total = Tick::ZERO;
-    for &r in spans.iter().rev() {
-        crate::extract(seq, &tracks, r, ctx);
-        total += r.duration;
+    for r in merge_ranges(ranges).into_iter().rev() {
+        if !r.is_empty() && crate::extract_with_change(seq, &tracks, r, ctx).1 {
+            spans.push(r);
+            total += r.duration;
+        }
     }
+    spans.reverse();
     (total, spans)
 }
 
