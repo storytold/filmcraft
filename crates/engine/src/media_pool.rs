@@ -694,6 +694,27 @@ impl MediaPool {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.get(&item).map(|cached| cached.source.clone())
     }
 
+    /// Whether [`Self::source_for`] has the source of `item` of `p` without opening its file: the pool holds it, or it
+    /// reads none (a generator, the slate of media made offline). Opening can take seconds (a compressed sound is decoded
+    /// whole), so a caller on the interface thread asks this first and leaves the open to a background job. Also true
+    /// where only the proxy is still to be opened beside an original that is: a proxy that can't be opened is never held,
+    /// and would be waited for for ever.
+    pub fn is_open(&self, p: &Project, item: ItemId) -> bool {
+        let Some((root, m, _)) = p.resolve_media(item) else { return true };
+        if m.offline || !matches!(m.media, MediaRef::File { .. }) {
+            return true;
+        }
+        let key = media_key(m);
+        let held = |cached: &CachedSource| cached.key.is_empty() || cached.key == key;
+        if self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.get(&root).is_some_and(held) {
+            return true;
+        }
+        proxy_in_use(m, self.use_proxies()).is_some_and(|path| {
+            let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
+            proxies.get(&root).is_some_and(|(key, ..)| key.strip_prefix("proxy:") == Some(path))
+        })
+    }
+
     /// Sources opened so far (originals and proxies; `perf.stats`).
     pub fn open_sources(&self) -> usize {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.len() + self.proxies.read().unwrap_or_else(PoisonError::into_inner).len()
@@ -1579,6 +1600,38 @@ mod tests {
             assert!(!session.is_enabled("file.mediaProperties"));
             assert!(session.execute("transcript.generate", serde_json::json!({"items":[a.0]})).is_err());
         }
+    }
+
+    #[test]
+    fn a_file_is_open_once_its_source_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = crate::Session::default();
+        let mut import = |name: &str| {
+            let path = crate::media_test_util::write_wav(&dir.path().join(name), 0.1);
+            let result = session.execute("file.import", serde_json::json!({"paths": [path]})).unwrap();
+            ItemId(result["items"][0].as_u64().unwrap())
+        };
+        let (item, proxy) = (import("voice.wav"), import("proxy.wav"));
+        let mut project = (*session.project).clone();
+        let pool = MediaPool::default();
+        assert!(!pool.is_open(&project, item));
+        assert!(pool.source_for(&project, item, &crate::FsServices).is_some());
+        assert!(pool.is_open(&project, item));
+        pool.clear();
+        assert!(!pool.is_open(&project, item), "a source let go of is opened again");
+
+        let ItemKind::Media(small) = project.item(proxy).unwrap().kind.clone() else { panic!("a sound file") };
+        let ItemKind::Media(media) = &mut project.item_mut(item).unwrap().kind else { panic!("a sound file") };
+        (media.proxy, media.proxy_made_from) = (Some(small.media), media.last_read.clone());
+        pool.set_use_proxies(true);
+        assert!(!pool.is_open(&project, item));
+        assert!(pool.source_for(&project, item, &crate::FsServices).is_some());
+        assert!(pool.is_open(&project, item), "the proxy stands for the file");
+
+        let ItemKind::Media(media) = &mut project.item_mut(item).unwrap().kind else { panic!("a sound file") };
+        media.offline = true;
+        pool.clear();
+        assert!(pool.is_open(&project, item), "the slate reads no file");
     }
 
     /// A host that reads files only whole (the browser without a reader).

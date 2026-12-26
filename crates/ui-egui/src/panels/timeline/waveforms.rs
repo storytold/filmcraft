@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
@@ -43,11 +44,18 @@ impl Drop for Repaint {
 impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K, R> {
     /// The queue, built now from the host of `ctx` if it was not; `None` while the context has no host.
     pub(super) fn ready(&self, ctx: &egui::Context) -> Option<&JobQueue<K, R>> {
+        self.ready_with(ctx, QueueOptions::default().lanes)
+    }
+
+    /// [`ready`](Self::ready), with at most `lanes` jobs at once if the queue is built now.
+    fn ready_with(&self, ctx: &egui::Context, lanes: usize) -> Option<&JobQueue<K, R>> {
         if let Some(queue) = self.queue.get() {
             return Some(queue);
         }
         let host = Host::try_of_ctx(ctx)?;
-        Some(self.queue.get_or_init(|| JobQueue::new(host.jobs_shared().clone(), Wake::new(|| {}), QueueOptions::default())))
+        // without threads no job runs by itself, whatever was asked for
+        let options = QueueOptions { lanes: lanes.min(QueueOptions::default_lanes()), ..QueueOptions::default() };
+        Some(self.queue.get_or_init(|| JobQueue::new(host.jobs_shared().clone(), Wake::new(|| {}), options)))
     }
 
     /// The queue, once a pump has built it.
@@ -72,6 +80,36 @@ pub(super) struct Peaks {
     list: Arc<Vec<(f32, f32)>>,
     max: f32,
     identity: Option<ScanIdentity>,
+}
+
+/// How many sounds asked for by a monitor are opened or read at once, beside those of the Timeline.
+const ASKED_LANES: usize = 3;
+
+/// How often a monitor looks at what a read has made so far.
+const LOOK: std::time::Duration = std::time::Duration::from_millis(33);
+
+/// What the job of one key has done so far, shared with it.
+#[derive(Default)]
+struct Progress {
+    /// The job runs: it no longer waits for a free lane.
+    begun: AtomicBool,
+    /// The job is to end where it is, keeping what it read ([`PeakJobResult::Retry`]).
+    stop: AtomicBool,
+    /// The source the job reads; `None` for one that opens the file.
+    identity: Option<ScanIdentity>,
+    /// The peaks from the start of the sound on that are known.
+    list: Mutex<Vec<(f32, f32)>>,
+}
+
+impl Progress {
+    /// Takes `peaks`, all of the sound read so far. Returns whether the job is to read on.
+    fn made(&self, peaks: &[(f32, f32)]) -> bool {
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(new) = peaks.get(list.len()..) {
+            list.extend_from_slice(new);
+        }
+        !self.stop.load(Ordering::Relaxed)
+    }
 }
 
 /// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from.
@@ -174,6 +212,11 @@ pub struct PeakCache {
     /// new file).
     partial: HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
     lane: Lane<PeakKey, PeakJobResult>,
+    /// The jobs of the sounds a monitor asked for. They have lanes of their own, or the clip opened there would wait
+    /// until the Timeline has read its long recordings.
+    asked: Lane<PeakKey, PeakJobResult>,
+    /// How far the last job sent for each media key is, until its peaks are taken.
+    progress: Mutex<HashMap<PeakKey, Arc<Progress>>>,
 }
 
 impl PeakCache {
@@ -192,16 +235,17 @@ impl PeakCache {
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
     /// were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, failed, partial, lane } = self;
-        if let Some(queue) = lane.existing() {
+        for queue in [&self.lane, &self.asked].into_iter().filter_map(Lane::existing) {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
-            while let Some(done) = queue.try_recv() {
-                if done.key.0 != item {
-                    take(shown, made_from, failed, partial, done.key, done.result);
-                }
-            }
         }
+        self.take_finished(|key| key.0 != item);
+        let PeakCache { shown, made_from, seen, failed, partial, progress, .. } = self;
         shown.retain(|key, _| key.0 != item);
+        // a read of the item still under way ends where it is: its result is dropped, and it holds a lane
+        progress.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|key, read| {
+            read.stop.fetch_or(key.0 == item, Ordering::Relaxed);
+            key.0 != item
+        });
         made_from.remove(&item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
         // Jobs drained above may have recorded failures for other items; this item's own
@@ -226,7 +270,25 @@ impl PeakCache {
         if app.session.project.sequence(item).is_some() {
             return self.request_sequence(app, ctx, item);
         }
-        let key = (item, stream);
+        self.media_peaks(app, ctx, (item, stream), false)
+    }
+
+    /// [`peaks_for`](Self::peaks_for) of an item that is no sequence. `asked`: a monitor shows it, so its read does not
+    /// wait for those of the Timeline, and no pass opens its file.
+    fn media_peaks(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, key: PeakKey, asked: bool) -> Option<&Peaks> {
+        let (item, stream) = key;
+        // Opening a file can take seconds: a job does it, and the passes until then show what is known of the same file.
+        // Without threads (wasm32) a job would run in the pass all the same.
+        let is_open = || cfg!(target_arch = "wasm32") || app.session.media.is_open(&app.session.project, item);
+        if asked && !is_open() {
+            self.open(app, ctx, key);
+            // a host that runs its jobs as they are sent has opened it by now
+            if !is_open() {
+                let (root, media, _) = app.session.project.resolve_media(item)?;
+                let media = format!("{:?}", media.media);
+                return self.shown.get(&key).filter(|p| p.identity.as_ref().is_some_and(|made| made.root == root && made.media == media));
+            }
+        }
         // The source and the identity of the file supplying its audio, from one lookup: shown
         // peaks, a settlement and a retained prefix bind to it, so relinking the item to
         // another file (same duration and size, say) shows none of the old file's peaks and
@@ -245,22 +307,99 @@ impl PeakCache {
         if self.scan_settled(key, &identity) {
             return None;
         }
-        let queue = self.lane.existing()?;
-        if queue.contains(&key) {
-            return None;
-        }
+        let resume = retained_resume(&self.partial, key, &identity);
+        let known = resume.as_ref().map(|(_, peaks)| peaks.clone()).unwrap_or_default();
+        let (queue, progress) = self.job(key, asked, Some(identity.clone()), known)?;
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
-        let resume = retained_resume(&self.partial, key, &identity);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            match source_peaks_outcome_from(&*src, stream, dur, resume) {
-                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity.clone()) }),
+            progress.begun.store(true, Ordering::Relaxed);
+            match source_peaks_outcome_from(&*src, stream, dur, resume, &|peaks| progress.made(peaks)) {
+                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity) }),
                 ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity, peaks, next },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(identity) },
             }
         });
         None
+    }
+
+    /// The queue for a new job of `key`, and what the job tells its progress to; `None` while one is on its way (or before
+    /// the first pump). A clip a monitor asks for takes the place of the Timeline's job of it that still waits, and of
+    /// the other clips' reads the monitors had asked for: those stop, to go on from there when they are asked for again.
+    fn job(
+        &self,
+        key: PeakKey,
+        asked: bool,
+        identity: Option<ScanIdentity>,
+        known: Vec<(f32, f32)>,
+    ) -> Option<(&JobQueue<PeakKey, PeakJobResult>, Arc<Progress>)> {
+        let timeline = self.lane.existing()?;
+        let monitors = self.asked.existing();
+        let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        // a job of another source than the one asked for now (the item was relinked) is of no use: it ends
+        if let Some(last) = progress.get(&key).filter(|last| last.identity != identity) {
+            last.stop.store(true, Ordering::Relaxed);
+        }
+        let begun = progress.get(&key).is_some_and(|last| last.begun.load(Ordering::Relaxed));
+        if monitors.is_some_and(|queue| queue.contains(&key)) || (timeline.contains(&key) && (!asked || begun)) {
+            return None;
+        }
+        let queue = if asked {
+            let monitors = monitors?;
+            timeline.reprioritize(|waiting, priority| (*waiting != key).then_some(priority));
+            for (_, other) in progress.iter().filter(|(other, _)| **other != key && monitors.contains(other)) {
+                other.stop.store(true, Ordering::Relaxed);
+            }
+            monitors
+        } else {
+            timeline
+        };
+        let new = Arc::new(Progress { identity, list: Mutex::new(known), ..Default::default() });
+        progress.insert(key, new.clone());
+        Some((queue, new))
+    }
+
+    /// Opens the file of `key`'s item in a job a monitor asked for, for a later pass to read its sound.
+    fn open(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, key: PeakKey) {
+        let Some((queue, progress)) = self.job(key, true, None, Vec::new()) else { return };
+        let (project, media, services) = (app.session.project.clone(), app.session.media.clone(), app.session.services.clone());
+        let wake = ctx.map(Repaint::of);
+        queue.submit(key, Priority::VISIBLE, move |_| {
+            let _wake = wake;
+            progress.begun.store(true, Ordering::Relaxed);
+            media.source_for(&project, key.0, &*services);
+            PeakJobResult::Opened
+        });
+    }
+
+    /// The peaks of `key` that are known while its waveform is made: from the start of the sound as far as it is read,
+    /// and only of the source the item is read from now.
+    fn so_far(&self, app: &FilmcraftApp, key: PeakKey) -> Option<Arc<Vec<(f32, f32)>>> {
+        if !app.session.media.is_open(&app.session.project, key.0) {
+            return None;
+        }
+        let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner()).get(&key)?.clone();
+        let (_, audio) = app.session.source_and_audio_path(key.0)?;
+        if progress.identity.as_ref() != Some(&scan_identity(app, key.0, audio)) {
+            return None;
+        }
+        let list = progress.list.lock().unwrap_or_else(|e| e.into_inner());
+        (!list.is_empty()).then(|| Arc::new(list.clone()))
+    }
+
+    /// Takes the finished jobs of the Timeline and of the monitors into the cache.
+    fn take_finished(&mut self, keep: impl Fn(PeakKey) -> bool) {
+        let PeakCache { shown, made_from, failed, partial, lane, asked, progress, .. } = self;
+        let progress = progress.get_mut().unwrap_or_else(|e| e.into_inner());
+        while let Some(done) = [&*lane, &*asked].into_iter().find_map(|lane| lane.existing()?.try_recv()) {
+            if keep(done.key) {
+                if matches!(done.result, PeakJobResult::Made(_) | PeakJobResult::Failed { .. }) {
+                    progress.remove(&done.key);
+                }
+                take(shown, made_from, failed, partial, done.key, done.result);
+            }
+        }
     }
 
     /// Peaks of a nested sequence's mix, in the same form as a media item's. They are mixed in the background, and again
@@ -310,22 +449,23 @@ impl PeakCache {
 
 /// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut app.tl.peaks;
-    let Some(queue) = lane.ready(ctx) else { return };
-    // without threads (wasm32) the queue runs nothing by itself: one job a pass
+    let peaks = &mut app.tl.peaks;
+    let (Some(_queue), Some(_asked)) = (peaks.lane.ready(ctx), peaks.asked.ready_with(ctx, ASKED_LANES)) else { return };
+    // without threads (wasm32) the queues run nothing by themselves: one job a pass, a monitor's first
     #[cfg(target_arch = "wasm32")]
-    queue.run_inline(1);
-    while let Some(done) = queue.try_recv() {
-        take(shown, made_from, failed, partial, done.key, done.result);
+    if _asked.run_inline(1) == 0 {
+        _queue.run_inline(1);
     }
+    peaks.take_finished(|_| true);
 }
 
-/// What a peak job ended with: peaks to cache; a retryable read that must not settle
-/// (media data still loading — retry when it has arrived), carrying the source it deferred
-/// on, the peaks made so far and the next unread sample so the retry resumes there; or a
-/// settled failure on the source it failed on. A nested sequence's job carries no source
+/// What a peak job ended with: an open file, whose sound a later pass sends another job to read; peaks to cache; a
+/// retryable read that must not settle (media data still loading — retry when it has arrived — or a read stopped for
+/// another clip's), carrying the source it deferred on, the peaks made so far and the next unread sample so the retry
+/// resumes there; or a settled failure on the source it failed on. A nested sequence's job carries no source
 /// identity (`None`): its content key binds it instead.
 enum PeakJobResult {
+    Opened,
     Made(Made),
     Retry { identity: ScanIdentity, peaks: Vec<(f32, f32)>, next: usize },
     Failed { identity: Option<ScanIdentity> },
@@ -356,6 +496,7 @@ fn take(
     made: PeakJobResult,
 ) {
     let made = match made {
+        PeakJobResult::Opened => return,
         PeakJobResult::Retry { identity, peaks, next } => {
             partial.insert(key, (identity, next, peaks));
             return;
@@ -551,9 +692,9 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
 /// How a source-peak scan ended.
 pub(super) enum ScanResult {
     Made(Vec<(f32, f32)>),
-    /// A read deferred because media data is still loading (`pending`): retry once it
-    /// has arrived; do not settle the key. Carries the peaks made so far and the next
-    /// unread sample so the retry resumes there instead of restarting at sample zero.
+    /// A read deferred because media data is still loading (`pending`), or was stopped: retry
+    /// once it has arrived, or is asked for again; do not settle the key. Carries the peaks made
+    /// so far and the next unread sample so the retry resumes there instead of restarting at sample zero.
     Retry {
         peaks: Vec<(f32, f32)>,
         next: usize,
@@ -565,14 +706,15 @@ pub(super) enum ScanResult {
 /// [`source_peaks_outcome_from`] starting at sample zero.
 #[cfg(test)]
 pub(super) fn source_peaks_outcome(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> ScanResult {
-    source_peaks_outcome_from(src, stream, dur, None)
+    source_peaks_outcome_from(src, stream, dur, None, &|_| true)
 }
 
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long,
 /// optionally resuming a deferred scan at `resume` (next unread sample and the peaks made for
-/// the samples before it). The peaks made so far are an incomplete prefix either way: `Retry`
-/// when a read deferred because data is still loading, `Failed` when it failed for any other
-/// reason. Any `filmcraft_media::pending` mark left by an earlier scan on this (reused) worker
+/// the samples before it). `made` is given all the peaks made so far after each step, and says
+/// whether to read on. The peaks made so far are an incomplete prefix either way: `Retry`
+/// when a read deferred because data is still loading or `made` stopped the scan, `Failed` when
+/// it failed for any other reason. Any `filmcraft_media::pending` mark left by an earlier scan on this (reused) worker
 /// thread is consumed first, so only this scan's own reads can turn its failure into a retry;
 /// a mark this scan sets is left for the caller to consume.
 pub(super) fn source_peaks_outcome_from(
@@ -580,6 +722,7 @@ pub(super) fn source_peaks_outcome_from(
     stream: usize,
     dur: Tick,
     resume: Option<(usize, Vec<(f32, f32)>)>,
+    made: &dyn Fn(&[(f32, f32)]) -> bool,
 ) -> ScanResult {
     let _ = filmcraft_media::pending::take();
     let sr = 48_000u32;
@@ -605,6 +748,9 @@ pub(super) fn source_peaks_outcome_from(
             }
         }
         s += n;
+        if !made(&out) && s < total {
+            return ScanResult::Retry { peaks: out, next: s };
+        }
     }
     ScanResult::Made(out)
 }
@@ -612,10 +758,28 @@ pub(super) fn source_peaks_outcome_from(
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
 /// none shows or runs, for a panel other than the Timeline (the monitors' waveforms). It pumps the peak queue first, as
 /// the Timeline does before it draws: with the Timeline hidden nothing else builds the queue or takes its results.
+///
+/// The clip is what the user looks at now: its file is opened in a job, it does not wait for the Timeline's sounds, and
+/// until its waveform is made this is the part of it that is, from the start on, with another pass soon for more.
 pub(crate) fn request_peaks(app: &mut FilmcraftApp, ctx: &egui::Context, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
     pump_peaks(app, ctx);
-    app.tl.peaks.request(app, Some(ctx), item, stream)
+    let peaks = &app.tl.peaks;
+    if app.session.project.sequence(item).is_some() {
+        return peaks.request(app, Some(ctx), item, stream);
+    }
+    let key = (item, stream);
+    if let Some(peaks) = peaks.media_peaks(app, Some(ctx), key, true) {
+        return Some(peaks.list.clone());
+    }
+    if [&peaks.lane, &peaks.asked].into_iter().any(|lane| lane.existing().is_some_and(|queue| queue.contains(&key))) {
+        ctx.request_repaint_after(LOOK);
+    }
+    peaks.so_far(app, key)
 }
+
+#[cfg(test)]
+#[path = "waveforms_open_tests.rs"]
+mod open_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1087,7 +1251,7 @@ mod tests {
             let resume = retained_resume(&cache.partial, key, &identity);
             let job_src = src.clone();
             let job_identity = identity.clone();
-            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume) {
+            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume, &|_| true) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
                 ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
@@ -1149,7 +1313,7 @@ mod tests {
         for (job_src, identity) in [(old_src.clone(), old_identity.clone()), (new_src.clone(), new_identity.clone())] {
             let resume = retained_resume(&cache.partial, key, &identity);
             let job_identity = identity.clone();
-            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume) {
+            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume, &|_| true) {
                 ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
                 ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
                 ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
