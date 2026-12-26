@@ -37,6 +37,8 @@ struct Ctx<'a> {
     eidx: usize,
     e: &'a EffectInstance,
     mt: Tick,
+    /// Whether the playhead can key the clip (it has a frame of the sequence).
+    keyable: bool,
     t: Tokens,
     actions: Vec<(String, Value)>,
     autos: Vec<(String, Rect, String)>,
@@ -178,7 +180,14 @@ impl Ctx<'_> {
         }
         let animated = self.e.params.get(id).is_some_and(|p| p.is_animated());
         let sw = Rect::from_center_size(pos2(row.min.x + 8.0, row.center().y), vec2(12.0, 12.0));
-        let resp = ui.interact(sw.expand(2.0), egui::Id::unique(("gfxsw", self.clip.0, self.layer, id)), Sense::click()).on_hover_text(tl!("Toggle animation"));
+        let sw_id = egui::Id::unique(("gfxsw", self.clip.0, self.layer, id));
+        // turning animation off needs no frame
+        if !animated && !self.keyable {
+            ui.interact(sw.expand(2.0), sw_id, Sense::hover()).on_hover_text(crate::panels::effect_controls::no_frame_hint());
+            icons::paint(ui.painter(), sw, Icon::Stopwatch, self.t.text_faint);
+            return;
+        }
+        let resp = ui.interact(sw.expand(2.0), sw_id, Sense::click()).on_hover_text(tl!("Toggle animation"));
         let tint = if animated {
             self.t.accent
         } else if resp.hovered() {
@@ -612,7 +621,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let ch = |b: usize| text.get(..b.min(text.len())).map_or(0, |s| s.chars().count());
             Some((ch(ed.caret.min(ed.anchor)), ch(ed.caret.max(ed.anchor))))
         });
-        let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, t, actions: Vec::new(), autos: Vec::new(), range };
+        let keyable = crate::panels::effect_controls::playhead_can_key(&it, app.session.sequence_rate());
+        let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, keyable, t, actions: Vec::new(), autos: Vec::new(), range };
         if section(ui, app, "Responsive Design - Position", &t) {
             crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l, &mut cx.autos, &mut cx.actions);
         }
@@ -949,6 +959,7 @@ mod tests {
             eidx: 0,
             e: &e,
             mt: Tick(0),
+            keyable: true,
             t: Tokens::for_kind(crate::theme::ThemeKind::Dark),
             actions: Vec::new(),
             autos: Vec::new(),
@@ -983,6 +994,7 @@ mod tests {
             eidx: 0,
             e: &e,
             mt: Tick(0),
+            keyable: true,
             t: Tokens::for_kind(crate::theme::ThemeKind::Dark),
             actions: Vec::new(),
             autos: Vec::new(),
@@ -1024,6 +1036,7 @@ mod tests {
                 eidx: 0,
                 e: &e,
                 mt: Tick(0),
+                keyable: true,
                 t: Tokens::for_kind(crate::theme::ThemeKind::Dark),
                 actions: Vec::new(),
                 autos: Vec::new(),

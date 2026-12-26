@@ -546,6 +546,35 @@ fn selected_character_size_drag_is_one_undo_step() {
     assert_eq!(*d.harness.state().session.project, *after);
 }
 
+/// A graphic between two frames of the sequence has no frame to key, so the Properties panel offers
+/// no stopwatch for it (#4840).
+#[test]
+fn a_graphic_without_a_frame_offers_no_stopwatch() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    let clip = d.exec("graphics.newText", json!({"text": "Title", "seconds": 4}))["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(4);
+    let stopwatches = |d: &mut Driver| {
+        d.rect("graphics.prop.scale"); // the rows are shown
+        let v = d.ok("ui.elements", json!({"prefix": "graphics.prop."}));
+        v.as_array().unwrap().iter().filter(|e| e["id"].as_str().is_some_and(|id| id.ends_with(".stopwatch"))).count()
+    };
+    assert!(stopwatches(&mut d) > 0);
+    let session = &mut d.harness.state_mut().session;
+    let third = session.sequence_rate().frame_duration().0 / 3;
+    session
+        .edit_sequence("Between frames", |q, _, _| {
+            let it = q.find_item_mut(filmcraft_project::ClipId(clip)).unwrap().1;
+            (it.start, it.duration) = (filmcraft_time::Tick(third), filmcraft_time::Tick(third));
+            Ok(())
+        })
+        .unwrap();
+    d.frames(4);
+    assert_eq!(stopwatches(&mut d), 0);
+}
+
 /// The Properties panel's stopwatches animate a layer property (#2358): Tracking (letter
 /// spacing) gets keyframes from the Essential Graphics panel itself, a change at another time
 /// adds a keyframe there instead of changing the value everywhere, and the stopwatch turns

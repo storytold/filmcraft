@@ -912,7 +912,7 @@ fn stopwatch_at_the_clip_end_keys_a_frame_the_arrows_reach() {
 }
 
 /// An unaligned clip clamps stopwatch keying to its first reachable sequence frame, and a sub-frame
-/// clip between two frame boundaries refuses stopwatch keying and reports the error in status.
+/// clip between two frame boundaries offers no stopwatch or diamond that could only be refused.
 #[test]
 fn stopwatch_on_unaligned_clip_keys_reachable_frame_and_rejects_frameless_clip() {
     let (mut d, clip) = Driver::demo();
@@ -927,6 +927,7 @@ fn stopwatch_on_unaligned_clip_keys_reachable_frame_and_rejects_frameless_clip()
     let media_f1 = d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.effect_time_at(rate.tick_of(1)).0;
     assert_eq!(keys, vec![media_f1], "stopwatch clamps to frame 1 instead of off-grid start");
 
+    let place = d.rect("effectControls.motion.scale.stopwatch");
     // Turn animation off, then overwrite the tail at frame 1 so the clip sits strictly inside (0, 1)
     d.click("effectControls.motion.scale.stopwatch");
     assert!(d.parameter(&clip, "motion", "scale").keyframes.is_empty());
@@ -940,7 +941,19 @@ fn stopwatch_on_unaligned_clip_keys_reachable_frame_and_rejects_frameless_clip()
 
     d.exec("timeline.select", json!({"clips": [clip.id]}));
     d.harness.state_mut().ui.status.clear();
-    d.click("effectControls.motion.scale.stopwatch");
+    let stopwatch = "effectControls.motion.scale.stopwatch";
+    assert!(d.find("effectControls.motion.scale.reset").is_some(), "the row is shown");
+    assert!(d.find(stopwatch).is_none(), "a stopwatch that can only fail is not offered");
+    d.ok("ui.click", json!({"x": place[0] + place[2] / 2.0, "y": place[1] + place[3] / 2.0}));
+    d.frames(2);
     assert!(d.parameter(&clip, "motion", "scale").keyframes.is_empty(), "frameless clip must not get an off-grid keyframe");
-    assert!(!d.harness.state().ui.status.is_empty(), "the UI status reports the refused edit");
+    assert!(d.harness.state().ui.status.is_empty(), "nothing was tried: {}", d.harness.state().ui.status);
+
+    // with a keyframe set at an explicit time the stopwatch is back, to turn animation off; the
+    // navigator's diamond, which keys at the playhead, is not
+    d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "scale", "time": start.0}));
+    assert!(d.find("effectControls.motion.scale.nextKeyframe").is_some(), "the navigator is shown");
+    assert!(d.find("effectControls.motion.scale.addKeyframe").is_none(), "a diamond that can only fail is not offered");
+    d.click(stopwatch);
+    assert!(d.parameter(&clip, "motion", "scale").keyframes.is_empty(), "animation is off");
 }

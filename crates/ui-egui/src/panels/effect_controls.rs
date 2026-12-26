@@ -71,6 +71,17 @@ pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick, rate: filmcraft_time::Fr
     it.effect_time_at(it.playhead_frame_in(ph, rate).unwrap_or(it.start))
 }
 
+/// Whether the playhead can key `it`: a clip between two frames of the sequence has no frame for a
+/// keyframe, so the commands refuse one there and the panels do not offer it (#4840).
+pub(crate) fn playhead_can_key(it: &TrackItem, rate: filmcraft_time::FrameRate) -> bool {
+    it.duration <= Tick::ZERO || it.playhead_frame_in(it.start, rate).is_some()
+}
+
+/// The tooltip of a stopwatch or keyframe button that [`playhead_can_key`] turns off.
+pub(crate) fn no_frame_hint() -> &'static str {
+    tl!("The clip sits between two frames of the sequence: move or trim it onto a frame to animate it")
+}
+
 /// Whether `k` sits on a row the panel draws disabled at the playhead `ph` (Scale Width while
 /// Uniform Scale is on, #4381). Such keyframes can't be selected, so a group drag or a selection's
 /// interpolation change leaves them alone.
@@ -563,6 +574,11 @@ fn keyframe_nav(
         }
     }
     let r = Rect::from_center_size(at, vec2(15.0, 15.0));
+    if !playhead_can_key(it, app.session.sequence_rate()) {
+        ui.interact(r.expand(1.5), id.with("key"), Sense::hover()).on_hover_text(no_frame_hint());
+        icons::paint(ui.painter(), r, Icon::Keyframe, t.text_faint);
+        return false;
+    }
     let resp = ui.interact(r.expand(1.5), id.with("key"), Sense::click()).on_hover_text(crate::i18n::t(tip));
     if param.is_some_and(|p| p.keyframes.iter().any(|k| k.time == mt)) {
         icons::paint(ui.painter(), r, Icon::Keyframe, t.hot_text);
@@ -693,12 +709,19 @@ pub(crate) fn param_row(
     }
     if pd.animatable {
         let sw = Rect::from_center_size(pos2(x, r.center().y), vec2(14.0, 14.0));
-        let resp = ui.interact(sw, egui::Id::unique(("sw", clip.0, idx, pkey)), Sense::click()).on_hover_text(tl!("Toggle animation"));
-        icons::paint(ui.painter(), sw, Icon::Stopwatch, if param.is_animated() { t.accent } else { t.text_dim });
-        if resp.clicked() {
-            actions.push(("effects.toggleAnimation".into(), with_mask(json!({"clip": clip.0, "effect": idx, "param": pd.id}))));
+        let sw_id = egui::Id::unique(("sw", clip.0, idx, pkey));
+        // turning animation off needs no frame
+        if param.is_animated() || playhead_can_key(it, app.session.sequence_rate()) {
+            let resp = ui.interact(sw, sw_id, Sense::click()).on_hover_text(tl!("Toggle animation"));
+            icons::paint(ui.painter(), sw, Icon::Stopwatch, if param.is_animated() { t.accent } else { t.text_dim });
+            if resp.clicked() {
+                actions.push(("effects.toggleAnimation".into(), with_mask(json!({"clip": clip.0, "effect": idx, "param": pd.id}))));
+            }
+            app.auto.add(&format!("effectControls.{}.{}.stopwatch", e.effect, pkey), sw, "Toggle animation");
+        } else {
+            ui.interact(sw, sw_id, Sense::hover()).on_hover_text(no_frame_hint());
+            icons::paint(ui.painter(), sw, Icon::Stopwatch, t.text_faint);
         }
-        app.auto.add(&format!("effectControls.{}.{}.stopwatch", e.effect, pkey), sw, "Toggle animation");
     }
     x += 14.0;
     let vx = r.min.x + (r.width() * 0.5).max(150.0);
