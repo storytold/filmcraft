@@ -32,3 +32,6 @@ log = { workspace = true }
 libloading = "0.8"
 vst3 = "0.3"
 clap-sys = "0.5"
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -71,6 +71,10 @@ mod native {
             if !(sample_rate.is_finite() && sample_rate > 0.0) || channels == 0 || max_block == 0 {
                 return Err("bad processing set-up".into());
             }
+            // a library still loaded from an earlier scan must not make an uninstalled plug-in look present
+            if plugin.format != PluginFormat::AudioUnit && !Path::new(&plugin.path).exists() {
+                return Err(format!("not found at {}", plugin.path));
+            }
             let run = || match plugin.format {
                 PluginFormat::Vst3 => crate::vst3::instantiate(plugin, sample_rate, channels, max_block),
                 PluginFormat::Clap => crate::clap::instantiate(plugin, sample_rate, channels, max_block),

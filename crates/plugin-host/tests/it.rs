@@ -1,0 +1,232 @@
+//! The host against a real plug-in: `tests/fixture`, a gain built here as a VST3, a CLAP and an
+//! LV2 plug-in and installed into temporary plug-in folders (vendor sub-folders included, as real
+//! installers do). Linux only: the bundle layouts differ per OS and only this one is exercised.
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use filmcraft_audio_dsp::AudioEffect;
+use filmcraft_project::keyframe::ParamValue;
+use filmcraft_project::plugin::{PluginDescriptor, PluginFormat};
+use filmcraft_render::plugins::{PluginHost, ScanReport};
+
+const SR: u32 = 48_000;
+
+const MANIFEST_TTL: &str = r#"@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<urn:filmcraft:test-gain> a lv2:Plugin ; lv2:binary <test-gain.so> ; rdfs:seeAlso <dsp.ttl> .
+"#;
+
+const DSP_TTL: &str = r#"@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+@prefix patch: <http://lv2plug.in/ns/ext/patch#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+@prefix plug: <urn:filmcraft:test-gain:> .
+
+plug:trim a lv2:Parameter ; rdfs:label "Trim" ; rdfs:range atom:Float ;
+    lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 0.0 ; units:unit units:db .
+
+<urn:filmcraft:test-gain> a lv2:Plugin , lv2:AmplifierPlugin ;
+    doap:name "FilmCraft Test Gain" ;
+    lv2:requiredFeature urid:map ;
+    patch:writable plug:trim ;
+    lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ; lv2:symbol "in_l" ; lv2:name "In L" ] ,
+        [ a lv2:InputPort , lv2:AudioPort ; lv2:index 1 ; lv2:symbol "in_r" ; lv2:name "In R" ] ,
+        [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 2 ; lv2:symbol "out_l" ; lv2:name "Out L" ] ,
+        [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 3 ; lv2:symbol "out_r" ; lv2:name "Out R" ] ,
+        [ a lv2:InputPort , lv2:ControlPort ; lv2:index 4 ; lv2:symbol "gain" ; lv2:name "Gain" ;
+          lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 12.0 ; units:unit units:db ] ,
+        [ a lv2:InputPort , atom:AtomPort ; atom:bufferType atom:Sequence ; atom:supports patch:Message ;
+          lv2:designation lv2:control ; lv2:index 5 ; lv2:symbol "control" ; lv2:name "Control" ] ,
+        [ a lv2:OutputPort , lv2:ControlPort ; lv2:index 6 ; lv2:symbol "latency" ; lv2:name "Latency" ;
+          lv2:portProperty lv2:reportsLatency , lv2:integer ] ,
+        [ a lv2:InputPort , lv2:ControlPort ; lv2:index 7 ; lv2:symbol "enabled" ; lv2:name "Enabled" ;
+          lv2:designation lv2:enabled ; lv2:default 1 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ] .
+"#;
+
+/// Builds the fixture library once per test process.
+fn library() -> &'static Path {
+    static LIB: OnceLock<PathBuf> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/Cargo.toml");
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugin-fixture");
+        std::fs::create_dir_all(&target).unwrap();
+        // one build at a time across test processes sharing the target
+        let lock = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(target.join(".build.lock")).unwrap();
+        lock.lock().unwrap();
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let status = std::process::Command::new(cargo)
+            .args(["build", "--quiet", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--target-dir")
+            .arg(&target)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_TARGET_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success(), "building the fixture plug-in failed");
+        // a private copy: the host keeps libraries loaded, and another process may rebuild
+        let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("plugin-fixture-{}.so", std::process::id()));
+        std::fs::copy(target.join("debug/libfilmcraft_plugin_fixture.so"), &copy).unwrap();
+        copy
+    })
+}
+
+/// Installs the fixture as the three formats under `root`, each in a vendor sub-folder.
+fn install(root: &Path) -> Vec<(PluginFormat, PathBuf)> {
+    let lib = library();
+    let vst3 = root.join("vst3");
+    let contents = vst3.join("FilmCraft/Test Gain.vst3/Contents/x86_64-linux");
+    std::fs::create_dir_all(&contents).unwrap();
+    std::fs::copy(lib, contents.join("Test Gain.so")).unwrap();
+    let clap = root.join("clap");
+    std::fs::create_dir_all(clap.join("FilmCraft")).unwrap();
+    std::fs::copy(lib, clap.join("FilmCraft/test-gain.clap")).unwrap();
+    let lv2 = root.join("lv2");
+    let bundle = lv2.join("Test Gain.lv2");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::copy(lib, bundle.join("test-gain.so")).unwrap();
+    std::fs::write(bundle.join("manifest.ttl"), MANIFEST_TTL).unwrap();
+    std::fs::write(bundle.join("dsp.ttl"), DSP_TTL).unwrap();
+    vec![(PluginFormat::Vst3, vst3), (PluginFormat::Clap, clap), (PluginFormat::Lv2, lv2)]
+}
+
+fn temp(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("plugins-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// This computer's plug-in list is process-wide: the tests take turns.
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static T: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    T.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The scan of an installed copy, also registered as this computer's plug-ins.
+fn scanned(name: &str) -> (PathBuf, ScanReport) {
+    let root = temp(name);
+    let folders = install(&root);
+    let host = filmcraft_plugin_host::Host;
+    let report = host.scan(&folders);
+    filmcraft_project::plugin::set_scanned(report.plugins.clone());
+    filmcraft_render::plugins::install(Arc::new(filmcraft_plugin_host::Host));
+    (root, report)
+}
+
+fn find(report: &ScanReport, format: PluginFormat) -> &PluginDescriptor {
+    report
+        .plugins
+        .iter()
+        .find(|d| d.format == format)
+        .unwrap_or_else(|| panic!("no {format:?} plug-in in {:?} (failures {:?})", report.plugins, report.failures))
+}
+
+/// RMS level (dB) of a 440 Hz sine at amplitude 0.5 after `fx`, past its latency.
+fn level(fx: &mut dyn AudioEffect) -> f64 {
+    let n = SR as usize / 2;
+    let sine: Vec<f32> = (0..n).map(|i| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / SR as f32).sin()).collect();
+    let (mut l, mut r) = (sine.clone(), sine);
+    fx.process(&mut [&mut l, &mut r]);
+    let tail = &l[n / 2..];
+    let rms = (tail.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / tail.len() as f64).sqrt();
+    20.0 * rms.max(1e-12).log10()
+}
+
+/// The effect instance a user applies, with `values` set (project values).
+fn effect(d: &PluginDescriptor, values: &[(&str, f64)]) -> filmcraft_project::effect::EffectInstance {
+    let mut e = filmcraft_project::find_effect(&d.effect_id()).expect("a scanned plug-in is an effect").instance();
+    for (id, v) in values {
+        e.params.get_mut(*id).unwrap_or_else(|| panic!("no parameter {id}")).value = ParamValue::Float(*v);
+    }
+    e
+}
+
+/// The chain effect the renderer builds for `e`, configured with its values.
+fn running(e: &filmcraft_project::effect::EffectInstance) -> filmcraft_render::plugins::PluginEffect {
+    let mut fx = filmcraft_render::plugins::instantiate(e, SR, 2);
+    for (id, p) in &e.params {
+        if let ParamValue::Float(v) = p.value {
+            fx.set_param(id, v as f32);
+        }
+    }
+    fx
+}
+
+#[test]
+fn the_scan_finds_every_format_in_vendor_sub_folders_with_their_parameters() {
+    let _turn = turn();
+    let (_root, report) = scanned("scan");
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let vst3 = find(&report, PluginFormat::Vst3);
+    assert_eq!((vst3.name.as_str(), vst3.inputs, vst3.outputs), ("FilmCraft Test Gain", 2, 2));
+    assert!(vst3.params.iter().any(|p| p.name == "Gain"), "{:?}", vst3.params);
+    let clap = find(&report, PluginFormat::Clap);
+    let gain = clap.param("0").expect("the CLAP gain");
+    assert_eq!((gain.min, gain.max, gain.default), (-24.0, 12.0, 0.0));
+    let lv2 = find(&report, PluginFormat::Lv2);
+    assert!(lv2.param("gain").is_some_and(|p| p.min == -24.0 && p.max == 12.0), "{:?}", lv2.params);
+    assert!(lv2.param("urn:filmcraft:test-gain:trim").is_some_and(|p| p.max == 0.0), "{:?}", lv2.params);
+    assert!(lv2.param("enabled").is_none() && lv2.param("latency").is_none(), "designated ports are not parameters");
+}
+
+#[test]
+fn lowering_the_gain_lowers_the_level_in_every_format() {
+    let _turn = turn();
+    let (_root, report) = scanned("gain");
+    for (format, param, low) in [(PluginFormat::Vst3, None, 0.25), (PluginFormat::Clap, Some("0"), -12.0), (PluginFormat::Lv2, Some("gain"), -12.0)] {
+        let d = find(&report, format);
+        let id = param.map_or_else(|| d.params[0].id.clone(), str::to_string);
+        let unity = level(&mut running(&effect(d, &[])));
+        let lower = level(&mut running(&effect(d, &[(&id, low)])));
+        // the input sine is at -9 dB RMS; a gain of 0.25 is -12 dB
+        assert!((unity + 9.03).abs() < 0.2, "{format:?} at its default passes the signal: {unity:.2} dB");
+        assert!((unity - lower - 12.0).abs() < 0.5, "{format:?}: {unity:.2} dB, then {lower:.2} dB");
+    }
+}
+
+#[test]
+fn a_parameter_sent_as_a_message_reaches_the_plugin() {
+    let _turn = turn();
+    let (_root, report) = scanned("patch");
+    let d = find(&report, PluginFormat::Lv2);
+    let unity = level(&mut running(&effect(d, &[])));
+    let trimmed = level(&mut running(&effect(d, &[("urn:filmcraft:test-gain:trim", -6.0)])));
+    let both = level(&mut running(&effect(d, &[("urn:filmcraft:test-gain:trim", -6.0), ("gain", -6.0)])));
+    assert!((unity - trimmed - 6.0).abs() < 0.5, "{unity:.2} dB, trimmed {trimmed:.2} dB");
+    assert!((trimmed - both - 6.0).abs() < 0.5, "trimmed {trimmed:.2} dB, both {both:.2} dB");
+}
+
+#[test]
+fn the_latency_plugins_report_reaches_the_chain() {
+    let _turn = turn();
+    let (_root, report) = scanned("latency");
+    let clap = running(&effect(find(&report, PluginFormat::Clap), &[]));
+    assert_eq!(clap.latency(), 32);
+    let mut lv2 = running(&effect(find(&report, PluginFormat::Lv2), &[]));
+    let _ = level(&mut lv2);
+    assert_eq!(lv2.latency(), 8);
+}
+
+#[test]
+fn a_missing_plugin_passes_the_audio_through_and_says_why() {
+    let _turn = turn();
+    let (root, report) = scanned("missing");
+    let d = find(&report, PluginFormat::Clap).clone();
+    let saved = serde_json::to_string(&effect(&d, &[("0", -12.0)])).unwrap();
+    // the plug-in is uninstalled and the folders rescanned
+    std::fs::remove_dir_all(&root).unwrap();
+    filmcraft_project::plugin::set_scanned(Vec::new());
+    let read: filmcraft_project::effect::EffectInstance = serde_json::from_str(&saved).unwrap();
+    let mut fx = running(&read);
+    assert!(!fx.is_running());
+    let reason = filmcraft_project::plugin::missing_reason(&read.effect, read.plugin.as_deref());
+    assert!(reason.as_deref().is_some_and(|r| r.contains("FilmCraft Test Gain")), "{reason:?}");
+    let through = level(&mut fx);
+    assert!((through + 9.03).abs() < 0.05, "unchanged: {through:.2} dB");
+}

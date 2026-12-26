@@ -4465,6 +4465,7 @@ dependencies = [
  "filmcraft-render",
  "libloading",
  "log",
+ "serde_json",
  "vst3",
 ]
 
