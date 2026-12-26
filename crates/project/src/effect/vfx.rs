@@ -215,8 +215,8 @@ fn immersive() -> Vec<EffectDef> {
             "vr_glow",
             "VR Glow",
             vec![
-                pct("threshold", "Luminance Threshold", 70.0),
-                fs("radius", "Glow Radius", 30.0, (0.0, 1000.0), (0.0, 200.0), "", 1),
+                pct("threshold", "Luminance Threshold", 90.0),
+                fs("radius", "Glow Radius", 100.0, (0.0, 1000.0), (0.0, 200.0), "", 1),
                 fs("brightness", "Glow Brightness", 1.0, (0.0, 10.0), (0.0, 4.0), "", 2),
                 fs("saturation", "Glow Saturation", 1.0, (0.0, 4.0), (0.0, 4.0), "", 2),
                 b("use_tint", "Use Tint Color", false),
