@@ -87,9 +87,16 @@ const SAVED_FADE_WARN: &str =
 /// EDL, FCP7 XML, AAF and OMF name an Exponential Fade without its curve, and one read back from
 /// them gets the current curve (`filmcraft_project::effect::REFERENCE_FADE`). Warn once for each
 /// transition on the exported `tracks` saved before that curve (no flag), whose sound changes.
-fn warn_saved_fades<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
+/// An EDL without EFFECT NAME comments writes only `D`, so the effect is not named at all on
+/// read back: audio becomes Constant Power and video Cross Dissolve, not an Exponential Fade.
+fn warn_saved_fades<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report, effect_names: bool) {
     let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_fade(&t.effect)).count();
-    report.push_n(Level::Warning, SAVED_FADE_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+    let message = if effect_names {
+        SAVED_FADE_WARN
+    } else {
+        "An Exponential Fade from an older project is written as a plain dissolve (D) with no EFFECT NAME comment; it reads back as Constant Power on audio and Cross Dissolve on video, not as an Exponential Fade."
+    };
+    report.push_n(Level::Warning, message, u32::try_from(saved).unwrap_or(u32::MAX));
 }
 
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
@@ -144,9 +151,16 @@ const SAVED_BARS_WARN: &str = "An Iris Cross from an older project grows its cro
 /// EDL, FCP7 XML, FCPXML and AAF name an Iris Cross without its shape, and one read back from them
 /// gets full-length bars (`filmcraft_project::effect::REFERENCE_BARS`). Warn once for each
 /// transition on the exported `tracks` saved before that change (no flag), whose picture changes.
-fn warn_saved_bars<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
+/// An EDL without EFFECT NAME comments writes only `D`, so an Iris Cross is not named at all on
+/// read back: it becomes Cross Dissolve, not an Iris Cross.
+fn warn_saved_bars<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report, effect_names: bool) {
     let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_bars(&t.effect)).count();
-    report.push_n(Level::Warning, SAVED_BARS_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+    let message = if effect_names {
+        SAVED_BARS_WARN
+    } else {
+        "An Iris Cross from an older project is written as a plain dissolve (D) with no EFFECT NAME comment; it reads back as Cross Dissolve, not as an Iris Cross."
+    };
+    report.push_n(Level::Warning, message, u32::try_from(saved).unwrap_or(u32::MAX));
 }
 
 /// An interchange format.
@@ -553,9 +567,16 @@ const SAVED_BRIGHTER_WARN: &str = "A Non-Additive Dissolve from an older project
 /// back from them keeps the brighter clip throughout (`filmcraft_project::effect::REFERENCE_BRIGHTER`).
 /// Warn once for each transition on the exported `tracks` saved before that change (no flag), whose
 /// picture changes.
-fn warn_saved_brighter<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
+/// An EDL without EFFECT NAME comments writes only `D`, so a Non-Additive Dissolve is not named
+/// at all on read back: it becomes Cross Dissolve, not a Non-Additive Dissolve.
+fn warn_saved_brighter<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report, effect_names: bool) {
     let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_brighter(&t.effect)).count();
-    report.push_n(Level::Warning, SAVED_BRIGHTER_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+    let message = if effect_names {
+        SAVED_BRIGHTER_WARN
+    } else {
+        "A Non-Additive Dissolve from an older project is written as a plain dissolve (D) with no EFFECT NAME comment; it reads back as Cross Dissolve, not as a Non-Additive Dissolve."
+    };
+    report.push_n(Level::Warning, message, u32::try_from(saved).unwrap_or(u32::MAX));
 }
 
 fn decode_text(bytes: &[u8]) -> String {
