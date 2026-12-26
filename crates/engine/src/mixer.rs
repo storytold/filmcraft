@@ -1012,7 +1012,10 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
         if !lane_animatable(s, id, &lane) {
             s.previews.live.clear(id, &lane);
             if let Some(g) = s.mixrec.find(id, &lane) {
+                // A static write ends the touch with its snapshot: a later cancel has nothing to
+                // take back, and the lane is no longer being touched.
                 g.before_touch = None;
+                g.touching = false;
             }
         }
     }
@@ -1498,6 +1501,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     s.previews.live.clear(id, &lane);
                     if let Some(g) = s.mixrec.find(id, &lane) {
                         g.before_touch = None;
+                        g.touching = false;
                     }
                     return Ok(json!({"value": read_back(s)}));
                 }

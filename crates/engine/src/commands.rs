@@ -1990,6 +1990,20 @@ fn merge_ingest(earlier_ingest: Value, current_ingest: Value) -> Value {
     }
 }
 
+/// The ingest settings a (possibly resumed) import uses. A retry keeps the action and destination
+/// the import started with, but whether new ingest work starts follows Project Settings now:
+/// turning Ingest off while the import waits stops it before any new copy, transcode or proxy job,
+/// and turning it on after an import that started with it off ingests with the current settings.
+fn resumed_ingest_settings(
+    earlier: Option<filmcraft_project::IngestSettings>,
+    current: &filmcraft_project::IngestSettings,
+) -> filmcraft_project::IngestSettings {
+    match earlier {
+        Some(earlier) if earlier.enabled && current.enabled => earlier,
+        _ => current.clone(),
+    }
+}
+
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
 fn import_paths(
     s: &mut Session,
@@ -2004,6 +2018,17 @@ fn import_paths(
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let owner = p.get("importId").and_then(Value::as_str).map(str::to_owned);
     reject_duplicate_import_paths(p, &paths)?;
+    // The chosen destination bin is bound by its instance: a retry after that bin was undone and
+    // another took its id is refused, instead of putting the remaining paths in the other bin.
+    let destination = bin.and_then(|b| bin_instance(s, b).map(|instance| (b.0, instance)));
+    if let Some(owner) = owner.as_deref()
+        && s.import_progress.get(owner).is_some_and(|progress| progress.epoch == s.document_epoch && progress.destination != destination)
+    {
+        return Err(bad(
+            "file.import",
+            "this import started with another destination bin, which is no longer in the project: import the remaining files again with a new import",
+        ));
+    }
     let ImportResume {
         mut completed,
         mut post_errors,
@@ -2012,7 +2037,7 @@ fn import_paths(
         invalidated,
         ingest_settings: earlier_ingest_settings,
     } = resume_import(s, owner.as_deref());
-    let ingest_settings = earlier_ingest_settings.unwrap_or_else(|| s.project.settings.ingest.clone());
+    let ingest_settings = resumed_ingest_settings(earlier_ingest_settings, &s.project.settings.ingest);
     let stale_replay: Vec<u64> = completed
         .values()
         .flat_map(|part| part.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64))
@@ -2052,6 +2077,7 @@ fn import_paths(
                     invalidated: invalidated.clone(),
                     snapshot: snapshot.map(str::to_owned),
                     ingest_settings: ingest_settings.clone(),
+                    destination,
                 },
             );
         }
@@ -2134,6 +2160,7 @@ fn import_paths(
                     invalidated,
                     snapshot: snapshot.map(str::to_owned),
                     ingest_settings: ingest_settings.clone(),
+                    destination,
                 },
             );
         } else {
@@ -7223,10 +7250,53 @@ mod import_resume_tests {
                 invalidated: Default::default(),
                 snapshot: None,
                 ingest_settings: original.clone(),
+                destination: None,
             },
         );
         let resumed = resume_import(&mut s, Some("resume-1"));
         assert_eq!(resumed.ingest_settings, Some(original), "a retry must keep the ingest settings the import started with");
+    }
+
+    #[test]
+    fn a_resumed_import_refuses_a_destination_bin_that_was_replaced() {
+        let mut s = Session::default();
+        let bin = s.execute("file.newBin", serde_json::json!({"name": "Rushes"})).unwrap()["bin"].as_u64().unwrap();
+        let instance = super::bin_instance(&s, filmcraft_project::BinId(bin)).unwrap();
+        let progress = |destination| crate::ImportProgress {
+            epoch: s.document_epoch,
+            completed: Default::default(),
+            post_errors: Vec::new(),
+            transcription_errors: Default::default(),
+            ingest: serde_json::Value::Null,
+            invalidated: Default::default(),
+            snapshot: None,
+            ingest_settings: IngestSettings::default(),
+            destination,
+        };
+        // The import started with another bin that had this id (undone, and a new bin took it).
+        let replaced = progress(Some((bin, instance.wrapping_add(1))));
+        s.import_progress.insert("resume-bin".into(), replaced);
+        let args = serde_json::json!({"paths": ["/nowhere/a.wav"], "bin": bin, "importId": "resume-bin"});
+        let err = s.execute("file.import", args).unwrap_err().to_string();
+        assert!(err.contains("another destination bin"), "{err}");
+        assert!(s.import_progress.contains_key("resume-bin"), "the completed part is kept, not imported again");
+    }
+
+    #[test]
+    fn a_resumed_import_starts_ingest_only_while_project_settings_allow_it() {
+        use super::resumed_ingest_settings;
+        let original = IngestSettings { enabled: true, action: IngestAction::Copy, destination: Some("/original".into()), preset: String::new() };
+        let changed = IngestSettings { enabled: true, action: IngestAction::Transcode, destination: Some("/changed".into()), preset: String::new() };
+        // Still on: the action and destination the import started with.
+        assert_eq!(resumed_ingest_settings(Some(original.clone()), &changed), original);
+        // Turned off while the import waited: no new ingest work starts.
+        let off = IngestSettings { enabled: false, ..changed.clone() };
+        assert!(!resumed_ingest_settings(Some(original.clone()), &off).enabled, "turning Ingest off must stop new work");
+        // Turned on after an import that started with it off: the current settings apply.
+        let started_off = IngestSettings { enabled: false, ..original };
+        assert_eq!(resumed_ingest_settings(Some(started_off), &changed), changed);
+        // A fresh import uses the current settings.
+        assert_eq!(resumed_ingest_settings(None, &off), off);
     }
 
     #[test]

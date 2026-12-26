@@ -683,6 +683,9 @@ pub(crate) struct ImportProgress {
     /// The ingest settings the import started with, so a retry cannot switch its action, preset
     /// or destination while it is pending.
     pub(crate) ingest_settings: filmcraft_project::IngestSettings,
+    /// The existing bin the caller chose as the destination, with its instance, so a retry
+    /// cannot route the remaining paths into a different bin that took the same id.
+    pub(crate) destination: Option<(u64, u64)>,
 }
 
 pub struct Session {

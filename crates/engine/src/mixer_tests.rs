@@ -814,6 +814,14 @@ fn a_static_insert_write_clears_the_pending_touch_snapshot() {
     s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"room_size": -6.0}})).unwrap();
     s.execute("mixer.release", json!({"strip": "A1", "lane": "fx.0.room_size", "cancel": true, "time": sec(5.0)})).unwrap();
     assert!(s.previews.live.get(id, "fx.0.room_size").is_none(), "the obsolete touch value was restored as a live hold");
+    assert_no_touch_reported(&mut s);
+}
+
+/// `mixer.inspect` reports no gesture of A1's first insert as still being touched.
+fn assert_no_touch_reported(s: &mut Session) {
+    let inspected = s.execute("mixer.inspect", json!({})).unwrap();
+    let touching = inspected["gestures"].as_array().into_iter().flatten().any(|g| g["lane"] == "fx.0.room_size" && g["touching"] == true);
+    assert!(!touching, "the static write left the touch active: {}", inspected["gestures"]);
 }
 
 /// A static write on a non-animatable lane clears the pending touch snapshot, so a later cancel
@@ -834,4 +842,5 @@ fn a_static_write_clears_the_pending_touch_snapshot() {
     s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.room_size", "value": -6.0, "time": sec(4.0)})).unwrap();
     s.execute("mixer.release", json!({"strip": "A1", "lane": "fx.0.room_size", "cancel": true, "time": sec(5.0)})).unwrap();
     assert!(s.previews.live.get(id, "fx.0.room_size").is_none(), "the obsolete touch value was restored as a live hold");
+    assert_no_touch_reported(&mut s);
 }
