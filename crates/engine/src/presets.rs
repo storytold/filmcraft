@@ -8,8 +8,10 @@
 //!   Saving with `keyframes: "none"` stores every parameter as its value at the playhead.
 //! - **Geometry.** Point parameters and mask paths are in clip pixels; they are scaled by the
 //!   target / source frame-size ratio so a preset made on 4K media lands in the same place on HD.
-//! - **Intrinsic effects** (Motion, Opacity, Time Remapping) replace the target clip's own instance;
-//!   standard effects are added at the end of the clip's effects, like `effects.apply`.
+//! - **Intrinsic effects** (Motion, Opacity, Time Remapping) replace the target clip's own instance,
+//!   which keeps the settings and masks the preset leaves alone (a value at its default, without
+//!   keyframes, counts as left alone); standard effects are added at the end of the clip's effects,
+//!   like `effects.apply`.
 //! - **Library.** Built-in presets are authored in code ([`builtin_presets`]); user presets persist
 //!   in `<data dir>/effect-presets.json`. Preset files (export/import) are JSON:
 //!   `{"format": "filmcraft.effect-presets", "version": 1, "presets": [EffectPreset…]}`.
@@ -828,16 +830,59 @@ fn merge_keyframes(new: &mut EffectInstance, old: &EffectInstance) {
     }
 }
 
+/// The parameters that together give Motion's size.
+const SIZE_PARAMS: [&str; 3] = ["scale", "scale_width", "uniform_scale"];
+
+/// Keep `old`'s settings the intrinsic preset effect `new` leaves alone: a parameter the preset
+/// neither animates nor moves from its default (an Opacity blend mode under Fade In, a Motion
+/// position left "auto" or out by a scale-only preset) keeps the clip's value, and the clip's masks
+/// stay when the preset brings none. Motion's [`SIZE_PARAMS`] go together: a preset that sets one
+/// of them sets the size, so all three are the preset's. Position says where the anchor point lands,
+/// so a preset that sets or keyframes it brings its anchor too ("auto" = centred). `new` comes with its points unresolved,
+/// so an "auto" point is told from one the preset sets; the preset's own points are then placed in
+/// `frame` like [`resolve_new_points`] does.
+fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance, frame: (u32, u32)) {
+    let def = new.def();
+    // what the preset leaves alone: parameters it does not carry, and ones it keeps at the default
+    let alone = |id: &str| new.params.get(id).is_none_or(|p| p.keyframes.is_empty() && def.and_then(|d| d.param(id)).is_some_and(|q| q.default == p.value));
+    // PiP's 35 % scale keeps Uniform Scale at its default: the clip's own "off" and Scale Width
+    // would leave the width as it was
+    let sets_size = SIZE_PARAMS.iter().any(|id| !alone(id));
+    // the clip's own anchor under the preset's position would put the picture somewhere else
+    let places = !alone("position");
+    let of_preset = |id: &str| (sets_size && SIZE_PARAMS.contains(&id)) || (places && id == "anchor");
+    let keep: Vec<String> = old.params.keys().filter(|id| alone(id) && !of_preset(id)).cloned().collect();
+    if sets_size {
+        // one the preset does not carry is at its default, not missing
+        for q in def.into_iter().flat_map(|d| &d.params).filter(|q| SIZE_PARAMS.contains(&q.id)) {
+            new.params.entry(q.id.to_string()).or_insert_with(|| Param::new(q.default.clone()));
+        }
+    }
+    resolve_new_points(std::slice::from_mut(new), frame, frame);
+    for id in keep {
+        if let Some(o) = old.params.get(&id) {
+            new.params.insert(id, o.clone());
+        }
+    }
+    if new.masks.is_empty() {
+        new.masks = old.masks.clone();
+    }
+}
+
 /// Put preset effects on a clip: intrinsic ones replace the clip's instance (keeping its keyframes
-/// outside the span the preset animates), others are added at the end, like `effects.apply`.
-pub fn put_effects(it: &mut TrackItem, effects: Vec<EffectInstance>) {
+/// outside the span the preset animates and the settings the preset leaves alone), others are
+/// added at the end, like `effects.apply`. The effects come with their "auto" points unresolved:
+/// they are placed here in the sequence `frame` or the clip's `source` picture.
+pub fn put_effects(it: &mut TrackItem, effects: Vec<EffectInstance>, frame: (u32, u32), source: (u32, u32)) {
     for mut e in effects {
         let intrinsic = e.def().is_some_and(|d| d.intrinsic);
         if intrinsic && let Some(slot) = it.effects.iter_mut().find(|x| x.effect == e.effect) {
             merge_keyframes(&mut e, slot);
+            keep_clip_settings(&mut e, slot, frame);
             *slot = e;
             continue;
         }
+        resolve_new_points(std::slice::from_mut(&mut e), frame, source);
         it.effects.push(e);
     }
 }
@@ -983,13 +1028,12 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let mut fx: Vec<_> = instantiate(&preset, it, size)
+                let fx: Vec<_> = instantiate(&preset, it, size)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
-                resolve_new_points(&mut fx, frame, size);
                 if !fx.is_empty() {
-                    put_effects(it, fx);
+                    put_effects(it, fx, frame, size);
                     n += 1;
                 }
             }
@@ -1051,7 +1095,6 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         .into_iter()
         .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
         .collect();
-    resolve_new_points(&mut effects, frame, size);
     let Some(pos) = effects.iter().position(|e| e.effect == effect) else {
         return Err(bad("presets.applyEffect", format!("the preset `{name}` has no {effect_name} effect")));
     };
@@ -1185,9 +1228,14 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Keyframes outside the span the preset animates belong to the effect it replaces.
         merge_keyframes(&mut replacement, &*slot);
+        if replacement.def().is_some_and(|d| d.intrinsic) {
+            keep_clip_settings(&mut replacement, &*slot, frame);
+        } else {
+            resolve_new_points(std::slice::from_mut(&mut replacement), frame, size);
+        }
         *slot = replacement;
         slot.enabled = enabled;
-        put_effects(it, batch.collect());
+        put_effects(it, batch.collect(), frame, size);
         Ok(())
     })?;
     Ok(json!({"applied": 1, "added": extra}))

@@ -962,7 +962,10 @@ Keyframe times are relative to the in point of the clip the preset was saved fro
 (`source_duration` is that clip's media length in ticks). Applying re-times them: `Scale` stretches
 them over the target clip, `AnchorToIn` / `AnchorToOut` keep their distance from the target's in /
 out point. Point parameters, mask paths, feather and expansion are scaled by the target / source
-frame-size ratio. Intrinsic effects (Motion, Opacity…) replace the clip's own instance; other
+frame-size ratio. Intrinsic effects (Motion, Opacity…) replace the clip's own instance, which keeps
+the clip's settings and masks the preset leaves alone: a value at its default, without keyframes,
+counts as left alone, Motion's Scale, Scale Width and Uniform Scale are taken together, and a preset
+that sets or keyframes Position brings its Anchor Point with it (centred when it sets none). Other
 effects are added. Applying is one undo step; saving, renaming, deleting and importing change the
 library, not the project, and are not undoable. Files with another `format`, a newer `version` or
 unknown effect ids are refused.
