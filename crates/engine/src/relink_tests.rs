@@ -446,8 +446,8 @@ fn replace_footage_undo_is_named_for_the_command() {
     let forced = json!({"item": items[0].0, "path": b.to_string_lossy(), "force": true, "relinkOthers": false});
     s.execute("media.relink", forced).unwrap();
     let linked = s.execute("edit.undo", json!({})).unwrap()["undone"].clone();
-    assert_ne!(replaced, linked, "the two commands name their undo steps apart");
-    assert!(replaced.as_str().is_some_and(|label| label.contains("Replace")), "{replaced}");
+    assert_eq!(replaced, json!("Replace Footage"));
+    assert_eq!(linked, json!("Link Media"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
