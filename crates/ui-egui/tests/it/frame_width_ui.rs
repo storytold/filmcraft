@@ -159,6 +159,21 @@ fn the_maximize_keys_three_times_maximize_the_timeline_again() {
     }
 }
 
+/// Restoring with the keys of the whole maximize leaves the focus on its panel also with a control of the Program monitor
+/// in focus: the next press maximizes that panel again, not the one drawn where the control was.
+#[test]
+fn the_maximize_keys_keep_the_focus_with_a_program_control_in_focus() {
+    for held in [egui::Modifiers::SHIFT, egui::Modifiers::NONE] {
+        let mut d = Driver::demo();
+        d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle"))).focus();
+        d.frames(3);
+        for maximized in [json!("Program"), Value::Null, json!("Program")] {
+            d.press_backtick(held);
+            assert_eq!(d.state(), json!(["Program", maximized, false]), "{held:?}");
+        }
+    }
+}
+
 /// Key focus that moves in the frame after a maximize, before the layout has settled, still moves the focused panel once
 /// it has: the next key acts on the panel that has the keys.
 #[test]
