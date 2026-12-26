@@ -216,6 +216,9 @@ fn otio_keeps_clip_playback_and_audio_settings() {
     use filmcraft_project::{AudioType, EssentialSound, FieldOptions, FieldProcessing, TimeInterpolation};
 
     let (mut p, s) = project();
+    let source = p.sequence(s).unwrap().audio_tracks[0].items[0].item;
+    let streams = &mut p.item_mut(source).unwrap().as_media_mut().unwrap().info.audio_streams;
+    streams.push(streams[0].clone());
     let seq = p.sequence_mut(s).unwrap();
     let video = &mut seq.video_tracks[0].items[0];
     video.frame_hold = Some(video.source_in);
@@ -228,7 +231,8 @@ fn otio_keeps_clip_playback_and_audio_settings() {
     audio.audio_stream = 1;
     audio.essential = Some(EssentialSound::new(AudioType::Dialogue));
 
-    let (imp, _, _) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    let (imp, _, report) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    assert!(!report.has_warnings(), "{report}");
     let before = p.sequence(s).unwrap();
     let after = imp.project.sequence(only_seq(&imp)).unwrap();
     let held = &after.video_tracks[0].items[0];
@@ -239,6 +243,16 @@ fn otio_keeps_clip_playback_and_audio_settings() {
     assert!(sound.maintain_pitch);
     assert_eq!(sound.audio_stream, 1);
     assert_eq!(sound.essential, before.audio_tracks[0].items[0].essential);
+}
+
+#[test]
+fn otio_warns_when_the_saved_audio_stream_is_missing_from_the_media_description() {
+    let (mut p, s) = project();
+    p.sequence_mut(s).unwrap().audio_tracks[0].items[0].audio_stream = 1;
+    let (imp, _, report) = roundtrip(&p, s, Format::Otio, &ExportOptions::default());
+    // A relink may restore the missing stream. Don't silently switch to a different language.
+    assert_eq!(imp.project.sequence(only_seq(&imp)).unwrap().audio_tracks[0].items[0].audio_stream, 1);
+    assert!(report.warnings().any(|w| w.message.contains("audio stream") && w.message.contains("silent")), "{report}");
 }
 
 #[test]

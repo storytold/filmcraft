@@ -955,6 +955,15 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     let imported = result.map_err(convert_error)?;
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     report_surround71(&imported.project, report);
+    // OTIO describes the source without opening it. A later relink can restore a missing
+    // stream, so keep the choice and warn instead of silently switching languages.
+    for seq in project.sequences().filter_map(|item| item.as_sequence()) {
+        for clip in seq.audio_tracks.iter().flat_map(|track| &track.items) {
+            if clip.audio_stream != 0 && project.resolve_media(clip.item).is_some_and(|(_, m, _)| clip.audio_stream >= m.info.audio_streams.len()) {
+                report.warn("The saved audio stream is missing from the OTIO media description. The clip may be silent until you relink the media.");
+            }
+        }
+    }
     for id in &imported.sequences {
         merge_otio_palette(&mut project, imported.project.items.get(id).and_then(|item| legacy_or_ext(&item.ext)).as_ref(), report);
     }
