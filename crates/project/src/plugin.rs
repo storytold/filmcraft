@@ -449,6 +449,17 @@ fn variants() -> &'static Mutex<HashMap<String, Vec<(PluginDescriptor, &'static 
     V.get_or_init(Default::default)
 }
 
+/// The descriptor definition `def` was made from (its defaults and ranges are that descriptor's),
+/// whatever a rescan has published since; `None` for a built-in effect.
+pub(crate) fn descriptor_of_def(def: &EffectDef) -> Option<PluginDescriptor> {
+    if !is_plugin_id(def.id) {
+        return None;
+    }
+    let made =
+        variants().lock().unwrap_or_else(|e| e.into_inner()).get(def.id).and_then(|v| v.iter().find(|(_, d)| std::ptr::eq(*d, def)).map(|(p, _)| p.clone()));
+    made.or_else(|| descriptor(def.id))
+}
+
 /// The definition for `d`, leaked once per distinct descriptor.
 fn define(d: &PluginDescriptor) -> &'static EffectDef {
     let id = d.effect_id();
@@ -745,6 +756,23 @@ mod tests {
         assert!(missing_reason(&id, None).is_none(), "the new entry is not marked failed");
         set_failure_at(&id, generation(), Some("it did not start".into()));
         assert!(missing_reason(&id, None).is_some(), "a start under the current list is recorded");
+        set_scanned(Vec::new());
+    }
+
+    #[test]
+    fn an_instance_carries_the_descriptor_its_defaults_come_from() {
+        let _turn = turn();
+        let old = gain("snapshot");
+        set_scanned(vec![old.clone()]);
+        let def = crate::find_effect(&old.effect_id()).unwrap();
+        // a rescan publishes another version while the definition is held
+        let mut new = old.clone();
+        new.params[0].min = 0.0;
+        new.params[0].max = 1.0;
+        new.params[0].default = 0.5;
+        set_scanned(vec![new]);
+        let inst = def.instance();
+        assert_eq!(inst.plugin.as_deref(), Some(&old), "the descriptor of the defaults");
         set_scanned(Vec::new());
     }
 }

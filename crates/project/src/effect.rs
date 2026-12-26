@@ -112,7 +112,9 @@ impl EffectDef {
             essential: false,
             layer: None,
             analysis: None,
-            plugin: crate::plugin::descriptor(self.id).map(Box::new),
+            // the descriptor this definition was made from: a rescan meanwhile may have published
+            // another, with other ranges than the defaults above
+            plugin: crate::plugin::descriptor_of_def(self).map(Box::new),
         }
     }
 }
