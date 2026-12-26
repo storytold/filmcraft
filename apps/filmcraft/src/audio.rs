@@ -580,11 +580,8 @@ impl PlayClock {
             return regular;
         }
         let current = self.burst_frames.load(Ordering::SeqCst);
-        let burst = if current != 0 && u128::from(gap_ns) * u128::from(rate) * 2 < u128::from(frames) * NS_PER_S {
-            current.saturating_add(frames)
-        } else {
-            frames
-        };
+        let burst =
+            if current != 0 && u128::from(gap_ns) * u128::from(rate) * 2 < u128::from(frames) * NS_PER_S { current.saturating_add(frames) } else { frames };
         self.burst_frames.store(burst, Ordering::SeqCst);
         let capped = burst.min(rate / 10);
         let largest = self.largest_burst_frames.fetch_max(capped, Ordering::SeqCst).max(capped);
