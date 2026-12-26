@@ -175,10 +175,35 @@ fn int(v: impl Into<i64>) -> i32 {
     v.into() as i32
 }
 
-fn hex(cid: &[u8; 16]) -> String {
-    cid.iter().map(|b| format!("{b:02X}")).collect()
+/// The GUID byte swap: the first 4-byte group reversed, the next two 2-byte groups swapped (it
+/// undoes itself).
+fn guid_swap(cid: &[u8; 16]) -> [u8; 16] {
+    let mut out = *cid;
+    out[..4].reverse();
+    out.swap(4, 5);
+    out.swap(6, 7);
+    out
 }
 
+/// A class id in the order of its four 32-bit words, most significant byte first, whatever the
+/// platform: Windows VST3 (COM-compatible) keeps the first words in memory little-endian, the
+/// others in that order, so a project names the same plug-in on every system.
+fn canonical_cid(native: &[u8; 16]) -> [u8; 16] {
+    if cfg!(windows) { guid_swap(native) } else { *native }
+}
+
+/// The class id of `canonical` as this platform's modules lay it out (the inverse of
+/// [`canonical_cid`]).
+fn native_cid(canonical: &[u8; 16]) -> [u8; 16] {
+    canonical_cid(canonical)
+}
+
+/// A class id as it is saved (canonical order, upper-case hex).
+fn hex(native: &[u8; 16]) -> String {
+    canonical_cid(native).iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// The class id saved as `s`, in this platform's order.
 fn parse_hex(s: &str) -> Option<[u8; 16]> {
     if s.len() != 32 || !s.is_ascii() {
         return None;
@@ -187,7 +212,7 @@ fn parse_hex(s: &str) -> Option<[u8; 16]> {
     for (i, o) in out.iter_mut().enumerate() {
         *o = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
     }
-    Some(out)
+    Some(native_cid(&out))
 }
 
 // ------------------------------------------------------------------ modules
@@ -327,6 +352,38 @@ fn open_library(bundle: &Path, exe: &Path) -> Result<libloading::Library, String
     }
 }
 
+/// The module's plug-in factory.
+fn factory_of(lib: &libloading::Library) -> Result<ComPtr<IPluginFactory>, String> {
+    type GetFactory = unsafe extern "system" fn() -> *mut IPluginFactory;
+    // SAFETY: `GetPluginFactory` is the VST3 module export with this signature.
+    let get = unsafe { lib.get::<GetFactory>(b"GetPluginFactory\0") }.map_err(|e| with_reason(&e))?;
+    // SAFETY: the module entry has run; the call returns a factory with one reference for us.
+    let raw = unsafe { get() };
+    // SAFETY: `raw` is null or a valid factory whose reference we now own.
+    unsafe { ComPtr::from_raw(raw) }.ok_or_else(|| "the module has no plug-in factory".to_string())
+}
+
+/// The module exit that pairs with the entry `open_library` called (`ModuleExit`, `ExitDll`,
+/// `bundleExit`), for a module that is unloaded again.
+fn module_exit(lib: &libloading::Library) {
+    type Exit = unsafe extern "C" fn() -> bool;
+    let names: &[&[u8]] = if cfg!(windows) {
+        &[b"ExitDll\0"]
+    } else if cfg!(target_os = "macos") {
+        &[b"bundleExit\0", b"BundleExit\0"]
+    } else {
+        &[b"ModuleExit\0"]
+    };
+    for name in names {
+        // SAFETY: the VST3-mandated exit of this platform, which takes no argument and returns a bool.
+        if let Ok(f) = unsafe { lib.get::<Exit>(name) } {
+            // SAFETY: called once, after the entry and before the library is unloaded.
+            unsafe { f() };
+            return;
+        }
+    }
+}
+
 fn load(bundle: &Path) -> Result<Arc<Module>, String> {
     let mut list = modules().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, m)) = list.iter().find(|(p, _)| p == bundle) {
@@ -337,13 +394,14 @@ fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         return Err(format!("no module binary at {}", exe.display()));
     }
     let lib = open_library(bundle, &exe)?;
-    type GetFactory = unsafe extern "system" fn() -> *mut IPluginFactory;
-    // SAFETY: `GetPluginFactory` is the VST3 module export with this signature.
-    let get = unsafe { lib.get::<GetFactory>(b"GetPluginFactory\0") }.map_err(|e| with_reason(&e))?;
-    // SAFETY: the module entry has run; the call returns a factory with one reference for us.
-    let raw = unsafe { get() };
-    // SAFETY: `raw` is null or a valid factory whose reference we now own.
-    let factory = unsafe { ComPtr::from_raw(raw) }.ok_or("the module has no plug-in factory")?;
+    let factory = match factory_of(&lib) {
+        Ok(f) => f,
+        Err(e) => {
+            // the module entry ran: its exit runs before the library is unloaded
+            module_exit(&lib);
+            return Err(e);
+        }
+    };
     let module = Arc::new(Module { factory, _lib: lib });
     list.push((bundle.to_path_buf(), Arc::clone(&module)));
     Ok(module)
@@ -847,8 +905,18 @@ fn main_buses(component: &ComPtr<IComponent>) -> (u32, u32) {
     (count(int(BusDirections_::kInput)), count(int(BusDirections_::kOutput)))
 }
 
+/// The thread VST3's UI-thread calls are made on: loading modules, creating, initialising,
+/// configuring, activating and terminating components (the SDK's "UI-thread" calls). Processing,
+/// and `setProcessing`, stay on the renderer's threads.
+static UI: crate::ui_thread::UiThread = crate::ui_thread::UiThread::new("vst3-main");
+
 /// The audio effects in one `.vst3` bundle or file.
 pub(crate) fn scan(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
+    let bundle = bundle.to_path_buf();
+    UI.run(move || scan_here(&bundle)).unwrap_or_else(|| Err("the scan failed".into()))
+}
+
+fn scan_here(bundle: &Path) -> Result<Vec<PluginDescriptor>, String> {
     let module = load(bundle)?;
     let mut out = Vec::new();
     for class in module.classes() {
@@ -896,11 +964,22 @@ fn arrangement(channels: u32) -> SpeakerArrangement {
     }
 }
 
-/// A running component.
-struct Vst3Instance {
+/// A component and what it was given; moved to the UI thread for the calls made there.
+struct Parts {
     component: ComPtr<IComponent>,
     processor: ComPtr<IAudioProcessor>,
     _host: ComWrapper<HostContext>,
+}
+
+// SAFETY: moved between threads, never shared; each call is made on the thread VST3 allows it on.
+unsafe impl Send for Parts {}
+
+/// A running component.
+struct Vst3Instance {
+    /// `None` only while dropping.
+    parts: Option<Parts>,
+    /// `setProcessing(true)` was sent (by the thread that processes).
+    processing: bool,
     changes: ComWrapper<Changes>,
     out_changes: ComWrapper<Changes>,
     /// Parameter ids by descriptor index.
@@ -921,6 +1000,12 @@ struct Vst3Instance {
 unsafe impl Send for Vst3Instance {}
 
 pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
+    let d = d.clone();
+    UI.run(move || instantiate_here(&d, sample_rate, channels, max_block)).unwrap_or_else(|| Err("starting the plug-in failed".into()))
+}
+
+/// Creates, configures and activates the component (on the UI thread).
+fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
     let cid = parse_hex(&d.uid).ok_or("bad class id")?;
     let module = load(Path::new(&d.path))?;
     let host = ComWrapper::new(HostContext);
@@ -970,8 +1055,7 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
         unsafe { component.terminate() };
         return Err("the plug-in did not start".into());
     }
-    // SAFETY: active component; `setProcessing` may answer kNotImplemented, which is fine.
-    unsafe { processor.setProcessing(1) };
+    // (`setProcessing` comes from the thread that processes, before its first block)
     // SAFETY: active processor.
     let latency = unsafe { processor.getLatencySamples() } as usize;
     let n = d.params.len();
@@ -985,9 +1069,8 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
     context.timeSigNumerator = 4;
     context.timeSigDenominator = 4;
     let mut inst = Vst3Instance {
-        component,
-        processor,
-        _host: host,
+        parts: Some(Parts { component, processor, _host: host }),
+        processing: false,
         changes: ComWrapper::new(Changes::new(n)),
         out_changes: ComWrapper::new(Changes::new(n.max(64))),
         ids,
@@ -1018,6 +1101,12 @@ impl PluginInstance for Vst3Instance {
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(self.ins.first().map_or(0, Vec::len));
         if n == 0 || channels.is_empty() {
             return;
+        }
+        let Some(parts) = &self.parts else { return };
+        if !self.processing {
+            // SAFETY: an active component; `setProcessing` may answer kNotImplemented, which is fine.
+            unsafe { parts.processor.setProcessing(1) };
+            self.processing = true;
         }
         let last = channels.len() - 1;
         for (i, buf) in self.ins.iter_mut().enumerate() {
@@ -1055,7 +1144,7 @@ impl PluginInstance for Vst3Instance {
         };
         // SAFETY: an active processor; every pointer in `data` points at buffers and objects this
         // instance owns, valid for `n` frames, for the duration of the call.
-        let r = unsafe { self.processor.process(&mut data) };
+        let r = unsafe { parts.processor.process(&mut data) };
         self.changes.clear();
         self.position += n as i64;
         if r != kResultOk && r != kResultFalse {
@@ -1072,13 +1161,21 @@ impl PluginInstance for Vst3Instance {
     }
 
     fn reset(&mut self) {
-        // SAFETY: an active instance: stopping and starting it again drops what it holds.
-        unsafe {
-            self.processor.setProcessing(0);
-            self.component.setActive(0);
-            self.component.setActive(1);
-            self.processor.setProcessing(1);
+        let Some(parts) = self.parts.take() else { return };
+        if self.processing {
+            // SAFETY: a processing instance, stopped by the thread that processed.
+            unsafe { parts.processor.setProcessing(0) };
+            self.processing = false;
         }
+        // deactivating and activating again drops what it holds (on the UI thread)
+        self.parts = UI.run(move || {
+            // SAFETY: an active, stopped component.
+            unsafe {
+                parts.component.setActive(0);
+                parts.component.setActive(1);
+            }
+            parts
+        });
         self.position = 0;
         // values sent before stay in effect: the plug-in keeps its parameters across activation
     }
@@ -1090,12 +1187,20 @@ impl PluginInstance for Vst3Instance {
 
 impl Drop for Vst3Instance {
     fn drop(&mut self) {
-        // SAFETY: an initialised, active instance being shut down in the order the spec requires.
-        unsafe {
-            self.processor.setProcessing(0);
-            self.component.setActive(0);
-            self.component.terminate();
+        let Some(parts) = self.parts.take() else { return };
+        if self.processing {
+            // SAFETY: a processing instance, stopped by the thread that processed.
+            unsafe { parts.processor.setProcessing(0) };
         }
+        // deactivated, terminated and released on the UI thread, in the order the spec requires
+        let _ = UI.run(move || {
+            // SAFETY: an initialised, active, stopped component, shut down once.
+            unsafe {
+                parts.component.setActive(0);
+                parts.component.terminate();
+            }
+            drop(parts);
+        });
     }
 }
 
@@ -1108,6 +1213,17 @@ mod tests {
         let cid = [0x5C, 0x0A, 0x1D, 0, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x66, 0x66];
         assert_eq!(parse_hex(&hex(&cid)), Some(cid));
         assert_eq!(parse_hex("xyz"), None);
+    }
+
+    #[test]
+    fn class_ids_are_saved_in_the_same_order_on_every_platform() {
+        // the bindings lay a class id out per platform (Windows: COM order)
+        let native = tuid_bytes(&vst3::uid(0x4643_5447, 0x1122_3344, 0x5566_7788, 0x99AA_BBCC));
+        assert_eq!(hex(&native), "464354471122334455667788".to_string() + "99AABBCC");
+        assert_eq!(parse_hex(&hex(&native)), Some(native));
+        let swapped = guid_swap(&native);
+        assert_eq!(guid_swap(&swapped), native, "the swap undoes itself");
+        assert_eq!(&swapped[..8], &[native[3], native[2], native[1], native[0], native[5], native[4], native[7], native[6]]);
     }
 
     #[test]

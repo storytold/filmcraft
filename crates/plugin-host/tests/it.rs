@@ -317,6 +317,43 @@ fn clap_main_thread_calls_run_on_one_thread_and_requested_callbacks_arrive() {
 }
 
 #[test]
+#[allow(unsafe_code)]
+fn vst3_lifecycle_calls_run_on_one_thread_and_processing_on_the_callers() {
+    let _turn = turn();
+    let (root, report) = scanned("vst3-threads");
+    let d = find(&report, PluginFormat::Vst3).clone();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    // started on one worker, processed and dropped on another (as the renderer's pool does)
+    let id = d.params[0].id.clone();
+    let e = effect(&d, &[(&id, 0.25)]);
+    let fx = std::thread::spawn(move || running(&e)).join().unwrap();
+    let lowered = std::thread::spawn(move || {
+        let mut fx = fx;
+        let l = level(&mut fx);
+        drop(fx);
+        l
+    })
+    .join()
+    .unwrap();
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "it ran: {lowered:.2} dB");
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join(format!("vst3/FilmCraft/Test Gain.vst3/Contents/{}-linux/Test Gain.so", std::env::consts::ARCH))) }
+        .unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let thread_of = unsafe { lib.get::<extern "C" fn(u32) -> usize>(b"filmcraft_fixture_vst3_thread\0") }.unwrap();
+    let ui = thread_of(0);
+    assert_ne!(ui, 0);
+    for call in 1..4 {
+        assert_eq!(thread_of(call), ui, "call {call} ran on the VST3 UI thread");
+    }
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+    }
+    // SAFETY: always callable.
+    assert_ne!(ui, unsafe { pthread_self() }, "not the test's thread");
+}
+
+#[test]
 #[allow(unsafe_code)] // the fixture's switch for its bus width, through its export
 fn a_vst3_plugin_with_wider_main_buses_is_refused_not_truncated() {
     let _turn = turn();

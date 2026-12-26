@@ -161,5 +161,7 @@ mod folders;
 #[cfg(not(target_arch = "wasm32"))]
 mod lv2;
 #[cfg(not(target_arch = "wasm32"))]
+mod ui_thread;
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 mod vst3;

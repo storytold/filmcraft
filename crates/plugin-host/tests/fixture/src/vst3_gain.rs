@@ -22,6 +22,25 @@ pub extern "C" fn filmcraft_fixture_vst3_channels(n: i32) {
     MAIN_CHANNELS.store(n, Ordering::SeqCst);
 }
 
+extern "C" {
+    fn pthread_self() -> usize;
+}
+
+/// The thread of the last component initialize, setupProcessing, setActive and terminate call.
+static CALLED_ON: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
+
+fn record(call: usize) {
+    // SAFETY: always callable.
+    CALLED_ON[call].store(unsafe { pthread_self() }, Ordering::SeqCst);
+}
+
+/// For the host's tests: the thread (`pthread_self`) of the last call of kind `call` (0
+/// initialize, 1 setupProcessing, 2 setActive, 3 terminate), 0 when there was none.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_vst3_thread(call: u32) -> usize {
+    CALLED_ON.get(call as usize).map_or(0, |c| c.load(Ordering::SeqCst))
+}
+
 fn copy_cstring(src: &str, dst: &mut [c_char]) {
     let c_string = CString::new(src).unwrap_or_else(|_| CString::default());
     let bytes = c_string.as_bytes_with_nul();
@@ -83,10 +102,12 @@ impl GainProcessor {
 
 impl IPluginBaseTrait for GainProcessor {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        record(0);
         kResultOk
     }
 
     unsafe fn terminate(&self) -> tresult {
+        record(3);
         kResultOk
     }
 }
@@ -178,6 +199,7 @@ impl IComponentTrait for GainProcessor {
     }
 
     unsafe fn setActive(&self, _state: TBool) -> tresult {
+        record(2);
         kResultOk
     }
 
@@ -249,6 +271,7 @@ impl IAudioProcessorTrait for GainProcessor {
     }
 
     unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+        record(1);
         kResultOk
     }
 
