@@ -198,88 +198,101 @@ impl FilmcraftApp {
         let Some(view) = source_view(&self.session, item) else { return };
         let Some(audio) = self.audio.as_mut() else { return };
 
-        let sr = audio.sample_rate();
+        let mut sr = audio.sample_rate();
         if sr == 0 || audio.channels() == 0 {
             self.ui.status = "Source audio output has an invalid sample rate or channel count".into();
             return;
         }
         let Some(pi) = self.session.project.item(view.media) else { return };
-        let fill: Box<dyn FnMut(&mut [f32], usize) + Send> = match &pi.kind {
-            ItemKind::Media(media) => {
-                if !media.info.has_audio() {
+        // as in `start_audio`: an output that opens at another rate than the mix was made for gets a new mix, once
+        for again in [true, false] {
+            let fill: Box<dyn FnMut(&mut [f32], usize) + Send> = match &pi.kind {
+                ItemKind::Media(media) => {
+                    if !media.info.has_audio() {
+                        audio.stop();
+                        self.source_playback.clock.audio_retry_at = 0.0;
+                        return;
+                    }
+                    // A seek gets its own failure slot: a late callback from the old stream cannot stop it.
+                    self.source_playback.failure = Arc::new(Mutex::new(None));
+                    let failure = self.source_playback.failure.clone();
+                    let end = self
+                        .source_playback
+                        .clock
+                        .stop_at
+                        .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end })
+                        .to_units_floor(i64::from(sr));
+                    let failed = move |e: String| {
+                        *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Source audio decoding failed: {e}"));
+                    };
+                    let Some(mix) = media_mix(&self.session, view.media, media, end, sr, failed) else {
+                        self.ui.status = "Source audio is unavailable: check Link Media".into();
+                        return;
+                    };
+
+                    let cursor = self.session.state.source_playhead.to_units_floor(i64::from(sr));
+
                     audio.stop();
-                    self.source_playback.clock.audio_retry_at = 0.0;
-                    return;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
+                    #[cfg(target_arch = "wasm32")]
+                    let fill = {
+                        let (mut mix, mut cursor) = (mix, cursor);
+                        Box::new(move |buf: &mut [f32], ch: usize| {
+                            mix(cursor, buf, ch);
+                            cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));
+                        })
+                    };
+                    fill
                 }
-                // A seek gets its own failure slot: a late callback from the old stream cannot stop it.
-                self.source_playback.failure = Arc::new(Mutex::new(None));
-                let failure = self.source_playback.failure.clone();
-                let end = self
-                    .source_playback
-                    .clock
-                    .stop_at
-                    .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end })
-                    .to_units_floor(i64::from(sr));
-                let failed = move |e: String| {
-                    *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Source audio decoding failed: {e}"));
-                };
-                let Some(mix) = media_mix(&self.session, view.media, media, end, sr, failed) else {
-                    self.ui.status = "Source audio is unavailable: check Link Media".into();
-                    return;
-                };
+                ItemKind::Sequence(seq) => {
+                    if seq.audio_tracks.iter().all(|t| t.items.is_empty()) {
+                        audio.stop();
+                        self.source_playback.clock.audio_retry_at = 0.0;
+                        return;
+                    }
+                    let Some((mix_rate, mix)) = shuttle::mix(&self.session, item, sr, self.source_playback.clock.speed) else {
+                        audio.stop();
+                        self.source_playback.clock.audio_retry_at = 0.0;
+                        return;
+                    };
+                    let cursor = self.session.state.source_playhead.to_units_floor(i64::from(mix_rate));
 
-                let cursor = self.session.state.source_playhead.to_units_floor(i64::from(sr));
-
-                audio.stop();
-                #[cfg(not(target_arch = "wasm32"))]
-                let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
-                #[cfg(target_arch = "wasm32")]
-                let fill = {
-                    let (mut mix, mut cursor) = (mix, cursor);
-                    Box::new(move |buf: &mut [f32], ch: usize| {
-                        mix(cursor, buf, ch);
-                        cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));
-                    })
-                };
-                fill
-            }
-            ItemKind::Sequence(seq) => {
-                if seq.audio_tracks.iter().all(|t| t.items.is_empty()) {
                     audio.stop();
-                    self.source_playback.clock.audio_retry_at = 0.0;
-                    return;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
+                    #[cfg(target_arch = "wasm32")]
+                    let fill = {
+                        let (mut mix, mut cursor) = (mix, cursor);
+                        Box::new(move |buf: &mut [f32], ch: usize| {
+                            mix(cursor, buf, ch);
+                            cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));
+                        })
+                    };
+                    fill
                 }
-                let Some((mix_rate, mix)) = shuttle::mix(&self.session, item, sr, self.source_playback.clock.speed) else {
+                _ => return,
+            };
+            match audio.start(fill) {
+                Ok(rate) if rate != sr => {
                     audio.stop();
+                    if again {
+                        sr = rate;
+                        continue;
+                    }
+                    log::warn!("the audio output keeps changing its sample rate");
+                    self.source_playback.clock.audio_retry_at = now + AUDIO_RETRY_S;
+                }
+                Ok(_) => {
+                    self.source_playback.clock.audio_clock = true;
                     self.source_playback.clock.audio_retry_at = 0.0;
-                    return;
-                };
-                let cursor = self.session.state.source_playhead.to_units_floor(i64::from(mix_rate));
-
-                audio.stop();
-                #[cfg(not(target_arch = "wasm32"))]
-                let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
-                #[cfg(target_arch = "wasm32")]
-                let fill = {
-                    let (mut mix, mut cursor) = (mix, cursor);
-                    Box::new(move |buf: &mut [f32], ch: usize| {
-                        mix(cursor, buf, ch);
-                        cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));
-                    })
-                };
-                fill
+                }
+                Err(e) => {
+                    self.ui.status = format!("Source audio output failed: {e}");
+                    self.source_playback.clock.audio_retry_at = now + AUDIO_RETRY_S;
+                }
             }
-            _ => return,
-        };
-        match audio.start(fill) {
-            Ok(_) => {
-                self.source_playback.clock.audio_clock = true;
-                self.source_playback.clock.audio_retry_at = 0.0;
-            }
-            Err(e) => {
-                self.ui.status = format!("Source audio output failed: {e}");
-                self.source_playback.clock.audio_retry_at = now + AUDIO_RETRY_S;
-            }
+            return;
         }
     }
 

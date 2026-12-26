@@ -10,7 +10,7 @@
 //! opening a WASAPI stream can take 0.5-1 s and a playhead drag cannot wait for it (#2633).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -615,12 +615,14 @@ const RELEASE_WAIT: Duration = Duration::from_millis(250);
 /// the device.
 pub struct CpalScrubOut {
     tx: Sender<ScrubCmd>,
-    /// The rate the grain is mixed at, read off the device's configuration without opening it.
-    rate: u32,
+    /// The rate the grain is mixed at: read off the device's configuration without opening it, and
+    /// corrected by the scrub thread when its stream opens at another one.
+    rate: Arc<AtomicU32>,
 }
 
 enum ScrubCmd {
-    Play(Fill),
+    /// Play the mixer, which was mixed for this rate.
+    Play(u32, Fill),
     Stop,
     /// Close the stream now and say so: playback opens its own next.
     Release(Sender<()>),
@@ -639,10 +641,12 @@ impl CpalScrubOut {
         rate: u32,
         hw: AudioHardwarePrefs,
         document_rate: Option<u32>,
-        open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>), String> + Send + 'static,
+        open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>, u32), String> + Send + 'static,
     ) -> Self {
         let (tx, rx) = channel();
-        if let Err(e) = std::thread::Builder::new().name("filmcraft-scrub".into()).spawn(move || run_scrub(rx, hw, document_rate, open)) {
+        let rate = Arc::new(AtomicU32::new(rate));
+        let opened_rate = rate.clone();
+        if let Err(e) = std::thread::Builder::new().name("filmcraft-scrub".into()).spawn(move || run_scrub(rx, hw, document_rate, &opened_rate, open)) {
             log::warn!("the scrub audio thread could not start: {e}");
         }
         Self { tx, rate }
@@ -657,10 +661,10 @@ impl CpalScrubOut {
 
 impl ScrubOut for CpalScrubOut {
     fn sample_rate(&self) -> u32 {
-        self.rate
+        self.rate.load(Ordering::SeqCst)
     }
-    fn play(&mut self, fill: Fill) {
-        self.send(ScrubCmd::Play(fill));
+    fn play(&mut self, rate: u32, fill: Fill) {
+        self.send(ScrubCmd::Play(rate, fill));
     }
     fn stop(&mut self) {
         self.send(ScrubCmd::Stop);
@@ -673,7 +677,7 @@ impl ScrubOut for CpalScrubOut {
         }
     }
     fn configure(&mut self, hw: &AudioHardwarePrefs, document_rate: Option<u32>) {
-        self.rate = scrub_rate(hw, document_rate);
+        self.rate.store(scrub_rate(hw, document_rate), Ordering::SeqCst);
         self.send(ScrubCmd::Configure(hw.clone(), document_rate));
     }
 }
@@ -684,11 +688,13 @@ fn run_scrub<S>(
     rx: Receiver<ScrubCmd>,
     mut hw: AudioHardwarePrefs,
     mut document_rate: Option<u32>,
-    mut open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>), String>,
+    rate: &AtomicU32,
+    mut open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>, u32), String>,
 ) {
     let mut stream: Option<S> = None;
-    // the mixer the open stream's callback runs: a new grain swaps in the current one
-    let mut slot: Option<Arc<Mutex<Fill>>> = None;
+    // the mixer the open stream's callback runs, and the stream's rate: a new grain swaps in the current one
+    let mut slot: Option<(Arc<Mutex<Fill>>, u32)> = None;
+    let silence = || -> Fill { Box::new(|buf: &mut [f32], _| buf.fill(0.0)) };
     loop {
         let cmd = if stream.is_some() {
             match rx.recv_timeout(SCRUB_KEEP) {
@@ -707,17 +713,28 @@ fn run_scrub<S>(
             }
         };
         match cmd {
-            ScrubCmd::Play(fill) => match slot.as_ref() {
-                // the stream is still warm: play this grain's mixer on it
-                Some(slot) => *slot.lock().unwrap_or_else(PoisonError::into_inner) = fill,
-                None => match open(&hw, document_rate, fill) {
-                    Ok((s, f)) => {
-                        stream = Some(s);
-                        slot = Some(f);
+            ScrubCmd::Play(mixed, fill) => {
+                // a warm stream is kept; a new one is silent until its rate is known
+                if slot.is_none() {
+                    match open(&hw, document_rate, silence()) {
+                        Ok((s, f, opened)) => {
+                            stream = Some(s);
+                            slot = Some((f, opened));
+                        }
+                        Err(e) => log::warn!("audio output unavailable for scrubbing: {e}"),
                     }
-                    Err(e) => log::warn!("audio output unavailable for scrubbing: {e}"),
-                },
-            },
+                }
+                if let Some((slot, opened)) = slot.as_ref() {
+                    let fill = if mixed == *opened {
+                        fill
+                    } else {
+                        // it would sound at the wrong speed: the next move mixes for this rate
+                        rate.store(*opened, Ordering::SeqCst);
+                        silence()
+                    };
+                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = fill;
+                }
+            }
             // the grain and the UI's linger are over; the idle timeout above closes the stream
             ScrubCmd::Stop => {}
             ScrubCmd::Release(ack) => {
@@ -747,7 +764,7 @@ fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
     })
 }
 
-fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
+fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>, u32), String> {
     let host = host(&hw.device_class);
     let dev = output_device(&host, &hw.default_output, &Mutex::new(None)).ok_or("no output device")?.device;
     let cfg = stream_config(hw, document_rate, &dev)?;
@@ -760,7 +777,7 @@ fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -
     let fill = Arc::new(Mutex::new(fill));
     let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(AtomicU64::new(0)), Arc::new(Health::default()))?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, fill))
+    Ok((stream, fill, cfg.sample_rate()))
 }
 
 #[cfg(test)]
@@ -868,7 +885,7 @@ mod tests {
         let open = move |_: &AudioHardwarePrefs, _: Option<u32>, fill: Fill| {
             let _ = gate.recv();
             let _ = log.send("opened");
-            Ok((FakeStream(log.clone()), Arc::new(Mutex::new(fill))))
+            Ok((FakeStream(log.clone()), Arc::new(Mutex::new(fill)), 48_000))
         };
         (CpalScrubOut::spawn(48_000, AudioHardwarePrefs::default(), None, open), events)
     }
@@ -885,11 +902,11 @@ mod tests {
         let (gate, receiver) = channel();
         let (mut out, events) = fake_scrub_output(receiver);
         assert_eq!(out.sample_rate(), 48_000, "the mix rate is known before the stream opens");
-        out.play(silence());
+        out.play(48_000, silence());
         assert!(events.try_recv().is_err());
         gate.send(()).unwrap();
         assert_eq!(events.recv_timeout(ms(5_000)), Ok("opened"), "the scrub thread opened it");
-        out.play(silence());
+        out.play(48_000, silence());
         out.release();
         assert_eq!(events.recv_timeout(ms(5_000)), Ok("closed"), "the second grain reused the stream");
         assert!(events.try_recv().is_err());
@@ -904,7 +921,7 @@ mod tests {
         let (mut out, events) = fake_scrub_output(receiver);
         out.release();
         assert!(events.try_recv().is_err());
-        out.play(silence());
+        out.play(48_000, silence());
         gate.send(()).unwrap();
         assert_eq!(events.recv_timeout(ms(5_000)), Ok("opened"));
         out.release();
@@ -912,12 +929,40 @@ mod tests {
 
         let (gate, receiver) = channel();
         let (mut slow, slow_events) = fake_scrub_output(receiver);
-        slow.play(silence());
+        slow.play(48_000, silence());
         slow.release();
         assert!(slow_events.try_recv().is_err());
         gate.send(()).unwrap();
         assert_eq!(slow_events.recv_timeout(ms(5_000)), Ok("opened"));
         assert_eq!(slow_events.recv_timeout(ms(5_000)), Ok("closed"), "the release closes it once it is open");
+    }
+
+    /// A device that changed its rate since it was asked opens at the new one: a grain mixed for the
+    /// old rate stays unheard, and the new rate is the one to mix for.
+    #[test]
+    fn a_scrub_stream_at_another_rate_plays_only_what_was_mixed_for_it() {
+        let (opened, slots) = channel();
+        let open = move |_: &AudioHardwarePrefs, _: Option<u32>, fill: Fill| {
+            let slot = Arc::new(Mutex::new(fill));
+            let _ = opened.send(slot.clone());
+            Ok(((), slot, 16_000))
+        };
+        let mut out = CpalScrubOut::spawn(48_000, AudioHardwarePrefs::default(), None, open);
+        let tone = || -> Fill { Box::new(|buf: &mut [f32], _| buf.fill(0.5)) };
+        let heard = |slot: &Mutex<Fill>| {
+            let mut buf = [1.0_f32; 4];
+            (*slot.lock().unwrap())(&mut buf, 2);
+            buf
+        };
+        out.play(48_000, tone());
+        let slot = slots.recv_timeout(ms(5_000)).unwrap();
+        out.release(); // returns once the grain before it was handled
+        assert_eq!(heard(&slot), [0.0; 4]);
+        assert_eq!(out.sample_rate(), 16_000);
+        out.play(16_000, tone());
+        let slot = slots.recv_timeout(ms(5_000)).unwrap();
+        out.release();
+        assert_eq!(heard(&slot), [0.5; 4]);
     }
 
     fn ms(n: u64) -> Duration {

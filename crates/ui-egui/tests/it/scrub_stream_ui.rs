@@ -39,7 +39,7 @@ impl ScrubOut for ScrubDevice {
     fn sample_rate(&self) -> u32 {
         48_000
     }
-    fn play(&mut self, fill: Fill) {
+    fn play(&mut self, _: u32, fill: Fill) {
         if !self.counts.open.swap(true, Ordering::Relaxed) {
             self.counts.plays.fetch_add(1, Ordering::Relaxed);
         }
