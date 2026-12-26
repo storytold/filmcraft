@@ -16,7 +16,9 @@ use super::lines::{LineData, item_line, track_line};
 use super::preview::shift_track;
 use crate::FilmcraftApp;
 use crate::panels::labels;
+use crate::panels::timeline_volume::ClipLaneSpec;
 use crate::panels::voiceover::{self, TrackActionData};
+use crate::state::{AudioClipLane, VideoClipLane};
 
 use crate::panels::labels::marker_color;
 
@@ -58,9 +60,11 @@ pub(super) struct Storage {
     audio_dest: Option<TrackId>,
 }
 
-struct AudioSlot {
+struct ClipSlot {
+    video: bool,
     track: usize,
     item: usize,
+    spec: ClipLaneSpec,
     line: OnceLock<Option<LineData>>,
 }
 
@@ -72,9 +76,11 @@ pub(super) struct ClipIndex {
     language: u64,
     show_names: (bool, bool),
     lanes: BTreeMap<u64, String>,
+    video_clip_lanes: BTreeMap<u64, VideoClipLane>,
+    audio_clip_lanes: BTreeMap<u64, AudioClipLane>,
     names: HashMap<u64, String>,
     track_lines: HashMap<u64, LineData>,
-    audio: HashMap<u64, AudioSlot>,
+    clips: HashMap<u64, ClipSlot>,
     ends: HashMap<TrackId, Vec<Tick>>,
 }
 
@@ -119,19 +125,46 @@ impl ClipIndex {
             && index.language == language
             && index.show_names == show_names
             && index.lanes == view.track_lanes
+            && index.video_clip_lanes == view.video_clip_lanes
+            && index.audio_clip_lanes == view.audio_clip_lanes
         {
             return index.clone();
         }
         let lanes = view.track_lanes.clone();
+        let video_clip_lanes = view.video_clip_lanes.clone();
+        let audio_clip_lanes = view.audio_clip_lanes.clone();
         let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line(app, TrackId(*k)).map(|l| (*k, l))).collect();
-        let mut audio = HashMap::new();
+        let mut clips = HashMap::new();
         for (track, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| !track_lines.contains_key(&t.id.0)) {
             for (item, it) in tr.items.iter().enumerate() {
-                audio.insert(it.id.0, AudioSlot { track, item, line: OnceLock::new() });
+                let spec = match view.audio_clip_lane(it.id) {
+                    AudioClipLane::Volume => ClipLaneSpec::AudioVolume,
+                    AudioClipLane::Panner => ClipLaneSpec::AudioPanner,
+                };
+                clips.insert(it.id.0, ClipSlot { video: false, track, item, spec, line: OnceLock::new() });
+            }
+        }
+        for (track, tr) in seq.video_tracks.iter().enumerate() {
+            for (item, it) in tr.items.iter().enumerate() {
+                if view.video_clip_lane(it.id) == VideoClipLane::Opacity {
+                    clips.insert(it.id.0, ClipSlot { video: true, track, item, spec: ClipLaneSpec::VideoOpacity, line: OnceLock::new() });
+                }
             }
         }
         let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
-        let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, ends });
+        let index = Arc::new(Self {
+            project,
+            sequence,
+            language,
+            show_names,
+            lanes,
+            video_clip_lanes,
+            audio_clip_lanes,
+            names: clip_names(app, seq),
+            track_lines,
+            clips,
+            ends,
+        });
         *slot = Some(index.clone());
         index
     }
@@ -252,10 +285,24 @@ impl<'a> SequenceModel<'a> {
             .iter()
             .map(|row| {
                 let mut v = Vec::new();
+                if row.kind == CKind::Video {
+                    let active = seq
+                        .video_tracks
+                        .iter()
+                        .find(|t| t.id.0 == row.id.0)
+                        .is_some_and(|t| t.items.iter().any(|it| tv.video_clip_lane(it.id) != VideoClipLane::None));
+                    v.push(ct::TrackAction::new(KEYFRAMES, "track_keyframes", &storage.keyframes_label).on(active));
+                }
                 if row.kind == CKind::Audio {
                     v.extend(row.voiceover.as_ref().map(|d| d.action()));
+                    let active = tv.track_lanes.contains_key(&row.id.0)
+                        || seq
+                            .audio_tracks
+                            .iter()
+                            .find(|t| t.id.0 == row.id.0)
+                            .is_some_and(|t| t.items.iter().any(|it| tv.audio_clip_lane(it.id) != AudioClipLane::Volume));
                     // Production's keyframe lane switch: a small solid diamond.
-                    v.push(ct::TrackAction::new(KEYFRAMES, "track_keyframes", &storage.keyframes_label).on(tv.track_lanes.contains_key(&row.id.0)));
+                    v.push(ct::TrackAction::new(KEYFRAMES, "track_keyframes", &storage.keyframes_label).on(active));
                 }
                 v
             })
@@ -546,10 +593,11 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn clip_line(&self, clip: ct::ClipId) -> Option<ct::ValueLineInfo<'_>> {
-        let slot = self.storage.index.audio.get(&clip.0)?;
+        let slot = self.storage.index.clips.get(&clip.0)?;
         let make = || {
-            let item = self.seq.audio_tracks.get(slot.track)?.items.get(slot.item)?;
-            item_line(self.app, item)
+            let tracks = if slot.video { &self.seq.video_tracks } else { &self.seq.audio_tracks };
+            let item = tracks.get(slot.track)?.items.get(slot.item)?;
+            item_line(self.app, item, slot.spec)
         };
         let line = match self.storage.live_lines.get(&clip.0) {
             Some(live) => live.get_or_init(make),
@@ -721,7 +769,7 @@ mod tests {
         let mut app = FilmcraftApp::new(s, &egui::Context::default());
         let seq = app.session.active_sequence().unwrap();
         let storage = Storage::new(&app, seq);
-        let sampled = || storage.index.audio.values().filter(|slot| slot.line.get().is_some()).count();
+        let sampled = || storage.index.clips.values().filter(|slot| slot.line.get().is_some()).count();
         let visible = TimeRange::new(Tick(1999 * 4000), Tick(4000));
         let model = SequenceModel::new(&app, seq, &storage);
         let last = ct::ClipId(11_999);
