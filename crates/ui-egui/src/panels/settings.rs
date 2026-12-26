@@ -81,6 +81,9 @@ pub struct SettingsDraft {
     /// The window that drew the controls. An embedded dialog uses the editor's viewport.
     #[serde(skip)]
     pub(crate) viewport: egui::ViewportId,
+    /// The answer is final, but the control request still has input for the native window.
+    #[serde(skip)]
+    pub(crate) closing: bool,
     /// What the window keeps between passes (search text, page scroll, the footer error).
     #[serde(skip)]
     pub window: PreferencesState,
@@ -1119,8 +1122,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     if let Some(request) = output.pick_color {
         draft.picking = Some(ColorPick::new(request));
     }
-    if output.closed.is_some() {
-        return false;
+    if output.closed.is_some() || draft.closing {
+        // A click has a trailing redraw and Escape has a key-up. Both need their original viewport.
+        if draft.viewport == egui::ViewportId::ROOT || craft::ui::runtime::windows::WindowHost::of(ui.ctx()).injected_idle() {
+            return false;
+        }
+        draft.closing = true;
+        ui.ctx().request_repaint();
     }
     app.ui.settings = Some(draft);
     true

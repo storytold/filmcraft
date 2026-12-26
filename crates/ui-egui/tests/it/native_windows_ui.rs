@@ -250,6 +250,34 @@ fn rect(element: &Value) -> egui::Rect {
     egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn control_reaches_preferences_in_its_own_window() {
+    let mut d = Driver::new(5);
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    WINDOW.with(|w| w.borrow_mut().focused = true);
+    for action in ["settings.cancel", "settings.ok", "Escape"] {
+        d.ok("ui.menu.invoke", json!({"id": "app.settings.general"}));
+        d.frames(4);
+        assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_object());
+        let (window, place) = WINDOW.with(|w| w.borrow().viewport.expect("Preferences window"));
+        assert_ne!(window, egui::ViewportId::ROOT);
+        let cancel = rect(&d.element("settings.cancel"));
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, place.size()).contains_rect(cancel));
+        if action == "Escape" {
+            let (req, reply) = ControlRequest::new("ui.key", json!({"key": action}));
+            d.tx.send(req).unwrap();
+            assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_null(), "the next request sees the editor");
+            assert_eq!(reply.try_recv().unwrap()["ok"], true);
+        } else {
+            d.ok("ui.click", json!({"id": action}));
+        }
+        d.frames(4);
+        assert!(d.ok("ui.inspect", json!({}))["ui"]["settings"].is_null(), "{action}");
+        assert!(d.elements("settings.cancel").is_empty());
+    }
+}
+
 /// Route a native-window file session through the framework, not directly to the dock's
 /// already-flattened fallback. Only drops over a Timeline track with the preference on place a clip.
 #[test]

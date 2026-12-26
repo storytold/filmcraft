@@ -78,6 +78,8 @@ impl FilmcraftApp {
         while self.control_drag.is_none()
             && !self.control_drag_withdrawn
             && self.resizes.is_empty()
+            // Let the modal window finish an input request before choosing the next request's target.
+            && self.ui.settings.as_ref().is_none_or(|d| d.viewport == egui::ViewportId::ROOT || (!d.closing && host.injected_idle()))
             && let Some(req) = channel.next_request()
         {
             if req.method.starts_with("ui.") {
@@ -93,9 +95,10 @@ impl FilmcraftApp {
             // A panel or dock change lays the window out anew: the requests after it wait for
             // a pass that drew the new layout, rather than read the access tree drawn before it.
             let changes_layout = matches!(req.method.as_str(), "ui.set" | "ui.panel.show" | "ui.panel.close");
+            let had_settings = self.ui.settings.is_some();
             let reply = control::handle(self, ctx, &req);
             channel.settle(req, reply, Some(self.control_document()), craft::automation::screenshot::settle_ms(ctx.global_style().animation_time));
-            if changes_layout {
+            if changes_layout || (!had_settings && self.ui.settings.is_some()) {
                 host.paint_while_hidden();
                 ctx.request_repaint();
                 break;
