@@ -67,6 +67,8 @@ pub mod videotoolbox;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod videotoolbox_encode;
+#[cfg(any(target_os = "macos", test))]
+pub mod window_raise;
 
 pub use hybrid::HybridDecoder;
 pub use memory::total_physical_memory;
