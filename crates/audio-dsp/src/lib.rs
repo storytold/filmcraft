@@ -133,6 +133,16 @@ pub trait AudioEffect: Send {
     fn set_param_f64(&mut self, id: &str, value: f64) -> bool {
         self.set_param(id, value as f32)
     }
+    /// For a hosted plug-in that could not run (its audio passes through unprocessed): its
+    /// effect id and why. `None` for every effect that processes.
+    fn passing_through(&self) -> Option<(&str, &str)> {
+        None
+    }
+    /// Stops processing (a hosted plug-in the mix cannot compensate): its audio passes through
+    /// from now on, and [`Self::passing_through`] says `why`. False for an effect that cannot.
+    fn bypass(&mut self, _why: &str) -> bool {
+        false
+    }
     /// Current (target) value of a parameter.
     fn param(&self, id: &str) -> Option<f32>;
     /// Clear all internal state (delay lines, envelopes, filter memories); smoothed parameters

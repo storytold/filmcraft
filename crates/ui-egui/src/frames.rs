@@ -380,6 +380,9 @@ impl filmcraft_render::SourceProvider for JobProvider {
         let s = self.inner.pool.monitor_source(item, self.inner.source(item)?);
         Some(Arc::new(TimedSource(s, item)))
     }
+    fn plugin_passed_through(&self, effect: &str, why: &str) {
+        self.inner.plugin_passed_through(effect, why);
+    }
 }
 
 /// A GPU frame plan with its layers' texel conversions already done (off the UI thread).

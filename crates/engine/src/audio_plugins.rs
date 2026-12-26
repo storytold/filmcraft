@@ -365,40 +365,11 @@ pub fn found_text(scan: &SavedScan) -> String {
 }
 
 /// What an export should say about its plug-in effects that did not run (missing, or the host
-/// could not start them): their audio passed through unprocessed. From what the render's own
-/// chains did since `mark` ([`filmcraft_render::plugins::outcome_mark`]), not from the scan as
-/// it is afterwards: a rescan during the export changes nothing in what it reports. Limited to the
-/// effects of the sequence, its submixes and Mix, and the sequences nested in it (another render
-/// running at the same time does not add its own).
-pub fn export_warnings(project: &filmcraft_project::Project, seq: filmcraft_project::ItemId, mark: u64) -> Vec<String> {
-    let used = plugin_effects_of(project, seq);
-    filmcraft_render::plugins::passed_through_since(mark)
-        .into_iter()
-        .filter(|(id, _)| used.contains(id))
-        .map(|(_, reason)| format!("an audio plug-in did not run, its audio passed through unprocessed: {reason}"))
-        .collect()
-}
-
-/// The enabled plug-in effect ids of `seq`, its submixes and Mix, and the sequences nested in it.
-fn plugin_effects_of(project: &filmcraft_project::Project, seq: filmcraft_project::ItemId) -> std::collections::HashSet<String> {
-    let mut seen_fx = std::collections::HashSet::new();
-    let mut seen_seq = std::collections::HashSet::new();
-    let mut todo = vec![seq];
-    while let Some(id) = todo.pop() {
-        if !seen_seq.insert(id) {
-            continue;
-        }
-        let Some(q) = project.sequence(id) else { continue };
-        todo.extend(q.all_tracks().flat_map(|t| t.items.iter()).map(|c| c.item));
-        let clip_fx = q.all_tracks().flat_map(|t| t.items.iter()).filter(|c| c.enabled).flat_map(|c| c.effects.iter());
-        let track_fx = q.all_tracks().chain(&q.submix_tracks).flat_map(|t| t.effects.iter());
-        for e in clip_fx.chain(track_fx).chain(&q.master_effects) {
-            if e.enabled && plugin::is_plugin_id(&e.effect) {
-                seen_fx.insert(e.effect.clone());
-            }
-        }
-    }
-    seen_fx
+/// could not start them): their audio passed through unprocessed. From what its own provider was
+/// told while it rendered ([`crate::media_pool::PoolProvider::plugins_passed_through`]), not from
+/// the scan as it is afterwards, nor from what other renders running at the same time did.
+pub fn export_warnings(passed: &[(String, String)]) -> Vec<String> {
+    passed.iter().map(|(_, reason)| format!("an audio plug-in did not run, its audio passed through unprocessed: {reason}")).collect()
 }
 
 /// Starts the scan as a job on its own thread (`{"job": id}`).

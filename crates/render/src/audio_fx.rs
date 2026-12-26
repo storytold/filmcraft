@@ -443,7 +443,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, None, &|_| None)
 }
 
 pub(crate) fn process_for_source(
@@ -453,6 +453,7 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    sources: &dyn crate::SourceProvider,
 ) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
@@ -484,6 +485,7 @@ pub(crate) fn process_for_source(
     };
     let in0 = chain.next_out + chain.latency as i64;
     run(&mut chain, item, in0, &mut input, sr);
+    crate::plugins::report_pass_throughs(&chain.fx, sources);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
     // a plug-in whose latency changed (a setting, a restart) is compensated anew: the chain is

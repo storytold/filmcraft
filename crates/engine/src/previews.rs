@@ -802,6 +802,8 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
             static PART: AtomicU64 = AtomicU64::new(0);
             let part = dir.join(format!("{}.wav.{}-{}.part", g.hash, std::process::id(), PART.fetch_add(1, Ordering::Relaxed)));
             let fin = dir.join(audio_name(&g.hash));
+            // what this segment's render did, not the segments before it
+            provider.clear_plugins_passed_through();
             let written = (|| -> std::io::Result<Option<u64>> {
                 use std::io::Write;
                 let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
@@ -842,6 +844,15 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                     break;
                 }
             };
+            // a plug-in of the mix did not run in this render (what its own provider was told): the
+            // dry audio is never kept under the hash of the processed mix
+            let passed = provider.plugins_passed_through();
+            if !passed.is_empty() {
+                let _ = std::fs::remove_file(&part);
+                let why: Vec<String> = passed.into_iter().map(|(_, why)| why).collect();
+                outcome = Err(format!("an audio plug-in did not run, so this audio was not saved as a preview: {}", why.join("; ")));
+                break;
+            }
             // rendered under another plug-in list: not published under this hash
             if rescanned() {
                 let _ = std::fs::remove_file(&part);

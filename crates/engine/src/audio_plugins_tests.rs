@@ -11,6 +11,13 @@ use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, Plu
 use filmcraft_render::plugins::{PluginHost, PluginInstance, ScanReport};
 use serde_json::json;
 
+/// Makes the stand-in host refuse every start (a plug-in file removed after the scan).
+static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the stand-in host's next start find the list rescanned meanwhile (the plug-in moved to a
+/// folder it cannot start from) and answer [`filmcraft_render::plugins::LIST_CHANGED`].
+static RESCAN_ON_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A host whose one "plug-in" is a gain in dB, found in any folder named `with-gain`.
 struct StandIn;
 
@@ -67,7 +74,11 @@ impl PluginHost for StandIn {
         ScanReport { plugins, failures: Vec::new(), folders: folders.to_vec() }
     }
     fn instantiate(&self, plugin: &PluginDescriptor, _sr: f32, _channels: usize, _max_block: usize) -> std::result::Result<Box<dyn PluginInstance>, String> {
-        if plugin.path.contains("with-gain") { Ok(Box::new(Gain(0.0))) } else { Err("not here".into()) }
+        if RESCAN_ON_START.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            filmcraft_project::plugin::set_scanned(vec![gain("/plugins/elsewhere/gain.clap")]);
+            return Err(filmcraft_render::plugins::LIST_CHANGED.into());
+        }
+        if plugin.path.contains("with-gain") && !REFUSE.load(std::sync::atomic::Ordering::SeqCst) { Ok(Box::new(Gain(0.0))) } else { Err("not here".into()) }
     }
 }
 
@@ -351,27 +362,70 @@ fn export_warnings_say_what_the_render_did_not_what_the_scan_says_afterwards() {
     let clip = a1_clip(&s);
     s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
     let seq = s.state.active_sequence.unwrap();
-    let e = s
-        .project
-        .sequence(seq)
-        .unwrap()
-        .all_tracks()
-        .flat_map(|t| t.items.iter())
-        .flat_map(|c| c.effects.iter())
-        .find(|e| e.effect == "plugin:clap:test.engine-gain")
-        .unwrap()
-        .clone();
+    let mix = |s: &crate::Session| {
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
+        let q = s.project.sequence(seq).unwrap();
+        let _ = filmcraft_render::audio::mix_sequence(&s.project, q, 0, 4_800, &provider);
+        crate::audio_plugins::export_warnings(&provider.plugins_passed_through())
+    };
     // while the render runs, the plug-in is not installed: its chain passes the audio through
     s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
-    let mark = filmcraft_render::plugins::outcome_mark();
-    drop(filmcraft_render::plugins::instantiate(&e, 48_000, 2));
+    let warnings = mix(&s);
     // installed again before the report is written: the report still says what the render did
     s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
-    let warnings = crate::audio_plugins::export_warnings(&s.project, seq, mark);
     assert!(warnings.len() == 1 && warnings[0].contains("Engine Test Gain"), "{warnings:?}");
-    // and a render whose chains ran it says nothing, whatever the scan says afterwards
-    let mark = filmcraft_render::plugins::outcome_mark();
-    drop(filmcraft_render::plugins::instantiate(&e, 48_000, 2));
-    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
-    assert!(crate::audio_plugins::export_warnings(&s.project, seq, mark).is_empty());
+    // a render whose chains ran it says nothing, and another render's pass-through is not its own
+    let other = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
+    filmcraft_render::SourceProvider::plugin_passed_through(&other, "plugin:clap:test.engine-gain", "another render");
+    assert!(mix(&s).is_empty(), "the installed plug-in ran in this render");
+}
+
+#[test]
+fn an_audio_preview_rendered_without_its_plugin_is_not_saved() {
+    let _turn = turn();
+    let mut s = demo();
+    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-previews-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    s.previews.set_dir(Some(dir.clone()));
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    // only the start of A1's clip
+    let start = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.start;
+    s.edit_sequence("marks", |q, _, _| {
+        q.mark_in = Some(start);
+        q.mark_out = Some(start + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND / 2));
+        Ok(())
+    })
+    .unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    // the scan has the plug-in, but its start fails in this render (the host cannot find it)
+    REFUSE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let v = s.execute("sequence.renderAudio", json!({"wait": true}));
+    REFUSE.store(false, std::sync::atomic::Ordering::SeqCst);
+    let v = v.unwrap();
+    let id = v["job"].as_u64().expect("a job");
+    let j = s.jobs.iter().find(|j| j.id == id).unwrap().to_json();
+    assert!(j["result"]["error"].as_str().is_some_and(|e| e.contains("did not run")), "{j}");
+    assert!(!s.previews.audio_segments(&s.project, seq).iter().any(|g| s.previews.has_audio(&g.hash)), "nothing saved under the hash");
+    assert!(
+        std::fs::read_dir(&dir).map_or(true, |d| d.filter_map(std::result::Result::ok).all(|e| !e.file_name().to_string_lossy().ends_with(".part"))),
+        "no part file left"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_start_retried_after_a_rescan_records_what_the_new_entry_did() {
+    let _turn = turn();
+    let s = demo();
+    filmcraft_project::plugin::set_scanned(vec![gain("/plugins/with-gain/gain.clap")]);
+    let e = filmcraft_project::find_effect("plugin:clap:test.engine-gain").unwrap().instance();
+    // the list changes during the start; the retry starts the new entry, which fails
+    RESCAN_ON_START.store(true, std::sync::atomic::Ordering::SeqCst);
+    let fx = filmcraft_render::plugins::instantiate(&e, 48_000, 2);
+    assert!(!fx.is_running());
+    let reason = filmcraft_project::plugin::missing_reason(&e.effect, None);
+    assert!(reason.as_deref().is_some_and(|r| r.contains("not here")), "the current entry's failure is known: {reason:?}");
+    drop(s);
 }
