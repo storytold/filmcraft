@@ -132,6 +132,16 @@ pub(crate) fn write_cache(dir: &Path, scan: &SavedScan) -> std::result::Result<(
     }
 }
 
+/// What the saved list is now (a hash of its bytes; `None` when there is none, or it cannot be
+/// read): a scan compares it with what it was when the scan started before replacing it.
+fn cache_fingerprint(dir: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let bytes = filmcraft_media::reader::read_regular_file_bounded(&dir.join(CACHE_FILE), MAX_CACHE).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(h.finish())
+}
+
 /// Largest saved scan read.
 const MAX_CACHE: u64 = 64 << 20;
 
@@ -175,6 +185,9 @@ pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>,
         return Some(SavedScan::default());
     };
     let folders = if folders.is_empty() { host.default_folders() } else { folders.to_vec() };
+    // the saved list this scan replaces: another process (the app and a CLI run share the data
+    // folder) may save its own scan meanwhile, which this one does not then overwrite
+    let replaces = dir.map(cache_fingerprint);
     let mut formats: Vec<PluginFormat> = folders.iter().map(|f| f.0).collect();
     formats.sort();
     formats.dedup();
@@ -201,7 +214,13 @@ pub(crate) fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>,
     }
     let mut scan = SavedScan::from_report(report);
     if let Some(dir) = dir {
-        match write_cache(dir, &scan) {
+        let newer = replaces.is_some_and(|before| cache_fingerprint(dir) != before);
+        let written = if newer {
+            Err(format!("another FilmCraft saved a plug-in list in {} while this scan ran; this scan's list was not saved over it", dir.display()))
+        } else {
+            write_cache(dir, &scan)
+        };
+        match written {
             Ok(()) => scan.saved = true,
             Err(e) => {
                 log::warn!("audio plug-ins: {e}");

@@ -1066,6 +1066,21 @@ impl Session {
         saved
     }
 
+    /// Settings ▸ Audio Plug-ins' "Scan the plug-in folders at every startup", saved with the other
+    /// preferences. Not a command: a startup scan loads whatever plug-ins the folders hold then, so
+    /// only the person turns it on, in the dialog (`prefs.set` may only turn it off). A save that
+    /// fails leaves it as it was.
+    pub fn set_plugin_scan_at_startup(&mut self, on: bool) -> std::io::Result<()> {
+        let before = self.prefs.plugins.scan_at_startup;
+        let mut next = self.prefs.clone();
+        next.plugins.scan_at_startup = on;
+        let saved = self.set_prefs(next);
+        if saved.is_err() {
+            self.prefs.plugins.scan_at_startup = before;
+        }
+        saved
+    }
+
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
         let decoding_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;

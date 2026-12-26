@@ -917,3 +917,74 @@ fn a_latency_that_changes_and_changes_back_within_a_request_is_not_missed() {
         assert!(told.iter().any(|(k, _)| k.starts_with(filmcraft_render::plugins::OUT_OF_SYNC)), "on_track {on_track}: {told:?}");
     }
 }
+
+#[test]
+fn a_scan_does_not_save_over_a_list_another_process_saved_while_it_ran() {
+    let _turn = turn();
+    let _ = demo();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    let theirs = crate::audio_plugins::SavedScan { plugins: vec![gain("/elsewhere/gain.clap")], ..Default::default() };
+    let folders = [(PluginFormat::Clap, std::path::PathBuf::from("/plugins/with-gain"))];
+    // another process saves its scan while this one runs
+    let scan = crate::audio_plugins::scan_with(&folders, Some(&dir), &|i, _, _| {
+        if i == 0 {
+            crate::audio_plugins::write_cache(&dir, &theirs).unwrap();
+        }
+        true
+    })
+    .unwrap();
+    assert!(!scan.saved && scan.save_error.as_deref().is_some_and(|e| e.contains("another FilmCraft")), "{:?}", scan.save_error);
+    let kept: crate::audio_plugins::SavedScan = serde_json::from_str(&std::fs::read_to_string(dir.join(crate::audio_plugins::CACHE_FILE)).unwrap()).unwrap();
+    assert_eq!(kept.plugins[0].path, "/elsewhere/gain.clap", "theirs is kept");
+    // with nobody else saving, it saves
+    let scan = crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).unwrap();
+    assert!(scan.saved, "{:?}", scan.save_error);
+}
+
+#[test]
+fn an_effect_after_a_plugin_with_latency_is_automated_at_the_time_it_hears() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let id = "plugin:clap:test.engine-gain";
+    let seq = s.state.active_sequence.unwrap();
+    for on_track in [false, true] {
+        let mut p = (*s.project).clone();
+        let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+        // the plug-in (0 dB: only its delay), then Amplify stepping from 0 to -12 dB at 1.5 s
+        let plugin = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut amp = filmcraft_project::find_effect("amplify").unwrap().instance();
+        let gain = amp.params.get_mut("gain").unwrap();
+        let step = |t: i64, v: f64| {
+            let mut k = filmcraft_project::Keyframe::new(filmcraft_time::Tick::from_units(t, 48_000), filmcraft_project::ParamValue::Float(v));
+            k.interp = filmcraft_project::Interpolation::Hold;
+            k
+        };
+        // a clip's effects are evaluated at its media time, a track's at timeline time: the step
+        // where the timeline is at 1.5 s
+        let at = if on_track { 72_000 } else { t.items[0].source_time_at(filmcraft_time::Tick::from_units(72_000, 48_000)).to_units_floor(48_000) };
+        gain.keyframes = vec![step(0, 0.0), step(at, -12.0)];
+        let fx = if on_track { &mut t.effects } else { &mut t.items[0].effects };
+        fx.push(plugin);
+        fx.push(amp);
+        let project = Arc::new(p);
+        let q = project.sequence(seq).unwrap();
+        // the same mix whatever the plug-in's latency: compensated, Amplify steps where it heard 1.5 s
+        let mix = |latency: usize| {
+            LATENCY.store(latency, std::sync::atomic::Ordering::SeqCst);
+            let provider = s.media.provider(project.clone(), s.services.clone());
+            let out: Vec<_> = (0..4).map(|k| filmcraft_render::audio::mix_sequence(&project, q, 60_000 + k * 8_192, 8_192, &provider).channels).collect();
+            LATENCY.store(0, std::sync::atomic::Ordering::SeqCst);
+            out
+        };
+        let none = mix(0);
+        // (not a multiple of the 64- and 256-sample parameter grids)
+        let delayed = mix(9_601);
+        let flat = |m: &Vec<Vec<Vec<f32>>>| m.iter().flat_map(|b| b[0].clone()).collect::<Vec<f32>>();
+        let (a, b) = (flat(&none), flat(&delayed));
+        assert!(a.iter().any(|v| v.abs() > 1e-3), "the demo has sound there");
+        let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-4, "on_track {on_track}: off by {worst}");
+    }
+}

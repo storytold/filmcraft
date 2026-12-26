@@ -96,16 +96,27 @@ changed in: that request is rendered again, once, for the new latency, and only 
 attempt found is reported. When the latency changes again during that second attempt, its audio
 is kept but may be out of sync: the export warns of it and Render Audio does not save it.
 
+An effect after a plug-in with latency (on a clip or a track) hears audio that much older; its
+automation is read at the time it hears, so a keyframe lands on the sound it was set on.
+
 A plug-in binary replaced on disk while FilmCraft runs (an update) is not loaded again (plug-in
 code is never unloaded): FilmCraft asks to "restart FilmCraft to use the new version". For VST3
 and CLAP a rescan says so; for LV2, whose rescan reads only the bundle's description, the
-plug-in says so when it is next started (it is then reported as not run). The audio previews of a
+plug-in says so when it is next started (it is then reported as not run). A replaced binary is
+recognised by its size and modification time: an update that keeps both is not noticed, and
+Audio Units (which the system loads) are not watched at all. So restart FilmCraft after updating
+a plug-in, an Audio Unit included, even when no warning appears. The audio previews of a
 mix with plug-ins are keyed on each plug-in's executable as this run of FilmCraft runs it (the
 copy loaded, else the file on disk: its size and time) and on the bundle's other files (at most
-64 of them), so a preview an old version made is not taken for the new one's. Audio Units are
-the exception: the system resolves them, so only what the unit says of itself (its version among
-it) is in the key, and a preview made before an update that keeps that can still be used; delete
-the audio previews after such an update.
+64 of them), so a preview an old version made is not taken for the new one's. That leaves an
+update that only changes a bundle file past those 64 (a resource the plug-in reads, say) with the
+same key, and Audio Units, which the system resolves, so only what the unit says of itself (its
+version among it) is in the key. After such an update, delete the audio previews of the
+sequences that use the plug-in, so they are rendered again.
+
+The app and `filmcraft-cli` save the plug-in list to the same data folder. A scan that finds the
+list saved by another of them while it ran does not save over it: it uses its own list in this
+run, and says the list was not saved.
 
 ## Automation
 

@@ -2236,7 +2236,8 @@ fn build() -> Vec<CommandSpec> {
                 }
             }
             // a scan at startup loads the code of whatever plug-ins the folders hold then: only the
-            // person turns it on (Settings ▸ Audio Plug-ins); a command may turn it off
+            // person turns it on (Settings ▸ Audio Plug-ins, through
+            // `Session::set_plugin_scan_at_startup`); a command may turn it off
             if next.plugins.scan_at_startup && !s.prefs.plugins.scan_at_startup {
                 return Err(bad(
                     "prefs.set",
