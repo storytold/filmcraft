@@ -35,7 +35,11 @@ const DSP_TTL: &str = r#"@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
 plug:trim a lv2:Parameter ; rdfs:label "Trim" ; rdfs:range atom:Float ;
     lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 0.0 ; units:unit units:db .
 
+<urn:filmcraft:test-gain#ui> a <http://lv2plug.in/ns/extensions/ui#X11UI> ;
+    <http://lv2plug.in/ns/extensions/ui#binary> <test-gain.so> ; lv2:requiredFeature urid:map .
+
 <urn:filmcraft:test-gain> a lv2:Plugin , lv2:AmplifierPlugin ;
+    <http://lv2plug.in/ns/extensions/ui#ui> <urn:filmcraft:test-gain#ui> ;
     doap:name "FilmCraft Test Gain" ;
     lv2:requiredFeature urid:map ;
     patch:writable plug:trim ;
@@ -1060,4 +1064,52 @@ fn a_vst3_editor_reports_gestures_serves_the_run_loop_and_takes_project_values()
     assert!(window.is_open());
     drop(window);
     let _again = host.open_editor(vst3, "Gain - A1", &[1.0], heard).expect("a second editor");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_lv2_editor_takes_values_and_writes_them_back() {
+    let _turn = turn();
+    if !display() {
+        return;
+    }
+    let (_root, report) = scanned("lv2-editor");
+    let lv2 = find(&report, PluginFormat::Lv2);
+    let ids: Vec<&str> = lv2.params.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["gain", "urn:filmcraft:test-gain:trim"]);
+    let host = filmcraft_plugin_host::Host;
+    assert!(host.has_editor(lv2));
+    let heard = Arc::new(Heard::default());
+    let mut window = host.open_editor(lv2, "Gain - A1", &[0.0, 0.0], heard.clone()).expect("an editor");
+    window.set_param(0, 11.5);
+    assert_eq!(heard.take(2), ["value 0 -6", "value 0 -3"]);
+    // from its idle call: a port value and a patch:Set of the writable parameter
+    window.set_param(0, 10.5);
+    assert_eq!(heard.take(2), ["value 0 -9", "value 1 -12"]);
+    // the writable parameter reaches the UI as a patch:Set
+    window.set_param(1, -5.5);
+    assert_eq!(heard.take(1), ["value 0 -1"]);
+    window.set_param(0, -23.5);
+    assert_eq!(heard.take(1), ["closed"]);
+    assert!(!window.is_open());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_lv2_editor_outside_its_bundle_is_not_offered() {
+    let _turn = turn();
+    if !display() {
+        return;
+    }
+    let (root, report) = scanned("lv2-editor-outside");
+    let lv2 = find(&report, PluginFormat::Lv2);
+    let bundle = root.join("lv2/Test Gain.lv2");
+    // the UI's binary now lies outside the bundle
+    std::fs::copy(bundle.join("test-gain.so"), root.join("lv2/elsewhere.so")).unwrap();
+    let ttl = std::fs::read_to_string(bundle.join("dsp.ttl")).unwrap();
+    let moved = ttl.replace("ui#binary> <test-gain.so>", "ui#binary> <../elsewhere.so>");
+    assert_ne!(moved, ttl);
+    std::fs::write(bundle.join("dsp.ttl"), moved).unwrap();
+    let host = filmcraft_plugin_host::Host;
+    assert!(host.open_editor(lv2, "x", &[0.0, 0.0], Arc::new(Heard::default())).is_err());
 }

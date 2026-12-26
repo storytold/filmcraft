@@ -159,3 +159,152 @@ static DESCRIPTOR: Descriptor = Descriptor {
 pub fn descriptor(index: u32) -> *const c_void {
     if index == 0 { &DESCRIPTOR as *const Descriptor as *const c_void } else { std::ptr::null() }
 }
+
+// The X11 UI: it draws nothing. The host's tests drive it through values it is told: a gain of
+// 11.5 makes it move the knob (to -6 then -3 dB), 10.5 makes its idle call send -9 dB and a trim
+// of -12 dB, -23.5 makes its idle call report the window closed. Told a trim of -5.5 (a
+// patch:Set), it sends -1 dB.
+
+type WriteFunction = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const c_void);
+
+#[repr(C)]
+struct UiDescriptor {
+    uri: *const c_char,
+    instantiate: unsafe extern "C" fn(
+        *const UiDescriptor,
+        *const c_char,
+        *const c_char,
+        WriteFunction,
+        *mut c_void,
+        *mut *mut c_void,
+        *const *const Feature,
+    ) -> *mut c_void,
+    cleanup: unsafe extern "C" fn(*mut c_void),
+    port_event: unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const c_void),
+    extension_data: unsafe extern "C" fn(*const c_char) -> *const c_void,
+}
+// SAFETY: only static data.
+unsafe impl Sync for UiDescriptor {}
+
+struct Ui {
+    write: WriteFunction,
+    controller: *mut c_void,
+    /// patch:Set, patch:property, patch:value, atom:Float, atom:Object, atom:URID,
+    /// atom:eventTransfer and the trim.
+    urids: [u32; 8],
+    armed: bool,
+    closed: bool,
+}
+
+impl Ui {
+    unsafe fn gain(&self, value: f32) {
+        unsafe { (self.write)(self.controller, 4, 4, 0, (&value as *const f32).cast()) };
+    }
+    unsafe fn trim(&self, value: f32) {
+        let [set, property, patch_value, float, object, urid, transfer, trim] = self.urids;
+        // an object: id, type, then (key, context, size, type, value, padding) per property
+        let msg: [u32; 16] = [56, object, 0, set, property, 0, 4, urid, trim, 0, patch_value, 0, 4, float, value.to_bits(), 0];
+        unsafe { (self.write)(self.controller, 5, 64, transfer, msg.as_ptr().cast()) };
+    }
+}
+
+unsafe extern "C" fn ui_instantiate(
+    _d: *const UiDescriptor,
+    _plugin: *const c_char,
+    _path: *const c_char,
+    write: WriteFunction,
+    controller: *mut c_void,
+    _widget: *mut *mut c_void,
+    features: *const *const Feature,
+) -> *mut c_void {
+    let (mut map, mut parent) = (None, 0usize);
+    let mut at = features;
+    unsafe {
+        while !(*at).is_null() {
+            let f = &**at;
+            if CStr::from_ptr(f.uri) == c"http://lv2plug.in/ns/ext/urid#map" {
+                map = Some(&*(f.data as *const UridMap));
+            } else if CStr::from_ptr(f.uri) == c"http://lv2plug.in/ns/extensions/ui#parent" {
+                parent = f.data as usize;
+            }
+            at = at.add(1);
+        }
+        let (Some(map), true) = (map, parent != 0) else { return std::ptr::null_mut() };
+        let m = |u: &CStr| (map.map)(map.handle, u.as_ptr());
+        let urids = [
+            m(c"http://lv2plug.in/ns/ext/patch#Set"),
+            m(c"http://lv2plug.in/ns/ext/patch#property"),
+            m(c"http://lv2plug.in/ns/ext/patch#value"),
+            m(c"http://lv2plug.in/ns/ext/atom#Float"),
+            m(c"http://lv2plug.in/ns/ext/atom#Object"),
+            m(c"http://lv2plug.in/ns/ext/atom#URID"),
+            m(c"http://lv2plug.in/ns/ext/atom#eventTransfer"),
+            m(c"urn:filmcraft:test-gain:trim"),
+        ];
+        Box::into_raw(Box::new(Ui { write, controller, urids, armed: false, closed: false })) as *mut c_void
+    }
+}
+
+unsafe extern "C" fn ui_cleanup(h: *mut c_void) {
+    unsafe { drop(Box::from_raw(h as *mut Ui)) };
+}
+
+unsafe extern "C" fn ui_port_event(h: *mut c_void, port: u32, size: u32, protocol: u32, buffer: *const c_void) {
+    let ui = unsafe { &mut *(h as *mut Ui) };
+    let bytes = buffer as *const u8;
+    if protocol == 0 && port == 4 {
+        let v = unsafe { (bytes as *const f32).read_unaligned() };
+        if v == 11.5 {
+            unsafe {
+                ui.gain(-6.0);
+                ui.gain(-3.0);
+            }
+        } else if v == 10.5 {
+            ui.armed = true;
+        } else if v == -23.5 {
+            ui.closed = true;
+        }
+    } else if protocol == ui.urids[6] && size >= 64 && u32_at(bytes, 12) == ui.urids[0] && u32_at(bytes, 32) == ui.urids[7] {
+        if f32::from_bits(u32_at(bytes, 56)) == -5.5 {
+            unsafe { ui.gain(-1.0) };
+        }
+    }
+}
+
+#[repr(C)]
+struct IdleInterface {
+    idle: unsafe extern "C" fn(*mut c_void) -> i32,
+}
+
+unsafe extern "C" fn ui_idle(h: *mut c_void) -> i32 {
+    let ui = unsafe { &mut *(h as *mut Ui) };
+    if std::mem::take(&mut ui.armed) {
+        unsafe {
+            ui.gain(-9.0);
+            ui.trim(-12.0);
+        }
+    }
+    i32::from(ui.closed)
+}
+
+static IDLE: IdleInterface = IdleInterface { idle: ui_idle };
+
+unsafe extern "C" fn ui_extension_data(uri: *const c_char) -> *const c_void {
+    if unsafe { CStr::from_ptr(uri) } == c"http://lv2plug.in/ns/extensions/ui#idleInterface" {
+        &IDLE as *const IdleInterface as *const c_void
+    } else {
+        std::ptr::null()
+    }
+}
+
+static UI_DESCRIPTOR: UiDescriptor = UiDescriptor {
+    uri: c"urn:filmcraft:test-gain#ui".as_ptr(),
+    instantiate: ui_instantiate,
+    cleanup: ui_cleanup,
+    port_event: ui_port_event,
+    extension_data: ui_extension_data,
+};
+
+pub fn ui_descriptor(index: u32) -> *const c_void {
+    if index == 0 { &UI_DESCRIPTOR as *const UiDescriptor as *const c_void } else { std::ptr::null() }
+}

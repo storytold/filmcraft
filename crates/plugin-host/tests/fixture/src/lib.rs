@@ -99,3 +99,8 @@ pub static clap_entry: clap_sys::entry::clap_plugin_entry = clap_gain::ENTRY;
 pub extern "C" fn lv2_descriptor(index: u32) -> *const c_void {
     lv2_gain::descriptor(index)
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lv2ui_descriptor(index: u32) -> *const c_void {
+    lv2_gain::ui_descriptor(index)
+}

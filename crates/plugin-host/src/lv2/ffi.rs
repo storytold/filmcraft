@@ -10,6 +10,9 @@ use filmcraft_render::plugins::PluginInstance;
 
 use super::{Bundle, Designation, PortKind, ValueType};
 
+#[cfg(target_os = "linux")]
+pub(crate) mod ui;
+
 // ------------------------------------------------------------------ the C ABI
 
 type Handle = *mut c_void;
@@ -231,6 +234,17 @@ fn features(max_block: usize, sample_rate: f32, sequence: usize) -> Features {
     f
 }
 
+#[cfg(target_os = "linux")]
+impl Features {
+    /// Adds a feature (the list stays null-terminated).
+    fn add(&mut self, uri: &str, data: *mut c_void) {
+        let Ok(uri) = CString::new(uri) else { return };
+        self.list.push(Feature { uri: uri.as_ptr(), data });
+        self._uris.push(uri);
+        self.ptrs = self.list.iter().map(|x| x as *const Feature).chain(std::iter::once(std::ptr::null())).collect();
+    }
+}
+
 /// Where a descriptor parameter goes.
 enum Target {
     /// The control port at this index into `controls`, and the factor its values take (the sample
@@ -304,6 +318,24 @@ fn cv_start(p: &super::Port, sample_rate: f32) -> f32 {
     }
 }
 
+/// The URIDs the parameter messages use, in the order of the `U_*` indexes.
+fn patch_urids() -> [u32; 12] {
+    [
+        atom("Sequence"),
+        atom("Chunk"),
+        atom("Object"),
+        atom("URID"),
+        atom("Float"),
+        atom("Double"),
+        map(&format!("{PATCH}Set")),
+        map(&format!("{PATCH}property")),
+        map(&format!("{PATCH}value")),
+        atom("Int"),
+        atom("Long"),
+        atom("Bool"),
+    ]
+}
+
 pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
     let lib = open(&b.binary)?;
     let descriptor = find_descriptor(&lib, &b.uri).ok_or_else(|| format!("{} does not provide {}", b.binary.display(), b.uri))?;
@@ -342,20 +374,7 @@ pub(crate) fn start(b: &Bundle, d: &PluginDescriptor, sample_rate: f32, channels
         // sized once: a block's messages never outgrow the control buffer
         message: Vec::with_capacity(atom_size),
         latency: 0,
-        urids: [
-            atom("Sequence"),
-            atom("Chunk"),
-            atom("Object"),
-            atom("URID"),
-            atom("Float"),
-            atom("Double"),
-            map(&format!("{PATCH}Set")),
-            map(&format!("{PATCH}property")),
-            map(&format!("{PATCH}value")),
-            atom("Int"),
-            atom("Long"),
-            atom("Bool"),
-        ],
+        urids: patch_urids(),
     };
     // connect every port
     let (mut ai, mut ao) = (0, 0);

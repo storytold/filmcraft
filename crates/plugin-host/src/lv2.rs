@@ -525,6 +525,100 @@ pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usiz
     ffi::start(&bundle, d, sample_rate, channels, max_block)
 }
 
+// ------------------------------------------------------------------ the editor
+
+#[cfg(target_os = "linux")]
+const UI: &str = "http://lv2plug.in/ns/extensions/ui#";
+
+/// The features an X11 UI may require.
+#[cfg(target_os = "linux")]
+const UI_FEATURES: &[&str] = &[
+    "http://lv2plug.in/ns/ext/urid#map",
+    "http://lv2plug.in/ns/ext/urid#unmap",
+    "http://lv2plug.in/ns/ext/options#options",
+    "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength",
+    "http://lv2plug.in/ns/extensions/ui#parent",
+    "http://lv2plug.in/ns/extensions/ui#resize",
+    "http://lv2plug.in/ns/extensions/ui#idleInterface",
+    "http://lv2plug.in/ns/extensions/ui#noUserResize",
+    "http://lv2plug.in/ns/extensions/ui#fixedSize",
+];
+
+/// A plug-in's X11 UI as its bundle describes it.
+#[cfg(target_os = "linux")]
+pub(crate) struct UiInfo {
+    pub uri: String,
+    pub binary: PathBuf,
+}
+
+/// The first X11 UI of plug-in `uri` in bundle `dir` that the host can run: a binary inside the
+/// bundle and no required feature it lacks.
+#[cfg(target_os = "linux")]
+fn read_ui(dir: &Path, uri: &str) -> Option<UiInfo> {
+    let mut g = Graph::default();
+    read_ttl(&mut g, &dir.join("manifest.ttl")).ok()?;
+    // the description of the plug-in, then of the UIs it names
+    let mut read = Vec::new();
+    let mut see_also = |g: &mut Graph, node: &Node| {
+        let files: Vec<PathBuf> =
+            g.objects(node, RDFS_SEE_ALSO).filter_map(Node::iri).filter_map(uri_to_path).filter(|f| f.starts_with(dir) && !read.contains(f)).collect();
+        for f in files {
+            // a file that does not parse leaves its triples out
+            let _ = read_ttl(g, &f);
+            read.push(f);
+        }
+    };
+    let plugin = g.subjects_of_type(&lv2("Plugin")).into_iter().find(|p| p.iri() == Some(uri))?;
+    see_also(&mut g, &plugin);
+    let uis: Vec<Node> = g.objects(&plugin, &format!("{UI}ui")).cloned().collect();
+    for ui in &uis {
+        see_also(&mut g, ui);
+    }
+    uis.iter().find_map(|ui| {
+        if !g.has(ui, ttl::RDF_TYPE, &format!("{UI}X11UI")) {
+            return None;
+        }
+        let missing = g.objects(ui, &lv2("requiredFeature")).filter_map(Node::iri).any(|f| !UI_FEATURES.contains(&f));
+        let binary = g.object(ui, &format!("{UI}binary")).or_else(|| g.object(ui, &lv2("binary"))).and_then(Node::iri).and_then(uri_to_path)?;
+        (!missing).then(|| ui.iri().map(|u| UiInfo { uri: u.to_string(), binary })).flatten()
+    })
+}
+
+/// The bundle and X11 UI of `d`, checked as a start checks them: the description is the scanned
+/// one and the UI binary is inside the bundle.
+#[cfg(target_os = "linux")]
+fn editor_of(d: &PluginDescriptor) -> Result<(Bundle, UiInfo), String> {
+    let bundle = read_bundle(Path::new(&d.path))?.into_iter().find(|b| b.uri == d.uid).ok_or_else(|| format!("{} is no longer in {}", d.uid, d.path))?;
+    if let Some(why) = binary_outside(&bundle) {
+        return Err(why);
+    }
+    if bundle.descriptor() != *d {
+        return Err(format!("{} changed since the plug-ins were scanned; rescan the plug-in folders", d.path));
+    }
+    let ui = read_ui(&bundle.bundle, &bundle.uri).ok_or("this plug-in has no X11 editor FilmCraft can open")?;
+    let as_binary = Bundle { binary: ui.binary.clone(), ..bundle.clone() };
+    if let Some(why) = binary_outside(&as_binary) {
+        return Err(why);
+    }
+    Ok((bundle, ui))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn has_editor(d: &PluginDescriptor) -> bool {
+    editor_of(d).is_ok()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn open_editor(
+    d: &PluginDescriptor,
+    title: &str,
+    values: &[f64],
+    events: std::sync::Arc<dyn filmcraft_render::plugins::EditorEvents>,
+) -> Result<Box<dyn filmcraft_render::plugins::EditorWindow>, String> {
+    let (bundle, ui) = editor_of(d)?;
+    ffi::ui::open(bundle, ui, d, title, values, events)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

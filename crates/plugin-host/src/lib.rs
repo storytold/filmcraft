@@ -160,7 +160,8 @@ mod native {
                 let probe = || match d.format {
                     PluginFormat::Clap => crate::clap::editor::probe(&d),
                     PluginFormat::Vst3 => crate::vst3::editor::probe(&d),
-                    PluginFormat::Lv2 | PluginFormat::AudioUnit => false,
+                    PluginFormat::Lv2 => crate::lv2::has_editor(&d),
+                    PluginFormat::AudioUnit => false,
                 };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe)).unwrap_or(false)
             });
@@ -179,7 +180,8 @@ mod native {
             let run = || match d.format {
                 PluginFormat::Clap => crate::clap::editor::open(&d, title, values, events),
                 PluginFormat::Vst3 => crate::vst3::editor::open(&d, title, values, events),
-                PluginFormat::Lv2 | PluginFormat::AudioUnit => Err("this plug-in has no editor here".into()),
+                PluginFormat::Lv2 => crate::lv2::open_editor(&d, title, values, events),
+                PluginFormat::AudioUnit => Err("this plug-in has no editor here".into()),
             };
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("opening the editor failed".into()))
         }
