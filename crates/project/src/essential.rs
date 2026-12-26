@@ -397,7 +397,7 @@ impl EssentialSound {
     }
     /// Panner balance this state sets (`None` when Pan is not in use).
     pub fn pan_value(&self) -> Option<f64> {
-        self.kind.has(Section::Pan).then_some(if self.pan.enabled { self.pan.value } else { 0.0 })
+        (self.kind.has(Section::Pan) && self.pan.enabled).then_some(self.pan.value)
     }
 
     /// The clip effects these settings call for, in processing order, with their parameter values.
@@ -879,6 +879,23 @@ mod tests {
         assert_eq!(it.gain_db, 2.0);
         assert_eq!(it.effect("volume").unwrap().f64_at("level", Tick::ZERO), 0.0);
         assert_eq!(it.effect("panner").unwrap().f64_at("balance", Tick::ZERO), 0.0);
+    }
+
+    #[test]
+    fn audio_types_leave_a_pan_they_do_not_use_alone() {
+        let mut it = clip();
+        let panner = it.effect_mut("panner").and_then(|e| e.param_mut("balance")).unwrap();
+        panner.put_keyframe(Tick(10), ParamValue::Float(-50.0));
+        panner.put_keyframe(Tick(20), ParamValue::Float(30.0));
+        let by_hand = it.effect("panner").cloned();
+        // SFX (the type with a Pan section, off by default), another type, SFX again, cleared
+        let mut old = None;
+        for kind in [Some(AudioType::Sfx), Some(AudioType::Dialogue), Some(AudioType::Sfx), None] {
+            it.essential = kind.map(EssentialSound::new);
+            apply(&mut it, old.as_ref(), Tick(15));
+            assert_eq!(it.effect("panner").cloned(), by_hand, "{kind:?}");
+            old = it.essential.clone();
+        }
     }
 
     #[test]
