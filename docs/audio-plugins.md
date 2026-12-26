@@ -45,8 +45,13 @@ The Effects panel lists the plug-ins found under **Audio Plug-ins**, one sub-fol
 (only formats with plug-ins found appear). Apply one like a built-in audio effect: drag it onto an
 audio clip, or select clips and double-click it. Search finds plug-ins by name or vendor.
 
-Effect Controls shows the plug-in's parameters as ordinary controls: numbers, switches and lists.
-They can be keyframed. A plug-in's own editor window is not opened. The names of plug-ins, of their
+A plug-in can also be an insert on an audio track, a submix or the Mix: in the Audio Track Mixer,
+open an empty effect slot and pick it under **Audio Plug-ins**, one sub-menu per format.
+Double-click the slot (or choose **Edit…** in its menu) to set its parameters in the Track Fx
+Editor.
+
+On a clip, Effect Controls shows the plug-in's parameters as ordinary controls: numbers, switches
+and lists. They can be keyframed. A plug-in's own editor window is not opened. The names of plug-ins, of their
 parameters and of their choices are the vendor's and are shown as they are, in every interface
 language.
 

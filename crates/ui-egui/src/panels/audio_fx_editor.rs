@@ -18,6 +18,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
+use crate::panels::effect_controls::rows::effect_text;
 
 /// What an editor window edits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,7 +101,7 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
         use craft::ui::sections::{DialogRole, FooterButton};
 
         let view = self.view.as_ref()?;
-        let name = view.inst.def().map_or(tl!("Effect"), |def| crate::i18n::t(def.name));
+        let name = view.inst.def().map_or_else(|| tl!("Effect").to_owned(), |def| effect_text(&view.inst.effect, def.name));
         let kind = if matches!(self.target, FxTarget::Clip { .. }) { tl!("Clip Fx Editor") } else { tl!("Track Fx Editor") };
         let title = format!("{kind} - {name}: {}", view.place);
         let owner = format!("fxEditor.{}", view.inst.effect);
@@ -528,7 +529,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     Stack::new().show(ui, |ui, _| {
         for param in generic_params(&view.inst.effect) {
             let value = view.inst.f64_at(param.id, view.mt);
-            let label = crate::i18n::t(param.label).to_owned();
+            let label = effect_text(&view.inst.effect, param.label);
             let prefix = format!("fxEditor.{}", view.inst.effect);
             match &param.kind {
                 ParamKind::Float { min, max, soft_min, soft_max, unit, decimals } => {
@@ -562,7 +563,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                 }
                 ParamKind::Choice(options) => {
                     let entries: Vec<Entry<u32>> =
-                        options.iter().enumerate().map(|(i, option)| Entry::new(i as u32, crate::i18n::t(option).to_owned()).key(i.to_string())).collect();
+                        options.iter().enumerate().map(|(i, option)| Entry::new(i as u32, effect_text(&view.inst.effect, option)).key(i.to_string())).collect();
                     Row::new().show(ui, |ui, _| {
                         let out = Select::new(label.clone(), Bind::given(value.max(0.0) as u32), &entries)
                             .automation_key(format!("{prefix}.choice.{}", param.id))

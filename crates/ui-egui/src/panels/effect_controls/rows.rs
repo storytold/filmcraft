@@ -141,7 +141,7 @@ fn group_key(clip: ClipId, idx: usize, group: &str) -> String {
 /// A word effect `effect` shows: a built-in effect's is translated, while a third-party plug-in's
 /// names (its own, its parameters', its choices') are the vendor's words and stay as they are, so
 /// a plug-in's "Shape" never turns into a catalog entry's translation.
-pub(super) fn effect_text(effect: &str, text: &str) -> String {
+pub(crate) fn effect_text(effect: &str, text: &str) -> String {
     if filmcraft_project::plugin::is_plugin_id(effect) { text.to_owned() } else { crate::i18n::t(text).to_owned() }
 }
 
