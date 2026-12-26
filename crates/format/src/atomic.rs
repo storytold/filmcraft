@@ -55,11 +55,25 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
 /// followed as [`atomic_write`] does.
 pub fn atomic_write_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let target = follow_links(path)?;
-    let path = target.as_path();
+    replace_entry(&target, write)
+}
+
+/// [`atomic_write`] that replaces the directory entry at `path` itself, never the file a link there
+/// points to: a symlink at `path` is replaced by the new file (its target stays as it was), with the
+/// temp file beside it. A regular file's access mode is kept, as [`atomic_write`] keeps it; one that
+/// replaces a link gets the process default. Sync handling and the temp name are [`atomic_write`]'s.
+/// If anything fails, the temp file is removed and the entry at `path`, a link included, is untouched.
+pub fn atomic_replace_entry(path: &Path, data: &[u8]) -> io::Result<()> {
+    replace_entry(path, |f| f.write_all(data))
+}
+
+/// Stage, sync and rename over the entry at `path` (not following a link there), then sync its folder.
+fn replace_entry(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     // `rename` replaces the inode, so a new staging file must inherit an existing project's
     // access mode instead of silently broadening a private file to the process default.
-    let permissions = match fs::metadata(path) {
-        Ok(meta) => Some(meta.permissions()),
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Some(meta.permissions()),
+        Ok(_) => None,
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(with_stage(e, "reading destination metadata for", path)),
     };
@@ -298,6 +312,28 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_an_entry_never_writes_through_a_link_and_keeps_a_files_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tmpdir("replace-entry");
+        let outside = d.join("outside.json");
+        fs::write(&outside, b"theirs").unwrap();
+        let link = d.join("link.json");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        atomic_replace_entry(&link, b"ours").unwrap();
+        assert_eq!(fs::read(&outside).unwrap(), b"theirs", "the link's target is untouched");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_file(), "the link itself was replaced");
+        assert_eq!(fs::read(&link).unwrap(), b"ours");
+        let private = d.join("private.json");
+        fs::write(&private, b"old").unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+        atomic_replace_entry(&private, b"new").unwrap();
+        assert_eq!(fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 3, "no temp file is left");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -1308,9 +1308,11 @@ fn a_failed_import_over_a_linked_preset_keeps_the_link() {
     let src = dir.join("from someone.json");
     std::fs::write(&src, preset_json("Team", 16, "#405060")).unwrap();
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // checked while the folder is still read-only: as root it stays writable
+    let writable = std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join("probe")).is_ok();
     let result = s.import_label_preset(&src);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join("probe")).is_ok() && result.is_ok() {
+    if writable {
         return; // running as root: the folder can't be made read-only
     }
     assert!(result.is_err(), "the folder can't take the new file");
