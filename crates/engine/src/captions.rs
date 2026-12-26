@@ -918,7 +918,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     }
                 } else {
                     s.state.caption_selection = ids;
-                    s.state.selection.clear();
+                    s.replace_clip_selection(Vec::new());
                 }
                 Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
             },
@@ -928,7 +928,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let start = s.active_sequence().and_then(|q| q.find_caption(id)).map(|(_, c)| c.start).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
             s.set_playhead(start);
             s.state.caption_selection = vec![id];
-            s.state.selection.clear();
+            s.replace_clip_selection(Vec::new());
             Ok(json!({"time": start.0}))
         }),
         spec("captions.next", "Go to Next Caption Segment", &["Sequence", "Captions"], Some("Cmd+Alt+Down"), "{}", has_captions, |s, _| step(s, true)),

@@ -675,6 +675,9 @@ fn graphics_text_uses_the_text_settings() {
     let l = layer(&s);
     assert_eq!(l.params["text"].value, ParamValue::Text("“Hi”".into()));
     assert_eq!(l.params["ligatures"].value, ParamValue::Bool(true));
+    // This test exercises the application defaults themselves, not the title-style inheritance
+    // path: remove the first title before creating a fresh one with changed preferences.
+    s.execute("edit.clear", json!({})).unwrap();
     s.execute("prefs.set", json!({"values": {"graphics.smartQuotes": false, "graphics.ligatures": false, "graphics.defaultFont": "JetBrains Mono"}})).unwrap();
     s.execute("graphics.newText", json!({"text": "\"Hi\"", "newClip": true})).unwrap();
     let l = layer(&s);

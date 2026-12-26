@@ -493,3 +493,52 @@ impl CanvasTool for TypeTool {
         ToolPath::Command("graphics.newText")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_engine::Session;
+
+    /// The Program Type tool carries the finished title's look to a new independent Graphic even
+    /// after deselection and moving the playhead earlier in the sequence.
+    #[test]
+    fn blank_canvas_type_click_creates_a_separate_styled_graphic() {
+        check_blank_canvas_title(20.0, Some(10.0));
+    }
+
+    #[test]
+    fn blank_canvas_type_click_inherits_while_the_source_title_is_visible() {
+        check_blank_canvas_title(0.0, None);
+    }
+
+    fn check_blank_canvas_title(start: f64, seek: Option<f64>) {
+        let mut session = Session::default();
+        session.execute("file.newSequence", json!({"name": "Titles", "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+        let first =
+            session.execute("graphics.newText", json!({"text": "Source", "time": filmcraft_time::Tick::from_seconds_f64(start).0, "seconds": 5})).unwrap();
+        let source = ClipId(first["clip"].as_u64().unwrap());
+        session.execute("graphics.set", json!({"clip": source.0, "props": {"font": "JetBrains Mono", "size": 156}})).unwrap();
+        session.execute("edit.deselectAll", json!({})).unwrap();
+        if let Some(seconds) = seek {
+            session.execute("playhead.set", json!({"time": filmcraft_time::Tick::from_seconds_f64(seconds).0})).unwrap();
+        }
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+
+        apply(
+            &mut app,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1080.0)),
+            (1920, 1080),
+            Action::NewText { at: Point::new(800.0, 600.0), corner: None, vertical: false },
+        );
+
+        let fresh = app.session.state.selection.iter().copied().find(|clip| *clip != source).expect("the Type click selected a new Graphic");
+        let item = app.session.active_sequence().unwrap().find_item(fresh).unwrap().1;
+        let layer = item.effects.iter().find(|effect| effect.effect == filmcraft_project::graphic::TEXT_LAYER).unwrap();
+        assert!(matches!(&layer.params["font"].value, filmcraft_project::ParamValue::Text(font) if font == "JetBrains Mono"));
+        assert_eq!(layer.params["size"].value, filmcraft_project::ParamValue::Float(156.0));
+        let item_count: usize = app.session.active_sequence().unwrap().video_tracks.iter().map(|track| track.items.len()).sum();
+        assert_eq!(item_count, 2, "the click created a separate timeline Graphic");
+        let original = app.session.execute("graphics.list", json!({"clip": source.0})).unwrap();
+        assert_eq!(original["layers"].as_array().unwrap().len(), 1, "the source Graphic keeps its single layer");
+    }
+}

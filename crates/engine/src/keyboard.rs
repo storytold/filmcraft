@@ -143,7 +143,7 @@ fn select_clip_at_playhead(s: &mut Session) -> Result<Value> {
     let tg = s.targeting().targeted;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let ids: Vec<ClipId> = seq.all_tracks().filter(|tr| tg.contains(&tr.id)).filter_map(|tr| tr.item_at(t).map(|i| i.id)).collect();
-    s.state.selection = with_links(s, &ids);
+    s.replace_clip_selection(with_links(s, &ids));
     s.state.edit_points.clear();
     s.state.caption_selection.clear();
     Ok(json!({"selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
@@ -170,7 +170,7 @@ fn select_step(s: &mut Session, next: bool) -> Result<Value> {
     if picks.is_empty() {
         return Ok(json!({"selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()}));
     }
-    s.state.selection = with_links(s, &picks);
+    s.replace_clip_selection(with_links(s, &picks));
     Ok(json!({"selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
 }
 

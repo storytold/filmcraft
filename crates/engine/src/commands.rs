@@ -2441,13 +2441,13 @@ fn build() -> Vec<CommandSpec> {
             // captions too, so they can all be converted to graphics at once (#1912)
             let caps: Vec<ClipId> =
                 s.active_sequence().map(|q| q.caption_tracks.iter().flat_map(|t| t.captions.iter().map(|c| c.id)).collect()).unwrap_or_default();
-            s.state.selection = all;
+            s.replace_clip_selection(all);
             s.state.caption_selection = caps;
             s.state.gap_selection = None;
             Ok(json!({"selected": s.state.selection.len()}))
         }),
         cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
-            s.state.selection.clear();
+            s.replace_clip_selection(Vec::new());
             s.state.caption_selection.clear();
             s.state.gap_selection = None;
             Ok(Value::Null)
@@ -2823,11 +2823,11 @@ fn build() -> Vec<CommandSpec> {
         cmd!("sequence.open", "Open in Timeline", [], None, r#"{"item":id}"#, always, |s, p| {
             let id = item_p(p, "item").ok_or_else(|| bad("sequence.open", "need `item`"))?;
             s.project.sequence(id).ok_or_else(|| bad("sequence.open", "not a sequence"))?;
+            s.replace_clip_selection(Vec::new());
             s.state.active_sequence = Some(id);
             if !s.state.open_sequences.contains(&id) {
                 s.state.open_sequences.push(id);
             }
-            s.state.selection.clear();
             s.events.push(crate::Event::OpenSequence(id));
             Ok(Value::Null)
         }),
@@ -2847,8 +2847,8 @@ fn build() -> Vec<CommandSpec> {
             let closed = s.state.open_sequences.len().saturating_sub(1);
             s.state.open_sequences = vec![id];
             if s.state.active_sequence != Some(id) {
+                s.replace_clip_selection(Vec::new());
                 s.state.active_sequence = Some(id);
-                s.state.selection.clear();
                 s.events.push(crate::Event::OpenSequence(id));
             }
             Ok(json!({"closed": closed}))
@@ -3546,7 +3546,7 @@ fn build() -> Vec<CommandSpec> {
             s.state.transition_selection.clear();
             s.state.gap_selection = None;
             if bool_p(p, "toggle").unwrap_or(false) && toggle_off {
-                s.state.selection.retain(|x| !clips.contains(x));
+                s.replace_clip_selection(s.state.selection.iter().copied().filter(|c| !clips.contains(c)).collect());
             } else if bool_p(p, "toggle").unwrap_or(false) || bool_p(p, "add").unwrap_or(false) {
                 for c in clips {
                     if !s.state.selection.contains(&c) {
@@ -3562,7 +3562,7 @@ fn build() -> Vec<CommandSpec> {
                         unique.push(c);
                     }
                 }
-                s.state.selection = unique;
+                s.replace_clip_selection(unique);
                 s.state.caption_selection.clear();
             }
             Ok(json!({"selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
@@ -5434,7 +5434,7 @@ fn select_transitions(s: &mut Session, ids: &Value, add: bool, toggle: bool) -> 
     } else {
         s.state.transition_selection = ids;
     }
-    s.state.selection.clear();
+    s.replace_clip_selection(Vec::new());
     s.state.caption_selection.clear();
     s.state.gap_selection = None;
     s.state.edit_points.clear();
@@ -5467,7 +5467,7 @@ fn select_gap(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let range = edit::through::track_gaps(tr).into_iter().find(|g| g.contains(t)).ok_or_else(|| bad(CMD, "there is no gap there"))?;
     s.state.gap_selection = Some(crate::GapSelection { track, range });
-    s.state.selection.clear();
+    s.replace_clip_selection(Vec::new());
     s.state.caption_selection.clear();
     s.state.transition_selection.clear();
     s.state.edit_points.clear();
