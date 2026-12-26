@@ -852,9 +852,9 @@ fn route_command(
     }
     // Select All while a text field holds the keyboard selects the field's text, as its own ⌘A
     // does: the menu's click and an automation client's invoke reach the field, not the panel
-    // behind it.
+    // behind it. An explicit `engine.execute` leaves a floating panel's field alone, as it did before that field was seen.
     if id == "edit.selectAll"
-        && field_has_keys(ctx)
+        && (ctx.text_edit_focused() || (!app.engine_call && field_has_keys(ctx)))
         && let Some(chord) = text_field_edit_chord(id)
     {
         let host = craft::ui::runtime::windows::WindowHost::of(ctx);

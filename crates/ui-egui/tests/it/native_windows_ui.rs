@@ -645,6 +645,11 @@ fn a_menu_edit_command_stays_in_a_floating_text_field() {
         d.frames(3);
         assert_eq!(sequence_state(&d), before, "{command} is the field's");
     }
+    // An explicit engine command is not the field's: Select All reaches the panel behind it.
+    let before = sequence_state(&d);
+    run(&mut d, "edit.selectAll", json!({}));
+    d.frames(3);
+    assert_ne!(sequence_state(&d), before, "engine.execute selects behind the field");
 }
 
 /// Whether the app stops asking for the next frame. A key pressed for a field again and again asks for one each time.
