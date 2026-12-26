@@ -70,6 +70,7 @@ pub mod sequence_tools;
 pub mod settings;
 pub mod shortcut_presets;
 pub mod shortcuts;
+pub mod silence;
 pub mod slip;
 pub mod source_monitor;
 pub mod speech_models;
@@ -725,6 +726,8 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// In-flight or completed silence preview for the active document.
+    pub(crate) silence_preview: Option<silence::PendingPreview>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
@@ -912,6 +915,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            silence_preview: None,
             stabilizer_jobs: Vec::new(),
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),

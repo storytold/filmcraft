@@ -525,6 +525,7 @@ fn engine_execute_leaves_the_ui_alone_for_every_dialog_command() {
         "sequence.normalizeMixTrack",
         "sequence.simplify",
         "sequence.transcribe",
+        "audio.removeSilence",
         "file.saveAsTemplate",
         "markers.addFlashCue",
         "file.newColorMatte",
