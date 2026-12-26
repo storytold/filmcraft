@@ -17,10 +17,15 @@ pub mod graphic;
 pub mod graphic_design;
 pub mod gtemplate;
 pub mod keyframe;
+mod marker_color;
+pub use marker_color::HexColor;
+mod marker_url;
+pub use marker_url::marker_web_url;
 pub mod mask;
 pub mod mixer;
 pub mod multicam;
 pub mod narration;
+pub mod script;
 pub mod transcript;
 pub mod vtransition;
 
@@ -32,7 +37,7 @@ use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 
 pub use caption::{Caption, CaptionAlign, CaptionAnchor, CaptionFormat, CaptionStyle, CaptionTrack, plain_text};
-pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, effect_defs, find_effect};
+pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, effect_defs, find_effect, interchange_name, search_aliases};
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};
@@ -41,6 +46,10 @@ pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};
 pub use narration::{Narration, VocalPitch};
+pub use script::{
+    ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake,
+    ScriptTakeId,
+};
 pub use transcript::{Speaker, Transcript, Word};
 
 macro_rules! id_type {
@@ -59,19 +68,22 @@ mod source;
 mod track;
 mod view;
 
-pub use item::{AudioChannelMap, Bin, BinEntry, Interpretation, ItemKind, MediaClip, MediaIdentity, MediaRef, ProjectItem};
+pub use item::{
+    AudioChannelMap, Bin, BinEntry, FREEFORM_STACK, FileRecord, FileStamp, Interpretation, ItemKind, MediaClip, MediaContent, MediaIdentity, MediaRef,
+    ProjectItem,
+};
 pub use label::Label;
-pub(crate) use sequence::bounded_time_range;
+pub use sequence::bounded_time_range;
 pub use sequence::{
-    MAX_FRAME_PIXELS, MAX_FRAME_SIDE, MAX_PIXEL_ASPECT, Sequence, SequenceSettings, SplitMarks, checked_par, conformed_size, par_ratio, sane_par,
+    MAX_FRAME_PIXELS, MAX_FRAME_SIDE, MAX_PIXEL_ASPECT, Sequence, SequenceSettings, SplitMarks, checked_par, conformed_size, marked_end, par_ratio, sane_par,
     validate_frame_size,
 };
 pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
-pub use source::resolve_auto_points;
+pub use source::{resolve_auto_points, resolve_frame_auto_points};
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
-pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, SequenceView};
+pub use view::{MAX_LUT_TEXT_BYTES, ProjectLut, ProjectView, ScriptTabsView, SequenceView};
 id_type!(ItemId);
 id_type!(BinId);
 id_type!(TrackId);
@@ -82,12 +94,17 @@ id_type!(MarkerId);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub name: String,
+    /// Custom marker/clip swatches saved only with this project (schema v16).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_colors: Vec<HexColor>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_color_names: BTreeMap<HexColor, String>,
     pub settings: ProjectSettings,
     pub root: Bin,
     pub items: BTreeMap<ItemId, ProjectItem>,
     /// Monotonic id source for all id types.
     pub next_id: u64,
-    /// The project's LUT library (Lumetri Input LUT / Creative Look "Browse…"). LUT files are
+    /// The project's LUT library (Color Grading Input LUT / Creative Look "Browse…"). LUT files are
     /// embedded, so projects render without the original files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub luts: Vec<ProjectLut>,
@@ -99,7 +116,7 @@ pub struct Project {
     /// Schema v11.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_bins: Vec<SearchBin>,
-    /// Source graphics (Graphics and Titles ▸ Upgrade to Source Graphic): shared layers by
+    /// Source graphics (Graphics ▸ Upgrade to Source Graphic): shared layers by
     /// project item. Schema v12.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub source_graphics: BTreeMap<ItemId, SourceGraphic>,
@@ -111,6 +128,23 @@ pub struct Project {
     /// instructions for whoever opens it next, frame numbers and the like. Schema v15.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// Where media and proxy files were when the project was saved, by media item: the absolute
+    /// path of each one the file stores relative to itself (#5568). Opening tries both, in the
+    /// order Settings ▸ Media ▸ Find media picks, so a project file copied away from its media
+    /// still finds it. Written on save and used up on open, so a loaded project has none. Builds
+    /// that don't know it ignore it, which costs only the fallback.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>,
+}
+
+/// The absolute paths a project file keeps beside a media item's relative ones
+/// ([`Project::saved_media_paths`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMediaPaths {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 impl Default for Project {
@@ -128,6 +162,8 @@ impl Project {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
+            custom_colors: Vec::new(),
+            custom_color_names: BTreeMap::new(),
             settings: ProjectSettings::default(),
             root: Bin { id: BinId(0), name: name.into(), children: Vec::new() },
             items: BTreeMap::new(),
@@ -138,6 +174,7 @@ impl Project {
             source_graphics: BTreeMap::new(),
             narrations: BTreeMap::new(),
             notes: String::new(),
+            saved_media_paths: BTreeMap::new(),
         }
     }
 
@@ -215,9 +252,35 @@ impl Project {
 
     /// Add an item to a bin (root when None / not found).
     pub fn add_item(&mut self, name: &str, label: Label, kind: ItemKind, bin: Option<BinId>) -> ItemId {
+        self.insert_new_item(bin, |id| ProjectItem {
+            id,
+            name: name.into(),
+            label,
+            custom_label_color: None,
+            kind,
+            metadata: BTreeMap::new(),
+            created: id.0,
+            split: SplitMarks::default(),
+        })
+    }
+
+    /// Copy item `id` whole into the bin that holds it: its content, name, label, metadata, split
+    /// marks and every other field. Only its id, its place in the creation order and the ids inside
+    /// it ([`ItemKind::reassign_ids`]) are its own: an id shared with the source would let a
+    /// selection or edit meant for one reach the other. None when the project has no item `id`.
+    pub fn duplicate_item(&mut self, id: ItemId) -> Option<&mut ProjectItem> {
+        let mut copy = self.items.get(&id)?.clone();
+        copy.kind.reassign_ids(&mut || self.alloc_id());
+        let bin = self.root.parent_of(id);
+        let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        self.items.get_mut(&copy_id)
+    }
+
+    /// Give a new item the next id, build it with `make` and file it in `bin` (the root when None
+    /// or not found).
+    fn insert_new_item(&mut self, bin: Option<BinId>, make: impl FnOnce(ItemId) -> ProjectItem) -> ItemId {
         let id = ItemId(self.alloc_id());
-        let created = id.0;
-        self.items.insert(id, ProjectItem { id, name: name.into(), label, kind, metadata: BTreeMap::new(), created, split: SplitMarks::default() });
+        self.items.insert(id, make(id));
         if let Some(b) = bin.and_then(|b| self.root.find_bin_mut(b)) {
             b.children.push(BinEntry::Item(id));
         } else {
@@ -393,13 +456,14 @@ impl Project {
         if delta == Tick::ZERO {
             return;
         }
-        let mut users = vec![item];
+        // Resolve each subclip's complete (bounded) parent chain. A direct-parent test misses
+        // subclips of subclips and leaves their source references in the old media frame space.
+        let users: Vec<ItemId> = self.items.keys().copied().filter(|id| self.resolve_media(*id).is_some_and(|(root, _, _)| root == item)).collect();
         for it in self.items.values_mut() {
-            if let ItemKind::Subclip { parent, range, .. } = &mut it.kind
-                && *parent == item
+            if let ItemKind::Subclip { range, .. } = &mut it.kind
+                && users.contains(&it.id)
             {
                 range.start -= delta;
-                users.push(it.id);
             }
         }
         for it in self.items.values_mut() {
@@ -421,6 +485,9 @@ impl Project {
                     }
                 }
             }
+            if let ItemKind::Script(doc) = &mut it.kind {
+                std::sync::Arc::make_mut(doc).shift_source_time(&users, delta);
+            }
         }
         if let Some(m) = self.item_mut(item).and_then(|i| i.as_media_mut()) {
             m.mark_in = m.mark_in.map(|t| t - delta);
@@ -432,6 +499,9 @@ impl Project {
     /// Build a track item for `item` placed at `start` covering `source` range (media time).
     pub fn make_track_item(&mut self, item: ItemId, kind: TrackKind, start: Tick, source: TimeRange, seq_rate: FrameRate) -> Option<TrackItem> {
         let it = self.items.get(&item)?;
+        if matches!(it.kind, ItemKind::Script(_)) {
+            return None;
+        }
         let name = it.name.clone();
         let label = it.label;
         let mut effects = match kind {
@@ -454,6 +524,7 @@ impl Project {
         let id = ClipId(self.alloc_id());
         let dur = seq_rate.snap_nearest(source.duration).max(seq_rate.frame_duration());
         Some(TrackItem {
+            custom_label_color: self.item(item).and_then(|i| i.custom_label_color),
             id,
             item,
             name,
@@ -474,6 +545,7 @@ impl Project {
             essential: None,
             multicam,
             time_interpolation: TimeInterpolation::default(),
+            maintain_pitch: false,
             hold_filters: false,
             field_options: None,
             source_channels,

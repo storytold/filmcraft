@@ -223,12 +223,12 @@ pub enum TemplateError {
     Invalid(String),
 }
 
-/// Lower-case slug of a name (`My Lower Third` → `my-lower-third`).
+/// Lower-case slug of a name (`My Lower Third` → `my-lower-third`), retaining Unicode letters and digits.
 pub fn slug(name: &str) -> String {
     let mut s = String::new();
     for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            s.push(c.to_ascii_lowercase());
+        if c.is_alphanumeric() {
+            s.extend(c.to_lowercase());
         } else if !s.ends_with('-') && !s.is_empty() {
             s.push('-');
         }
@@ -388,14 +388,22 @@ pub fn base64_encode(data: &[u8]) -> String {
 }
 
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    // Strict standard base64: four characters per group, padding only at the very end (one or
+    // two `=`), and no data after it. A stray `=` used to stop the decoder early and return a
+    // truncated payload, which for a packed analysis reads as a valid shorter path.
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = clean.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad > 2 || clean[..clean.len() - pad].contains(&b'=') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
     let mut acc = 0u32;
     let mut bits = 0;
-    for b in s.bytes().filter(|b| !b.is_ascii_whitespace()) {
-        if b == b'=' {
-            break;
-        }
-        let v = B64.iter().position(|&x| x == b)? as u32;
+    for b in &clean[..clean.len() - pad] {
+        let v = B64.iter().position(|&x| x == *b)? as u32;
         acc = acc << 6 | v;
         bits += 6;
         if bits >= 8 {
@@ -537,6 +545,25 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
                 ctl("rule_color", "Rule Color", 2, "fill_color"),
                 ctl("font", "Font", 1, "font"),
                 slider("name_size", "Name Size", 1, "size", 24.0, 140.0),
+            ],
+        ));
+    }
+    // A single text layer for a plain title.
+    {
+        let mut title = text(1, "Title", "Title", (960.0, 540.0), 156.0, "Regular");
+        set(&mut title, "align", ParamValue::Choice(1));
+        v.push(builtin(
+            "title-basic",
+            "Title – Basic",
+            "Titles",
+            "A centered title with a single editable text layer.",
+            5,
+            vec![title],
+            vec![
+                ctl("title", "Title", 1, "text"),
+                ctl("font", "Font", 1, "font"),
+                slider("title_size", "Title Size", 1, "size", 24.0, 240.0),
+                ctl("text_color", "Text Color", 1, "fill_color"),
             ],
         ));
     }
@@ -748,6 +775,16 @@ mod tests {
         let mut t = builtin_templates().remove(0);
         t.controls[0].layer = 999;
         assert!(matches!(t.validate(), Err(TemplateError::Invalid(_))));
+    }
+
+    #[test]
+    fn template_slugs_preserve_non_ascii_names() {
+        assert_eq!(slug("片头"), "片头");
+        assert_eq!(slug("片尾"), "片尾");
+        assert_eq!(slug("Écran Été"), "écran-été");
+        assert_eq!(slug("My Lower Third!"), "my-lower-third");
+        assert_eq!(slug(" ../片头\\片尾! "), "片头-片尾");
+        assert_eq!(slug("---"), "template");
     }
 
     #[test]

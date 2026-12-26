@@ -21,9 +21,79 @@ pub trait ByteReader: Send + Sync {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// When the bytes this reader reads were last written, as the file it holds open says (not a
+    /// look at its path, which may name another file by now). None when the host can't tell.
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        None
+    }
 }
 
 pub type SharedReader = Arc<dyn ByteReader>;
+
+/// Open `path` for reading without blocking on a FIFO that was swapped in after the metadata check
+/// (`O_NONBLOCK`; it changes nothing for a regular file, and the callers check the handle's type).
+/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets,
+/// 0x80 on Linux MIPS, 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain
+/// one on any other target.
+fn open_nonblocking(path: &std::path::Path) -> io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "mips", target_arch = "mips32r6", target_arch = "mips64", target_arch = "mips64r6")
+        ))]
+        o.custom_flags(0x80);
+        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
+        o.custom_flags(0x4000);
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips32r6",
+                target_arch = "mips64",
+                target_arch = "mips64r6",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        ))]
+        o.custom_flags(0o4000);
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))]
+        o.custom_flags(0x4);
+    }
+    o.open(path)
+}
+
+/// Read a whole regular file. A FIFO, device or folder is refused, checked before opening (a named
+/// pipe with no writer would block the open) and again on the open handle, and at most the length
+/// the handle reports is read: a link to an endless source cannot fill memory, and a file that
+/// grows while it is read is cut at the length it had when opened.
+pub fn read_regular_file(path: &std::path::Path) -> io::Result<Vec<u8>> {
+    read_regular_file_bounded(path, u64::MAX)
+}
+
+/// [`read_regular_file`], refusing a file larger than `max` bytes before it is read.
+pub fn read_regular_file_bounded(path: &std::path::Path, max: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a regular file", path.display()));
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = open_nonblocking(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_regular());
+    }
+    let len = meta.len();
+    if len > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: {len} bytes is over the {max} byte limit", path.display())));
+    }
+    let mut out = Vec::new();
+    file.take(len).read_to_end(&mut out)?;
+    Ok(out)
+}
 
 fn eof() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "read past end of byte source")
@@ -122,14 +192,38 @@ static FILE_POOL: std::sync::LazyLock<Arc<FilePool>> = std::sync::LazyLock::new(
 
 /// A file on disk, read in place: only the requested ranges are read, so opening a clip costs its
 /// index rather than its size. The file is kept open in a shared pool of at most
-/// [`MAX_OPEN_FILES`] and reopened by path when the pool closed it.
+/// [`MAX_OPEN_FILES`] and reopened by path when the pool closed it. A reopen is checked for
+/// reaching the file that was opened: on unix by its (device, inode), elsewhere by its length
+/// alone, the only thing the host lets it compare.
 #[cfg(any(unix, windows))]
 #[derive(Debug)]
 pub struct FileReader {
     path: std::path::PathBuf,
     len: u64,
+    modified: Option<std::time::SystemTime>,
+    /// The file opened's identity where the host has one: (device, inode) on unix, None on
+    /// Windows, where `std` exposes no file identity to compare.
+    file_id: Option<(u64, u64)>,
     id: u64,
     pool: Arc<FilePool>,
+}
+
+/// The identity of the file `m` describes: (device, inode) on unix, so a reader reopened by its
+/// path can tell whether it reached the file it opened or a new one its path now names.
+/// Where the host exposes no file identity (Windows: comparing would need
+/// `GetFileInformationByHandle`, and `unsafe` belongs to `crates/platform` alone) there is none.
+#[cfg(any(unix, windows))]
+fn file_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -139,26 +233,32 @@ impl FileReader {
     }
 
     pub(crate) fn open_in(path: &std::path::Path, pool: &Arc<FilePool>) -> io::Result<Self> {
-        let file = std::fs::File::open(path)?;
+        // checked before opening: opening a named pipe with no writer blocks the caller for good
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not a file", path.display())));
+        }
+        let file = open_nonblocking(path)?;
         let m = file.metadata()?;
         if !m.is_file() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not a file", path.display())));
         }
         let id = pool.next_id();
         pool.insert(id, file);
-        Ok(Self { path: path.to_path_buf(), len: m.len(), id, pool: pool.clone() })
+        Ok(Self { path: path.to_path_buf(), len: m.len(), modified: m.modified().ok(), file_id: file_id(&m), id, pool: pool.clone() })
     }
 
-    /// The open file, reopened when the pool closed it. A file now shorter than when it was opened
-    /// (replaced or truncated) is refused rather than read as the old one; a longer one (still
-    /// being written) is read up to the opened length, as before.
+    /// The open file, reopened when the pool closed it. A reopen reaches the file by its path,
+    /// which another file may have taken since: on unix (device and inode) it must reach the file
+    /// that was opened, and a different one is refused like a shorter one. A file now shorter
+    /// than when it was opened (replaced or truncated) is refused rather than read as the old
+    /// one; a longer one (still being written) is read up to the opened length, as before.
     fn file(&self) -> io::Result<Arc<std::fs::File>> {
         if let Some(file) = self.pool.get(self.id) {
             return Ok(file);
         }
-        let file = std::fs::File::open(&self.path)?;
+        let file = open_nonblocking(&self.path)?;
         let m = file.metadata()?;
-        if !m.is_file() || m.len() < self.len {
+        if !m.is_file() || m.len() < self.len || self.file_id != file_id(&m) {
             return Err(io::Error::other(format!("{} changed since it was opened", self.path.display())));
         }
         Ok(self.pool.insert(self.id, file))
@@ -176,6 +276,14 @@ impl Drop for FileReader {
 impl ByteReader for FileReader {
     fn len(&self) -> u64 {
         self.len
+    }
+    /// The time the file had when this reader opened it. A reader the pool closed (past
+    /// [`MAX_OPEN_FILES`]) reopens the file by its path: on unix only the file it opened can be
+    /// read again, so the time still describes what is read; elsewhere, where only the length can
+    /// be compared, a reopened file that is no shorter is read even if it is another one, and
+    /// this still reports the time of the file that was opened.
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.modified
     }
     /// Positional reads: threads decoding different parts of the file do not share a cursor.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
@@ -246,6 +354,66 @@ pub fn open_reader_within(name: &str, reader: SharedReader, reader_openers: &[Re
 }
 
 #[cfg(test)]
+mod regular_file_tests {
+    use super::read_regular_file;
+
+    #[test]
+    fn reads_a_file_and_refuses_a_folder() {
+        let dir = std::env::temp_dir().join(format!("fc-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.bin"), [1u8, 2, 3]).unwrap();
+        assert_eq!(read_regular_file(&dir.join("a.bin")).unwrap(), [1, 2, 3]);
+        assert!(read_regular_file(&dir).is_err());
+        assert!(read_regular_file(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A named pipe with no writer would block `open` for good: both readers refuse it first.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let dir = std::env::temp_dir().join(format!("fc-reg-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+            return; // no mkfifo here
+        }
+        assert!(read_regular_file(&fifo).is_err());
+        assert!(super::FileReader::open(&fifo).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The open itself must not block on a FIFO swapped in after the path check (a FIFO with no writer).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_a_fifo_with_no_writer_does_not_block() {
+        let dir = std::env::temp_dir().join(format!("fc-reg-fifo-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+            let f = super::open_nonblocking(&fifo).unwrap();
+            assert!(!f.metadata().unwrap().is_file());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link to an endless device: the read refuses it instead of reading until memory runs out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_a_link_to_an_endless_device() {
+        let dir = std::env::temp_dir().join(format!("fc-reg-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero")).unwrap();
+        assert!(read_regular_file(&dir.join("zero")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -309,6 +477,38 @@ mod tests {
         assert!(readers[0].read_at(0, &mut b).is_err());
         drop(readers);
         assert_eq!(pool.open_count(), 0, "dropped readers close their files");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A reader the pool closed reopens the file it opened, not whatever file of the
+    /// same length has taken its path since (128 other files open push it out of the pool).
+    #[cfg(unix)]
+    #[test]
+    fn a_reopened_reader_refuses_another_file_of_its_paths_length() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-file-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let pool = Arc::new(FilePool::new(1));
+        let opened = FileReader::open_in(&path, &pool).unwrap();
+        // Another file of the same length waits behind the path; opening it closes the pool's
+        // one, so `opened` reopens by path on its next read.
+        let away = dir.join("away.bin");
+        std::fs::write(&away, b"ABCDEFGHIJ").unwrap();
+        let other = FileReader::open_in(&away, &pool).unwrap();
+        std::fs::rename(&away, &path).unwrap();
+        assert_eq!(pool.open_count(), 1);
+        let mut b = [0u8; 3];
+        assert!(opened.read_at(4, &mut b).is_err(), "reads what the path names now, not the file it opened");
+        // the file the path kept naming still reopens and reads
+        drop(other);
+        let gone = dir.join("gone.bin");
+        std::fs::write(&gone, b"0123456789").unwrap();
+        let kept = FileReader::open_in(&gone, &pool).unwrap();
+        std::fs::write(dir.join("third.bin"), b"x").unwrap();
+        let filler = FileReader::open_in(&dir.join("third.bin"), &pool).unwrap(); // closes kept's file
+        assert!(kept.read_at(4, &mut b).is_ok_and(|()| &b == b"456"), "the same file reopened and read");
+        drop((opened, kept, filler));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

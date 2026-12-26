@@ -613,6 +613,124 @@ fn source_split_points_make_l_and_j_cuts() {
     assert!(s.project.item(ItemId(bars)).unwrap().split.audio_in.is_none());
 }
 
+/// An L-cut's sound runs on past its picture, and the playhead lands where the sound ends, the
+/// end of the edit.
+#[test]
+fn an_l_cut_moves_the_playhead_to_the_end_of_its_sound() {
+    let (mut s, bars) = fresh();
+    s.execute("source.open", json!({"item": bars})).unwrap();
+    let r = s.sequence_rate();
+    s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+    s.execute("markers.markSplitAudioOut", json!({"target": "source", "time": r.tick_of(107).0})).unwrap();
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    s.execute("source.overwrite", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+    assert!(a.end() > v.end(), "the sound runs past the picture");
+    assert_eq!(s.playhead(), a.end(), "the playhead lands where the sound ends");
+}
+
+/// A split Out point takes in its whole frame: a subclip's is a frame of its movie, so its split
+/// ranges are the ones its movie gives for the same points, also through a subclip of a subclip.
+#[test]
+fn a_subclip_split_points_give_the_ranges_its_movie_gives() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(media);
+    assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    let full = TimeRange::from_bounds(rate.tick_of(10), rate.tick_of(90));
+    let ranges = |s: &mut Session, item: ItemId| {
+        s.execute("source.open", json!({"item": item.0})).unwrap();
+        for (side, frame) in [("VideoIn", 20), ("VideoOut", 60), ("AudioIn", 14), ("AudioOut", 70)] {
+            s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+        }
+        crate::sequence_tools::split_source_ranges(s, item, full).unwrap()
+    };
+    let movie = ranges(&mut s, media);
+    for item in [direct, nested] {
+        assert_eq!(ranges(&mut s, item), movie, "{item:?}");
+    }
+}
+
+/// Split points that give picture and sound one range place that range, not the one the ordinary
+/// In and Out give, and the playhead lands at its end: here both split Ins on one frame and a
+/// split Video Out on the subclip's last frame, which ends picture where sound ends.
+#[test]
+fn split_points_that_give_both_channels_one_range_place_that_range() {
+    let (mut s, _, subclip, _) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(subclip);
+    s.execute("source.open", json!({"item": subclip.0})).unwrap();
+    for (side, frame) in [("VideoIn", 20), ("AudioIn", 20), ("VideoOut", 89)] {
+        s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    s.execute("source.overwrite", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+    assert_eq!(v.source_in, rate.tick_of(20), "picture starts at its split In");
+    assert_eq!((a.start, a.source_in, a.duration), (v.start, v.source_in, v.duration), "sound runs with picture");
+    let (_, _, range) = s.project.resolve_media(subclip).unwrap();
+    assert_eq!(Some(v.source_in + v.duration), range.map(|r| r.end()), "picture runs through the frame of its split Out");
+    assert_eq!(s.playhead(), v.start + v.duration, "the playhead lands at the end of the edit");
+}
+
+/// A split point the Source monitor doesn't show refuses the edit, whether picture and sound take
+/// one range or two: past a subclip that restricts trims there is no frame of it to place. The
+/// same point on a subclip that doesn't restrict trims is a frame of its movie, and places.
+#[test]
+fn split_points_the_source_monitor_does_not_show_refuse_the_edit() {
+    // both split Ins past the subclip's end (one range), and the Video In alone there (two)
+    for sides in [&["VideoIn", "AudioIn"][..], &["VideoIn"]] {
+        for restrict in [true, false] {
+            let (mut s, media, _, _) = crate::media_test_util::subclip_chain(10, 90);
+            let r = s.execute("clip.makeSubclip", json!({"item": media.0, "startFrame": 10, "endFrame": 90, "restrictTrims": restrict})).unwrap();
+            let subclip = ItemId(r["item"].as_u64().unwrap());
+            let rate = s.project.item_rate(subclip);
+            let past = rate.tick_of(95);
+            let (_, movie, range) = s.project.resolve_media(subclip).unwrap();
+            assert!(range.is_some_and(|r| past >= r.end()) && past < movie.duration(), "past the subclip's end, inside its movie");
+            s.execute("source.open", json!({"item": subclip.0})).unwrap();
+            for side in sides {
+                s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": past.0})).unwrap();
+            }
+            s.execute("playhead.set", json!({"frame": 0})).unwrap();
+            let edit = s.execute("source.overwrite", json!({}));
+            let picture = s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.items).map(|v| v.source_in).next();
+            if restrict {
+                assert!(edit.is_err() && picture.is_none(), "{sides:?}: a subclip that restricts trims shows no frame past its range");
+            } else {
+                edit.unwrap();
+                assert_eq!(picture, Some(past), "{sides:?}: a subclip that doesn't restrict trims shows its movie past its range");
+            }
+        }
+    }
+}
+
+/// A split edit shorter than a sequence frame still moves the playhead to the end of what it
+/// placed, whether picture and sound take one range or two: else the next edit at the playhead
+/// would replace it.
+#[test]
+fn a_split_edit_shorter_than_a_sequence_frame_moves_the_playhead_past_it() {
+    // both split Ins on the subclip's last frame (one range), and the Audio In a frame earlier (two)
+    for audio_back in [0, 1] {
+        let (mut s, media, subclip, _) = crate::media_test_util::subclip_chain(10, 90);
+        std::sync::Arc::make_mut(&mut s.project).item_mut(media).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate =
+            Some(filmcraft_time::FrameRate::FPS_119_88);
+        let (rate, fd) = (s.project.item_rate(subclip), s.sequence_rate().frame_duration());
+        assert_eq!(s.sequence_rate().snap_nearest(Tick(2 * rate.frame_duration().0)), Tick::ZERO, "two movie frames round to no sequence frame");
+        let (_, _, range) = s.project.resolve_media(subclip).unwrap();
+        let last = range.unwrap().end() - rate.frame_duration();
+        s.execute("source.open", json!({"item": subclip.0})).unwrap();
+        s.execute("markers.markSplitVideoIn", json!({"target": "source", "time": last.0})).unwrap();
+        s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": last.0 - audio_back * rate.frame_duration().0})).unwrap();
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        let at = s.playhead();
+        s.execute("source.overwrite", json!({})).unwrap();
+        let end = s.active_sequence().unwrap().all_tracks().flat_map(|t| &t.items).map(|i| i.end()).max().unwrap();
+        assert!(s.playhead() > at, "audio {audio_back} frame(s) back: the playhead moves on from the edit");
+        assert!((s.playhead() - end).0.abs() * 2 <= fd.0, "audio {audio_back} frame(s) back: it lands on the frame nearest the end of the edit");
+    }
+}
+
 /// #920: Source Mark In/Out and Mark Split honour `frame` / `seconds` / `timecode`, not only `time`.
 #[test]
 fn source_mark_in_out_and_split_honour_frame_seconds_and_timecode() {
@@ -663,11 +781,11 @@ fn range_and_chapter_markers() {
 
 #[test]
 fn unknown_marker_colours_are_rejected_not_stored_as_green() {
-    // #857: `markers.add {color:"Red"}` used to succeed and store Green
+    // Unknown names and non-string values must not silently become Green.
     let mut s = demo();
     let before = s.project.to_json();
     for cmd in ["markers.add", "markers.addRange", "markers.addChapter", "markers.addFlashCue"] {
-        for color in [json!("Red"), json!("NotAColor"), json!(3)] {
+        for color in [json!("White"), json!("NotAColor"), json!(3)] {
             let err = s.execute(cmd, json!({"frame": 10, "color": color})).unwrap_err().to_string();
             assert!(err.contains("Rose"), "{cmd}: the error lists the accepted names: {err}");
             assert_eq!(s.project.to_json(), before, "{cmd} {color} must not add a marker");
@@ -676,10 +794,83 @@ fn unknown_marker_colours_are_rejected_not_stored_as_green() {
     let id = s.execute("markers.add", json!({"frame": 10, "color": "rose"})).unwrap()["marker"].as_u64().unwrap();
     let colour = |s: &Session| s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap().color;
     assert_eq!(colour(&s), Label::Rose);
-    assert!(s.execute("markers.edit", json!({"marker": id, "color": "Red"})).is_err());
+    assert!(s.execute("markers.edit", json!({"marker": id, "color": "NotAColor"})).is_err());
     assert_eq!(colour(&s), Label::Rose, "a bad colour leaves the marker unchanged");
     s.execute("markers.edit", json!({"marker": id, "color": "Teal"})).unwrap();
     assert_eq!(colour(&s), Label::Teal);
+}
+
+#[test]
+fn edit_marker_sets_every_field_in_one_undo_step_and_rejects_hostile_values() {
+    // #2416: the Edit Marker dialog's OK is one `markers.edit`
+    let mut s = demo();
+    let id = s.execute("markers.add", json!({"frame": 10})).unwrap()["marker"].as_u64().unwrap();
+    let marker = |s: &Session| s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap().clone();
+    let before = s.project.to_json();
+    for p in [
+        json!({"marker": id, "durationFrames": -1}),
+        json!({"marker": id, "durationFrames": 10_000_001}),
+        json!({"marker": id, "durationFrames": i64::MAX}),
+        json!({"marker": id, "durationFrames": "12"}),
+        json!({"marker": id, "durationFrames": 1.5}),
+        json!({"marker": id, "kind": "nope"}),
+        json!({"marker": id + 1000, "name": "x"}),
+    ] {
+        assert!(s.execute("markers.edit", p.clone()).is_err(), "{p} must be rejected");
+        assert_eq!(s.project.to_json(), before, "{p} must leave the project unchanged");
+    }
+    s.execute("markers.edit", json!({"marker": id, "name": "Intro", "comment": "tighten", "color": "Blue", "durationFrames": 48, "kind": "chapter"})).unwrap();
+    let m = marker(&s);
+    assert_eq!((m.name.as_str(), m.comment.as_str(), m.color, m.kind), ("Intro", "tighten", Label::Blue, MarkerKind::Chapter));
+    assert_eq!(m.duration, s.sequence_rate().tick_of(48));
+    s.undo();
+    assert_eq!(s.project.to_json(), before, "one undo restores the marker");
+    // a null duration is "unchanged", like a missing one
+    s.execute("markers.edit", json!({"marker": id, "durationFrames": null, "name": "n"})).unwrap();
+    assert_eq!(marker(&s).name, "n");
+}
+
+#[test]
+fn add_marker_rejects_bad_duration_frames() {
+    let mut s = demo();
+    let before = s.project.to_json();
+    for p in [json!({"durationFrames": -1}), json!({"durationFrames": 5.5}), json!({"durationFrames": 10_000_001}), json!({"durationFrames": "10"})] {
+        let err = s.execute("markers.add", p.clone()).unwrap_err().to_string();
+        assert!(err.contains("durationFrames must be a whole number from 0 to 10000000"), "{p} was refused for the wrong reason: {err}");
+        assert_eq!(s.project.to_json(), before, "{p} must leave the project unchanged");
+    }
+    let id = s.execute("markers.add", json!({"frame": 10, "durationFrames": 10})).unwrap()["marker"].as_u64().unwrap();
+    let m = s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap().clone();
+    assert_eq!(m.duration, s.sequence_rate().tick_of(10));
+    // absent and null stay "no duration"
+    let id = s.execute("markers.add", json!({"frame": 20})).unwrap()["marker"].as_u64().unwrap();
+    let m = s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap().clone();
+    assert_eq!(m.duration, Tick::ZERO);
+    let id = s.execute("markers.add", json!({"frame": 30, "durationFrames": null})).unwrap()["marker"].as_u64().unwrap();
+    let m = s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap().clone();
+    assert_eq!(m.duration, Tick::ZERO);
+}
+
+#[test]
+fn edit_marker_holds_source_markers_to_the_same_rules() {
+    // #2470 review: a Source marker's edit went around the `kind` and duration checks
+    let (mut s, bars) = fresh();
+    s.execute("source.open", json!({"item": bars})).unwrap();
+    let id = s.execute("markers.add", json!({"target": "source", "frame": 10})).unwrap()["marker"].as_u64().unwrap();
+    let before = s.project.to_json();
+    for p in [
+        json!({"target": "source", "marker": id, "kind": 42, "name": "x"}),
+        json!({"target": "source", "marker": id, "kind": "nope"}),
+        json!({"target": "source", "marker": id, "durationFrames": 10_000_001}),
+        json!({"target": "program", "marker": id, "kind": 42, "name": "x"}),
+    ] {
+        assert!(s.execute("markers.edit", p.clone()).is_err(), "{p} must be rejected");
+        assert_eq!(s.project.to_json(), before, "{p} must leave the project unchanged");
+    }
+    s.execute("markers.edit", json!({"target": "source", "marker": id, "kind": "chapter", "durationFrames": null})).unwrap();
+    let item = s.project.item(ItemId(bars)).unwrap();
+    let m = item.as_media().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap();
+    assert_eq!(m.kind, MarkerKind::Chapter);
 }
 
 #[test]
@@ -896,4 +1087,31 @@ fn lift_and_extract_over_no_clips_keep_the_clipboard() {
         let pasted = q.video_tracks[0].items.iter().find(|i| i.start == f(&s, 100)).map(|i| i.duration);
         assert_eq!(pasted, Some(f(&s, 48)), "{cmd}: the earlier copy is pasted");
     }
+}
+
+/// The Timeline's clip menu offered Reveal Nested Sequence on plain clips and Join Through Edits
+/// with no through edits; both failed when chosen. They are enabled when there is something to
+/// reveal or join.
+#[test]
+fn reveal_nested_and_join_through_edits_are_enabled_only_when_they_can_act() {
+    let mut s = demo();
+    let first = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [first.0]})).unwrap();
+    s.execute("playhead.set", json!({"frame": 5})).unwrap();
+    assert!(!s.is_enabled("sequence.revealNested"), "a plain clip, nothing nested under the playhead");
+    assert!(!s.is_enabled("sequence.joinThroughEdits"), "the demo has no through edits");
+    // a nested clip to reveal
+    s.execute("clip.nest", json!({"name": "Nest"})).unwrap();
+    let nest = s.active_sequence().unwrap().all_tracks().flat_map(|t| &t.items).find(|i| s.project.sequence(i.item).is_some()).map(|i| i.id).unwrap();
+    s.execute("timeline.select", json!({"clips": [nest.0]})).unwrap();
+    assert!(s.is_enabled("sequence.revealNested"));
+    s.execute("sequence.revealNested", json!({})).unwrap();
+    // a through edit to join
+    let mut s = demo();
+    s.execute("playhead.set", json!({"frame": 30})).unwrap();
+    s.execute("sequence.addEditAllTracks", json!({})).unwrap();
+    assert!(s.is_enabled("sequence.joinThroughEdits"));
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    s.execute("sequence.joinThroughEdits", json!({})).unwrap();
+    assert!(!s.is_enabled("sequence.joinThroughEdits"), "all joined");
 }
