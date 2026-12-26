@@ -223,6 +223,17 @@ pub struct AudioSegment {
     pub hash: String,
 }
 
+/// The scan entry (or none) of every plug-in effect `seq` uses, by effect id, sorted.
+fn plugin_catalogue(seq: &filmcraft_project::Sequence) -> Vec<(String, Option<filmcraft_project::plugin::PluginDescriptor>)> {
+    use filmcraft_project::plugin;
+    let clip_fx = seq.all_tracks().flat_map(|t| t.items.iter()).flat_map(|c| c.effects.iter());
+    let track_fx = seq.all_tracks().chain(&seq.submix_tracks).flat_map(|t| t.effects.iter());
+    let mut ids: Vec<&str> = clip_fx.chain(track_fx).chain(&seq.master_effects).map(|e| e.effect.as_str()).filter(|id| plugin::is_plugin_id(id)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter().map(|id| (id.to_string(), plugin::scanned_descriptor(id))).collect()
+}
+
 /// Audio segments of sequence `seq_id`: cut at every audio clip and audio transition edge. The
 /// hash covers the mix-wide state (master volume/effects, every track's mute/solo/volume/pan/
 /// effects) and, per track, the clip or transition heard, relative to the segment start. Effect
@@ -255,6 +266,13 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     }
     // submixes (routing, inserts, automation) affect every segment
     global.json(&seq.submix_tracks);
+    // what this computer's plug-ins make of the plug-in effects: a plug-in installed, removed or
+    // changed by a rescan is other audio (the scan entry, not the per-process scan generation, so
+    // a preview saved by another run is still found); nothing for a mix without plug-ins
+    let catalogue = plugin_catalogue(seq);
+    if !catalogue.is_empty() {
+        global.json(&catalogue);
+    }
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);

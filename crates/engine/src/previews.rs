@@ -83,7 +83,8 @@ impl RenderMode {
 }
 
 type Memo = (Arc<Project>, ItemId, Arc<Vec<Segment>>);
-type AudioMemo = (Arc<Project>, ItemId, Arc<Vec<AudioSegment>>);
+/// A snapshot, a sequence, the plug-in scan generation the segments were hashed under, and them.
+type AudioMemo = (Arc<Project>, ItemId, u64, Arc<Vec<AudioSegment>>);
 
 /// Preview files of one project, plus memoized segments for the latest project snapshots.
 #[derive(Default)]
@@ -374,11 +375,13 @@ impl PreviewStore {
     /// Audio segments of `seq` in this project snapshot (memoized per snapshot).
     pub fn audio_segments(&self, project: &Arc<Project>, seq: ItemId) -> Arc<Vec<AudioSegment>> {
         let mut memo = self.audio_memo.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, s)) = memo.iter().find(|(p, q, _)| Arc::ptr_eq(p, project) && *q == seq) {
+        // a rescan changes what the plug-in effects sound like: hash again
+        let generation = filmcraft_project::plugin::generation();
+        if let Some((_, _, _, s)) = memo.iter().find(|(p, q, g, _)| Arc::ptr_eq(p, project) && *q == seq && *g == generation) {
             return s.clone();
         }
         let segs = Arc::new(filmcraft_render::preview::audio_segments(project, seq));
-        memo.push((project.clone(), seq, segs.clone()));
+        memo.push((project.clone(), seq, generation, segs.clone()));
         if memo.len() > 4 {
             memo.remove(0);
         }

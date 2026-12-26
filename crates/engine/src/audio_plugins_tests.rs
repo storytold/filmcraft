@@ -264,6 +264,30 @@ fn a_cancelled_scan_publishes_and_saves_nothing() {
 }
 
 #[test]
+fn audio_previews_follow_the_plugins_this_computer_has() {
+    let _turn = turn();
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let hashes = |s: &Session| filmcraft_render::preview::audio_segments(&s.project, seq).into_iter().map(|a| a.hash).collect::<Vec<_>>();
+    let plain = hashes(&s);
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    assert_eq!(hashes(&s), plain, "a mix without plug-ins is the same audio whatever was scanned");
+    let clip = a1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "plugin:clap:test.engine-gain"})).unwrap();
+    let with_plugin = hashes(&s);
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
+    let without_plugin = hashes(&s);
+    assert_ne!(with_plugin, without_plugin, "the plug-in removed: other audio");
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    assert_eq!(hashes(&s), with_plugin, "installed again: the same audio as before (saved previews are found)");
+    // the memo of the open snapshot follows a rescan too
+    let memo = s.previews.audio_segments(&s.project, seq).iter().map(|a| a.hash.clone()).collect::<Vec<_>>();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/empty"}]})).unwrap();
+    let after = s.previews.audio_segments(&s.project, seq).iter().map(|a| a.hash.clone()).collect::<Vec<_>>();
+    assert_ne!(memo, after);
+}
+
+#[test]
 fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
     let _turn = turn();
     let _s = demo();
