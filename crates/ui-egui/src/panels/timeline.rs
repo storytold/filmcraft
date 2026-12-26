@@ -54,6 +54,8 @@ pub struct TlState {
     pub duplicates: clips::DuplicateCache,
     /// The thumbnail tiles the clip painter wants and the textures `clips::pump` uploaded for them.
     pub thumbs: clips::ThumbWants,
+    /// The header width set and the one drawn when a drag of the headers' edge began.
+    header_grab: Option<(f32, f32)>,
     /// The live gesture preview.
     pub preview: preview::Preview,
     /// The open Timeline menu.

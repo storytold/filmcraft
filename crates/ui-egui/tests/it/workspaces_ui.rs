@@ -733,3 +733,54 @@ fn new_workspace_does_not_replace_a_workspace_saved_after_it_opened() {
     assert_ne!(saved_file(&data)["saved"], before, "OK in the dialog that knows of it replaces it");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// A click on the headers' edge leaves the set width alone and Escape during a drag of it puts back the width set before it, also where a narrow panel draws the
+/// headers narrower than that; a drag that is let go sets the width it reached.
+#[test]
+fn escape_during_a_header_drag_keeps_the_set_header_width() {
+    let data = data_dir("timeline-escape");
+    std::fs::write(data.join("timeline.json"), r#"{"headerWidth": 1200.0}"#).unwrap();
+    let mut session = demo_session();
+    session.prefs_path = Some(data.join("preferences.json"));
+    // tall, so that the video pane has room above its top track: the grip is free of the rows there
+    let mut d = Driver::open(session, builder().with_size(egui::vec2(1000.0, 1600.0)));
+    d.frames(4);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let escape = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    for cancel in [true, false] {
+        let [lanes_x, _, _, _] = d.element("timeline.tracks").unwrap();
+        let [_, top, _, _] = d.element("timeline.tracks").unwrap();
+        let [_, first, _, _] = d.element("timeline.track.V2").unwrap();
+        assert!(first - top > 20.0, "premise: empty room above V2: {top}..{first}");
+        let from = egui::pos2(lanes_x - 4.0, (top + first) / 2.0);
+        let send = |d: &mut Driver, event| {
+            d.harness.input_mut().events.push(event);
+            d.harness.step();
+        };
+        send(&mut d, egui::Event::PointerMoved(from));
+        send(&mut d, button(from, true));
+        send(&mut d, button(from, false));
+        d.frames(30);
+        assert_eq!(d.app().ui.timeline.header_w, 1200.0, "clicked");
+        send(&mut d, button(from, true));
+        for step in 1..=6 {
+            send(&mut d, egui::Event::PointerMoved(from - egui::vec2(step as f32 * 10.0, 0.0)));
+        }
+        let to = from - egui::vec2(60.0, 0.0);
+        let dragged = d.app().ui.timeline.header_w;
+        assert!(dragged < 500.0, "premise: the drag narrows the headers: {dragged}");
+        if cancel {
+            send(&mut d, escape(true));
+            send(&mut d, escape(false));
+        }
+        send(&mut d, button(to, false));
+        d.frames(3);
+        let kept = d.app().ui.timeline.header_w;
+        if cancel {
+            assert_eq!(kept, 1200.0, "cancelled");
+        } else {
+            assert_eq!(kept, dragged, "let go");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}

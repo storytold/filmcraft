@@ -1,10 +1,10 @@
 //! The one dispatch for every `TimelineEdit` the Timeline panel reports.
 //!
 //! Each arm turns an edit into engine commands, so a gesture is one undo step and reproducible over the control
-//! channel. Gestures with a running value go through `value_edit::run`, which owns the undo mark. Nothing is stored
-//! across passes: a pass applies only the edits it received.
+//! channel. Gestures with a running value go through `value_edit::run`, which owns the undo mark. A pass applies only
+//! the edits it received; all that is kept across passes is the width a headers' drag began from.
 
-use craft::behavior::{ColumnWidth, EditEvent, SelectionChange};
+use craft::behavior::{ColumnWidth, EditEvent, Mixed, SelectionChange};
 use craft::timeline::ui::{DragEvent, LineOwner, MarkerEdit, TimelineEdit, TrackSwitch, TransitionEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, TrimKind};
 use filmcraft_project::mixer::LANE_VOLUME;
@@ -89,8 +89,14 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             }
         }
         TimelineEdit::HeaderWidth(event) => {
-            if let Some(ColumnWidth::Fixed(w)) = event.landed() {
-                app.ui.timeline.header_w = *w;
+            if let EditEvent::Set { before: Mixed::Same(ColumnWidth::Fixed(before)), after: ColumnWidth::Fixed(w), .. } = event {
+                // A narrow panel draws the headers narrower than set, and Escape goes back to the drawn width: a drag
+                // that ends where it began keeps the set one.
+                let (set, drawn) = *app.tl.header_grab.get_or_insert((app.ui.timeline.header_w, *before));
+                app.ui.timeline.header_w = if (*w - drawn).abs() < 0.5 { set } else { *w };
+            }
+            if !ctx.input(|i| i.pointer.primary_down()) {
+                app.tl.header_grab = None;
             }
         }
         TimelineEdit::Divider(event) => {
