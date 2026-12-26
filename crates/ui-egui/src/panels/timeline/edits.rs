@@ -689,7 +689,8 @@ mod move_tests {
 
     /// The commit the widget sends for a Shift drag of `id`, one track up: no selection change went before it.
     fn drag_up(app: &mut FilmcraftApp, id: ClipId, copy: bool) {
-        let edit = ClipEdit::Move { clips: vec![WidgetClip(id.0)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy, insert: false };
+        let edit =
+            ClipEdit::Move { clips: vec![WidgetClip(id.0)], delta: Tick::ZERO, origin_track: None, track_delta: 1, new_track: false, copy, insert: false };
         clip(app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
     }
 
@@ -794,7 +795,7 @@ mod move_tests {
         let before = sound(&app);
         assert!(!before.transitions.is_empty(), "premise: the sound has a crossfade");
         let clips = vec![WidgetClip(video.0), WidgetClip(audio.0)];
-        let edit = ClipEdit::Move { clips, delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: false };
+        let edit = ClipEdit::Move { clips, delta: Tick::ZERO, origin_track: None, track_delta: 1, new_track: false, copy: false, insert: false };
         clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
         assert_eq!(place(&app, video).0, 1, "the video goes up");
         assert!(sound(&app) == before, "the sound has no track to go to and is left alone");
@@ -816,7 +817,15 @@ mod move_tests {
                 .unwrap();
             let sound = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks[0].clone();
             let before = sound(&app);
-            let edit = ClipEdit::Move { clips: vec![WidgetClip(video.0)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: true };
+            let edit = ClipEdit::Move {
+                clips: vec![WidgetClip(video.0)],
+                delta: Tick::ZERO,
+                origin_track: None,
+                track_delta: 1,
+                new_track: false,
+                copy: false,
+                insert: true,
+            };
             clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
             assert_eq!(place(&app, video).0, 1, "the video goes up");
             assert_eq!(place(&app, audio).1, place(&app, video).1, "the pair stays in sync (sync lock {sync_lock})");
@@ -881,7 +890,7 @@ mod move_tests {
             app.session.execute("timeline.select", json!({"clips": [low.0, high.0]})).unwrap();
             let before = app.session.active_sequence().unwrap().clone();
             let clips = vec![WidgetClip(low.0), WidgetClip(high.0)];
-            let edit = ClipEdit::Move { clips, delta: Tick::ZERO, track_delta: 1, new_track: false, copy, insert: false };
+            let edit = ClipEdit::Move { clips, delta: Tick::ZERO, origin_track: None, track_delta: 1, new_track: false, copy, insert: false };
             clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
             assert!(*app.session.active_sequence().unwrap() == before, "both stay where they are (copy {copy})");
         }
@@ -903,7 +912,15 @@ mod move_tests {
                 Ok(())
             })
             .unwrap();
-        let edit = ClipEdit::Move { clips: vec![WidgetClip(video.0)], delta: Tick(-second.0), track_delta: 1, new_track: false, copy: false, insert: false };
+        let edit = ClipEdit::Move {
+            clips: vec![WidgetClip(video.0)],
+            delta: Tick(-second.0),
+            origin_track: None,
+            track_delta: 1,
+            new_track: false,
+            copy: false,
+            insert: false,
+        };
         clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
         assert_eq!(place(&app, audio).1, Tick::ZERO);
         assert_eq!(place(&app, video).1, second, "still one second after its sound");

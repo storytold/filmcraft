@@ -684,7 +684,15 @@ mod tests {
         let video = seq.video_tracks[0].items.iter().find(|i| i.link.is_some()).unwrap();
         assert!(seq.audio_tracks[0].items.iter().any(|i| i.link == video.link), "premise: linked audio on A1");
         let (video, a2) = (video.id, seq.audio_tracks[1].id);
-        let edit = |copy| ClipEdit::Move { clips: vec![ct::ClipId(video.0)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy, insert: false };
+        let edit = |copy| ClipEdit::Move {
+            clips: vec![ct::ClipId(video.0)],
+            delta: Tick::ZERO,
+            origin_track: None,
+            track_delta: 1,
+            new_track: false,
+            copy,
+            insert: false,
+        };
         let allowed = |app: &FilmcraftApp, copy| {
             let seq = app.session.active_sequence().unwrap();
             let storage = Storage::new(app, seq);
