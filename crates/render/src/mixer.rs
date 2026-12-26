@@ -512,6 +512,24 @@ impl<'a> Plan<'a> {
         h.finish()
     }
 
+    /// The key a refusal of this graph starting at `at` is remembered under: the structure and
+    /// the inserts' values there (an insert's latency, which decides a refusal, may follow a
+    /// setting). `None` when a value is keyframed: the refusal may not hold at another time.
+    fn refusal_key(&self, structure: u64, at: Tick) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        structure.hash(&mut h);
+        for i in self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)) {
+            for (id, p) in &i.effect.params {
+                if !p.keyframes.is_empty() {
+                    return None;
+                }
+                (id, p.f64_at(at).to_bits()).hash(&mut h);
+            }
+        }
+        Some(h.finish())
+    }
+
     /// Longest pre-roll the inserts need for a fresh graph (samples).
     fn preroll(&self, t: Tick, sr: u32) -> usize {
         let s = self.strips.iter().flat_map(|s| s.pre.iter().chain(&s.post)).map(|i| (i.map.preroll)(&i.effect, t)).fold(0.0, f64::max);
@@ -948,16 +966,22 @@ pub(crate) fn mix_graph_at(
         None => {
             // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
             let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
-            // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
-            if lock(refused_graphs()).contains(&key) {
+            // a refused graph is remembered by its structure and its inserts' values, so every
+            // block does not rebuild all its DSP states to refuse it again, while a changed
+            // setting (another latency) is tried again
+            let at = Tick::from_units(start, sr as i64);
+            let refusal = plan.refusal_key(key, at);
+            if refusal.is_some_and(|k| lock(refused_graphs()).contains(&k)) {
                 return refused();
             }
-            let Some(st) = build_state(&plan, sr, Tick::from_units(start, sr as i64)) else {
-                let mut r = lock(refused_graphs());
-                if r.len() >= 64 {
-                    r.clear();
+            let Some(st) = build_state(&plan, sr, at) else {
+                if let Some(k) = refusal {
+                    let mut r = lock(refused_graphs());
+                    if r.len() >= 64 {
+                        r.clear();
+                    }
+                    r.insert(k);
                 }
-                r.insert(key);
                 return refused();
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
@@ -1052,4 +1076,36 @@ pub(crate) fn mix_graph_at(
         l.post_meters(&meters);
     }
     AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use filmcraft_project::{ParamValue, Project, SequenceSettings};
+    use filmcraft_time::Tick;
+
+    use super::Plan;
+
+    #[test]
+    fn a_refusal_is_remembered_for_the_values_that_caused_it() {
+        let mut p = Project::new("refusals");
+        let seq = p.new_sequence("s", SequenceSettings::default(), 0, 1, None);
+        let mut lim = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        let key = |p: &Project| {
+            let plan = Plan::build(p.sequence(seq).unwrap(), &Default::default());
+            let structure = plan.structure_hash(48_000);
+            (structure, plan.refusal_key(structure, Tick::ZERO))
+        };
+        lim.param_mut("lookahead").unwrap().value = ParamValue::Float(2.0);
+        p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(lim.clone());
+        let (structure, two) = key(&p);
+        lim.param_mut("lookahead").unwrap().value = ParamValue::Float(4.0);
+        p.sequence_mut(seq).unwrap().audio_tracks[0].effects[0] = lim.clone();
+        let (same_structure, four) = key(&p);
+        assert_eq!(structure, same_structure, "a value is not part of the structure");
+        assert!(two.is_some() && two != four, "another value (another latency) is tried again");
+        lim.param_mut("lookahead").unwrap().keyframes =
+            vec![filmcraft_project::Keyframe::new(Tick::ZERO, ParamValue::Float(1.0)), filmcraft_project::Keyframe::new(Tick(1), ParamValue::Float(2.0))];
+        p.sequence_mut(seq).unwrap().audio_tracks[0].effects[0] = lim;
+        assert_eq!(key(&p).1, None, "a keyframed value is not remembered at all");
+    }
 }
