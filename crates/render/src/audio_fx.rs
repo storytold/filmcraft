@@ -578,6 +578,11 @@ fn process_once(
                 crate::mixer::bypass_for_latency(d.as_mut(), sr);
                 bypassed_for = Some(values_key(item, mt));
             }
+            // a plug-in its values refused (a latency this width cannot have): built again when
+            // they change
+            if fx.iter().any(|d| d.refused_for_values()) {
+                bypassed_for = Some(values_key(item, mt));
+            }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
             if latency > limit {
                 log::warn!(

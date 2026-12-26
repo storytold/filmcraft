@@ -621,7 +621,10 @@ fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
     // a hosted plug-in whose latency takes the graph past the limits is bypassed (and says so,
     // like any plug-in that did not run) rather than the whole mix being refused
     let bypassed = fit_limits(plan, &mut strips, sr)?;
-    let bypassed_for = (bypassed > 0).then(|| plan.refusal_key(plan.structure_hash(sr), at));
+    // (a plug-in its values refused, a latency its strip's width cannot have, counts too: the
+    // graph is built again when they change)
+    let refused = strips.iter().any(|s| s.pre.iter().chain(&s.post).any(|d| d.refused_for_values()));
+    let bypassed_for = (bypassed > 0 || refused).then(|| plan.refusal_key(plan.structure_hash(sr), at));
     let tap_lat = |s: &StripState, tap: Tap| s.in_lat + if tap == Tap::Pre { s.lat_pre } else { s.lat_pre + s.lat_post };
     let delay_of = |strips: &[StripState], r: &RouteSpec| strips[r.target].in_lat - tap_lat(&strips[r.src], r.tap);
     for r in &plan.routes {

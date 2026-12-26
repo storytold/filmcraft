@@ -43,6 +43,13 @@ pub trait PluginHost: Send + Sync {
     /// project's saved reference, whose path must never be loaded on its own authority
     /// ([`filmcraft_project::plugin::scanned_descriptor`]).
     fn instantiate(&self, plugin: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String>;
+    /// The executable this process runs for `plugin`: its path, size and modification time
+    /// (nanoseconds since the epoch) as it was loaded, or as it is on disk while it is not loaded
+    /// (what loading it would take). `None` when that cannot be told (an Audio Unit, which the
+    /// system resolves). A preview made with the plug-in is keyed on it.
+    fn executable_identity(&self, _plugin: &PluginDescriptor) -> Option<(String, u64, u128)> {
+        None
+    }
 }
 
 /// A running plug-in instance. Values are in the plug-in's units ([`PluginParam::plain`]).
@@ -140,9 +147,14 @@ pub struct PluginEffect {
     /// ([`AudioEffect::passing_through`], [`report_pass_throughs`]), so a render that reuses a
     /// chain another render built still reports the plug-in that did not run.
     why: Option<String>,
-    /// The instance stopped processing for good ([`PluginInstance::failure`]): kept only to be
-    /// shut down, its audio passing through like a missing plug-in's.
+    /// It no longer processes in this chain: the instance stopped for good
+    /// ([`PluginInstance::failure`]), its audio passing through like a missing plug-in's, or
+    /// (with [`Self::width_refused`]) its values gave it a latency its audio's width cannot have.
     failed: bool,
+    /// [`Self::failed`] for a latency on audio wider than it writes: decided by its values, so the
+    /// chain is built again (with this instance, from the pool) when they change
+    /// ([`AudioEffect::refused_for_values`]); the instance works and is pooled.
+    width_refused: bool,
     /// Room for the reason of [`Self::failed`], made with the effect, so noting a failure while
     /// processing does not allocate.
     failure_text: String,
@@ -211,6 +223,7 @@ impl PluginEffect {
         write_reason(&mut text, name, "it has latency but writes fewer channels than this audio has, which would leave the others out of sync");
         self.why = Some(text);
         self.failed = true;
+        self.width_refused = true;
     }
 
     /// Takes the instance's permanent failure, once, as the reason it passes through. Called
@@ -324,6 +337,9 @@ impl AudioEffect for PluginEffect {
     }
     fn hosted_effect(&self) -> Option<&str> {
         Some(&self.key.0)
+    }
+    fn refused_for_values(&self) -> bool {
+        self.width_refused
     }
     fn take_dry_block(&mut self) -> Option<(&str, &str)> {
         if !std::mem::take(&mut self.dry_pending) {
@@ -556,6 +572,7 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
         instance,
         why: why_passing,
         failed: false,
+        width_refused: false,
         failure_text: String::with_capacity(room),
         dry_pending: false,
         dry_text: String::with_capacity(room),
@@ -641,6 +658,7 @@ mod tests {
             instance: Some(Box::new(Recorder(sent.clone()))),
             why: None,
             failed: false,
+            width_refused: false,
             failure_text: String::new(),
             dry_pending: false,
             dry_text: String::new(),

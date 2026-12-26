@@ -143,6 +143,12 @@ pub trait AudioEffect: Send {
     fn take_dry_block(&mut self) -> Option<(&str, &str)> {
         None
     }
+    /// For a hosted plug-in that passes through because of what its values make it (a latency
+    /// its audio's width cannot be compensated for): a chain or mix built with it is built again
+    /// when those values change, rather than kept. False otherwise.
+    fn refused_for_values(&self) -> bool {
+        false
+    }
     /// For a hosted plug-in: its effect id (whether it runs or not). `None` for built-in effects.
     fn hosted_effect(&self) -> Option<&str> {
         None

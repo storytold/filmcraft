@@ -296,10 +296,16 @@ const STAMP_FILES: usize = 64;
 /// Most folders deep [`binary_stamp`] reads (a VST3 bundle keeps its binary three down).
 const STAMP_DEPTH: usize = 4;
 
+/// One plug-in effect in a preview key: its id, scan entry, files ([`binary_stamp`]) and the
+/// executable this process runs for it ([`crate::plugins::PluginHost::executable_identity`]).
+type CatalogueEntry = (String, Option<filmcraft_project::plugin::PluginDescriptor>, Vec<(String, u64, u128)>, Option<(String, u64, u128)>);
+
 /// The scan entry (or none) of every plug-in effect `seq` uses, by effect id, sorted, with its
-/// files as they are on disk ([`binary_stamp`]).
-#[allow(clippy::type_complexity)]
-fn plugin_catalogue(seq: &filmcraft_project::Sequence) -> Vec<(String, Option<filmcraft_project::plugin::PluginDescriptor>, Vec<(String, u64, u128)>)> {
+/// files as they are on disk ([`binary_stamp`]) and, outside that budget, its executable as this
+/// process runs it: the loaded copy's identity when loaded (an instance waiting in the pool runs
+/// that copy even after an update on disk), else the file's. Read every time (one file status):
+/// the executable is the one a render would run now.
+fn plugin_catalogue(seq: &filmcraft_project::Sequence) -> Vec<CatalogueEntry> {
     use filmcraft_project::plugin;
     let clip_fx = seq.all_tracks().flat_map(|t| t.items.iter()).flat_map(|c| c.effects.iter());
     let track_fx = seq.all_tracks().chain(&seq.submix_tracks).flat_map(|t| t.effects.iter());
@@ -310,7 +316,8 @@ fn plugin_catalogue(seq: &filmcraft_project::Sequence) -> Vec<(String, Option<fi
         .map(|id| {
             let d = plugin::scanned_descriptor(id);
             let stamp = d.as_ref().map(|d| binary_stamp(&d.path)).unwrap_or_default();
-            (id.to_string(), d, stamp)
+            let exe = d.as_ref().and_then(|d| crate::plugins::host()?.executable_identity(d));
+            (id.to_string(), d, stamp, exe)
         })
         .collect()
 }
