@@ -6,8 +6,8 @@ use craft::ui::sections::DropAction;
 use egui::Rect;
 #[cfg(test)]
 use egui::vec2;
-use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
-use filmcraft_time::Tick;
+use filmcraft_project::{ClipId, EffectInstance, Param, ParamDef, ParamValue, TrackItem, TrackKind};
+use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -71,6 +71,48 @@ mod timeline_time_tests {
 /// The clip's media time the panel shows its values at: the playhead's, held inside the clip.
 pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
     it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
+}
+
+/// What a keyframe navigator steps to from the playhead.
+pub(crate) struct KeyNav {
+    /// Where Previous puts the playhead: the frame of the nearest key before the playhead's frame, along the lane.
+    pub(crate) previous: Option<Tick>,
+    /// Where Next puts the playhead: the frame of the nearest key after the playhead's frame, along the lane.
+    pub(crate) next: Option<Tick>,
+    /// The media time of the key on the playhead's frame, the one Add/Remove removes.
+    pub(crate) here: Option<Tick>,
+}
+
+/// Whether the key of `it` at media time `k` stands on frame `frame`: at the media time the clip shows there, or between
+/// it and the next frame's. An audio clip moved by part of a frame puts its keys between frames, where the playhead,
+/// which stands on frames, never is.
+fn stands_on(it: &TrackItem, rate: FrameRate, frame: i64, k: Tick) -> bool {
+    let mt = effect_time_now(it, rate.tick_of(frame));
+    // the media time at the next frame: before `mt` in a reversed clip, `mt` itself in a held frame or past the clip
+    let after = effect_time_now(it, rate.tick_of(frame.saturating_add(1)));
+    k == mt || (k > mt.min(after) && k < mt.max(after))
+}
+
+/// The frame the key of `it` at media time `k` stands on, where Next and Previous put the playhead. Its time in the
+/// sequence is worked back from its media time, rounded: on a slowed clip that can come out a tick before the frame the
+/// key was made on, so the frame beside it is taken when the key stands there. A key off the clip stands on none of its
+/// frames and keeps the frame its time falls in.
+fn key_frame(it: &TrackItem, rate: FrameRate, k: Tick) -> i64 {
+    let frame = rate.frame_at(timeline_time_of(it, k));
+    [frame, frame.saturating_add(1), frame.saturating_sub(1)].into_iter().find(|&f| stands_on(it, rate, f, k)).unwrap_or(frame)
+}
+
+/// The keys of `p` on `it` around the playhead. Next and Previous step by the keys' frames, in the order the lane draws
+/// them (a reversed clip's last media time first), so each press reaches the next key and goes on from it. A key before
+/// the sequence starts has no frame the playhead can reach.
+pub(crate) fn key_nav(app: &FilmcraftApp, it: &TrackItem, p: &Param) -> KeyNav {
+    let (ph, rate) = (app.session.playhead(), app.session.sequence_rate());
+    let (now, mt) = (rate.frame_at(ph), effect_time_now(it, ph));
+    let here = p.keyframes.iter().map(|k| k.time).filter(|&k| stands_on(it, rate, now, k)).min_by_key(|&k| (k - mt).abs());
+    let frames = || p.keyframes.iter().map(|k| key_frame(it, rate, k.time));
+    let previous = frames().filter(|&f| f >= 0 && f < now).max().map(|f| rate.tick_of(f));
+    let next = frames().filter(|&f| f > now).min().map(|f| rate.tick_of(f));
+    KeyNav { previous, next, here }
 }
 
 /// Select All in Effect Controls selects editable keys. If every key is inactive, the panel
