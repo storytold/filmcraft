@@ -496,8 +496,10 @@ impl<'a> Plan<'a> {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
                     if filmcraft_project::plugin::is_plugin_id(&i.effect.effect) {
-                        // a rescan may install or remove the plug-in: the graph is built again
+                        // a rescan may install or remove the plug-in: the graph is built again;
+                        // so does another saved copy of it (other units for its values)
                         filmcraft_project::plugin::generation().hash(&mut h);
+                        crate::plugins::conversion_hash(&i.effect).hash(&mut h);
                     }
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
@@ -1107,5 +1109,43 @@ mod refusal_tests {
             vec![filmcraft_project::Keyframe::new(Tick::ZERO, ParamValue::Float(1.0)), filmcraft_project::Keyframe::new(Tick(1), ParamValue::Float(2.0))];
         p.sequence_mut(seq).unwrap().audio_tracks[0].effects[0] = lim;
         assert_eq!(key(&p).1, None, "a keyframed value is not remembered at all");
+    }
+
+    #[test]
+    fn a_graph_for_another_saved_copy_of_a_plugin_is_built_again() {
+        use filmcraft_project::plugin::{PluginDescriptor, PluginFormat, PluginParam, PluginParamKind};
+        let number = |display: Vec<f64>| PluginParam {
+            id: "0".into(),
+            name: "Gain".into(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            kind: PluginParamKind::Number { unit: "dB".into(), integer: false },
+            display,
+        };
+        let saved = |display: Vec<f64>| PluginDescriptor {
+            format: PluginFormat::Clap,
+            uid: "mixer.conversion.test".into(),
+            name: "Conversion".into(),
+            vendor: String::new(),
+            version: String::new(),
+            path: "/nonexistent/conversion.clap".into(),
+            params: vec![number(display)],
+            inputs: 2,
+            outputs: 2,
+        };
+        let (a, b) = (saved(vec![-24.0, 12.0]), saved(vec![-48.0, 6.0]));
+        filmcraft_project::plugin::remember(&a);
+        let mut p = Project::new("conversions");
+        let seq = p.new_sequence("s", SequenceSettings::default(), 0, 1, None);
+        let mut e = filmcraft_project::find_effect(&a.effect_id()).unwrap().instance();
+        let mut structure = |d: &PluginDescriptor| {
+            e.plugin = Some(Box::new(d.clone()));
+            p.sequence_mut(seq).unwrap().audio_tracks[0].effects = vec![e.clone()];
+            Plan::build(p.sequence(seq).unwrap(), &Default::default()).structure_hash(48_000)
+        };
+        let (ha, hb) = (structure(&a), structure(&b));
+        assert_ne!(ha, hb, "other saved units, another graph");
+        assert_eq!(ha, structure(&a));
     }
 }

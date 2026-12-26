@@ -357,6 +357,18 @@ pub fn instantiate(e: &EffectInstance, sample_rate: u32, channels: usize) -> Plu
     fx
 }
 
+/// What decides how `e`'s values become plug-in values beyond the scan: the parameters the
+/// project saved (their units). Part of the identity of a cached chain or graph, so one built for
+/// another saved copy of the effect is not reused.
+pub(crate) fn conversion_hash(e: &EffectInstance) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some(d) = saved_descriptor(e) {
+        serde_json::to_string(&d.params).unwrap_or_default().hash(&mut h);
+    }
+    h.finish()
+}
+
 /// The parameter layout an instance's indexes refer to.
 fn layout(params: &[PluginParam]) -> u64 {
     use std::hash::{Hash, Hasher};
