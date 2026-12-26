@@ -1534,11 +1534,7 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("timeline.place", "no audio destination: add or enable an audio track"));
     }
     let full = full_duration(s, pi);
-    let (mi, mo) = match &pi.kind {
-        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
-        ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
-        _ => (None, None),
-    };
+    let (mi, mo) = place_marks(pi);
     let sin = sin_param.or(mi).unwrap_or_default();
     let dur = match dur_param {
         Some(d) => d,
@@ -1625,6 +1621,17 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
 }
 
 impl Session {
+    /// The source range `timeline.place` takes of `item` when the call names none: its In to Out
+    /// marks where it has them, else its whole length (a still: the still duration). The
+    /// Timeline's drop preview draws this range, so the preview is as long as the clip the drop
+    /// places.
+    pub fn placed_range(&self, item: ItemId) -> Option<TimeRange> {
+        let pi = self.project.item(item)?;
+        let (mark_in, mark_out) = place_marks(pi);
+        let start = mark_in.unwrap_or_default();
+        Some(TimeRange::new(start, mark_out.unwrap_or_else(|| full_duration(self, pi)) - start))
+    }
+
     /// How many video and audio tracks placing `item` (its `range`) fills, counted from the
     /// destination tracks: video lanes go up from the video destination, audio lanes down from the
     /// audio destination. It follows `place_item`: one lane per stream the item carries, one
@@ -1768,6 +1775,16 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
         st.selection = ids.clone();
         Ok(ids)
     })
+}
+
+/// Where `timeline.place` starts and ends in an item's source when the call names no range: the
+/// item's In mark and the end of its Out frame, or a subclip's range. None is the item's own end.
+fn place_marks(pi: &filmcraft_project::ProjectItem) -> (Option<Tick>, Option<Tick>) {
+    match &pi.kind {
+        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
+        ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
+        _ => (None, None),
+    }
 }
 
 /// How long an item runs on the Timeline without In/Out marks: its duration, or for a still (and a
