@@ -387,7 +387,8 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     let b = right.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
     // the clips' own ends: `lo` and `hi` also stop at the transitions at their other ends, which limit no roll
     let clips_start = a.as_ref().map_or(lo, |clip| clip.range.start);
-    let clips_end = b.as_ref().map_or(hi, |clip| clip.range.end());
+    // a multicamera fade reaches past its first piece: the timeline runs to the end of that reach
+    let clips_end = b.as_ref().map_or(hi, |clip| clip.range.end().max(hi));
     let roll = match (left, right) {
         (Some(a), Some(b)) => {
             // the roll stays within the clips the transition joins, so their ends bound the probe

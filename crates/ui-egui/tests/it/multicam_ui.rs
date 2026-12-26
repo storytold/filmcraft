@@ -199,8 +199,9 @@ fn a_multicam_clip_is_labelled_by_its_angle_and_camera() {
     assert!(texts.iter().any(|t| t.starts_with("[MC1]") && t.contains("Cam A.mov")), "the clip is labelled by angle and camera: {texts:?}");
 }
 
-#[test]
-fn replacing_a_multicam_audio_fade_across_picture_cuts_keeps_its_span() {
+/// A 40-frame fade at each end of a multicamera audio clip that then gets picture cuts at frames 12, 24 and 84, so
+/// each fade reaches over several pieces.
+fn fades_across_picture_cuts() -> super::timeline_transition_move_ui::Driver {
     let (s, items) = session();
     let mut d = super::timeline_transition_move_ui::zoomed(s);
     d.exec("clip.createMulticam", json!({"items":items,"method":"in","audio":"switch"}));
@@ -217,6 +218,32 @@ fn replacing_a_multicam_audio_fade_across_picture_cuts_keeps_its_span() {
         d.exec("multicam.cut", json!({"frame":frame,"camera":camera,"videoOnly":true}));
     }
     d.exec("multicam.recordStop", json!({"frame":96}));
+    d
+}
+
+/// The fade in reaches past the first piece of its clip, and the Effect Controls transition timeline runs to the end of
+/// that reach: End on its ruler does not stop inside the fade.
+#[test]
+fn the_transition_timeline_of_a_multicam_fade_runs_past_the_first_piece() {
+    let mut d = fades_across_picture_cuts();
+    let audio = &d.sequence().audio_tracks[0];
+    let fade = audio.transitions.iter().find(|x| x.from.is_none()).unwrap().clone();
+    assert!(audio.items[0].end() < fade.end(), "the fade reaches past the first piece");
+    d.exec("timeline.select", json!({"transitions": [fade.id.0]}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(3);
+    let ruler = d.rect("effectControls.transition.timeline.ruler");
+    d.ok("ui.click", json!({"x": ruler.center().x, "y": ruler.center().y}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "End"}));
+    d.frames(2);
+    let playhead = d.app().session.playhead();
+    assert!(playhead >= fade.end(), "End stopped at {playhead:?}, inside the fade that ends at {:?}", fade.end());
+}
+
+#[test]
+fn replacing_a_multicam_audio_fade_across_picture_cuts_keeps_its_span() {
+    let mut d = fades_across_picture_cuts();
     d.app().set_workspace("Effects");
     d.app().ui.effects_search = "Constant Gain".to_string();
     d.frames(2);
