@@ -392,15 +392,17 @@ pub(super) struct CachedMesh {
 struct Waveform {
     body: Rect,
     shown: Rect,
+    /// The width of one column in points: one device pixel, so it changes with the display.
+    step: f32,
     col: Color32,
     dynamic: bool,
     boost_quiet: bool,
 }
 
 /// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
-/// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
-/// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one. Quiet sources
-/// keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
+/// band, rectified, one column a device pixel. As in Premiere it shows the clip's Volume. `dynamic` is
+/// View ▸ Dynamic Audio Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one.
+/// Quiet sources keep their recorded level unless View ▸ Boost Quiet Audio Waveforms is enabled.
 pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, preview: bool) {
     let body = face.picture;
     let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
@@ -410,7 +412,8 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     }
     let fill = face.fill.0;
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
-    let style = Waveform { body, shown, col, dynamic: app.ui.extras.dynamic_waveforms, boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms };
+    let step = 1.0 / cx.painter.ctx().pixels_per_point().max(0.1);
+    let style = Waveform { body, shown, step, col, dynamic: app.ui.extras.dynamic_waveforms, boost_quiet: app.session.prefs.timeline.boost_quiet_waveforms };
     // A live edit can change source timing or volume without changing the project's snapshot.
     let shape = if preview {
         style.draw(it, peaks)
@@ -455,16 +458,18 @@ impl Waveform {
     fn draw(self, it: &TrackItem, peaks: &Peaks) -> Shape {
         const SAMPLES_PER_PEAK: f64 = 256.0;
         const SAMPLE_RATE: f64 = 48_000.0;
-        let Self { body, shown, col, dynamic, boost_quiet } = self;
+        let Self { body, shown, step, col, dynamic, boost_quiet } = self;
         let bottom = body.max.y - 1.0;
         let height = bottom - body.min.y;
         let gain = waveform_display_gain(peaks.max, it.gain_db, boost_quiet);
         let volume = crate::panels::timeline_volume::waveform_gain(it);
         let mut mesh = egui::Mesh::default();
         let dur_px = body.width().max(1.0);
-        for x in (shown.min.x.floor() as i32)..(shown.max.x.ceil() as i32) {
-            let f0 = (x as f32 - body.min.x) / dur_px;
-            let f1 = (x as f32 + 1.0 - body.min.x) / dur_px;
+        // counted from the window's edge, not the clip's, so every column starts on a pixel
+        for column in ((shown.min.x / step).floor() as i32)..((shown.max.x / step).ceil() as i32) {
+            let (x0, x1) = (column as f32 * step, (column + 1) as f32 * step);
+            let f0 = (x0 - body.min.x) / dur_px;
+            let f1 = (x1 - body.min.x) / dur_px;
             let t0 = it.start + Tick((it.duration.0 as f64 * f0 as f64) as i64);
             let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
             let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
@@ -476,7 +481,7 @@ impl Waveform {
             m *= volume(t0);
             let h = waveform_height_fraction(m * gain, dynamic) * height;
             if h > 0.3 {
-                mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, bottom - h), pos2(x as f32 + 1.0, bottom)), col);
+                mesh.add_colored_rect(Rect::from_min_max(pos2(x0, bottom - h), pos2(x1, bottom)), col);
             }
         }
         Shape::from(mesh)
@@ -632,7 +637,7 @@ mod tests {
         let key = (session.state.active_sequence, clip.id);
         let mut meshes = Meshes::default();
         let body = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 48.0));
-        let style = Waveform { body, shown: body.shrink(1.0), col: Color32::WHITE, dynamic: false, boost_quiet: false };
+        let style = Waveform { body, shown: body.shrink(1.0), step: 1.0, col: Color32::WHITE, dynamic: false, boost_quiet: false };
         let source = || Peaks { list: Arc::new(vec![(-0.1, 0.2); 6000]), max: 0.2, identity: None };
         let peaks = source();
         let project = &session.project;
@@ -644,6 +649,7 @@ mod tests {
         assert!(meshes[&key].used);
         for changed in [
             Waveform { shown: body.shrink(5.0), ..style },
+            Waveform { step: 0.5, ..style },
             Waveform { body: body.expand(3.0), ..style },
             Waveform { dynamic: true, ..style },
             Waveform { boost_quiet: true, ..style },
@@ -659,6 +665,30 @@ mod tests {
         let reopened = Arc::new(filmcraft_project::Project::default());
         assert_eq!(style.cached(&mut meshes, key, &reopened, &regenerated, || first.clone()), first);
         assert_eq!(meshes.len(), 1);
+    }
+
+    #[test]
+    fn a_dense_display_draws_one_column_per_device_pixel() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut clip = session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+        // ten points of clip, eight peaks a point, silent but for one click
+        let peak = TICKS_PER_SECOND * 256 / 48_000;
+        (clip.start, clip.source_in, clip.duration) = (Tick(0), Tick(0), Tick(peak * 80));
+        let mut list = vec![(0.0, 0.0); 80];
+        list[25] = (-1.0, 1.0);
+        let peaks = Peaks { list: Arc::new(list), max: 1.0, identity: None };
+        // the clip begins between two pixels, as a scrolled Timeline's clips do
+        let body = Rect::from_min_size(pos2(10.25, 20.0), vec2(10.0, 48.0));
+        for pixels_per_point in [1.0, 2.0] {
+            let step = 1.0 / pixels_per_point;
+            let style = Waveform { body, shown: body, step, col: Color32::WHITE, dynamic: false, boost_quiet: false };
+            let Shape::Mesh(mesh) = style.draw(&clip, &peaks) else { panic!("a waveform is a mesh") };
+            let drawn = mesh.calc_bounds();
+            assert_eq!(mesh.vertices.len(), 4, "the silence beside the click stays empty: {drawn:?}");
+            assert_eq!(drawn.width(), step, "the click is one device pixel wide at {pixels_per_point} pixels a point");
+            assert_eq!((drawn.min.x * pixels_per_point).fract(), 0.0, "the column starts on a pixel edge: {drawn:?}");
+        }
     }
 
     #[test]
