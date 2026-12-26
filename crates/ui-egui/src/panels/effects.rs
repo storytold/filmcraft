@@ -31,7 +31,7 @@ pub(super) struct Row {
     pub(super) accent: bool,
     /// Built-in rows pass through the interface catalog; user and imported preset names stay verbatim.
     pub(super) translate: bool,
-    legacy: bool,
+    pub(super) legacy: bool,
     transition: bool,
     badges: Vec<(&'static str, &'static str)>,
     /// The effect runs on the GPU: a gauge icon at the row's end, after the text badges.
@@ -115,7 +115,7 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
     let defs = filmcraft_project::effect_defs();
     for &top in filmcraft_project::vtransition::EFFECT_TOP_FOLDERS {
         if top == "Presets" {
-            let matching = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter));
+            let matching = app.session.presets.all().iter().any(|p| super::presets::preset_matches(p, filter));
             if !filter.is_empty() && !matching {
                 continue;
             }
@@ -455,7 +455,7 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 /// Whether the Effects panel's search shows `d` for `filter`: its label in the interface language,
 /// or a search alias (`"Lumetri"` still finds Color Grading, `"Color Mixer"` finds Channel Mix,
 /// `"Motion Tile"` finds Clone).
-fn matches_effect(d: &filmcraft_project::EffectDef, filter: &str) -> bool {
+pub(super) fn matches_effect(d: &filmcraft_project::EffectDef, filter: &str) -> bool {
     let legacy = d.category.first() == Some(&"Legacy");
     let source_label = if legacy && !d.name.ends_with(" (Legacy)") { format!("{} (Legacy)", d.name) } else { d.name.to_string() };
     crate::i18n::matches_query(d.name, filter)
@@ -697,7 +697,9 @@ mod tests {
         session.execute("presets.scan", json!({})).unwrap();
 
         let mut app = FilmcraftApp::new(session, &ctx);
-        app.ui.expanded_fx = vec!["Presets".into(), "Presets/Client".into(), "Presets/Export".into()];
+        // both imported presets hold Blur In's Gaussian Blur, so they sit in its effect group
+        app.ui.expanded_fx =
+            vec!["Presets".into(), "Presets/gaussian_blur".into(), "Presets/gaussian_blur/Client".into(), "Presets/gaussian_blur/Export".into()];
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 900.0));
         for _ in 0..3 {
             ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui, rect)).textures_delta.clear();
@@ -709,7 +711,7 @@ mod tests {
             tree.name_of(nodes[0]).map(str::to_owned)
         };
         assert_eq!(label_of("effects.preset.Client ▸ Export").as_deref(), Some("Export"));
-        assert_eq!(label_of("effects.presetFolder.Presets/Export").as_deref(), Some("Export"));
+        assert_eq!(label_of("effects.presetFolder.Presets/gaussian_blur/Export").as_deref(), Some("Export"));
         assert_eq!(label_of("effects.preset.Blur In").as_deref(), Some("Entrée floue"));
 
         let preset_rows = crate::panels::presets::preset_rows(&app, "");
@@ -717,6 +719,62 @@ mod tests {
         assert!(!imported.translate, "imported preset row must not translate its leaf or tooltip");
         let builtin = preset_rows.iter().find(|r| r.kind == RowKind::Preset("Blur In".into())).unwrap();
         assert!(builtin.translate, "built-in preset row must remain translatable");
+    }
+
+    /// The Presets bin groups presets by the effect they hold: one folder per effect, a preset of
+    /// several different effects once under Multiple Effects, and the search finds a preset by its
+    /// effect's name even when the preset's own name does not say it.
+    #[test]
+    fn presets_bin_groups_presets_by_their_effect() {
+        crate::i18n::in_english(|| {
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            let host = craft::ui::runtime::windows::WindowHost::of(&ctx);
+            host.keep_access_tree();
+
+            let data = tempfile::tempdir().unwrap();
+            let mut session = filmcraft_engine::Session::default();
+            session.presets.set_dir(data.path());
+            let library = session.presets.library_dir().unwrap();
+            let builtin = |name: &str| serde_json::to_value(session.presets.all().into_iter().find(|p| p.name == name).unwrap()).unwrap();
+            let (blur, fade) = (builtin("Blur In"), builtin("Fade In"));
+            let mut look = fade.clone();
+            look["name"] = json!("Client Look");
+            let mut combo = blur.clone();
+            combo["name"] = json!("Combo");
+            combo["effects"].as_array_mut().unwrap().extend(fade["effects"].as_array().unwrap().iter().cloned());
+            let file = json!({"format": "filmcraft.effect-presets", "version": 1, "presets": [look, combo]});
+            std::fs::write(library.join("client.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+            session.execute("presets.scan", json!({})).unwrap();
+
+            let mut app = FilmcraftApp::new(session, &ctx);
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 1200.0));
+            let tree_for = |app: &mut FilmcraftApp, open: &[&str], query: &str| {
+                app.ui.expanded_fx = open.iter().map(|k| (*k).to_owned()).collect();
+                app.ui.effects_search = query.to_owned();
+                for _ in 0..3 {
+                    ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, rect)).textures_delta.clear();
+                }
+                host.access_tree_view(egui::ViewportId::ROOT).expect("access tree recorded")
+            };
+
+            let tree = tree_for(&mut app, &["Presets", "Presets/:multiple"], "");
+            for group in ["effects.presetFolder.Presets/gaussian_blur", "effects.presetFolder.Presets/opacity", "effects.presetFolder.Presets/:multiple"] {
+                assert_eq!(tree.find_key(group).len(), 1, "expected one `{group}` folder");
+            }
+            assert_eq!(tree.name_of(tree.find_key("effects.presetFolder.Presets/opacity")[0]), Some("Opacity"), "a group shows its effect's name");
+            assert_eq!(tree.find_key("effects.preset.Combo").len(), 1, "the mixed preset sits in the open Multiple Effects group");
+            assert!(tree.find_key("effects.preset.Client Look").is_empty(), "a closed effect group hides its presets");
+
+            let all_open = ["Presets", "Presets/gaussian_blur", "Presets/opacity", "Presets/:multiple"];
+            let tree = tree_for(&mut app, &all_open, "");
+            assert_eq!(tree.find_key("effects.preset.Combo").len(), 1, "the mixed preset is not repeated under each of its effects");
+            assert_eq!(tree.find_key("effects.preset.Client Look").len(), 1);
+
+            let tree = tree_for(&mut app, &[], "Opacity");
+            assert_eq!(tree.find_key("effects.preset.Client Look").len(), 1, "the search finds a preset by its effect's name");
+            assert!(tree.find_key("effects.preset.Blur In").is_empty(), "a preset of another effect stays hidden");
+        });
     }
 }
 

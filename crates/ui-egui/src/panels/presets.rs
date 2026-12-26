@@ -2,7 +2,12 @@
 //! onto a clip or double-click to apply to the selection; right-click a user preset to delete or
 //! export it) and the Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
 //!
-//! Automation ids: `effects.preset.<name>`, `savePreset.name`, `savePreset.description`,
+//! The bin holds one folder per effect that has presets (`Presets/<effect id>`), plus Multiple
+//! Effects (`Presets/:multiple`) for presets of several different effects and No Effects
+//! (`Presets/:none`); inside each, a preset's `Folder ▸ Name` path nests as before
+//! (`Presets/<effect id>/<Folder ▸ Sub>`).
+//!
+//! Automation ids: `effects.preset.<name>`, `effects.presetFolder.<folder key>`, `savePreset.name`, `savePreset.description`,
 //! `savePreset.keyframes.<scale|anchorIn|anchorOut|none>`, `savePreset.ok`, `savePreset.cancel`.
 
 use std::collections::BTreeMap;
@@ -34,16 +39,80 @@ impl PresetNode {
     }
 }
 
-fn preset_tree(presets: &[EffectPreset], filter: &str) -> PresetNode {
-    let mut root = PresetNode::default();
+/// The effect group of the Presets bin a preset belongs to: the one effect it holds (however many
+/// instances of it), several different effects, or none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PresetGroup {
+    Effect(String),
+    Multiple,
+    NoEffects,
+}
+
+impl PresetGroup {
+    fn of(preset: &EffectPreset) -> Self {
+        let mut ids = preset.effects.iter().map(|e| e.effect.as_str());
+        match ids.next() {
+            None => Self::NoEffects,
+            Some(first) if ids.all(|id| id == first) => Self::Effect(first.to_owned()),
+            Some(_) => Self::Multiple,
+        }
+    }
+
+    /// The folder's stable key segment: the effect id, or a sentinel no effect id can take.
+    fn key(&self) -> &str {
+        match self {
+            Self::Effect(id) => id,
+            Self::Multiple => ":multiple",
+            Self::NoEffects => ":none",
+        }
+    }
+
+    /// The folder's label, whether it passes through the interface catalog, and whether it is a
+    /// Legacy effect (so it reads like that effect's own row).
+    fn label(&self) -> (String, bool, bool) {
+        match self {
+            Self::Effect(id) => match filmcraft_project::find_effect(id) {
+                Some(d) => (d.name.to_owned(), true, d.category.first() == Some(&"Legacy")),
+                // an effect this build does not know: its id verbatim, as `presets.list` reports it
+                None => (id.clone(), false, false),
+            },
+            Self::Multiple => (tl!("Multiple Effects").to_owned(), false, false),
+            Self::NoEffects => (tl!("No Effects").to_owned(), false, false),
+        }
+    }
+}
+
+/// Whether a preset shows for the Effects search: its name or the name of an effect it holds matches.
+pub(super) fn preset_matches(preset: &EffectPreset, filter: &str) -> bool {
+    crate::i18n::matches_query(&preset.name, filter)
+        || preset.effects.iter().any(|e| e.def().map_or_else(|| crate::i18n::matches_query(&e.effect, filter), |d| super::effects::matches_effect(d, filter)))
+}
+
+/// The Presets bin: one folder per effect group, each holding its presets' `▸` folder tree. Groups
+/// of one effect come first, sorted by their shown name; Multiple Effects and No Effects follow.
+fn preset_groups(presets: &[EffectPreset], filter: &str) -> Vec<(PresetGroup, PresetNode)> {
+    let mut groups: Vec<(PresetGroup, PresetNode)> = Vec::new();
     for (i, p) in presets.iter().enumerate() {
-        if !crate::i18n::matches_query(&p.name, filter) {
+        if !preset_matches(p, filter) {
             continue;
         }
+        let group = PresetGroup::of(p);
+        let at = match groups.iter().position(|(g, _)| *g == group) {
+            Some(at) => at,
+            None => {
+                groups.push((group, PresetNode::default()));
+                groups.len() - 1
+            }
+        };
         let parts: Vec<&str> = p.name.split(" ▸ ").map(str::trim).filter(|s| !s.is_empty()).collect();
-        root.insert(&parts, i);
+        groups[at].1.insert(&parts, i);
     }
-    root
+    groups.sort_by_cached_key(|(group, _)| {
+        let (label, translate, _) = group.label();
+        let shown = if translate { crate::i18n::t(&label).to_owned() } else { label };
+        (!matches!(group, PresetGroup::Effect(_)), matches!(group, PresetGroup::NoEffects), shown.to_lowercase())
+    });
+    groups
 }
 
 fn has_builtin(node: &PresetNode, presets: &[EffectPreset]) -> bool {
@@ -53,16 +122,17 @@ fn has_builtin(node: &PresetNode, presets: &[EffectPreset]) -> bool {
 /// Visible rows below the Presets folder, in tree order.
 pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effects::Row> {
     use super::effects::{Row, RowKind};
-    fn append(rows: &mut Vec<Row>, node: &PresetNode, presets: &[EffectPreset], app: &FilmcraftApp, filter: &str, prefix: &str, depth: usize) {
+    /// `group` is the effect group's key (`Presets/<effect id>`); `prefix` the `▸` path inside it.
+    fn append(rows: &mut Vec<Row>, node: &PresetNode, presets: &[EffectPreset], app: &FilmcraftApp, filter: &str, (group, prefix): (&str, &str), depth: usize) {
         for (name, child) in &node.folders {
             let path = if prefix.is_empty() { name.clone() } else { format!("{prefix} ▸ {name}") };
-            let key = format!("Presets/{path}");
+            let key = format!("{group}/{path}");
             let open = super::effects::is_open(app, &key, filter);
             let mut row = Row::folder(key, name.clone(), depth, open, true);
             row.translate = has_builtin(child, presets);
             rows.push(row);
             if open {
-                append(rows, child, presets, app, filter, &path, depth + 1);
+                append(rows, child, presets, app, filter, (group, &path), depth + 1);
             }
         }
         for &index in &node.presets {
@@ -78,13 +148,23 @@ pub(super) fn preset_rows(app: &FilmcraftApp, filter: &str) -> Vec<super::effect
         }
     }
     let presets = app.session.presets.all();
-    let tree = preset_tree(&presets, filter);
     let mut rows = Vec::new();
     if filter.is_empty() {
         rows.push(Row::leaf(RowKind::Action("presets.import".into()), tl!("Import Presets…").into(), 1));
         rows.push(Row::leaf(RowKind::Action("presets.scan".into()), tl!("Scan Presets Folder").into(), 1));
     }
-    append(&mut rows, &tree, &presets, app, filter, "", 1);
+    for (group, tree) in preset_groups(&presets, filter) {
+        let key = format!("Presets/{}", group.key());
+        let open = super::effects::is_open(app, &key, filter);
+        let (label, translate, legacy) = group.label();
+        let mut row = Row::folder(key.clone(), label, 1, open, true);
+        row.translate = translate;
+        row.legacy = legacy;
+        rows.push(row);
+        if open {
+            append(&mut rows, &tree, &presets, app, filter, (&key, ""), 2);
+        }
+    }
     rows
 }
 
