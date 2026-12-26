@@ -2418,7 +2418,10 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
 }
 
 /// Defaults that moved in #6341 apply to new instances only: a saved one (or a preset) that lacks
-/// the field renders like one that carries the value it had before.
+/// the field renders like one that carries the value it had before. Reloading a serialized
+/// instance keeps that behaviour, and Reset restores the current defaults (so a reset saved
+/// VR Glow takes the new threshold and radius; Plane to Sphere's feather stays 0, the
+/// unverified 10 was dropped).
 #[test]
 fn saved_vr_glow_and_plane_to_sphere_without_the_field_keep_their_old_look() {
     let (w, h) = (64usize, 32usize);
@@ -2431,7 +2434,7 @@ fn saved_vr_glow_and_plane_to_sphere_without_the_field_keep_their_old_look() {
         }
     }
     let c = cx();
-    let old = [("vr_glow", vec![("threshold", 70.0), ("radius", 30.0)]), ("vr_plane_to_sphere", vec![("feather", 0.0)])];
+    let old = [("vr_glow", vec![("threshold", 70.0), ("radius", 30.0)])];
     for (id, fields) in old {
         let mut absent = inst(id);
         let mut explicit = inst(id);
@@ -2443,7 +2446,26 @@ fn saved_vr_glow_and_plane_to_sphere_without_the_field_keep_their_old_look() {
         let a = run(id, &absent, &img, &c);
         assert!(max_diff(&a, &run(id, &explicit, &img, &c)) < 1e-6, "{id}: absent fields render like the old defaults");
         assert!(max_diff(&a, &run(id, &fresh, &img, &c)) > 1e-3, "{id}: new instances start somewhere else");
+        // Reload: serializing and parsing the absent-field instance preserves the old look.
+        let reloaded: EffectInstance = serde_json::from_value(serde_json::to_value(&absent).unwrap()).unwrap();
+        assert_eq!(reloaded.params.keys().collect::<Vec<_>>(), absent.params.keys().collect::<Vec<_>>());
+        assert!(max_diff(&run(id, &reloaded, &img, &c), &a) < 1e-6, "{id}: reload keeps the old look");
+        // Reset (a fresh instance's params) restores the current defaults.
+        let reset = inst(id);
+        assert_eq!(reset.param("threshold").and_then(|p| p.value.as_f64()), Some(90.0));
+        assert_eq!(reset.param("radius").and_then(|p| p.value.as_f64()), Some(100.0));
+        assert!(max_diff(&run(id, &reset, &img, &c), &run(id, &fresh, &img, &c)) < 1e-6, "{id}: reset restores the new defaults");
     }
+    // Plane to Sphere: the feather default stays 0 (no captured range for the reference's
+    // "10"), so a fresh instance, a serialized reload and a reset all agree, and an
+    // explicitly set feather is the only way to feather.
+    let fresh = inst("vr_plane_to_sphere");
+    assert_eq!(fresh.param("feather").and_then(|p| p.value.as_f64()), Some(0.0));
+    let reloaded: EffectInstance = serde_json::from_value(serde_json::to_value(&fresh).unwrap()).unwrap();
+    assert_eq!(reloaded, fresh, "reload preserves the feather default");
+    let mut feathered = fresh.clone();
+    setf(&mut feathered, "feather", 50.0);
+    assert!(max_diff(&run("vr_plane_to_sphere", &feathered, &img, &c), &run("vr_plane_to_sphere", &fresh, &img, &c)) > 1e-3, "an explicit feather changes the edge");
 }
 
 #[test]

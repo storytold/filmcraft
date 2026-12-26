@@ -231,7 +231,7 @@ fn immersive() -> Vec<EffectDef> {
                 fs("pan", "Pan", 0.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
                 fs("tilt", "Tilt", 0.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
                 ang("roll", "Roll", 0.0),
-                pct("feather", "Edge Feather", 10.0),
+                pct("feather", "Edge Feather", 0.0),
             ],
         ),
         vr(

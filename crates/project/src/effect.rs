@@ -299,11 +299,12 @@ impl EffectInstance {
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
-            // VR Glow and VR Plane to Sphere defaults moved to the reference panel in #6341; a saved
-            // instance or preset without the field keeps the look it had.
+            // VR Glow defaults moved to the reference panel in #6341; a saved instance or
+            // preset without the field keeps the look it had. VR Plane to Sphere's Edge
+            // Feather stayed at 0: the reference range was not captured in the V08
+            // comparison, so its "10" was not read as 10 % (see the PR report).
             ("vr_glow", "threshold") => &ParamValue::Float(70.0),
             ("vr_glow", "radius") => &ParamValue::Float(30.0),
-            ("vr_plane_to_sphere", "feather") => &ParamValue::Float(0.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
