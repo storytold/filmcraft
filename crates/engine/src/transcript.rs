@@ -1428,9 +1428,12 @@ fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
     let cmd = if extract { "transcript.extract" } else { "transcript.lift" };
     let r = range_p(s, p, cmd)?;
     let tg = s.targeting().targeted;
-    s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, _| {
+    s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, st| {
         if extract {
-            edit::extract(q, &tg, r, ctx);
+            let (_, changed) = edit::extract_with_change(q, &tg, r, ctx);
+            if changed && st.ripple_sequence_markers {
+                crate::sequence_tools::ripple_markers(&mut q.markers, r.end(), -r.duration);
+            }
         } else {
             edit::lift(q, &tg, r, ctx);
         }
@@ -1485,11 +1488,26 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result<Value> {
-    let n = ranges.len();
-    if n == 0 {
+    if ranges.is_empty() {
         return Ok(json!({"removed": 0, "ticks": 0}));
     }
-    let total = s.edit_sequence(label, |q, ctx, _| Ok(tx::ripple_delete_ranges(q, ranges, ctx)))?;
+    let (total, n) = s.edit_sequence(label, |q, ctx, st| {
+        let (total, spans) = tx::ripple_delete_ranges_with_spans(q, ranges.clone(), ctx);
+        if st.ripple_sequence_markers {
+            for r in spans.iter().rev() {
+                crate::sequence_tools::ripple_markers(&mut q.markers, r.end(), -r.duration);
+            }
+        }
+        // Count the original hits: adjacent fillers can share one effective cut.
+        let removed = ranges
+            .iter()
+            .filter(|hit| {
+                let i = spans.partition_point(|span| span.end() <= hit.start);
+                spans.get(i).is_some_and(|span| span.contains(hit.start))
+            })
+            .count();
+        Ok((total, removed))
+    })?;
     Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
 }
 

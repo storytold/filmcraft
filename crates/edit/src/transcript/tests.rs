@@ -238,6 +238,24 @@ fn merge_ranges_joins_overlaps() {
     assert_eq!(m, vec![r(1.0, 4.0), r(5.0, 6.0)]);
 }
 
+#[test]
+fn bulk_cuts_report_only_gaps_that_close() {
+    let mut q = whole();
+    q.audio_tracks[0].locked = true;
+    q.audio_tracks[1].items.push(clip(101, 3.0, 1.0, 0.0));
+    let mut next = 1000;
+    let mut ctx = EditCtx { next_id: &mut next, media_duration: &media_dur, media_start: &|_| Tick::ZERO, min_duration: R.frame_duration() };
+    // The first cut moves the A2 clip without removing any clip IDs. The second
+    // starts exactly at its end, and the longer A1 clip is locked.
+    let gap = TimeRange::from_bounds(s(1.0), s(2.0));
+    let after = TimeRange::from_bounds(s(4.0), s(5.0));
+    let (removed, spans) = ripple_delete_ranges_with_spans(&mut q, vec![gap, after], &mut ctx);
+    assert_eq!(spans, [gap]);
+    assert_eq!(removed, gap.duration);
+    assert_eq!(q.audio_tracks[1].items[0].start, s(2.0));
+    assert_eq!(q.duration(), s(10.0));
+}
+
 fn check_blocks(b: &[CaptionBlock], rules: &CaptionRules) {
     for (i, x) in b.iter().enumerate() {
         assert!(x.end > x.start, "{x:?}");
