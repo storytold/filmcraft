@@ -164,6 +164,9 @@ pub struct Saves {
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
+    /// Files the host has sent newer bytes for while their open is still running: their failed
+    /// saves wait, neither sent nor dropped, until the open succeeds (dropped) or fails (kept).
+    superseded: Rc<RefCell<Vec<String>>>,
 }
 
 impl Bridge {
@@ -199,12 +202,24 @@ impl Bridge {
         *self.saves.host_document.borrow_mut() = Some(path.to_string());
     }
 
-    /// The host sent newer bytes for `path`: a save of it that failed earlier holds older bytes,
-    /// so it is dropped instead of retried over them. Done when the bytes arrive, before the open
-    /// starts, so no flush in between can hand the old bytes over; retries for other files stay.
+    /// The host sent newer bytes for `path`: from now until the open ends, a failed save of it is
+    /// held back, so no flush in between can hand its older bytes over the newer project.
     fn superseded_by_host(&self, path: &str) {
-        let mut unused = 0usize;
-        retire_older_saves(&mut self.saves.pending.borrow_mut(), path, &mut unused);
+        self.saves.superseded.borrow_mut().push(path.to_string());
+    }
+
+    /// The open of the host's bytes for `path` ended. Opened, a failed save of it holds bytes older
+    /// than the project now open, so it is dropped instead of retried over them; refused, the save
+    /// is kept for retry as before. Retries for other files stay either way.
+    fn settled_host_open(&self, path: &str, opened: bool) {
+        let mut superseded = self.saves.superseded.borrow_mut();
+        if let Some(at) = superseded.iter().position(|p| p == path) {
+            superseded.remove(at);
+        }
+        if opened {
+            let mut unused = 0usize;
+            retire_older_saves(&mut self.saves.pending.borrow_mut(), path, &mut unused);
+        }
     }
 
     /// The save queue shared with the web app.
@@ -264,6 +279,12 @@ impl Saves {
             let path = save.path.clone();
             let bytes = save.bytes.clone();
             let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
+            // The host's newer bytes for this file are being opened: hold the save until that ends.
+            if self.superseded.borrow().iter().any(|p| p == &path) {
+                pending_bytes = pending_bytes.saturating_add(bytes.len());
+                retained.push_back(save);
+                continue;
+            }
             if dropped_media.iter().any(|media| is_caption_sidecar_of(&path, media)) {
                 log::error!("couldn't hand {name} to the host: its media was not kept for retry");
                 continue;
@@ -354,8 +375,14 @@ fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
             match crate::import::open_project_bytes(path.clone(), bytes).await {
                 // The host has this file as the document now: a Save of it goes out under its
                 // own name (`saveAs: false`).
-                Ok(_) => opened.opened_document(&path),
-                Err(e) => crate::post(move |w, _| w.app.status(e)),
+                Ok(_) => {
+                    opened.settled_host_open(&path, true);
+                    opened.opened_document(&path);
+                }
+                Err(e) => {
+                    opened.settled_host_open(&path, false);
+                    crate::post(move |w, _| w.app.status(e));
+                }
             }
         });
     } else {
