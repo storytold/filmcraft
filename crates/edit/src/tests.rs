@@ -294,6 +294,53 @@ fn a_refused_ripple_delete_names_every_clip_in_the_way() {
     assert_eq!((fx.spans(a1), fx.spans(a2)), (vec![(0, 30), (30, 30)], vec![(0, 30), (30, 30)]));
 }
 
+/// Every clip that lands on a long one is in the message, not only the first, and past six it counts the rest.
+#[test]
+fn a_refused_ripple_delete_names_six_clips_and_counts_the_rest() {
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    fx.put(v1, 0, 20, 0);
+    fx.put(v1, 100, 20, 0);
+    fx.put(a1, 0, 90, 0);
+    // apart from each other also once moved, so each only meets the long one
+    let moved: Vec<ClipId> = (0..8).map(|n| fx.put(a1, 90 + n * 3, 2, 0)).collect();
+    let name = |c: &ClipId| format!("\u{201c}{}\u{201d}", fx.seq.find_item(*c).unwrap().1.name);
+    let shown = closable_gap(&fx.seq, v1, f(50)).unwrap_err().to_string();
+    assert!(moved[..6].iter().all(|c| shown.contains(&name(c))), "{shown}");
+    assert!(!moved[6..].iter().any(|c| shown.contains(&name(c))), "{shown}");
+    assert!(shown.contains("2 more"), "{shown}");
+}
+
+/// Several clips can share one link: each partner follows the one it plays with longest, else the nearest.
+#[test]
+fn a_ripple_delete_follows_the_linked_clip_a_partner_plays_with() {
+    let mut fx = Fx::new();
+    let (v1, v2, a1, a2) = (fx.v(0), fx.v(1), fx.a(0), fx.a(1));
+    fx.put(v1, 0, 20, 0);
+    fx.put(v1, 40, 20, 0);
+    fx.put(a1, 2, 43, 0); // longer with the first picture: stays
+    fx.put(a2, 25, 33, 0); // only with the second: moves, though it starts before the second does
+    fx.put(v2, 22, 3, 0); // with neither, nearer the second: moves
+    for t in fx.seq.all_tracks_mut() {
+        t.items.iter_mut().for_each(|i| i.link = Some(1));
+    }
+    close_gap(&mut fx.seq, v1, f(30)).unwrap();
+    assert_eq!((fx.spans(a1), fx.spans(a2), fx.spans(v2)), (vec![(2, 43)], vec![(5, 33)], vec![(2, 3)]));
+}
+
+/// With several gaps, the last closes first: a sound that starts in it and so moves to before an earlier gap does not
+/// move a second time.
+#[test]
+fn a_ripple_delete_of_several_gaps_moves_a_clip_only_by_those_it_is_still_behind() {
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    let clips: Vec<ClipId> = [(0, 10), (10, 2), (12, 8), (20, 20), (40, 10)].iter().map(|(s, d)| fx.put(v1, *s, *d, 0)).collect();
+    fx.put(a1, 20, 2, 0);
+    ripple_delete_items(&mut fx.seq, &[clips[1], clips[3]]).unwrap();
+    assert_eq!(fx.spans(v1), vec![(0, 10), (10, 8), (18, 10)]);
+    assert_eq!(fx.spans(a1), vec![(0, 2)]);
+}
+
 #[test]
 fn a_ripple_delete_takes_a_moved_clips_fades_along() {
     let mut fx = Fx::new();
