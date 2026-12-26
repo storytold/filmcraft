@@ -1,5 +1,5 @@
-//! FilmCraft's host for third-party audio effect plug-ins: VST3, CLAP and LV2
-//! (`docs/audio-plugins.md`, ADR 0003). Audio Units (macOS) are not hosted yet.
+//! FilmCraft's host for third-party audio effect plug-ins: VST3, CLAP, LV2 and, on macOS, Audio
+//! Units (`docs/audio-plugins.md`, ADR 0003).
 //!
 //! It implements [`filmcraft_render::plugins::PluginHost`]; the apps call [`register`] once at
 //! start-up, and from then on the renderer runs plug-in effects in playback and export and the
@@ -9,7 +9,7 @@
 //! effects are listed (instruments are skipped), and only their processing runs: their own editor
 //! windows are not opened; Effect Controls shows their parameters.
 //!
-//! `unsafe` is denied crate-wide and allowed only in the FFI modules (`vst3`, `clap`, `lv2::ffi`),
+//! `unsafe` is denied crate-wide and allowed only in the FFI modules (`vst3`, `clap`, `lv2::ffi`, `au`),
 //! each block with a `// SAFETY:` comment; the public API is safe. On `wasm32` the crate
 //! has nothing to host and [`register`] does nothing.
 
@@ -32,6 +32,7 @@ mod native {
             PluginFormat::Vst3 => crate::vst3::scan(path),
             PluginFormat::Clap => crate::clap::scan(path),
             PluginFormat::Lv2 => crate::lv2::scan(path),
+            // Audio Units are found through the component registry (see `Host::scan`)
             PluginFormat::AudioUnit => Ok(Vec::new()),
         };
         std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the scan failed".into()))
@@ -39,7 +40,11 @@ mod native {
 
     impl PluginHost for Host {
         fn formats(&self) -> Vec<PluginFormat> {
-            vec![PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Lv2]
+            let mut formats = vec![PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Lv2];
+            if cfg!(target_os = "macos") {
+                formats.push(PluginFormat::AudioUnit);
+            }
+            formats
         }
 
         fn default_folders(&self) -> Vec<(PluginFormat, PathBuf)> {
@@ -50,6 +55,9 @@ mod native {
             let mut report = ScanReport { folders: folders.to_vec(), ..ScanReport::default() };
             let mut seen: Vec<PathBuf> = Vec::new();
             for (format, folder) in folders {
+                if *format == PluginFormat::AudioUnit {
+                    continue;
+                }
                 for bundle in crate::folders::find(*format, folder) {
                     if seen.contains(&bundle) {
                         continue;
@@ -62,6 +70,20 @@ mod native {
                             report.failures.push((bundle, why));
                         }
                     }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if folders.iter().any(|(f, _)| *f == PluginFormat::AudioUnit) {
+                // the system knows every registered unit, wherever its bundle is
+                match std::panic::catch_unwind(crate::au::scan) {
+                    Ok((found, failed)) => {
+                        report.plugins.extend(found);
+                        for (uid, why) in failed {
+                            log::warn!("audio plug-in scan: Audio Unit {uid}: {why}");
+                            report.failures.push((PathBuf::from(format!("Audio Unit {uid}")), why));
+                        }
+                    }
+                    Err(_) => report.failures.push((PathBuf::from("Audio Units"), "the scan failed".into())),
                 }
             }
             report
@@ -79,7 +101,10 @@ mod native {
                 PluginFormat::Vst3 => crate::vst3::instantiate(plugin, sample_rate, channels, max_block),
                 PluginFormat::Clap => crate::clap::instantiate(plugin, sample_rate, channels, max_block),
                 PluginFormat::Lv2 => crate::lv2::instantiate(plugin, sample_rate, channels, max_block),
-                PluginFormat::AudioUnit => Err("Audio Units are not hosted yet".into()),
+                #[cfg(target_os = "macos")]
+                PluginFormat::AudioUnit => crate::au::instantiate(plugin, sample_rate, channels, max_block),
+                #[cfg(not(target_os = "macos"))]
+                PluginFormat::AudioUnit => Err("Audio Units are hosted on macOS only".into()),
             };
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("starting the plug-in failed".into()))
         }
@@ -98,6 +123,9 @@ pub use native::{Host, register};
 #[cfg(target_arch = "wasm32")]
 pub fn register() {}
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod au;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 mod clap;

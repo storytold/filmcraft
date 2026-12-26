@@ -71,8 +71,14 @@ pub(crate) fn defaults(format: PluginFormat) -> Vec<PathBuf> {
                 out.push("/usr/lib64/lv2".into());
             }
         }
-        // Audio Units are registered with the system, not found in folders.
-        PluginFormat::AudioUnit => {}
+        // Audio Units are registered with the system, which finds them in these folders; the
+        // host asks the system for them rather than reading the folders.
+        PluginFormat::AudioUnit => {
+            if cfg!(target_os = "macos") {
+                out.extend(in_home("Library/Audio/Plug-Ins/Components"));
+                out.push("/Library/Audio/Plug-Ins/Components".into());
+            }
+        }
     }
     out.dedup();
     out
