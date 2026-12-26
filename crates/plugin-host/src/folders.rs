@@ -186,6 +186,8 @@ mod tests {
         std::fs::create_dir_all(root.join("Vendor/Fx.vst3/Contents/inner.vst3")).unwrap();
         std::fs::create_dir_all(root.join("Other.lv2")).unwrap();
         std::fs::write(root.join("Single.vst3"), b"").unwrap();
+        // what the search returns is canonical: so are the expected paths (a linked temp folder)
+        let root = canonical(&root).unwrap();
         let vst3 = find(PluginFormat::Vst3, &root).0;
         assert!(vst3.contains(&root.join("Vendor/Fx.vst3")));
         assert!(vst3.contains(&root.join("Single.vst3")));
@@ -200,8 +202,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("fc-plugin-locked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Locked Vendor")).unwrap();
+        let root = canonical(&root).unwrap();
         let locked = root.join("Locked Vendor");
-        std::fs::create_dir_all(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let readable_anyway = std::fs::read_dir(&locked).is_ok(); // running as root
         let (_, errors) = find(PluginFormat::Vst3, &root);
@@ -223,7 +226,7 @@ mod tests {
         std::os::unix::fs::symlink(&root, root.join("Vendor/again")).unwrap();
         std::os::unix::fs::symlink(root.join("Vendor"), root.join("alias")).unwrap();
         let (found, _) = find(PluginFormat::Lv2, &root.join("alias/again"));
-        let canonical_root = std::fs::canonicalize(&root).unwrap();
+        let canonical_root = canonical(&root).unwrap();
         assert_eq!(found, vec![canonical_root.join("Vendor/Fx.lv2")], "one canonical path, found once");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -238,7 +241,7 @@ mod tests {
         std::fs::create_dir_all(root.join("a/b/c/d/e")).unwrap();
         std::os::unix::fs::symlink(root.join("z-real"), root.join("a/b/c/d/e/alias")).unwrap();
         let (found, _) = find(PluginFormat::Lv2, &root);
-        let real = std::fs::canonicalize(&root).unwrap().join("z-real/Nested/Gain.lv2");
+        let real = canonical(&root).unwrap().join("z-real/Nested/Gain.lv2");
         assert_eq!(found, vec![real]);
         let _ = std::fs::remove_dir_all(&root);
     }
