@@ -262,3 +262,30 @@ fn a_cancelled_scan_publishes_and_saves_nothing() {
     assert!(crate::audio_plugins::scan_with(&folders, Some(&dir), &|_, _, _| true).is_some_and(|f| f.saved));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
+    let _turn = turn();
+    let _s = demo();
+    let dir = std::env::temp_dir().join(format!("filmcraft-plugin-restore-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("real.clap");
+    std::fs::write(&real, b"").unwrap();
+    let real = std::fs::canonicalize(&real).unwrap();
+    let mut here = gain(&real.to_string_lossy());
+    here.uid = "test.here".into();
+    let mut relative = gain("plugins/gain.clap");
+    relative.uid = "test.relative".into();
+    let mut linked = gain(&dir.join("link/../real.clap").to_string_lossy());
+    linked.uid = "test.linked".into();
+    let saved = crate::audio_plugins::SavedScan { plugins: vec![here, relative, linked], ..Default::default() };
+    std::fs::write(dir.join(crate::audio_plugins::CACHE_FILE), serde_json::to_string(&saved).unwrap()).unwrap();
+    crate::audio_plugins::use_saved(&dir);
+    assert!(filmcraft_project::plugin::is_scanned("plugin:clap:test.here"));
+    assert!(!filmcraft_project::plugin::is_scanned("plugin:clap:test.relative"), "a relative path is never authorised");
+    assert!(!filmcraft_project::plugin::is_scanned("plugin:clap:test.linked"), "nor a path that is not canonical");
+    assert_eq!(crate::audio_plugins::last_scan().failures.len(), 2);
+    // the next tests save nowhere, as before
+    *crate::audio_plugins::data_dir().lock().unwrap() = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}

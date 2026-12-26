@@ -99,16 +99,51 @@ fn extension(format: PluginFormat) -> &'static str {
 /// The plug-in bundles (or files) of `format` in `folder` and its sub-folders, sorted, and the
 /// folders that could not be read, with why (a folder that does not exist is not an error: most
 /// standard folders are absent on a given computer).
+///
+/// Paths are absolute and canonical (links resolved; on Windows absolute, without the `\\?\`
+/// form), so a saved scan names the same library whatever the working directory of the process
+/// that reads it, and a folder reached through two links is searched once.
 pub(crate) fn find(format: PluginFormat, folder: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let mut out = Vec::new();
     let mut errors = Vec::new();
-    walk(format, folder, 0, &mut out, &mut errors);
+    let root = match canonical(folder) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, errors),
+        Err(e) => {
+            errors.push((folder.to_path_buf(), format!("the folder cannot be read: {e}")));
+            return (out, errors);
+        }
+    };
+    let mut visited = std::collections::HashSet::new();
+    walk(format, &root, 0, &mut visited, &mut out, &mut errors);
     out.sort();
     out.dedup();
     (out, errors)
 }
 
-fn walk(format: PluginFormat, dir: &Path, depth: usize, out: &mut Vec<PathBuf>, errors: &mut Vec<(PathBuf, String)>) {
+/// `path` absolute, with links resolved (Windows: absolute only).
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    if cfg!(windows) {
+        let abs = std::path::absolute(path)?;
+        std::fs::metadata(&abs)?;
+        Ok(abs)
+    } else {
+        std::fs::canonicalize(path)
+    }
+}
+
+fn walk(
+    format: PluginFormat,
+    dir: &Path,
+    depth: usize,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+    errors: &mut Vec<(PathBuf, String)>,
+) {
+    // `dir` is canonical: a folder reached again through a link is not searched twice
+    if !visited.insert(dir.to_path_buf()) {
+        return;
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -127,10 +162,13 @@ fn walk(format: PluginFormat, dir: &Path, depth: usize, out: &mut Vec<PathBuf>, 
         if is_bundle {
             // an LV2 bundle is a folder; VST3 and CLAP plug-ins are a bundle folder or one file
             if format != PluginFormat::Lv2 || path.is_dir() {
-                out.push(path);
+                out.push(canonical(&path).unwrap_or(path));
             }
-        } else if path.is_dir() && depth < MAX_DEPTH {
-            walk(format, &path, depth + 1, out, errors);
+        } else if path.is_dir()
+            && depth < MAX_DEPTH
+            && let Ok(sub) = canonical(&path)
+        {
+            walk(format, &sub, depth + 1, visited, out, errors);
         }
     }
 }
@@ -171,6 +209,20 @@ mod tests {
             assert_eq!(errors[0].0, locked);
         }
         assert!(find(PluginFormat::Vst3, &root.join("absent")).1.is_empty(), "a folder that is not there is no error");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_back_to_a_parent_does_not_repeat_the_search() {
+        let root = std::env::temp_dir().join(format!("fc-plugin-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Vendor/Fx.lv2")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("Vendor/again")).unwrap();
+        std::os::unix::fs::symlink(root.join("Vendor"), root.join("alias")).unwrap();
+        let (found, _) = find(PluginFormat::Lv2, &root.join("alias/again"));
+        let canonical_root = std::fs::canonicalize(&root).unwrap();
+        assert_eq!(found, vec![canonical_root.join("Vendor/Fx.lv2")], "one canonical path, found once");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

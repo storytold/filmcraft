@@ -198,8 +198,32 @@ pub fn scan(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>) -> SavedSca
     scan_with(folders, dir, &|_, _, _| true).unwrap_or_default()
 }
 
+/// A saved scan as this process may use it: an entry is kept only when its path names, from
+/// here, the library the scan found: absolute and canonical (links resolved; on Windows
+/// absolute), so a relative path read from another working directory never names another file.
+/// The others are listed as failures (rescan to find them again).
+fn validated(mut scan: SavedScan) -> SavedScan {
+    let same_library = |p: &PluginDescriptor| {
+        if p.format == PluginFormat::AudioUnit {
+            return true; // the system's registry finds them, not a path
+        }
+        let path = Path::new(&p.path);
+        if !path.is_absolute() {
+            return false;
+        }
+        if cfg!(windows) { path.exists() } else { std::fs::canonicalize(path).is_ok_and(|c| c == path) }
+    };
+    let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut scan.plugins).into_iter().partition(|p| same_library(p));
+    scan.plugins = kept;
+    for p in dropped {
+        scan.failures.push((p.path.clone(), format!("{} ({}): not where the saved scan found it; rescan the plug-in folders", p.name, p.format.name())));
+    }
+    scan.saved = true;
+    scan
+}
+
 /// The data directory scans are saved in, when no session's preferences name one (the CLI).
-fn data_dir() -> &'static std::sync::Mutex<Option<PathBuf>> {
+pub(crate) fn data_dir() -> &'static std::sync::Mutex<Option<PathBuf>> {
     static D: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> = std::sync::OnceLock::new();
     D.get_or_init(Default::default)
 }
@@ -213,7 +237,7 @@ pub fn use_saved(dir: &Path) {
     }
     *data_dir().lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
     if let Some(saved) = read_cache(dir) {
-        publish(SavedScan { saved: true, ..saved });
+        publish(validated(saved));
     }
 }
 
@@ -223,7 +247,7 @@ pub(crate) fn start(dir: &Path, rescan: bool) {
         return;
     }
     if let Some(saved) = read_cache(dir) {
-        publish(SavedScan { saved: true, ..saved });
+        publish(validated(saved));
     }
     if rescan {
         #[cfg(not(target_arch = "wasm32"))]
