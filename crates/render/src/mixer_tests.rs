@@ -830,6 +830,45 @@ fn a_graph_with_absurd_latency_is_refused_not_allocated() {
 }
 
 #[test]
+fn muted_strips_past_the_latency_limit_do_not_silence_the_mix() {
+    let mut r = Rig::new(&[dc, impulse]);
+    let mut lim = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+    lim.param_mut("max").unwrap().value = ParamValue::Float(0.0);
+    // A2 through hundreds of look-ahead limiters (past 10 s), every one of them on a muted submix
+    let chain: Vec<_> = (0..600).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    for (i, id) in chain.iter().enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(lim.clone());
+        }
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+        r.submix(*id).muted = true;
+    }
+    r.track(1).mixer.output = Some(chain[0]);
+    assert!(close(level(&r), 0.5, 1e-6), "A1 is heard");
+    // unmuted, the same graph is past the limit (and built again, not taken from the cache)
+    for id in &chain {
+        r.submix(*id).muted = false;
+    }
+    assert_eq!(graph_latency(r.p.sequence(r.seq).unwrap()), 0);
+    let [l, _] = r.mix(0, 1_000);
+    assert!(l.iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn an_unmuted_strip_gets_its_inserts_back() {
+    let mut r = Rig::new(&[dc, dc]);
+    let mut amp = filmcraft_project::find_effect("amplify").unwrap().instance();
+    amp.param_mut("gain").unwrap().value = ParamValue::Float(-6.0);
+    r.track(1).effects.push(amp);
+    r.track(1).muted = true;
+    assert!(close(r.mix(0, 1_000)[0][500], 0.5, 1e-6), "A2 is muted");
+    // the graph built while A2 was muted has no inserts for it: unmuted, the next block (which
+    // would continue that graph) is mixed by one built again
+    r.track(1).muted = false;
+    assert!(close(r.mix(1_000, 64)[0][10], 0.5 + 0.5 * 10f32.powf(-6.0 / 20.0), 1e-5), "A2 through its insert");
+}
+
+#[test]
 fn a_refused_51_graph_returns_six_channels_of_silence() {
     let mut r = Rig::new(&[dc]);
     set_master_51(&mut r);

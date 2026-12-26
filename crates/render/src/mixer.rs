@@ -492,6 +492,8 @@ impl<'a> Plan<'a> {
             s.track.id.hash(&mut h);
             s.kind.hash(&mut h);
             s.width.hash(&mut h);
+            // a silent strip's inserts are not built: unmuted, it needs a graph that has them
+            s.silent.hash(&mut h);
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
@@ -604,8 +606,9 @@ fn build_state(plan: &Plan, sr: u32, at: Tick) -> Option<GraphState> {
         .strips
         .iter()
         .map(|s| {
-            let pre = mk(&s.pre, s.width);
-            let post = mk(&s.post, s.width);
+            // a silent strip is heard nowhere: its inserts are not built, so its latency (a
+            // plug-in's too) neither delays nor refuses the graph
+            let (pre, post) = if s.silent { (Vec::new(), Vec::new()) } else { (mk(&s.pre, s.width), mk(&s.post, s.width)) };
             let lat_pre = pre.iter().map(|d| d.latency()).sum();
             let lat_post = post.iter().map(|d| d.latency()).sum();
             StripState { pre, post, lat_pre, lat_post, in_lat: 0, delays: Vec::new() }

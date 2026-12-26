@@ -393,7 +393,7 @@ fn layout(params: &[PluginParam]) -> u64 {
 pub(crate) fn apply(d: &mut dyn AudioEffect, e: &EffectInstance, t: filmcraft_time::Tick) {
     for (id, p) in &e.params {
         // in full precision: a stepped value past 2^24 is not rounded on its way to the plug-in
-        d.set_param_f64(id, p.f64_at(t));
+        d.set_param_f64(id, p.scalar_at(t));
     }
 }
 
