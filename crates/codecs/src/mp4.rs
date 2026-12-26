@@ -352,15 +352,8 @@ impl Mp4Source {
             let first_frame = || if first_sample_size > crate::MAX_SAMPLE_BYTES { Ok(None) } else { crate::unless_fetching(first_sample()) };
             if matches!(entry.codec, CodecConfig::Dnx { .. }) {
                 // the sample entry doesn't say which VC-3 compression ID it is: read the first frame header
-                if let Some(h) = first_frame()?.and_then(|d| craft_video::dnx::probe(&d).ok()) {
-                    info.codec = craft_video::dnx::cid_name(h.cid);
-                    let sub = match h.chroma {
-                        craft_video::dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
-                        craft_video::dnx::ChromaFormat::Yuv422 => "YUV 4:2:2",
-                        craft_video::dnx::ChromaFormat::Yuv444 => "4:4:4",
-                    };
-                    info.pixel_format = format!("{sub} {}-bit", h.bit_depth);
-                    info.has_alpha = h.alpha;
+                if let Some(d) = first_frame()? {
+                    describe_dnx(&mut info, &d);
                 }
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
@@ -793,6 +786,20 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
     };
     let (rate, ch) = filmcraft_media::bounded_audio_dimensions(rate, ch).ok()?;
     Some(AudioStreamInfo { sample_rate: rate, channels: ch, codec, bits_per_sample: bits })
+}
+
+/// Fills in what a DNxHD / DNxHR sample entry leaves out, from the header of the first frame: which VC-3
+/// compression ID it is, the pixel format and whether there is alpha.
+pub(crate) fn describe_dnx(info: &mut VideoStreamInfo, first_frame: &[u8]) {
+    let Ok(h) = craft_video::dnx::probe(first_frame) else { return };
+    info.codec = craft_video::dnx::cid_name(h.cid);
+    let sub = match h.chroma {
+        craft_video::dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
+        craft_video::dnx::ChromaFormat::Yuv422 => "YUV 4:2:2",
+        craft_video::dnx::ChromaFormat::Yuv444 => "4:4:4",
+    };
+    info.pixel_format = format!("{sub} {}-bit", h.bit_depth);
+    info.has_alpha = h.alpha;
 }
 
 /// The display name of a sample entry's codec in the stream info, such as "H.264 (High)", "Apple

@@ -406,6 +406,9 @@ fn vp9_config(private: &[u8], v: Option<&filmcraft_matroska::VideoInfo>) -> VpcC
     c
 }
 
+/// The CodecID of video described as QuickTime files describe it.
+const QUICKTIME: &str = "V_QUICKTIME";
+
 fn sample_entry(c: &Codec, private: &[u8], v: Option<&filmcraft_matroska::VideoInfo>, w: u16, h: u16) -> Option<SampleEntry> {
     Some(match c {
         Codec::Vp8 => SampleEntry::video(FourCc(*b"vp08"), CodecConfig::Unknown { fourcc: FourCc(*b"vp08"), raw: Vec::new() }, w, h),
@@ -416,6 +419,8 @@ fn sample_entry(c: &Codec, private: &[u8], v: Option<&filmcraft_matroska::VideoI
         Codec::Hevc { hvcc } => SampleEntry::hevc(HevcConfig::parse(hvcc).ok()?, w, h),
         Codec::ProRes { fourcc } => SampleEntry::prores(FourCc(fourcc.unwrap_or(*b"apcn")), w, h),
         Codec::Mjpeg => SampleEntry::jpeg(w, h),
+        // the sample description of a QuickTime file: what ffmpeg writes for DNxHR, Cinepak and Hap
+        Codec::Other(id) if id == QUICKTIME => SampleEntry::from_quicktime_private(private, w, h).ok()?,
         // MPEG-1/2 video: the factory finds `mp2v` (CodecPrivate holds the sequence header)
         Codec::Other(id) if id == "V_MPEG2" || id == "V_MPEG1" => {
             SampleEntry::video(FourCc(*b"mp2v"), CodecConfig::Unknown { fourcc: FourCc(*b"mp2v"), raw: private.to_vec() }, w, h)
@@ -479,6 +484,15 @@ fn color_of(
     let mut sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
     let explicit = crate::stream_color::add_base_layer(&mut sources, dolby_vision) || explicit;
     Ok((crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), explicit))
+}
+
+/// The name of video track `t`'s codec. A `V_QUICKTIME` track is named by its sample description, as the same
+/// video in a MOV is.
+fn video_label(t: &filmcraft_matroska::Track, entry: Option<&SampleEntry>) -> String {
+    match (&t.codec, entry) {
+        (Codec::Other(id), Some(e)) if id == QUICKTIME => crate::mp4::codec_label(&e.codec),
+        (c, _) => codec_label(c),
+    }
 }
 
 fn codec_label(c: &Codec) -> String {
@@ -601,12 +615,12 @@ impl MkvSource {
             let secs = duration.seconds();
             let bitrate = (secs > 0.0).then(|| (t.samples.iter().map(|s| s.size as u64).sum::<u64>() as f64 * 8.0 / secs) as u64);
             let ((w, h), par) = if rotation % 2 == 1 { ((h, w), (v.pixel_aspect().1, v.pixel_aspect().0)) } else { ((w, h), v.pixel_aspect()) };
-            Ok(VideoStreamInfo {
+            let mut info = VideoStreamInfo {
                 width: w,
                 height: h,
                 frame_rate: rate,
                 par,
-                codec: codec_label(&t.codec),
+                codec: video_label(t, ventry.as_ref()),
                 pixel_format: String::new(),
                 color,
                 has_alpha: v.alpha_mode != 0,
@@ -617,7 +631,15 @@ impl MkvSource {
                 // tracks that hold no blocks
                 dolby_vision: t.dolby_vision,
                 dolby_vision_switches: false,
-            })
+            };
+            // as for a MOV, a first frame over the size limit is damage and is not read
+            if ventry.as_ref().is_some_and(|e| matches!(e.codec, CodecConfig::Dnx { .. }))
+                && first_sample_size <= crate::MAX_SAMPLE_BYTES
+                && let Some(d) = crate::unless_fetching(first_sample())?
+            {
+                crate::mp4::describe_dnx(&mut info, &d);
+            }
+            Ok(info)
         });
         let video = video.transpose()?;
         let audio_streams: Vec<AudioStreamInfo> = atracks.iter().filter_map(|&i| file.tracks.get(i)).filter_map(audio_info).collect();
@@ -992,6 +1014,23 @@ mod origin_tests {
         let mut out = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode_image(&img).unwrap();
         out
+    }
+
+    /// Video taken from a QuickTime file (`V_QUICKTIME`) decodes and is named as in a MOV. It failed with
+    /// "no decoder for V_QUICKTIME video".
+    #[test]
+    fn a_quicktime_description_picks_the_decoder_a_mov_does() {
+        let mut v = TrackSpec::new(TrackKind::Video, "V_QUICKTIME");
+        v.video_size = Some((16, 16));
+        v.default_duration_ns = Some(40_000_000);
+        // as ffmpeg writes it: the size, the FourCC and fixed fields of zeros
+        v.codec_private = [&90u32.to_be_bytes(), b"jpeg".as_slice(), &[0; 82]].concat();
+        let mut w = MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![v], MuxOptions::default()).unwrap();
+        w.write_frame(0, 0, true, &picture(5), None).unwrap();
+        let src = super::MkvSource::open("quicktime.mkv", w.finish().unwrap().into_inner().into()).unwrap();
+        assert_eq!(src.info().video.as_ref().map(|v| v.codec.as_str()), Some("mjpeg"), "its name in a MOV");
+        let f = src.video_frame(FrameRequest::full(Tick::ZERO)).unwrap();
+        assert_eq!((f.width, f.height), (16, 16));
     }
 
     /// #715: a remux that keeps its source's timestamps (first picture at 1.48 s, sound 0.2 s after
