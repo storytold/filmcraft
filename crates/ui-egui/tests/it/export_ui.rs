@@ -837,3 +837,29 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+/// The length beside Range counts the frames the file holds: at the export's frame rate, when it is not the
+/// sequence's, as the export's own frame span counts them.
+#[test]
+fn range_duration_counts_frames_at_the_export_rate() {
+    use filmcraft_engine::time::{FrameRate, Tick, TimeRange};
+    let mut d = Driver::new("range-export-rate");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    d.ok("ui.set", json!({"export": {"range": "custom", "customStart": 0.0, "customEnd": 0.2}}));
+    let seq_rate = d.app().session.sequence_rate();
+    let out_rate = if seq_rate == FrameRate::FPS_29_97 { FrameRate::FPS_23_976 } else { FrameRate::FPS_29_97 };
+    d.app().ui.export.settings.frame_rate = Some(out_rate);
+    d.frames(3);
+    let span = TimeRange::from_bounds(Tick::from_seconds_f64(0.0), Tick::from_seconds_f64(0.2));
+    let count = |rate: FrameRate| {
+        let (first, end) = filmcraft_engine::export::frame_span(rate, span);
+        end - first
+    };
+    let resolved = d.app().ui.export.settings.resolve(1920, 1080, seq_rate, 48_000);
+    assert_eq!(resolved.rate, out_rate, "premise: the export has its own frame rate");
+    assert_ne!(count(out_rate), count(seq_rate), "premise: the two rates hold different numbers of frames");
+    let label = d.find_element("export.range.duration").expect("the range's length")["label"].as_str().unwrap_or_default().to_string();
+    let shown: i64 = label.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("a frame count: {label}"));
+    assert_eq!(shown, count(resolved.rate), "the frames of the file: {label}");
+}
