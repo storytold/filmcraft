@@ -213,6 +213,11 @@ fn load(path: &Path) -> Result<Arc<Module>, String> {
     // SAFETY: an initialised entry; the id is a C string.
     let factory = unsafe { get_factory(CLAP_PLUGIN_FACTORY_ID.as_ptr()) }.cast::<clap_plugin_factory>();
     if factory.is_null() {
+        // `init` succeeded: `deinit` pairs with it before the library is unloaded
+        if let Some(deinit) = entry.deinit {
+            // SAFETY: an initialised entry, deinitialised once, while its library is still loaded.
+            unsafe { deinit() };
+        }
         return Err("the module has no plug-in factory".into());
     }
     let module = Arc::new(Module { factory, _lib: lib });
@@ -228,6 +233,8 @@ struct Host {
     _strings: [CString; 4],
     /// The plug-in asked for `on_main_thread`.
     callback: AtomicBool,
+    /// The plug-in asked to be restarted (deactivated and activated again, e.g. a new latency).
+    restart: AtomicBool,
     /// The plug-in, once initialised.
     plugin: AtomicPtr<clap_plugin>,
 }
@@ -236,6 +243,13 @@ unsafe extern "C" fn get_extension(_host: *const clap_host, _id: *const c_char) 
     std::ptr::null()
 }
 unsafe extern "C" fn request_nothing(_host: *const clap_host) {}
+
+/// `request_restart` (any thread): only recorded; the instance restarts before its next block.
+unsafe extern "C" fn request_restart(host: *const clap_host) {
+    // SAFETY: our own `clap_host`, whose `host_data` is its `Host`, alive while the plug-in is.
+    let Some(h) = (unsafe { host.as_ref() }).and_then(|host| unsafe { host.host_data.cast::<Host>().as_ref() }) else { return };
+    h.restart.store(true, Ordering::Release);
+}
 
 /// `request_callback` (any thread, the audio thread included): no lock, no allocation.
 unsafe extern "C" fn request_callback(host: *const clap_host) {
@@ -258,11 +272,17 @@ fn new_host() -> Box<Host> {
         url: strings[2].as_ptr(),
         version: strings[3].as_ptr(),
         get_extension: Some(get_extension),
-        request_restart: Some(request_nothing),
+        request_restart: Some(request_restart),
         request_process: Some(request_nothing),
         request_callback: Some(request_callback),
     };
-    let mut h = Box::new(Host { host, _strings: strings, callback: AtomicBool::new(false), plugin: AtomicPtr::new(std::ptr::null_mut()) });
+    let mut h = Box::new(Host {
+        host,
+        _strings: strings,
+        callback: AtomicBool::new(false),
+        restart: AtomicBool::new(false),
+        plugin: AtomicPtr::new(std::ptr::null_mut()),
+    });
     let at: *mut Host = &mut *h;
     h.host.host_data = at.cast();
     h
@@ -427,12 +447,12 @@ unsafe impl Send for HostPtr {}
 // ------------------------------------------------------------------ scanning
 
 /// The audio effects in one `.clap` module (read on the main thread).
-pub(crate) fn scan(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
+pub(crate) fn scan(path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
     let path = path.to_path_buf();
     on_main(move || scan_here(&path)).unwrap_or_else(|| Err("the scan failed".into()))
 }
 
-fn scan_here(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
+fn scan_here(path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
     let module = load(path)?;
     let f = module.factory;
     // SAFETY: a valid factory (thread-safe calls).
@@ -483,11 +503,8 @@ fn scan_here(path: &Path) -> Result<Vec<PluginDescriptor>, String> {
             outputs,
         });
     }
-    // a module whose every effect has a layout FilmCraft cannot run says why
-    match refused.into_iter().next() {
-        Some(why) if out.is_empty() => Err(why),
-        _ => Ok(out),
-    }
+    // the effects it runs, and why the others were left out
+    Ok((out, refused))
 }
 
 // ------------------------------------------------------------------ processing
@@ -546,6 +563,12 @@ struct ClapInstance {
     steady: i64,
     latency: usize,
     processing: bool,
+    sample_rate: f32,
+    max_block: usize,
+    /// A restart failed (or its new layout cannot run): the audio passes through.
+    broken: bool,
+    /// Activated (and not deactivated since): only then does `Drop` deactivate it.
+    active: bool,
 }
 
 // SAFETY: one thread at a time drives the instance (the renderer moves it but never shares it);
@@ -590,7 +613,73 @@ fn instantiate_here(d: &PluginDescriptor, sample_rate: f32, max_block: usize) ->
         steady: 0,
         latency,
         processing: false,
+        sample_rate,
+        max_block,
+        broken: false,
+        active: true,
     }))
+}
+
+impl ClapInstance {
+    /// What the plug-in asked for with `request_restart`: stop, deactivate and activate again on
+    /// the main thread, then read its ports and latency anew (they may have changed). Rare; the
+    /// renderer's thread waits for it.
+    fn restart(&mut self) {
+        let p = self.raw;
+        if self.processing {
+            // SAFETY: a processing plug-in, stopped on the thread that processed.
+            if let Some(stop) = unsafe { (*p).stop_processing } {
+                // SAFETY: as above.
+                unsafe { stop(p) };
+            }
+            self.processing = false;
+        }
+        let Some(plugin) = self.plugin.take() else {
+            self.broken = true;
+            return;
+        };
+        let (sr, max_block) = (self.sample_rate, self.max_block);
+        let restarted = on_main(move || {
+            let pp = plugin.plugin;
+            // SAFETY: an active, stopped plug-in, on the main thread.
+            if let Some(deactivate) = unsafe { (*pp).deactivate } {
+                // SAFETY: as above.
+                unsafe { deactivate(pp) };
+            }
+            let ports = plugin.ports(true).and_then(|i| plugin.ports(false).map(|o| (i, o)));
+            // SAFETY: an initialised, inactive plug-in, on the main thread.
+            let active = ports.is_ok() && unsafe { (*pp).activate }.is_some_and(|a| unsafe { a(pp, f64::from(sr), 1, max_block as u32) });
+            let latency = plugin.extension::<clap_plugin_latency>(CLAP_EXT_LATENCY).and_then(|l| l.get).filter(|_| active).map_or(0, |get| {
+                // SAFETY: an active plug-in and its own extension, on the main thread.
+                unsafe { get(pp) as usize }
+            });
+            (plugin, ports.ok().filter(|_| active), latency)
+        });
+        match restarted {
+            // a main port wider than stereo cannot run (as at the scan): pass through
+            Some((plugin, Some((ins, outs)), _)) if ins.first().or(outs.first()).is_some_and(|&w| w > 2) => {
+                self.plugin = Some(plugin);
+                self.broken = true;
+            }
+            Some((plugin, Some((ins, outs)), latency)) => {
+                self.plugin = Some(plugin);
+                if self.ins.buffers.iter().map(|b| b.channel_count).ne(ins.iter().copied()) {
+                    self.ins = Ports::new(&ins, max_block);
+                }
+                if self.outs.buffers.iter().map(|b| b.channel_count).ne(outs.iter().copied()) {
+                    self.outs = Ports::new(&outs, max_block);
+                }
+                self.latency = latency;
+            }
+            Some((plugin, None, _)) => {
+                // not active again: its drop must not deactivate it a second time
+                self.plugin = Some(plugin);
+                self.broken = true;
+                self.active = false;
+            }
+            None => self.broken = true,
+        }
+    }
 }
 
 impl PluginInstance for ClapInstance {
@@ -625,6 +714,12 @@ impl PluginInstance for ClapInstance {
         let block = self.ins.data[0].first().map_or(0, Vec::len);
         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(block);
         if n == 0 || channels.is_empty() {
+            return;
+        }
+        if self.plugin.as_ref().is_some_and(|pl| pl.host.restart.swap(false, Ordering::AcqRel)) {
+            self.restart();
+        }
+        if self.broken {
             return;
         }
         let p = self.raw;
@@ -705,13 +800,16 @@ impl Drop for ClapInstance {
         }
         let Some(plugin) = self.plugin.take() else { return };
         let p = SendPtr(p);
-        // `deactivate` and then `destroy` (the plug-in's drop) on the main thread
+        let active = self.active;
+        // `deactivate` (when active) and then `destroy` (the plug-in's drop) on the main thread
         let _ = on_main(move || {
             let p = p;
-            // SAFETY: an active, stopped plug-in, on the main thread.
-            if let Some(deactivate) = unsafe { (*p.0).deactivate } {
-                // SAFETY: as above.
-                unsafe { deactivate(p.0) };
+            if active {
+                // SAFETY: an active, stopped plug-in, on the main thread.
+                if let Some(deactivate) = unsafe { (*p.0).deactivate } {
+                    // SAFETY: as above.
+                    unsafe { deactivate(p.0) };
+                }
             }
             drop(plugin);
         });

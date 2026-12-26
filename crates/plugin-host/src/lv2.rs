@@ -360,7 +360,8 @@ impl Bundle {
 }
 
 /// The audio effects in one `.lv2` bundle.
-pub(crate) fn scan(dir: &Path) -> Result<Vec<PluginDescriptor>, String> {
+/// The effects of one bundle, and why each plug-in it holds but cannot run was left out.
+pub(crate) fn scan(dir: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
     let mut out = Vec::new();
     let mut refused = Vec::new();
     for b in read_bundle(dir)? {
@@ -374,10 +375,7 @@ pub(crate) fn scan(dir: &Path) -> Result<Vec<PluginDescriptor>, String> {
         }
         out.push(d);
     }
-    if out.is_empty() && !refused.is_empty() {
-        return Err(format!("unsupported LV2 features: {}", refused.join("; ")));
-    }
-    Ok(out)
+    Ok((out, refused.into_iter().map(|r| format!("unsupported LV2 features: {r}")).collect()))
 }
 
 pub(crate) fn instantiate(d: &PluginDescriptor, sample_rate: f32, channels: usize, max_block: usize) -> Result<Box<dyn PluginInstance>, String> {
@@ -417,8 +415,8 @@ mod tests {
              [ a lv2:InputPort , lv2:ControlPort ; lv2:index 3 ; lv2:symbol \"enabled\" ; lv2:designation lv2:enabled ] .\n",
         )
         .unwrap();
-        let found = scan(&dir).unwrap();
-        assert_eq!(found.len(), 1);
+        let (found, refused) = scan(&dir).unwrap();
+        assert_eq!((found.len(), refused.len()), (1, 0));
         let d = &found[0];
         assert_eq!((d.name.as_str(), d.inputs, d.outputs), ("Test Gain", 1, 1));
         assert!(d.param("mute").is_some_and(|p| p.kind == PluginParamKind::Toggle));
@@ -440,8 +438,9 @@ mod tests {
              lv2:port [ a lv2:InputPort , lv2:AudioPort ; lv2:index 0 ] , [ a lv2:OutputPort , lv2:AudioPort ; lv2:index 1 ] .\n",
         )
         .unwrap();
-        let e = scan(&dir).unwrap_err();
-        assert!(e.contains("urn:test:unheard-of"), "{e}");
+        let (found, refused) = scan(&dir).unwrap();
+        assert!(found.is_empty());
+        assert!(refused.len() == 1 && refused[0].contains("urn:test:unheard-of"), "{refused:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

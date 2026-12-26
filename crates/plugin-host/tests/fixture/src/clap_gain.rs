@@ -94,6 +94,8 @@ unsafe extern "C" fn destroy(p: *const clap_plugin) {
 }
 unsafe extern "C" fn activate(_p: *const clap_plugin, _sr: f64, _min: u32, _max: u32) -> bool {
     record(1);
+    ACTIVATIONS.fetch_add(1, Ordering::SeqCst);
+    ACTIVE_LATENCY.store(NEXT_LATENCY.load(Ordering::SeqCst), Ordering::SeqCst);
     true
 }
 unsafe extern "C" fn on_main_thread(_p: *const clap_plugin) {
@@ -110,6 +112,12 @@ unsafe extern "C" fn start(_p: *const clap_plugin) -> bool {
 unsafe extern "C" fn process(p: *const clap_plugin, data: *const clap_process) -> clap_process_status {
     unsafe {
         let g = gain(p);
+        let to = RESTART_TO.swap(0, Ordering::SeqCst);
+        if to > 0 {
+            NEXT_LATENCY.store(to, Ordering::SeqCst);
+            let host = &*g.host;
+            (host.request_restart.unwrap())(host);
+        }
         let data = &*data;
         // a host must hand over every declared port
         if data.audio_inputs_count != INPUT_PORTS.load(Ordering::SeqCst) || data.audio_outputs_count != 1 {
@@ -196,8 +204,25 @@ static PARAMS: clap_plugin_params = clap_plugin_params {
     flush: None,
 };
 
+/// The latency reported from the next activation on (set by a test's restart request).
+static NEXT_LATENCY: AtomicU32 = AtomicU32::new(LATENCY);
+static ACTIVE_LATENCY: AtomicU32 = AtomicU32::new(LATENCY);
+/// A restart to ask for from the next `process`, with the latency it brings (0: none).
+static RESTART_TO: AtomicU32 = AtomicU32::new(0);
+static ACTIVATIONS: AtomicU32 = AtomicU32::new(0);
+
+/// For the host's tests: from the next block the plug-in asks to be restarted, and reports
+/// `latency` once active again. Returns the number of activations so far.
+#[no_mangle]
+pub extern "C" fn filmcraft_fixture_clap_restart(latency: u32) -> u32 {
+    if latency > 0 {
+        RESTART_TO.store(latency, Ordering::SeqCst);
+    }
+    ACTIVATIONS.load(Ordering::SeqCst)
+}
+
 unsafe extern "C" fn latency(_p: *const clap_plugin) -> u32 {
-    LATENCY
+    ACTIVE_LATENCY.load(Ordering::SeqCst)
 }
 static LATENCY_EXT: clap_plugin_latency = clap_plugin_latency { get: Some(latency) };
 

@@ -359,6 +359,31 @@ fn every_clap_port_gets_a_buffer_and_wider_main_ports_are_refused() {
 }
 
 #[test]
+#[allow(unsafe_code)]
+fn a_clap_plugin_that_asks_for_a_restart_is_restarted_with_its_new_latency() {
+    let _turn = turn();
+    let (root, report) = scanned("restart");
+    let d = find(&report, PluginFormat::Clap).clone();
+    // SAFETY: the fixture library the host loaded (same path, so the same loaded copy).
+    let lib = unsafe { libloading::Library::new(root.join("clap/FilmCraft/test-gain.clap")) }.unwrap();
+    // SAFETY: the fixture's export, of this type.
+    let restart = unsafe { lib.get::<extern "C" fn(u32) -> u32>(b"filmcraft_fixture_clap_restart\0") }.unwrap();
+    filmcraft_project::plugin::set_scanned(report.plugins.clone()); // a fresh instance
+    let mut fx = running(&effect(&d, &[("0", -12.0)]));
+    let before = restart(0);
+    restart(64);
+    let _ = level(&mut fx); // asks during this block
+    let lowered = level(&mut fx); // restarted before this one
+    assert_eq!(restart(0), before + 1, "activated once more");
+    assert_eq!(fx.latency(), 64, "its new latency is read");
+    assert!((lowered + 9.03 + 12.0).abs() < 0.5, "and it still runs, with its parameter: {lowered:.2} dB");
+    // the next tests get the usual latency back
+    restart(32);
+    let _ = level(&mut fx);
+    let _ = level(&mut fx);
+}
+
+#[test]
 fn an_effect_runs_only_the_plugin_its_own_id_names() {
     let _turn = turn();
     let (_root, report) = scanned("identity");

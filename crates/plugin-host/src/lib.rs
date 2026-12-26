@@ -30,13 +30,14 @@ mod native {
     const NOT_SCANNED: &str = "not in your scanned plug-ins: add its folder and rescan to use it";
 
     /// Scans one bundle, catching a panic in our own code (a plug-in that crashes is not caught).
-    fn scan_one(format: PluginFormat, path: &Path) -> Result<Vec<PluginDescriptor>, String> {
+    /// The effects of one bundle, and why each one it holds but cannot run was left out.
+    fn scan_one(format: PluginFormat, path: &Path) -> Result<(Vec<PluginDescriptor>, Vec<String>), String> {
         let run = || match format {
-            PluginFormat::Vst3 => crate::vst3::scan(path),
+            PluginFormat::Vst3 => crate::vst3::scan(path).map(|found| (found, Vec::new())),
             PluginFormat::Clap => crate::clap::scan(path),
             PluginFormat::Lv2 => crate::lv2::scan(path),
             // Audio Units are found through the component registry (see `Host::scan`)
-            PluginFormat::AudioUnit => Ok(Vec::new()),
+            PluginFormat::AudioUnit => Ok((Vec::new(), Vec::new())),
         };
         std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the scan failed".into()))
     }
@@ -72,7 +73,13 @@ mod native {
                     }
                     seen.push(bundle.clone());
                     match scan_one(*format, &bundle) {
-                        Ok(found) => report.plugins.extend(found),
+                        Ok((found, refused)) => {
+                            report.plugins.extend(found);
+                            for why in refused {
+                                log::warn!("audio plug-in scan: {}: {why}", bundle.display());
+                                report.failures.push((bundle.clone(), why));
+                            }
+                        }
                         Err(why) => {
                             log::warn!("audio plug-in scan: {}: {why}", bundle.display());
                             report.failures.push((bundle, why));
