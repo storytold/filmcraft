@@ -20,6 +20,7 @@ pub mod export_mode;
 pub mod eyedropper;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod folder_recovery;
+mod folder_walk;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
