@@ -60,6 +60,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
+    #[cfg(not(target_arch = "wasm32"))]
+    uic!("app.language.traditionalChinese", "繁體中文（台灣）", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
@@ -87,16 +89,21 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.interfaceZoomIn", "Increase Interface Zoom", ["View"], Some("Cmd+=")),
     uic!("view.interfaceZoomOut", "Decrease Interface Zoom", ["View"], Some("Cmd+-")),
     uic!("view.resetInterfaceZoom", "Reset Interface Zoom", ["View"], None),
+    uic!("view.playbackRes.auto", "Auto", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.full", "Full", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.half", "1/2", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.quarter", "1/4", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.eighth", "1/8", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.sixteenth", "1/16", ["View", "Playback Resolution"], None),
+    uic!("view.pausedRes.auto", "Auto", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.full", "Full", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.half", "1/2", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.quarter", "1/4", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.eighth", "1/8", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.sixteenth", "1/16", ["View", "Paused Resolution"], None),
+    uic!("view.cpuPreview.adaptive", "Adaptive", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.performance", "Performance first", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.accuracy", "Accuracy first", ["View", "CPU Preview"], None),
     uic!("view.highQualityPlayback", "High Quality Playback", ["View"], None),
     uic!("view.display.composite", "Composite Video", ["View", "Display Mode"], None),
     uic!("view.display.alpha", "Alpha", ["View", "Display Mode"], None),
@@ -138,6 +145,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.guideTemplates.delete", "Delete Guide Template", [], None),
     uic!("view.compare.setReference", "Set Comparison Reference", [], None),
     uic!("view.dynamicAudioWaveforms", "Dynamic Audio Waveforms", ["View"], None),
+    uic!("view.boostQuietWaveforms", "Boost Quiet Audio Waveforms", ["View"], None),
     uic!("multicam.toggleView", "Multi-Camera View", ["View"], Some("Shift+0")),
     uic!("multicam.recordToggle", "Multi-Camera Record On/Off Toggle", [], Some("0")),
     uic!("multicam.editCamerasDialog", "Edit Cameras…", [], None),
@@ -221,13 +229,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 18] = [
+pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
     ("app.language.ukrainian", "uk"),
     ("app.language.chinese", "zh-cn"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("app.language.traditionalChinese", "zh-tw"),
     ("app.language.german", "de"),
     ("app.language.russian", "ru"),
     ("app.language.french", "fr"),
@@ -495,6 +505,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "sequence.showThroughEdits" => Some(st.show_through_edits),
         "markers.rippleSequenceMarkers" => Some(st.ripple_sequence_markers),
         "markers.copyPasteIncludesSequenceMarkers" => Some(st.copy_paste_sequence_markers),
+        "clip.multicamEnable" => Some(multicam_enabled(&app.session)),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         "timeline.videoThumbnails" => Some(timeline.show_thumbnails),
         "timeline.audioWaveforms" => Some(timeline.show_waveforms),
@@ -530,6 +541,15 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
     (enabled, checked)
 }
 
+/// Checkmark of Clip ▸ Multi-Camera ▸ Enable (#4642): the selected nested sequence clips (with
+/// their linked clips) are all enabled multi-camera clips, as in the Timeline's clip menu.
+fn multicam_enabled(session: &filmcraft_engine::Session) -> bool {
+    let Some(q) = session.active_sequence() else { return false };
+    let clips = filmcraft_engine::commands::with_links(session, &session.state.selection);
+    let mut nests = clips.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(|it| session.project.sequence(it.item).is_some()).peekable();
+    nests.peek().is_some() && nests.all(|it| it.multicam.is_some_and(|m| m.enabled))
+}
+
 /// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
 /// the Media Browser's commands.
 pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands::CommandStates {
@@ -562,7 +582,11 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
-    if !crate::appearance::covers_language(ctx, code) {
+    // The Taiwan face is selected with the new language, so coverage of the current fonts cannot
+    // decide whether it will work. Use the same installation and fallback as Settings. A web font
+    // the host can still fetch is not a refusal: `apply_language` requests it.
+    let fetchable = crate::i18n::needs_web_font(app, code);
+    if code != "zh-tw" && !fetchable && !crate::appearance::covers_language(ctx, code) {
         if code == "hi" {
             let message =
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
@@ -575,10 +599,21 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
     // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
+    ctx.request_repaint();
+    if code == "zh-tw" && app.ui.language != code {
+        let status = app.ui.status.clone();
+        return Err(match saved {
+            Ok(_) => status,
+            Err(e) => tlf!("{status} The language preference could not be saved: {e}", status, e),
+        });
+    }
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
     }
-    ctx.request_repaint();
+    if crate::i18n::web_font_pending(app) {
+        // The language is not shown yet: report the request rather than the old language as a switch.
+        return Ok(json!({"loadingLanguage": code}));
+    }
     Ok(json!(app.ui.language))
 }
 
@@ -619,6 +654,20 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     }
     let params = params.clone();
     crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
+}
+
+/// The interface's Transcribe runs in the background, with progress and Cancel in the Transcript tab; agents and
+/// scripts (`engine.execute`) keep waiting for it unless they ask otherwise.
+fn in_background(id: &str, params: &mut Value) {
+    if id != "transcript.generate" || params.get("wait").is_some() {
+        return;
+    }
+    if params.is_null() {
+        *params = json!({});
+    }
+    if let Some(m) = params.as_object_mut() {
+        m.insert("wait".into(), json!(false));
+    }
 }
 
 /// The commands that run while no project is open (the launch screen): starting or opening a project, adding media
@@ -799,6 +848,11 @@ fn route_command(
         ctx.request_repaint();
         return Ok(Value::Null);
     }
+    // Export keeps the last Edit panel's focus for the return trip. With no
+    // text field taking Select All, don't pass it on to that hidden panel.
+    if !app.engine_call && app.ui.mode == Mode::Export && id == "edit.selectAll" {
+        return Ok(Value::Null);
+    }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
@@ -921,6 +975,9 @@ fn route_command(
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    if menu {
+        in_background(id, &mut params);
+    }
     // Transcribe without the speech model asks to download it first (G19)
     if let Some(r) = crate::panels::speech_model::route(app, id, &params, menu) {
         return r;
@@ -1362,6 +1419,12 @@ fn route_command(
             saved_status(app, id, &path);
         }
     }
+    if r.is_ok() && id == "playhead.set" {
+        // A playhead move while playback runs continues from the new position (the pump would
+        // otherwise overwrite it on the next tick: #1622). Use the playback clock: a control
+        // request can run on a hidden logic tick, where egui's input time is stale.
+        app.reanchor_playback(app.now());
+    }
     if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
         reveal_playhead(app, ctx);
     }
@@ -1580,39 +1643,6 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
-/// The left gutter of a menu row that can carry a checkmark or a label swatch: the label is pushed
-/// right by these spaces and the mark is painted in the room they leave, centred 10 points from the
-/// row's left edge. The two agree at the default font and size; one constant keeps every gutter
-/// (menu bar, right-click menus) the same width.
-// Kept for readers not yet migrated: the menu gutter of menus::checked_entry; remove when they migrate
-const GUTTER: &str = "      ";
-
-/// A checkmark in the left gutter of the menu row `row`.
-// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
-fn paint_check(ui: &egui::Ui, row: egui::Rect) {
-    let c = row.left_center() + egui::vec2(10.0, 0.0);
-    let st = egui::Stroke::new(1.5, ui.visuals().text_color());
-    ui.painter().line_segment([c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.0)], st);
-    ui.painter().line_segment([c + egui::vec2(-1.0, 3.0), c + egui::vec2(4.5, -3.5)], st);
-}
-
-/// A row of a right-click menu with the menu bar's checkmark gutter, so it lines up with the
-/// checkable rows around it. `checked` is as in [`MenuItem::checked`]: `None` is a command,
-/// reported to accessibility as a plain button; `Some` is a checkable row, reported with its state
-/// and showing the checkmark when true.
-// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
-pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Option<bool>) -> egui::Response {
-    let r = ui.add_enabled(enabled, egui::Button::new(format!("{GUTTER}{label}")));
-    r.widget_info(|| match checked {
-        Some(checked) => egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label),
-        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
-    });
-    if checked == Some(true) {
-        paint_check(ui, r.rect);
-    }
-    r
-}
-
 /// A menu tree entry for display / `ui.menu.list`.
 // Kept for readers not yet migrated: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when they migrate
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -1625,6 +1655,14 @@ pub struct MenuItem {
     /// Checkmark state of toggle / radio items (None = not checkable).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
+}
+
+/// A divider occupies the same six points as the other gaps in these compact menus.
+pub(crate) fn menu_divider(ui: &mut egui::Ui) {
+    use craft::ui::contract::{Props as _, Show as _};
+    let width = if ui.is_sizing_pass() { 0.0 } else { ui.available_width() };
+    let (id, rect) = ui.allocate_space(egui::vec2(width, 6.0));
+    craft::ui::display::Divider::horizontal().id(id).show_at(ui, rect);
 }
 
 #[cfg(test)]
