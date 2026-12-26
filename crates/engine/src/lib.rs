@@ -27,6 +27,7 @@ mod folder_edit;
 mod folder_recovery;
 pub mod graphic_templates;
 pub mod graphics;
+pub mod insta360;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;

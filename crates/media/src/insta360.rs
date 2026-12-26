@@ -1,0 +1,313 @@
+//! Insta360 file naming: recognising a 360 recording and its companions.
+//!
+//! An Insta360 camera writes one recording as several files sharing a timestamp and a counter:
+//! the 360 video itself (`.insv`), the camera's second lens when it records the two fisheyes as
+//! separate files (the `_00_` marker is the front lens, `_10_` the rear), and a low-resolution
+//! sidecar (`.lrv`, marker `_11_`) that previews the whole recording. These are the names
+//! FilmCraft reads them by; nothing here touches file contents, and no file is opened: a
+//! companion that does not exist on disk is simply not there.
+
+use std::path::{Path, PathBuf};
+
+use filmcraft_time::Tick;
+use serde::{Deserialize, Serialize};
+
+/// The marker of the front lens, and of the rear one: an Insta360 name carries a two-digit
+/// stream marker between the timestamp and the counter.
+const FRONT_LENS: &str = "00";
+const REAR_LENS: &str = "10";
+/// The marker the camera gives its low-resolution sidecar.
+const SIDECAR_LENS: &str = "11";
+
+/// Whether `name` (a file name or a path) names an Insta360 360 recording: the `.insv`
+/// extension, whichever lens layout the camera wrote.
+pub fn is_360(name: &str) -> bool {
+    Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("insv"))
+}
+
+/// The pieces of an Insta360 file name: `VID_20260730_084643_00_004` is the prefix `VID`, the
+/// middle `20260730_084643` (the camera's date and time), the two-digit stream marker `00` and
+/// the counter `004`. `None` for a name that is not shaped like one: no marker, a marker that is
+/// not two digits, or a counter that is not digits.
+fn parts(stem: &str) -> Option<(&str, String, &str, &str)> {
+    let mut segs = stem.split('_');
+    let prefix = segs.next()?;
+    let counter = segs.next_back()?;
+    let marker = segs.next_back()?;
+    let mid: Vec<&str> = segs.collect();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // the camera's own prefixes only: an ordinary file that happens to carry `_00_` is not a
+    // recording, and pairing it would invent a lens the camera never wrote
+    let insta360 = prefix.eq_ignore_ascii_case("VID") || prefix.eq_ignore_ascii_case("LRV");
+    let mid = mid.join("_");
+    (insta360 && !mid.is_empty() && marker.len() == 2 && digits(marker) && digits(counter)).then_some((prefix, mid, marker, counter))
+}
+
+/// Whether `name` (a file name or a path) is the front lens of a dual-fisheye recording: the
+/// `_00_` marker. `false` for the rear lens, the sidecar, and a name that is not an Insta360
+/// one. The fused layout the view reprojects through puts the front lens first.
+pub fn is_front(name: &str) -> bool {
+    Path::new(name).file_stem().and_then(|s| s.to_str()).and_then(parts).is_some_and(|(_, _, marker, _)| marker == FRONT_LENS)
+}
+
+/// The other lens of a dual-fisheye recording: the sibling file of the same recording carrying
+/// the `_10_` marker where this one carries `_00_`, and the other way round. Pure — the caller
+/// asks the file system whether the returned path exists. `None` for a name that is not an
+/// Insta360 one, or whose lens has no partner marker.
+pub fn lens_pair(path: &Path) -> Option<PathBuf> {
+    let (prefix, mid, marker, counter) = parts(path.file_stem()?.to_str()?)?;
+    let other = match marker {
+        FRONT_LENS => REAR_LENS,
+        REAR_LENS => FRONT_LENS,
+        _ => return None,
+    };
+    let name = format!("{prefix}_{mid}_{other}_{counter}.{}", path.extension()?.to_str()?);
+    Some(path.with_file_name(name))
+}
+
+/// The low-resolution sidecar that previews a recording: the camera's `.lrv` of the same date,
+/// time and counter (`LRV_20260730_084643_11_004.lrv` for either lens of
+/// `VID_20260730_084643_00_004.insv`). Pure — the caller asks the file system whether the
+/// returned path exists. `None` for a name that is not an Insta360 one.
+pub fn lrv_sidecar(path: &Path) -> Option<PathBuf> {
+    let (_prefix, mid, _marker, counter) = parts(path.file_stem()?.to_str()?)?;
+    let name = format!("LRV_{mid}_{SIDECAR_LENS}_{counter}.lrv");
+    Some(path.with_file_name(name))
+}
+
+// ---- the view model: how a recording is reprojected (the item's interpretation)
+
+/// How a 360 recording's dual fisheyes become one picture: a flat perspective view looking
+/// out of the sphere, or the sphere itself unwrapped (the recording's own 2:1 layout).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewMode {
+    /// A perspective camera looking out of the sphere.
+    #[default]
+    Flat,
+    /// The whole sphere unwrapped equirectangularly, filling the frame.
+    Equirect,
+}
+
+/// One frame's view: a mode plus the camera pose aiming it. Angles are degrees: yaw turns the
+/// camera right, pitch looks up, roll turns the horizon; `fov_deg` is the vertical field of
+/// view of a Flat view (Equirect fills the sphere and ignores it).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewPose {
+    pub mode: ViewMode,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub fov_deg: f32,
+}
+
+impl Default for ViewPose {
+    fn default() -> Self {
+        Self { mode: ViewMode::default(), yaw: 0.0, pitch: 0.0, roll: 0.0, fov_deg: 90.0 }
+    }
+}
+
+/// A 360 recording's interpretation: the view its dual fisheyes are reprojected through.
+/// Phase 4 replaces the single pose with keyframes over time; [`pose_at`](Insta360View::pose_at)
+/// is the seam both sides go through meanwhile.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Insta360View {
+    pub pose: ViewPose,
+}
+
+impl Insta360View {
+    /// The pose at media time `time`: the one static pose for now.
+    pub fn pose_at(&self, _time: Tick) -> ViewPose {
+        self.pose
+    }
+}
+
+/// The equidistant projection's half-angle each fisheye covers: the lenses see 190° apiece
+/// (95° either side of the lens axis), the X3's calibration constant.
+pub const MAX_ANGLE: f32 = 95.0_f32.to_radians();
+
+/// The sphere direction a Flat view's pixel looks along, camera space:
+/// `normalize((2u−1)·tan_h, (1−2v)·tan_v, 1)` — `u`, `v` fractions across the frame (v down),
+/// the vertical field of view `pose.fov_deg`, aspect `w / h`. Unit length, +Z out of the front
+/// lens.
+pub fn flat_ray(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> [f32; 3] {
+    let tan_v = (0.5 * pose.fov_deg.to_radians()).tan();
+    let tan_h = tan_v * (w / h);
+    let x = (2.0 * u - 1.0) * tan_h;
+    let y = (1.0 - 2.0 * v) * tan_v;
+    let len = (x * x + y * y + 1.0).sqrt();
+    [x / len, y / len, 1.0 / len]
+}
+
+/// The sphere direction an Equirect view's pixel shows: longitude `2π·(u − ¼)` — the front
+/// lens at u ¼, the seam wrapping at the frame's edges — and latitude `90° − 180°·v`.
+/// Unit length.
+pub fn equirect_ray(u: f32, v: f32) -> [f32; 3] {
+    let lon = std::f32::consts::TAU * (u - 0.25);
+    let lat = (0.5 - v) * std::f32::consts::PI;
+    let (sl, cl) = (lon.sin(), lon.cos());
+    let (sp, cp) = (lat.sin(), lat.cos());
+    [sl * cp, sp, cl * cp]
+}
+
+/// Rotate a sphere direction by the pose — roll, then pitch, then yaw
+/// (`R = Ry(yaw)·Rx(pitch)·Rz(roll)`, the same convention as the immersive viewer).
+pub fn posed(dir: [f32; 3], pose: &ViewPose) -> [f32; 3] {
+    let (y, p, r) = (pose.yaw.to_radians(), pose.pitch.to_radians(), pose.roll.to_radians());
+    let (sr, cr) = (r.sin(), r.cos());
+    let d = [dir[0] * cr - dir[1] * sr, dir[0] * sr + dir[1] * cr, dir[2]];
+    let (sp, cp) = (p.sin(), p.cos());
+    let d = [d[0], d[1] * cp + d[2] * sp, d[2] * cp - d[1] * sp];
+    let (sy, cy) = (y.sin(), y.cos());
+    [d[0] * cy + d[2] * sy, d[1], d[2] * cy - d[0] * sy]
+}
+
+/// Where a reprojected frame's pixel samples the fused dual-fisheye image.
+///
+/// The pixel at `(u, v)` (fractions across the fused 2:1 frame, v down) traces its ray through
+/// `pose` onto the sphere and into the lens that sees it: the front lens fills the frame's
+/// left circle and the rear the right one, both of radius `h / 2` centred `(h/2, h/2)` and
+/// `(3h/2, h/2)` — the camera's own fused layout. The result is pixel coordinates for a
+/// bilinear sample of that image (`w × h`, `w = 2h`); the 190° lenses overlap at the seam, so
+/// every ray lands inside a circle. Pure: the caller does the sampling.
+pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
+    let dir = match pose.mode {
+        ViewMode::Flat => flat_ray(u, v, w, h, pose),
+        ViewMode::Equirect => equirect_ray(u, v),
+    };
+    let dir = posed(dir, pose);
+    // z >= 0 (within rounding at the seam): the front lens. The 190° lenses overlap by 5° at
+    // the seam, so the epsilon costs nothing — without it, `cos(90°)` in f32 lands a hair
+    // below zero and the exact side view would jump to the rear lens.
+    let front = dir[2] >= -1e-6;
+    let (cx, lx) = if front { (0.5 * h, dir[0]) } else { (1.5 * h, -dir[0]) };
+    let theta = if front { dir[2] } else { -dir[2] };
+    let r = theta.clamp(-1.0, 1.0).acos() / MAX_ANGLE;
+    let phi = lx.atan2(dir[1]);
+    (cx + 0.5 * h * r * phi.sin(), 0.5 * h * (1.0 - r * phi.cos()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_insv_is_a_360_recording() {
+        assert!(is_360("VID_20260730_084643_00_004.insv"));
+        assert!(is_360(r"C:\media\VID_20260730_084643_10_004.INSV"));
+        assert!(!is_360("LRV_20260730_084643_11_004.lrv"));
+        assert!(!is_360("clip.mp4"));
+        assert!(!is_360("insv"));
+    }
+
+    #[test]
+    fn the_front_lens_is_the_00_marker() {
+        assert!(is_front(r"C:\media\VID_20260730_084643_00_004.insv"));
+        assert!(!is_front(r"C:\media\VID_20260730_084643_10_004.insv"));
+        assert!(!is_front("LRV_20260730_084643_11_004.lrv"));
+        assert!(!is_front("clip.mp4"));
+    }
+
+    #[test]
+    fn the_lenses_of_one_recording_pair() {
+        let front = Path::new(r"C:\media\VID_20260730_084643_00_004.insv");
+        assert_eq!(lens_pair(front).as_deref(), Some(Path::new(r"C:\media\VID_20260730_084643_10_004.insv")));
+        let rear = Path::new(r"C:\media\VID_20260730_084643_10_004.insv");
+        assert_eq!(lens_pair(rear).as_deref(), Some(Path::new(r"C:\media\VID_20260730_084643_00_004.insv")));
+    }
+
+    #[test]
+    fn a_name_that_is_not_insta360_has_no_pair() {
+        // an ordinary file carrying `_00_` is not a recording: no invented lens for it
+        assert_eq!(lens_pair(Path::new("clip_00_004.mp4")), None);
+        assert_eq!(lens_pair(Path::new("Scene 01.insv")), None);
+        // the sidecar's own marker has no partner lens
+        assert_eq!(lens_pair(Path::new("VID_20260730_084643_11_004.lrv")), None);
+    }
+
+    #[test]
+    fn one_sidecar_previews_either_lens() {
+        let front = Path::new(r"C:\media\VID_20260730_084643_00_004.insv");
+        let rear = Path::new(r"C:\media\VID_20260730_084643_10_004.insv");
+        let sidecar = Path::new(r"C:\media\LRV_20260730_084643_11_004.lrv");
+        assert_eq!(lrv_sidecar(front).as_deref(), Some(sidecar));
+        assert_eq!(lrv_sidecar(rear).as_deref(), Some(sidecar));
+        assert_eq!(lrv_sidecar(Path::new("Scene 01.insv")), None);
+    }
+
+    // The warp math on a fused 64×32 frame: the front circle is centred (16, 16) and the
+    // rear one (48, 16), both radius 16.
+
+    /// The default view — flat, 90° field, no pose — looks straight out of the front lens:
+    /// the centre pixel samples the front circle's centre.
+    #[test]
+    fn the_default_view_looks_straight_at_the_front_lens() {
+        let pose = ViewPose::default();
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-3, "x = {x}");
+        assert!((y - 16.0).abs() < 1e-3, "y = {y}");
+    }
+
+    /// Yaw turns right: the centre pixel now looks along +X — the seam, the front circle's
+    /// right edge at 90°/95° of its radius — and a half-turn looks straight behind, into the
+    /// rear circle's centre.
+    #[test]
+    fn yaw_turns_the_view_right() {
+        let mut pose = ViewPose { yaw: 90.0, ..Default::default() };
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!(x > 16.0 && x < 32.0, "x = {x}");
+        assert!((y - 16.0).abs() < 1e-3, "y = {y}");
+        pose.yaw = 180.0;
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 48.0).abs() < 1e-3, "x = {x}");
+        assert!((y - 16.0).abs() < 1e-3, "y = {y}");
+    }
+
+    /// Pitch looks up: the centre pixel samples above the front circle's centre, on its axis.
+    #[test]
+    fn pitch_looks_up() {
+        let pose = ViewPose { pitch: 90.0, ..ViewPose::default() };
+        let (x, y) = fused_uv(0.5, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-3, "x = {x}");
+        assert!(y < 16.0, "y = {y}");
+    }
+
+    /// Roll turns the horizon: a pixel right of centre samples above the circle's centre.
+    #[test]
+    fn roll_turns_the_horizon() {
+        let pose = ViewPose { roll: 90.0, ..ViewPose::default() };
+        let (x, y) = fused_uv(0.75, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-2, "x = {x}");
+        assert!(y < 16.0, "y = {y}");
+    }
+
+    /// The equirectangular view wraps the sphere onto the frame: u ¼ is the front lens's
+    /// centre, u ¾ the rear one's, and the frame's top is straight up.
+    #[test]
+    fn the_equirect_view_wraps_the_whole_sphere() {
+        let pose = ViewPose { mode: ViewMode::Equirect, ..ViewPose::default() };
+        let (x, y) = fused_uv(0.25, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-3 && (y - 16.0).abs() < 1e-3, "({x}, {y})");
+        let (x, y) = fused_uv(0.75, 0.5, 64.0, 32.0, &pose);
+        assert!((x - 48.0).abs() < 1e-3 && (y - 16.0).abs() < 1e-3, "({x}, {y})");
+        let (x, y) = fused_uv(0.25, 0.0, 64.0, 32.0, &pose);
+        assert!((x - 16.0).abs() < 1e-3, "x = {x}");
+        assert!(y < 16.0, "y = {y}");
+    }
+
+    /// Every pixel of a flat view lands inside a lens circle: the two 190° fisheyes overlap
+    /// at the seam, so nothing samples outside the fused frame.
+    #[test]
+    fn every_ray_lands_inside_a_lens() {
+        for mode in [ViewMode::Flat, ViewMode::Equirect] {
+            for yaw in [0.0, 45.0, 90.0, 180.0, 270.0] {
+                let pose = ViewPose { mode, yaw, pitch: 20.0, roll: 10.0, fov_deg: 120.0 };
+                for i in 0..16 {
+                    for j in 0..8 {
+                        let (x, y) = fused_uv((i as f32 + 0.5) / 16.0, (j as f32 + 0.5) / 8.0, 64.0, 32.0, &pose);
+                        assert!((0.0..64.0).contains(&x) && (0.0..32.0).contains(&y), "({x}, {y}) at yaw {yaw}");
+                    }
+                }
+            }
+        }
+    }
+}

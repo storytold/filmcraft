@@ -403,7 +403,7 @@ impl ThumbDecoder for FramePreview {
         let side = info.video.as_ref().map_or(0, |v| v.width.max(v.height)).max(1) as f32;
         let scale = (request.side as f32 / side).min(1.0);
         let time = filmcraft_time::Tick(info.duration.0 / 3);
-        let frame = source.video_frame(filmcraft_media::FrameRequest { time, scale }).map_err(|e| ThumbError::Failed(e.to_string()))?;
+        let frame = source.video_frame(filmcraft_media::FrameRequest::new(time, scale)).map_err(|e| ThumbError::Failed(e.to_string()))?;
         Ok(DecodedThumb { width: frame.width, height: frame.height, rgba: frame.to_rgba8() })
     }
 }

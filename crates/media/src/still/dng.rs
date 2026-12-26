@@ -366,7 +366,7 @@ mod tests {
         let full = src.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).unwrap();
         assert_eq!((full.width, full.height), (16, 12));
         // the decoder may develop a smaller picture, never one smaller than the request
-        let half = src.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale: 0.5 }).unwrap();
+        let half = src.video_frame(FrameRequest::new(filmcraft_time::Tick(0), 0.5)).unwrap();
         assert!((8..16).contains(&half.width) && (6..12).contains(&half.height), "{}x{}", half.width, half.height);
         assert!((red_at(&half, 2, 2) - 0.5).abs() < 1e-3);
         // the media info keeps the full size
@@ -409,7 +409,7 @@ mod tests {
         let src = crate::open_bytes("edge.dng", bytes.into(), &[]).unwrap();
         let full = src.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).unwrap();
         for (scale, k) in [(0.5f32, 2usize), (0.25, 4)] {
-            let small = src.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale }).unwrap();
+            let small = src.video_frame(FrameRequest::new(filmcraft_time::Tick(0), scale)).unwrap();
             assert_eq!((small.width as usize * k, small.height as usize * k), (full.width as usize, full.height as usize), "1/{k}");
             let (sw, sh) = (small.width as usize, small.height as usize);
             let mut worst = 0.0f32;
@@ -461,7 +461,7 @@ mod tests {
             let (a, b) = (red(&s.video_frame(FrameRequest::full(t)).unwrap()), red(&bright.video_frame(FrameRequest::full(t)).unwrap()));
             assert!((b - 2.0 * a).abs() < 1e-3, "frame {i}: {a} {b}");
         }
-        let quarter = bright.video_frame(FrameRequest { time: FrameRate::FPS_25.tick_of(1), scale: 0.25 }).unwrap();
+        let quarter = bright.video_frame(FrameRequest::new(FrameRate::FPS_25.tick_of(1), 0.25)).unwrap();
         assert!((4..16).contains(&quarter.width) && quarter.height >= 3, "{}x{}", quarter.width, quarter.height);
         assert!((red_at(&quarter, 1, 1) - 2.0 * 0.3).abs() < 1e-3);
     }

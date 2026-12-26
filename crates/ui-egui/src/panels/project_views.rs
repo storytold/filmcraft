@@ -124,6 +124,17 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     let proxy = TileBadge::new(BadgeSlot::EndTop, kind, tone, Some(tip.into()));
                     item.badges.push(proxy.shape(BadgeShape::Tag).emphasis(emphasis).keyed("proxy"));
                 }
+                if badge.is_360 {
+                    // The 360 mark: the recording's two fisheye lenses, as Studio marks its 360
+                    // clips. Accent ink, the tag shape the proxy chip wears.
+                    let badge = TileBadge::new(
+                        BadgeSlot::EndTop,
+                        BadgeKind::Text("360".into()),
+                        Tone::Accent,
+                        Some(tl!("360 Video: two fisheye lenses. The Reframe panel sets the view.").into()),
+                    );
+                    item.badges.push(badge.shape(BadgeShape::Tag).keyed("360"));
+                }
                 let sequence = matches!(source.kind, ItemKind::Sequence(_));
                 for (present, glyph, name) in [
                     (source.has_audio(), "audio", tl!("Audio")),
@@ -254,6 +265,8 @@ pub struct Badge {
     pub proxy_on: bool,
     /// The proxy was made from another file than the item reads now, so it is not read.
     pub proxy_stale: bool,
+    /// The item is an Insta360 360 recording (a `.insv` file): the mark says so.
+    pub is_360: bool,
 }
 
 /// An item's badges in the Project panel, read from its media (a subclip reads the media its chain
@@ -261,7 +274,8 @@ pub struct Badge {
 /// word the badge shows and, for an Unreadable file, the error the media pool recorded; then
 /// whether a proxy is attached, whether it is stale and whether proxies are on.
 pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> Badge {
-    let mut b = Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false, proxy_stale: false };
+    let mut b =
+        Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false, proxy_stale: false, is_360: false };
     let Some((id, m, _)) = app.session.project.resolve_media(it.id) else { return b };
     if m.offline {
         b.offline = true;
@@ -280,6 +294,9 @@ pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> B
     b.proxy = m.proxy.is_some();
     b.proxy_stale = m.proxy_is_stale();
     b.proxy_on = app.session.media.use_proxies();
+    if let filmcraft_project::MediaRef::File { path } = &m.media {
+        b.is_360 = filmcraft_media::insta360::is_360(path);
+    }
     b
 }
 

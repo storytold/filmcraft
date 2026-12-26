@@ -37,6 +37,11 @@ pub struct Interpretation {
     /// how the raw pictures are developed. None = as the file says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<filmcraft_media::raw::RawSettings>,
+    /// An Insta360 360 recording's view: how its dual fisheyes are reprojected (flat
+    /// perspective or equirectangular, and the camera pose). None = the fused picture as
+    /// the camera shot it, no reprojection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insta360: Option<filmcraft_media::insta360::Insta360View>,
 }
 
 /// Modify ▸ Audio Channels: the clip channel format and, per audio clip, the source channels it

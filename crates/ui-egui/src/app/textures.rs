@@ -295,7 +295,7 @@ mod tests {
     /// The picture media `item`'s pool source holds at its first frame, as a view decodes it.
     fn picture_of(app: &FilmcraftApp, item: ItemId) -> Vec<u8> {
         let src = app.session.media.source_for(&app.session.project, item, &*app.session.services).expect("the item has a source");
-        src.video_frame(filmcraft_media::FrameRequest { time: Tick::ZERO, scale: 1.0 }).expect("the first frame").to_rgba8()
+        src.video_frame(filmcraft_media::FrameRequest::new(Tick::ZERO, 1.0)).expect("the first frame").to_rgba8()
     }
 
     /// A save that changes only a row in the middle of an uncompressed still of over 2 MiB keeps the

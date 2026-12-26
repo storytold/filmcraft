@@ -206,7 +206,7 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
                     err = Some("stopped".to_string());
                     break 'clips;
                 }
-                match w.src.video_frame(filmcraft_media::FrameRequest { time: *mt, scale: w.scale }) {
+                match w.src.video_frame(filmcraft_media::FrameRequest::new(*mt, w.scale)) {
                     Ok(f) => {
                         det.push_rgba(&f.to_rgba8(), f.width as usize, f.height as usize);
                     }

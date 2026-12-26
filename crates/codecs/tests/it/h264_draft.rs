@@ -45,7 +45,7 @@ pub(super) fn check() {
     // Default: nothing is a draft, every frame exact.
     let g0 = filmcraft_codecs::gop_stats();
     for i in 0..n {
-        let f = src.video_frame(FrameRequest { time: rate.tick_of(i as i64), scale: 0.5 }).expect("frame");
+        let f = src.video_frame(FrameRequest::new(rate.tick_of(i as i64), 0.5)).expect("frame");
         assert_eq!(max_diff(&planes(&f), &reference(i)), 0, "frame {i} without draft mode");
     }
     assert_eq!(filmcraft_codecs::gop_stats().draft, g0.draft, "draft decoding is off by default");
@@ -55,7 +55,7 @@ pub(super) fn check() {
     let g1 = filmcraft_codecs::gop_stats();
     let mut approximate = 0;
     for i in 0..n {
-        let f = with_draft(true, || src.video_frame(FrameRequest { time: rate.tick_of(i as i64), scale: 0.5 })).expect("frame");
+        let f = with_draft(true, || src.video_frame(FrameRequest::new(rate.tick_of(i as i64), 0.5))).expect("frame");
         approximate += (max_diff(&planes(&f), &reference(i)) > 0) as usize;
     }
     let drafts = filmcraft_codecs::gop_stats().draft - g1.draft;

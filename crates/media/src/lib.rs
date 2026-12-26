@@ -16,6 +16,7 @@ pub mod digits;
 pub mod dpx;
 mod exact;
 pub mod generators;
+pub mod insta360;
 pub mod pending;
 pub mod raw;
 pub mod reader;
@@ -255,11 +256,23 @@ pub struct FrameRequest {
     pub time: Tick,
     /// Desired scale relative to full resolution (1.0 = full). Sources may return a larger frame.
     pub scale: f32,
+    /// The Insta360 reprojection for this frame — the pose at the requested time — when the
+    /// item's interpretation reprojects a 360 recording. The renderer's warp reads it; sources
+    /// that hand back the fused picture as shot ignore it.
+    pub view: Option<insta360::ViewPose>,
 }
 
 impl FrameRequest {
+    pub fn new(time: Tick, scale: f32) -> Self {
+        Self { time, scale, view: None }
+    }
     pub fn full(time: Tick) -> Self {
-        Self { time, scale: 1.0 }
+        Self { time, scale: 1.0, view: None }
+    }
+    /// The request with `view` attached: the pose to reproject this frame through.
+    pub fn with_view(mut self, view: insta360::ViewPose) -> Self {
+        self.view = Some(view);
+        self
     }
 }
 
@@ -356,6 +369,9 @@ pub const STILL_EXTENSIONS: &[&str] = &[
 pub const AUDIO_EXTENSIONS: &[&str] = &["wav", "wave", "bwf", "aif", "aiff", "mp3", "mp2", "m4a", "aac", "flac", "ogg", "opus"];
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mxf", "mts", "m2ts", "m2t", "ts", "mpg", "mpeg", "vob", "mod", "tod", "m2v", "m1v", "mpv", "3gp", "y4m", "apv",
+    // Insta360 360 recordings. The `.lrv` sidecar is not here on purpose: it previews a
+    // recording as its proxy ([`insta360::lrv_sidecar`]) instead of being imported beside it.
+    "insv",
 ];
 
 pub fn is_importable(path: &Path) -> bool {

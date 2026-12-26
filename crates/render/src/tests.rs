@@ -762,3 +762,174 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+// ── Insta360 dual fisheye: the view a recording is reprojected through ────────────────────────
+
+/// A fused dual-fisheye recording as a source: the front lens' half in one colour, the rear
+/// lens' half in another — the layout [`insta360::fused_uv`](filmcraft_media::insta360::fused_uv)
+/// samples (the front lens first). With `vary`, the front half's red follows the requested time,
+/// stepping through eight frames, so a frame can be checked against the time it was asked for.
+struct FusedSource {
+    info: filmcraft_media::MediaInfo,
+    front: [u8; 4],
+    rear: [u8; 4],
+    vary: bool,
+    calls: std::sync::atomic::AtomicU32,
+}
+
+impl FusedSource {
+    fn new(front: [u8; 4], rear: [u8; 4], vary: bool) -> Self {
+        let rate = FrameRate::FPS_24;
+        let info = filmcraft_media::MediaInfo {
+            name: "VID_20260730_084643_00_001.insv".into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: rate.tick_of(48),
+            video: Some(filmcraft_media::VideoStreamInfo {
+                width: 64,
+                height: 32,
+                frame_rate: rate,
+                par: (1, 1),
+                codec: "insv".into(),
+                pixel_format: "rgba".into(),
+                color: filmcraft_color::ColorInfo::SRGB_FULL,
+                has_alpha: false,
+                bitrate: None,
+                hdr: None,
+                color_assumed: None,
+                dolby_vision: None,
+                dolby_vision_switches: false,
+            }),
+            audio_streams: Vec::new(),
+            container: "INSV".into(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        Self { info, front, rear, vary, calls: std::sync::atomic::AtomicU32::new(0) }
+    }
+
+    /// The front half's red at media time `t`: eight stepping frames, so any frame the warp
+    /// lands on names its time.
+    fn front_red(&self, t: Tick) -> u8 {
+        let idx = self.info.frame_rate().frame_at(t.max(Tick::ZERO));
+        ((idx.max(0) % 8) as f32 / 7.0 * 255.0) as u8
+    }
+}
+
+impl MediaSource for FusedSource {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let v = self.info.video.as_ref().unwrap();
+        let (w, h) = (v.width as usize, v.height as usize);
+        let front = if self.vary { [self.front_red(req.time), 0, 0, 255] } else { self.front };
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let half = if x < w / 2 { front } else { self.rear };
+                px[(y * w + x) * 4..][..4].copy_from_slice(&half);
+            }
+        }
+        Ok(Arc::new(filmcraft_frame::VideoFrame::rgba8(v.width, v.height, px)))
+    }
+    fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+    }
+}
+
+/// A 360 recording's session: one fused 64×32 source as the only item, and a sequence the size
+/// of its picture — placement is the identity, so every output pixel is a warp pixel. Also hands
+/// out the source itself, to watch it across renders.
+fn fused_setup(vary: bool) -> (Project, ItemId, ItemId, SourceMap, Arc<FusedSource>) {
+    let mut p = Project::new("r360");
+    let fused = Arc::new(FusedSource::new([255, 0, 0, 255], [0, 0, 255, 255], vary));
+    let info = fused.info().clone();
+    let id = p.add_item(
+        "fused360",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: "VID_20260730_084643_00_001.insv".into() },
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let seq = p.new_sequence("s", SequenceSettings { width: 64, height: 32, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 1, None);
+    let mut map = SourceMap::default();
+    map.0.insert(id, fused.clone());
+    (p, id, seq, map, fused)
+}
+
+/// The linear light an sRGB code value shows: the canvas holds linear, the source's halves are
+/// coded sRGB.
+fn lin(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// The frame matches the pose: straight ahead the view looks out of the front lens — the fused
+/// picture's red half — and yawed 180° out of the rear one (the blue half).
+#[test]
+fn a_360_recording_reprojects_through_its_pose() {
+    let (mut p, id, seq, map, _) = fused_setup(false);
+    place(&mut p, seq, 0, id, 0, 48);
+    let set_pose = |p: &mut Project, pose: filmcraft_media::insta360::ViewPose| {
+        p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 = Some(filmcraft_media::insta360::Insta360View { pose });
+    };
+    set_pose(&mut p, Default::default());
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    assert_eq!((img.w, img.h), (64, 32));
+    let c = img.get(32, 16);
+    assert!(c[0] > 0.9 && c[1] < 0.1 && c[2] < 0.1, "the camera ahead sees the front lens: {c:?}");
+
+    set_pose(&mut p, filmcraft_media::insta360::ViewPose { yaw: 180.0, ..Default::default() });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    let c = img.get(32, 16);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "yawed 180° it sees the rear lens: {c:?}");
+}
+
+/// A pose change reaches the next frame without rebuilding the source: the pose is read from the
+/// item's interpretation at render time, and the one source instance hands out the same fused
+/// picture throughout — never opened or fused again.
+#[test]
+fn a_pose_change_needs_no_rebuilt_source() {
+    let (mut p, id, seq, map, fused) = fused_setup(false);
+    place(&mut p, seq, 0, id, 0, 48);
+    let shared: SharedSource = map.0.get(&id).unwrap().clone();
+    p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 = Some(filmcraft_media::insta360::Insta360View { pose: Default::default() });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    assert!(img.get(32, 16)[0] > 0.9, "the default pose sees the front lens");
+    p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 =
+        Some(filmcraft_media::insta360::Insta360View { pose: filmcraft_media::insta360::ViewPose { yaw: 180.0, ..Default::default() } });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    assert!(img.get(32, 16)[2] > 0.9, "the new pose reaches the next frame");
+    assert!(Arc::ptr_eq(&shared, map.0.get(&id).unwrap()), "the source was never rebuilt");
+    assert_eq!(fused.calls.load(std::sync::atomic::Ordering::Relaxed), 2, "each render asked the one source once");
+}
+
+/// Seeking does not deadlock and does not stick: every time asked for, in whatever order, comes
+/// back its own frame — the front half's colour names the frame's time.
+#[test]
+fn seeking_a_360_recording_shows_the_frame_asked_for() {
+    let (mut p, id, seq, map, _) = fused_setup(true);
+    place(&mut p, seq, 0, id, 0, 48);
+    p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 = Some(filmcraft_media::insta360::Insta360View { pose: Default::default() });
+    let rate = FrameRate::FPS_24;
+    // out of order: a scrubber jumps about, and every landing shows its own frame
+    for f in [5i64, 0, 8, 2, 7, 2] {
+        let img = render_sequence(&p, seq, rate.tick_of(f), RenderOptions::default(), &map);
+        let want = lin(((f % 8) as f32 / 7.0 * 255.0) as u8);
+        let c = img.get(32, 16);
+        assert!((c[0] - want).abs() < 0.01 && c[1] < 0.01 && c[2] < 0.01, "frame {f}: got {c:?}, want red {want}");
+    }
+}

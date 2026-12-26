@@ -61,6 +61,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     ),
                                 );
                                 line(ui, tl!("Codec"), video.codec.clone());
+                                if let Some(bitrate) = video.bitrate {
+                                    line(ui, tl!("Bitrate"), format!("{:.1} Mbit/s", bitrate as f64 / 1_000_000.0));
+                                }
                                 if let Some(dv) = &video.dolby_vision {
                                     has_dolby = true;
                                     line(ui, crate::i18n::t(filmcraft_engine::dolby_vision::CAPTION), dv.label(|base| crate::i18n::t(base).to_owned()));
@@ -69,6 +72,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             if let Some(audio) = media.info.audio() {
                                 has_audio = true;
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
+                            }
+                            // The recording's own kind: an Insta360 360 file, seen by its name.
+                            if let filmcraft_project::MediaRef::File { path } = &media.media
+                                && filmcraft_media::insta360::is_360(path)
+                            {
+                                line(ui, tl!("360 Video"), tl!("Dual fisheye").to_owned());
                             }
                         }
                         // counted as the media counts its timecode, drop-frame when it does, as the Metadata panel's Media Duration

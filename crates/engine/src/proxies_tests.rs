@@ -382,7 +382,7 @@ fn check_ingest_collision(action: &str) {
     s.execute("file.save", json!({"path": project_path.to_string_lossy()})).unwrap();
     let mut reopened = Session::default();
     reopened.execute("file.open", json!({"path": project_path.to_string_lossy()})).unwrap();
-    let request = FrameRequest { time: FrameRate::FPS_24.tick_of(2), scale: 1.0 };
+    let request = FrameRequest::new(FrameRate::FPS_24.tick_of(2), 1.0);
     let mut linked = BTreeSet::new();
     let mut proxies = BTreeSet::new();
     for (index, item) in items.iter().enumerate() {
@@ -524,10 +524,10 @@ fn proxy_playback_perf_4k() {
     let measure = |s: &mut Session| {
         let rate = s.sequence_rate();
         let src = s.source(items[0]).unwrap();
-        let _ = src.video_frame(filmcraft_media::FrameRequest { time: rate.tick_of(0), scale: 0.5 });
+        let _ = src.video_frame(filmcraft_media::FrameRequest::new(rate.tick_of(0), 0.5));
         let t0 = std::time::Instant::now();
         for f in 1..n {
-            let _ = src.video_frame(filmcraft_media::FrameRequest { time: rate.tick_of(f), scale: 0.5 }).unwrap();
+            let _ = src.video_frame(filmcraft_media::FrameRequest::new(rate.tick_of(f), 0.5)).unwrap();
         }
         let decode = t0.elapsed().as_secs_f64() * 1000.0 / (n - 1) as f64;
         let mut comp = [0.0; 2];
@@ -883,7 +883,7 @@ fn proxy_made(s: &mut Session, item: ItemId) -> ((u32, u32), Option<(u32, u32)>,
     let proxy = filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap();
     let info = proxy.info();
     let v = info.video.as_ref().unwrap_or_else(|| panic!("{out}: the proxy has no picture"));
-    let frame = proxy.video_frame(FrameRequest { time: v.frame_rate.tick_of(6), scale: 1.0 }).unwrap();
+    let frame = proxy.video_frame(FrameRequest::new(v.frame_rate.tick_of(6), 1.0)).unwrap();
     ((v.width, v.height), info.audio().map(|a| (a.channels, a.sample_rate)), frame.to_rgba8())
 }
 
@@ -1085,7 +1085,7 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
 /// The width of the pictures the monitors get for `item`: a proxy's are its own size, the
 /// original's theirs.
 fn monitor_width(s: &Session, item: ItemId) -> u32 {
-    s.source(item).unwrap().video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width
+    s.source(item).unwrap().video_frame(FrameRequest::new(Tick::ZERO, 1.0)).unwrap().width
 }
 
 /// The width of the pictures in the file at `path`.
@@ -1385,10 +1385,10 @@ fn a_proxy_of_a_file_replaced_by_one_that_wont_open_is_stale() {
     // decode fine and never fall back to it.
     let monitor = s.media.monitor_source(p.item, s.source(p.item).unwrap());
     for _ in 0..crate::media_pool::DAMAGED_AFTER {
-        let _ = monitor.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 });
+        let _ = monitor.video_frame(FrameRequest::new(Tick::ZERO, 1.0));
     }
     assert_eq!(
-        monitor.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width,
+        monitor.video_frame(FrameRequest::new(Tick::ZERO, 1.0)).unwrap().width,
         gone,
         "the monitors are off the proxy: the unreadable file shows the slate in the item's size"
     );

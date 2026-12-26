@@ -532,6 +532,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     // frame time (`ft`) vs. effect time (`mt`): they differ inside a frame hold without Hold Filters
     let ft = item.source_time_at(t);
     let mt = item.effect_time_at(t);
+    // A 360 recording's view: the pose its dual fisheyes are reprojected through at this frame.
+    let view = crate::view_of(project, item.item, mt);
     let (op, own) = crate::opacity_blend(item, mt);
     let bl = blend.unwrap_or(own);
     // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size)
@@ -605,7 +607,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
-        let request = FrameRequest { time, scale: want };
+        let request = FrameRequest { time, scale: want, view };
         let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)) else { return false };
         let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
@@ -617,9 +619,10 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let input = if crate::colorman::needs_management(pipe, cs, &frame) { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
         let plain = (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame))
             && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
-        if plain && !chain.is_empty() {
+        if plain && (!chain.is_empty() || view.is_some()) {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the
-            // effects evaluated for it, placed as `item_layer` places it
+            // effects evaluated for it, placed as `item_layer` places it. A 360 recording's view
+            // is a stage of its own even with no effects: the fused picture becomes the view.
             let (fw, fh) = upright(&frame);
             let n = crate::decimation(fw as f32, size.0 as f32 * want);
             let (lw, lh) = ((fw as usize / n).max(1), (fh as usize / n).max(1));
@@ -638,8 +641,23 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 frame_rate: seq.settings.frame_rate.as_f64(),
                 working: seq.settings.color.working,
             };
-            let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
-            if let Some(ops) = ops {
+            let evaluated: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
+            if let Some(evaluated) = evaluated {
+                // the view first: everything else works on the picture the camera's view shows
+                let mut ops: Vec<FxOp> = Vec::new();
+                if let Some(pose) = view {
+                    let reproject = FxOp::Reproject {
+                        equirect: matches!(pose.mode, filmcraft_media::insta360::ViewMode::Equirect),
+                        yaw: pose.yaw,
+                        pitch: pose.pitch,
+                        roll: pose.roll,
+                        fov_deg: pose.fov_deg,
+                    };
+                    if reproject.gpu_ok() {
+                        ops.push(reproject);
+                    }
+                }
+                ops.extend(evaluated);
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                     .then_apply(&motion)
                     .then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));

@@ -26,6 +26,8 @@ filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-media = { workspace = true }
+# 360° support: the camera's own report of a recording (MediaSDK); a stub without the SDK.
+filmcraft-mediasdk = { workspace = true }
 craft-media = { workspace = true, features = ["mxf", "serde"] }
 filmcraft-codecs = { workspace = true }
 filmcraft-project = { workspace = true }

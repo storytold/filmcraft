@@ -174,7 +174,7 @@ fn raw_settings_reach_every_mxf_picture() {
         let (a, b) = (red(&src.video_frame(FrameRequest::full(t)).unwrap()), red(&bright.video_frame(FrameRequest::full(t)).unwrap()));
         assert!((b - 2.0 * a).abs() < 1e-3 && (a - level(i) as f32).abs() < 1e-3, "frame {i}: {a} {b}");
         // a reduced-resolution request: never smaller than asked for, same values
-        let q = bright.video_frame(FrameRequest { time: t, scale: 0.25 }).unwrap();
+        let q = bright.video_frame(FrameRequest::new(t, 0.25)).unwrap();
         assert!(q.width >= 4 && q.height >= 3 && q.width < 16, "{}x{}", q.width, q.height);
     }
     // the sound is still there

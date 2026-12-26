@@ -896,7 +896,7 @@ fn generate_keeps_audio_when_only_video_decode_is_unreadable() {
     assert!(info.has_audio());
     let src = s.source(item).unwrap();
 
-    assert!(src.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).is_ok());
+    assert!(src.video_frame(FrameRequest::new(Tick::ZERO, 1.0)).is_ok());
     assert_eq!(s.media.offline_status(item).unwrap().reason, filmcraft_render::offline::OfflineReason::Unreadable);
     let audio = src.audio(0, 4_000, 16_000).unwrap();
     assert!(audio.channels.iter().flatten().any(|sample| *sample != 0.0), "source audio is readable, not the silent slate fallback");

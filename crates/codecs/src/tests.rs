@@ -257,7 +257,7 @@ fn check_mkv(name: &str, vcodec: &[&str], acodec: &[&str]) {
     let d = info.duration.0 as f64 / TICKS_PER_SECOND as f64;
     assert!((d - 2.0).abs() < 0.1, "duration {d}");
     for secs in [0.0, 1.24, 0.4] {
-        let f = src.video_frame(FrameRequest { time: Tick((secs * TICKS_PER_SECOND as f64) as i64), scale: 1.0 }).expect("frame");
+        let f = src.video_frame(FrameRequest::new(Tick((secs * TICKS_PER_SECOND as f64) as i64), 1.0)).expect("frame");
         let rgba = f.to_rgba8();
         let px = &rgba[(120 * 320 + 160) * 4..][..3];
         for (got, want) in px.iter().zip([0x30u8, 0x60, 0xc0]) {
@@ -304,7 +304,7 @@ fn quicktime_uncompressed_video() {
         let args: Vec<&str> = src.iter().copied().chain(vcodec).chain(["-c:a", "pcm_f32be", "-shortest"]).collect();
         let Some(b) = fixture(name, &args) else { return };
         let src = crate::open_bytes(name, b).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let f = src.video_frame(FrameRequest { time: Tick(TICKS_PER_SECOND / 4), scale: 1.0 }).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let f = src.video_frame(FrameRequest::new(Tick(TICKS_PER_SECOND / 4), 1.0)).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!((f.width, f.height), (64, 36), "{name}");
         assert!(src.info().video.as_ref().is_some_and(|v| v.codec.starts_with("Uncompressed")), "{name}: {:?}", src.info().video);
         let rgba = f.to_rgba8();

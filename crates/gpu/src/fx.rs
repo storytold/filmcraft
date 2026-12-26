@@ -57,6 +57,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_REPROJECT: u32 = 37;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -321,6 +322,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
         }
+        // Insta360 reprojection: i1.x = equirect; p = yaw, pitch, roll, fov (degrees).
+        FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg } => out.push(step(OP_REPROJECT, [*equirect as u32, 0, 0, 0], &[*yaw, *pitch, *roll, *fov_deg])),
     }
     out
 }

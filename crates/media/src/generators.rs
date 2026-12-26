@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn deterministic_and_scaled() {
         let g = GeneratorSource::demo(DemoScene::OceanSunset);
-        let a = g.video_frame(FrameRequest { time: Tick(TICKS_PER_SECOND), scale: 0.25 }).unwrap();
+        let a = g.video_frame(FrameRequest::new(Tick(TICKS_PER_SECOND), 0.25)).unwrap();
         assert_eq!((a.width, a.height), (480, 270));
         let b =
             render(&Generator::Demo(DemoScene::OceanSunset), 480, 270, FrameRate::FPS_23_976.tick_of(23).seconds() as f32, 23, FrameRate::FPS_23_976).unwrap();

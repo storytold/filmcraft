@@ -912,7 +912,12 @@ impl MediaPool {
                 {
                     (developed, OfflineChange::Clear)
                 }
-                MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
+                MediaRef::File { path } => match self.follow_media(path).and_then(|file| {
+                    let opened = self.open_media_file(m, &file, &it.name, services)?;
+                    // A dual-fisheye recording reads as one fused picture from here on, as the
+                    // import caches it too (`commands::import_source`).
+                    Ok(crate::insta360::wrap_pair(self, opened, &file, services))
+                }) {
                     Ok(s) => {
                         let (source, state, offline) = self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path));
                         // The open binds to the generation it read: `commit` below caches its source
@@ -1008,6 +1013,7 @@ impl MediaPool {
         run_seam(&BEFORE_COPY_OPENS);
         let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
         let (src, record) = self.open_recorded(m, &file, &name, services, Identify::Required)?;
+        let src = crate::insta360::wrap_pair(self, src, &file, services);
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Ok((source, record))
@@ -1032,6 +1038,7 @@ impl MediaPool {
         let reader = services.reader(&file)?.ok()?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
+        let src = crate::insta360::wrap_pair(self, src, &file, services);
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Some(OwnCopy { source, state })
@@ -1491,9 +1498,10 @@ impl MediaSource for ProxySource {
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let full = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let pv = self.proxy.info().video.as_ref().map(|v| (v.width, v.height)).unwrap_or((full.width, full.height));
-        // ask the proxy for the scale relative to its own size
+        // ask the proxy for the scale relative to its own size, the item's view with it
         let k = (full.width as f32 / pv.0.max(1) as f32).max(1.0);
-        let f = self.proxy.video_frame(FrameRequest { time: req.time, scale: (req.scale * k).min(1.0) })?;
+        let rq = FrameRequest::new(req.time, (req.scale * k).min(1.0));
+        let f = self.proxy.video_frame(if let Some(v) = req.view { rq.with_view(v) } else { rq })?;
         let want_h = (f.width as f64 * full.height as f64 / full.width.max(1) as f64).round() as u32;
         if want_h.abs_diff(f.height) <= 1 {
             return Ok(f);
@@ -1653,7 +1661,7 @@ mod tests {
         let own = job.source(item).unwrap();
         assert!(!Arc::ptr_eq(&own, &monitor), "the job reads the monitors' source");
         assert!(Arc::ptr_eq(&own, &job.source(item).unwrap()), "one copy per job");
-        let req = FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 1.0 };
+        let req = FrameRequest::new(filmcraft_time::Tick::ZERO, 1.0);
         assert_eq!(own.video_frame(req).unwrap().to_rgba8(), monitor.video_frame(req).unwrap().to_rgba8());
         assert!(s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources().source(item).is_some_and(|o| !Arc::ptr_eq(&o, &own)));
 
@@ -1728,7 +1736,7 @@ mod tests {
         let item = ItemId(1);
         pool.insert_file(item, "/media/cam/a.mov", Arc::new(PartlyDecodable(info)));
         let src = pool.cached(item).unwrap();
-        let at = |t| src.video_frame(FrameRequest { time: filmcraft_time::Tick(t), scale: 1.0 });
+        let at = |t| src.video_frame(FrameRequest::new(filmcraft_time::Tick(t), 1.0));
         assert_eq!(at(0).unwrap().to_rgba8(), vec![7; 16]);
         assert!(matches!(at(1), Err(MediaError::Decode(_))));
         assert!(pool.offline_status(item).is_none(), "nothing unsupported yet");
@@ -1787,7 +1795,7 @@ mod tests {
     }
 
     fn frame(src: &SharedSource) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        src.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 })
+        src.video_frame(FrameRequest::new(filmcraft_time::Tick(0), 1.0))
     }
 
     fn is_slate(r: &filmcraft_media::Result<Arc<VideoFrame>>, name: &str) -> bool {
@@ -1880,7 +1888,7 @@ mod tests {
         let r = s.execute("file.import", serde_json::json!({"paths": [path.to_string_lossy()]})).unwrap();
         let item = ItemId(r["items"][0].as_u64().unwrap());
         let src = s.media.source_for(&s.project, item, &*s.services).unwrap();
-        let f = src.video_frame(FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 1.0 }).unwrap();
+        let f = src.video_frame(FrameRequest::new(filmcraft_time::Tick::ZERO, 1.0)).unwrap();
         assert_eq!(f.to_rgba8(), filmcraft_render::offline::slate_rgba8(64, 32, "h264_444_64x32.mp4", OfflineReason::Unreadable));
         let st = s.media.offline_status(item).unwrap();
         assert_eq!(st.reason, OfflineReason::Unreadable);

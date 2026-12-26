@@ -1155,6 +1155,13 @@ fn import_source(
     // A file whose picture FilmCraft can't show is not brought in to show only the slate.
     let src = crate::dolby_vision::showable(src)?;
     let mut info = src.info().clone();
+    // Insta360: the camera's own report of the file fills what the container left unsaid, a
+    // dual-fisheye recording's item reports the fused layout its second lens makes, and its
+    // low-resolution sidecar becomes the item's proxy in the import's own undo step.
+    crate::insta360::fill_from_camera(&mut info, std::path::Path::new(path));
+    crate::insta360::fused_size(&mut info, std::path::Path::new(path));
+    let sidecar = crate::insta360::sidecar_proxy(s, &info, path);
+    let origin = record.clone();
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();
     // Settings ▸ Labels ▸ Label Defaults
@@ -1189,9 +1196,17 @@ fn import_source(
         if let (Some(reel), Some(it)) = (reel, p.item_mut(id)) {
             it.metadata.insert("Tape Name".into(), reel);
         }
+        // The Insta360 sidecar previews the recording: attached here, in the import's undo step,
+        // so undoing the import takes the proxy with it.
+        if let (Some(sidecar), Some(it)) = (sidecar, p.item_mut(id).and_then(|it| it.as_media_mut())) {
+            it.attach_proxy(MediaRef::File { path: sidecar }, Some(origin));
+        }
         Ok(id)
     })?;
     s.note_reads(&[id]);
+    // A dual-fisheye recording is cached as the fused picture from the import on: resolving it
+    // later returns this source as it is, without a second look at the file.
+    let src = crate::insta360::wrap_pair(&s.media, src, path, &*s.services);
     s.media.insert_file(id, path, src);
     Ok(id)
 }

@@ -222,7 +222,7 @@ fn demosaic_quality_and_reduced_resolution_requests() {
     }
     // half-resolution playback asks the source for a smaller picture; it is never smaller than asked
     let src = s.media.source_for(&s.project, id, &*s.services).unwrap();
-    let half = src.video_frame(FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 0.5 }).unwrap();
+    let half = src.video_frame(FrameRequest::new(filmcraft_time::Tick::ZERO, 0.5)).unwrap();
     assert!((12..24).contains(&half.width) && (8..16).contains(&half.height), "{}x{}", half.width, half.height);
 }
 

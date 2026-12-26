@@ -541,7 +541,7 @@ impl PreviewStore {
         };
         let src = self.open(pool, &name)?;
         let rate = project.sequence(seq)?.settings.frame_rate;
-        src.video_frame(FrameRequest { time: rate.tick_of(rel - off), scale }).ok()
+        src.video_frame(FrameRequest::new(rate.tick_of(rel - off), scale)).ok()
     }
 
     /// The opened preview file `name` (`<hash>.mov` or a part).

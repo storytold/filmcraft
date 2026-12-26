@@ -136,7 +136,7 @@ fn loudest(src: &dyn MediaSource) -> f32 {
 fn shows_the_unreadable_slate(src: &dyn MediaSource, name: &str) -> bool {
     let v = src.info().video.as_ref().unwrap();
     let slate = filmcraft_render::offline::slate_rgba8(v.width as usize, v.height as usize, name, OfflineReason::Unreadable);
-    let req = FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 1.0 };
+    let req = FrameRequest::new(filmcraft_time::Tick::ZERO, 1.0);
     src.video_frame(req).is_ok_and(|f| f.to_rgba8() == slate) && src.video_frame_unturned(req).is_ok_and(|(f, _)| f.to_rgba8() == slate)
 }
 

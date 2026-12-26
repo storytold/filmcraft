@@ -721,7 +721,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
         use std::sync::atomic::Ordering;
         let t0 = web_time::Instant::now();
         let gray = |t: Tick| -> Option<(filmcraft_render::track::Prepared, f64)> {
-            let f = src.video_frame(filmcraft_media::FrameRequest { time: t, scale }).ok()?;
+            let f = src.video_frame(filmcraft_media::FrameRequest::new(t, scale)).ok()?;
             let g = filmcraft_render::track::Gray::from_rgba8(f.width as usize, f.height as usize, &f.to_rgba8());
             Some((filmcraft_render::track::Prepared::new(g), f.width as f64 / size.0.max(1) as f64))
         };

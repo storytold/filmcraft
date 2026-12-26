@@ -55,6 +55,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_REPROJECT: u32 = 37u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -645,6 +646,55 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     return dec(v);
 }
 
+// ---- Insta360 reprojection: the fused dual-fisheye layout of `filmcraft_media::insta360`
+// (flat ray / equirect ray, the pose rotation and the equidistant mapping into the two
+// circles), mirroring `insta360::fused_uv` operation by operation.
+
+const DEG: f32 = 0.017453292519943295;
+const MAX_ANGLE: f32 = 95.0 * DEG;
+
+// The fused-image pixel a reprojected pixel samples: i1.x = equirect;
+// p0 = (yaw, pitch, roll, fov) in degrees.
+fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
+    let s = size();
+    let w = f32(s.x);
+    let h = f32(s.y);
+    let uu = pc.x / w;
+    let vv = pc.y / h;
+    var dir: vec3<f32>;
+    if u.i1.x != 0u {
+        // equirect: longitude 2π(u − ¼), latitude 90° − 180°v
+        let lon = 6.283185307179586 * (uu - 0.25);
+        let lat = (0.5 - vv) * 3.141592653589793;
+        let sl = sin(lon); let cl = cos(lon);
+        let sp = sin(lat); let cp = cos(lat);
+        dir = vec3(sl * cp, sp, cl * cp);
+    } else {
+        // flat perspective ray out of the front lens, vertical fov p0.w
+        let tan_v = tan(0.5 * u.p0.w * DEG);
+        let tan_h = tan_v * (w / h);
+        let x = (2.0 * uu - 1.0) * tan_h;
+        let y = (1.0 - 2.0 * vv) * tan_v;
+        let len = sqrt(x * x + y * y + 1.0);
+        dir = vec3(x / len, y / len, 1.0 / len);
+    }
+    // the pose: roll, then pitch, then yaw
+    let sr = sin(u.p0.z * DEG); let cr = cos(u.p0.z * DEG);
+    dir = vec3(dir.x * cr - dir.y * sr, dir.x * sr + dir.y * cr, dir.z);
+    let sp2 = sin(u.p0.y * DEG); let cp2 = cos(u.p0.y * DEG);
+    dir = vec3(dir.x, dir.y * cp2 + dir.z * sp2, dir.z * cp2 - dir.y * sp2);
+    let sy = sin(u.p0.x * DEG); let cy = cos(u.p0.x * DEG);
+    dir = vec3(dir.x * cy + dir.z * sy, dir.y, dir.z * cy - dir.x * sy);
+    // the lens that sees it (the seam epsilon as the CPU's), equidistant into its circle
+    let front = dir.z >= -1e-6;
+    let cx = select(1.5 * h, 0.5 * h, front);
+    let lx = select(-dir.x, dir.x, front);
+    let theta = acos(clamp(select(-dir.z, dir.z, front), -1.0, 1.0));
+    let rr = theta / MAX_ANGLE;
+    let phi = atan2(lx, dir.y);
+    return vec2(cx + 0.5 * h * rr * sin(phi), 0.5 * h * (1.0 - rr * cos(phi)));
+}
+
 // One output pixel of every op but the running-sum box blur.
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
@@ -653,6 +703,10 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
         return bokeh(op, p);
     }
     switch op {
+        case OP_REPROJECT: {
+            let q = reproject_uv(pc);
+            return sample_clamped(q.x, q.y);
+        }
         case OP_INVERT_ALPHA: {
             let o = ld(p);
             let a = o.a;

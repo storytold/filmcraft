@@ -11,6 +11,7 @@
 
 use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
 use filmcraft_geom::Affine;
+use filmcraft_media::insta360;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
@@ -218,6 +219,17 @@ pub enum FxOp {
         vfeather: f32,
         aspect: f32,
         gpu_capable: bool,
+    },
+    /// Insta360 reprojection: the fused dual-fisheye working image re-sampled through the
+    /// pose into the same frame — a flat perspective view (`equirect` false), or the sphere
+    /// unwrapped equirectangularly. Built from the item's interpretation, never from `eval`;
+    /// the reference math is [`filmcraft_media::insta360::fused_uv`], which the shader mirrors.
+    Reproject {
+        equirect: bool,
+        yaw: f32,
+        pitch: f32,
+        roll: f32,
+        fov_deg: f32,
     },
 }
 
@@ -714,6 +726,7 @@ impl FxOp {
                     && fin(ht)
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
             }
+            FxOp::Reproject { yaw, pitch, roll, fov_deg, .. } => fin(&[*yaw, *pitch, *roll, *fov_deg]),
         }
     }
 
@@ -1123,8 +1136,33 @@ impl FxOp {
                     dec(v)
                 });
             }
+            FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg } => {
+                let pose = insta360::ViewPose {
+                    mode: if *equirect { insta360::ViewMode::Equirect } else { insta360::ViewMode::Flat },
+                    yaw: *yaw,
+                    pitch: *pitch,
+                    roll: *roll,
+                    fov_deg: *fov_deg,
+                };
+                reproject(img, &pose);
+            }
         }
     }
+}
+
+/// The fused dual-fisheye picture re-sampled through `pose`: every output pixel samples
+/// [`insta360::fused_uv`]'s point of the source, bilinear, clamped to the frame (the CPU
+/// reference of [`FxOp::Reproject`]; the shader mirrors this).
+pub(crate) fn reproject(img: &mut Image, pose: &insta360::ViewPose) {
+    let (w, h) = (img.w, img.h);
+    let (wf, hf) = (w as f32, h as f32);
+    let src = img.clone();
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (sx, sy) = insta360::fused_uv((x as f32 + 0.5) / wf, (y as f32 + 0.5) / hf, wf, hf, pose);
+            row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear_clamped(sx, sy));
+        }
+    });
 }
 
 /// Horizontal scale of the Color Grading vignette's coordinates for a Roundness of `vround`

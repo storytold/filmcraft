@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use filmcraft_frame::{PixelData, VideoFrame, pool};
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_media::{FrameRequest, SharedSource};
+use filmcraft_media::{FrameRequest, SharedSource, insta360};
 use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackItem};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
@@ -579,6 +579,14 @@ pub(crate) fn item_layer(
     item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc, allow_region: false }).map(|l| l.into_full(w, h))
 }
 
+/// A 360 recording's view: the pose its dual fisheyes are reprojected through at media time
+/// `mt`, `None` for every item whose interpretation holds none (a subclip's view is its parent
+/// media's, as [`Project::resolve_media`] resolves it). Phase 4's keyframes live behind the same
+/// seam ([`insta360::Insta360View::pose_at`]).
+pub(crate) fn view_of(project: &Project, item: ItemId, mt: Tick) -> Option<insta360::ViewPose> {
+    project.resolve_media(item)?.1.interpret.insta360.as_ref().map(|v| v.pose_at(mt))
+}
+
 /// Whether a placement matrix leaves the layer exactly where it is.
 fn identity_placement(m: &Affine) -> bool {
     (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.b == 0.0 && m.c == 0.0 && m.e.abs() < 1e-9 && m.f.abs() < 1e-9
@@ -618,6 +626,8 @@ pub(crate) fn item_layer_ex(
     let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
     let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
     let pi = project.item(item.item)?;
+    // A 360 recording's view: the pose its dual fisheyes are reprojected through at this frame.
+    let view = view_of(project, item.item, mt);
     if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
         let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
@@ -626,13 +636,15 @@ pub(crate) fn item_layer_ex(
         let (op, bl) = opacity_blend(item, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
-    // plain media: nothing but the frame itself reaches the output
+    // plain media: nothing but the frame itself reaches the output. A 360 recording's view is
+    // part of its picture, never plain.
     let plain_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. })
         && !(opts.effects && item.has_standard_effects())
-        && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
+        && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty())
+        && view.is_none();
     let mut fetched = None;
     if allow_region && plain_media {
-        let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
+        let (src, frame, n) = media_frame(item, t, sources, want, src_size, view)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
@@ -648,9 +660,14 @@ pub(crate) fn item_layer_ex(
         fetched = Some((src, frame, n));
     }
     let mut layer = match fetched {
-        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want),
+        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, view }, want),
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
+    // A 360 recording: the fused dual-fisheye picture becomes the view it is reprojected through,
+    // before any effect sees it.
+    if let Some(pose) = view {
+        gpufx::reproject(&mut layer, &pose);
+    }
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
     // layer px → source px → sequence px → output px
     let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
@@ -713,9 +730,17 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
 
 /// The source frame of a media clip at timeline `t` (at `want` of its size), and the decimation to
 /// convert it with.
-fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f32, src_size: (u32, u32)) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
+fn media_frame(
+    item: &TrackItem,
+    t: Tick,
+    sources: &dyn SourceProvider,
+    want: f32,
+    src_size: (u32, u32),
+    view: Option<insta360::ViewPose>,
+) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
     let src = sources.source(item.item)?;
-    let frame = src.video_frame(FrameRequest { time: video_source_time(item, t, src.info().frame_rate()), scale: want }).ok()?;
+    let request = FrameRequest::new(video_source_time(item, t, src.info().frame_rate()), want);
+    let frame = src.video_frame(if let Some(v) = view { request.with_view(v) } else { request }).ok()?;
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
     Some((src, frame, n))
 }
@@ -739,21 +764,30 @@ struct MediaFrame<'a> {
     src: &'a SharedSource,
     frame: &'a VideoFrame,
     n: usize,
+    /// The item's view pose, for the in-between frames the interpolation asks a source for.
+    view: Option<insta360::ViewPose>,
 }
 
 /// The linear image of a media clip's `frame`, colour managed, and blended (or, with Optical Flow,
 /// motion interpolated) with the next frame when the clip's speed asks for it.
 fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
-    let MediaFrame { src, frame, n } = mf;
+    let MediaFrame { src, frame, n, view } = mf;
     let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
     match media_interpolation(item, t, src, seq.settings.frame_rate) {
-        Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
-            Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
-                let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
-                if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
+        Some((next_time, wgt)) => {
+            let request = FrameRequest::new(next_time, want);
+            match src.video_frame(if let Some(v) = view { request.with_view(v) } else { request }) {
+                Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
+                    let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
+                    if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow {
+                        flow::interpolate(&img, &b, wgt)
+                    } else {
+                        img.lerp(&b, wgt)
+                    }
+                }
+                _ => img,
             }
-            _ => img,
-        },
+        }
         None => img,
     }
 }
@@ -774,10 +808,11 @@ pub(crate) fn base_layer(
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
     let pi = project.item(item.item)?;
+    let view = view_of(project, item.item, mt);
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-            let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
+            let (src, frame, n) = media_frame(item, t, sources, want, src_size, view)?;
+            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, view }, want)
         }
         ItemKind::Sequence(nested) => {
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
@@ -883,11 +918,18 @@ pub fn render_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources
         ItemKind::Sequence(s) => Some(render_seq(project, s, t, RenderOptions { scale, ..Default::default() }, sources)),
         _ => {
             let src = sources.source(item)?;
-            let f = src.video_frame(FrameRequest { time: t, scale }).ok()?;
+            let view = view_of(project, item, t);
+            let request = FrameRequest::new(t, scale);
+            let f = src.video_frame(if let Some(v) = view { request.with_view(v) } else { request }).ok()?;
             let full_w = src.info().video.as_ref().map_or(f.width, |v| v.width) as f32;
             let n = decimation(f.width as f32, full_w * scale);
             // the Source monitor shows media as SDR Rec. 709 (log/HDR tone mapped per its colour space)
-            Some(colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709))
+            let mut img = colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709);
+            // A 360 recording shows its view, not the fused picture as shot.
+            if let Some(pose) = view {
+                gpufx::reproject(&mut img, &pose);
+            }
+            Some(img)
         }
     }
 }

@@ -48,6 +48,7 @@
 	Bars and Tone…	Полосы и тон…
 	Bin	Корзина
 	Bin From Selection	Корзина из выделения
+	Bitrate	Битрейт
 	Black Video…	Чёрное видео…
 	Blue	Синий
 	Bottom	По нижнему краю
@@ -100,6 +101,7 @@
 	Distribute Space Horizontally	Распределить интервалы по горизонтали
 	Distribute Space Vertically	Распределить интервалы по вертикали
 	Distribute Vertically	Распределить по вертикали
+	Dual fisheye	Двойной «рыбий глаз»
 	Duplicate	Дублировать
 	Dynamic Audio Waveforms	Динамические формы сигнала
 	Edit	Правка
@@ -1252,6 +1254,8 @@
 	29.97 fps Drop-Frame	29,97 кадр/с с пропуском кадров
 	29.97 fps Non Drop-Frame	29,97 кадр/с без пропуска кадров
 	35mm Prime	Объектив 35 мм
+	360 Video	360-видео
+	360 Video: two fisheye lenses. The Reframe panel sets the view.	360-видео: два объектива «рыбий глаз». Панель Reframe задаёт вид.
 	3D Roll	3D-прокрутка
 	3D Rotate	3D-поворот
 	3D Spin	3D-вращение
