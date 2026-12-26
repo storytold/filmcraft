@@ -25,6 +25,8 @@ pub(crate) enum RowContent {
     CustomSetup { effect: usize },
     /// Why an audio plug-in effect cannot run here.
     PluginMissing { effect: usize },
+    /// The button opening an audio plug-in's own editor window.
+    PluginEditor { effect: usize },
     /// The disclosure over an audio plug-in's parameters, closed until opened.
     PluginParams { effect: usize },
     /// The mask creation tools for an effect.
@@ -106,6 +108,12 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.lanes.push(LaneKeys::default());
         }
         // A plug-in can have hundreds of parameters: they fold under one closed disclosure.
+        if filmcraft_project::plugin::is_plugin_id(&e.effect) && missing.is_none() {
+            let content = RowContent::PluginEditor { effect: idx };
+            b.infos.push(PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, tl!("Plug-in Window").to_owned()).depth(1));
+            b.content.push(content);
+            b.lanes.push(LaneKeys::default());
+        }
         if filmcraft_project::plugin::is_plugin_id(&e.effect) && !plugin_params_row(app, b, clip, idx, e, def) {
             continue;
         }
@@ -251,6 +259,21 @@ pub(crate) fn custom_setup_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: 
 
     if Button::new(tl!("Edit…")).automation_key(format!("effectControls.effect.{effect}.edit")).show(ui).clicked() {
         crate::panels::audio_fx_editor::open(app, ui.ctx(), crate::panels::audio_fx_editor::FxTarget::Clip { clip: clip.0, index: idx });
+    }
+}
+
+/// The button of a plug-in's own editor window; disabled, saying why, without one.
+pub(crate) fn plugin_editor_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx: usize, effect: &str) {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props as _, Show as _};
+
+    let unavailable = crate::panels::plugin_editor::unavailable(effect);
+    let mut button = Button::new(tl!("Open editor")).enabled(unavailable.is_none()).automation_key(format!("effectControls.effect.{effect}.openEditor"));
+    if let Some(why) = unavailable {
+        button = button.tooltip(why);
+    }
+    if button.show(ui).clicked() {
+        crate::panels::plugin_editor::open(app, ui.ctx(), &crate::panels::audio_fx_editor::FxTarget::Clip { clip: clip.0, index: idx });
     }
 }
 

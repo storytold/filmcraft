@@ -349,8 +349,16 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
             slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description(tl!("Bypassed"));
         }
         let opener = slot_face.show(ui);
-        if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
-            super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
+        // the plug-in's own editor when it has one, else the generic one
+        if opener.clicks >= 2
+            && let Some(effect) = effect
+        {
+            let target = super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot };
+            if filmcraft_project::plugin::is_plugin_id(&effect.effect) && super::plugin_editor::unavailable(&effect.effect).is_none() {
+                super::plugin_editor::open(app, ui.ctx(), &target);
+            } else if super::audio_fx_editor::can_edit_insert(&effect.effect) {
+                super::audio_fx_editor::open(app, ui.ctx(), target);
+            }
         }
         Menu::new(tl!("Effect slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(effect) = effect {
@@ -358,6 +366,12 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                     && MenuItem::new(tl!("Edit…")).automation_key(format!("{slot_key}.edit")).show(ui).ran
                 {
                     super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
+                }
+                if filmcraft_project::plugin::is_plugin_id(&effect.effect)
+                    && super::plugin_editor::unavailable(&effect.effect).is_none()
+                    && MenuItem::new(tl!("Open editor")).automation_key(format!("{slot_key}.openEditor")).show(ui).ran
+                {
+                    super::plugin_editor::open(app, ui.ctx(), &super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
                 }
                 if MenuItem::new(tl!("Bypass")).check(!effect.enabled).automation_key(format!("{slot_key}.bypass")).show(ui).ran {
                     cx.cmd("mixer.setInsert", json!({"strip": id.0, "slot": slot, "enabled": !effect.enabled}));

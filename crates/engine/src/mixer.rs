@@ -41,7 +41,7 @@ use filmcraft_project::{
 };
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_key_p, str_p, time_p, u64_p};
 use crate::{EngineError, Result, Session};
 use filmcraft_project::mixer::{LANE_PAN51_X, LANE_PAN51_Y, PAN51_LANES};
 use filmcraft_render::audio::{CLIP_LANE_PAN, CLIP_LANE_VOLUME};
@@ -892,8 +892,13 @@ fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setInsert")?;
     let slot = slot_p(p, "mixer.setInsert")?;
+    // `merge`: the values of one gesture (a plug-in editor's knob) are one undo step
+    let merge = merge_key_p(p, || format!("setInsert:{}:{slot}", id.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
     let p = p.clone();
-    s.edit_sequence("Track Effect Settings", move |q, _, _| {
+    s.edit_sequence_as("Track Effect Settings", merge.as_deref(), move |q, _, _| {
         q.with_strip_mut(id, |t| -> Result<()> {
             let e = t.effects.get_mut(slot).ok_or_else(|| bad("mixer.setInsert", "no effect in that slot"))?;
             if let Some(v) = bool_p(&p, "enabled") {
@@ -1553,7 +1558,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Track Effect Settings",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"slot":n,"enabled":bool?,"postFader":bool?,"params":{id:value}?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"slot":n,"enabled":bool?,"postFader":bool?,"params":{id:value}?,"merge":bool|key?,"begin":bool?}"#,
             enabled: has_seq,
             run: set_insert,
             journal: true,

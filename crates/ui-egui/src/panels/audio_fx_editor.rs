@@ -790,7 +790,7 @@ pub fn open(_app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
 
 /// The edited effect instance (current project state), its media time at the playhead, and a
 /// display label.
-fn resolve(app: &FilmcraftApp, target: &FxTarget) -> Option<(EffectInstance, Tick, String)> {
+pub(crate) fn resolve(app: &FilmcraftApp, target: &FxTarget) -> Option<(EffectInstance, Tick, String)> {
     let seq = app.session.active_sequence()?;
     let ph = app.session.playhead();
     match target {

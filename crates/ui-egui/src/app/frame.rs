@@ -167,6 +167,7 @@ impl FilmcraftApp {
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
         panels::effects::poll_plugin_scan(self, &ctx);
+        panels::plugin_editor::poll(self, &ctx);
         updates_ui::show(self, ui);
 
         if cancel_job && let Some(job) = &job {
