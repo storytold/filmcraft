@@ -668,6 +668,7 @@ fn templates_tracking_and_reports_past_the_clip_end_use_its_last_frame() {
     s.execute("masks.track", json!({"clip": clip, "mask": 0, "direction": "backward", "frames": 2, "wait": true})).unwrap();
     let keys = key_times(&s, clip, idx, Some(0), "path");
     assert_eq!(keys.last(), Some(&media), "{keys:?}");
+    assert_eq!(keys.len(), 3, "the start and both tracked frames: {keys:?}");
 
     // Essential Sound's level and a preset saved without keyframes
     let mut s = demo();
