@@ -146,7 +146,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         s.state.edit_points = points;
     }
-    s.state.selection.clear();
+    s.replace_clip_selection(Vec::new());
     s.state.gap_selection = None;
     reset_shift(s);
     Ok(json!({"editPoints": s.state.edit_points}))
@@ -198,7 +198,7 @@ pub fn select_nearest(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     s.state.edit_points = points;
-    s.state.selection.clear();
+    s.replace_clip_selection(Vec::new());
     s.state.gap_selection = None;
     reset_shift(s);
     Ok(json!({"editPoints": s.state.edit_points}))

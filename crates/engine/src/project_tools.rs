@@ -590,7 +590,7 @@ fn show_result(s: &mut Session, f: &FindState) -> Result<Value> {
         let Some(h) = hits.get(f.index % hits.len().max(1)).cloned() else { return Err(EngineError::Other("no matches".into())) };
         let out = match h {
             Hit::Clip(c, t) => {
-                s.state.selection = vec![c];
+                s.replace_clip_selection(vec![c]);
                 s.set_playhead(t);
                 json!({"clip": c.0, "time": t.0})
             }

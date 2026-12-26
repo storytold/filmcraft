@@ -311,7 +311,7 @@ pub fn select_under_playhead(s: &mut Session) {
     let tg = s.targeting().targeted;
     let Some(q) = s.active_sequence() else { return };
     let ids: Vec<ClipId> = q.all_tracks().filter(|tr| tg.contains(&tr.id)).filter_map(|tr| tr.item_at(t).map(|i| i.id)).collect();
-    s.state.selection = with_links(s, &ids);
+    s.replace_clip_selection(with_links(s, &ids));
 }
 
 // ---------- match frame ----------

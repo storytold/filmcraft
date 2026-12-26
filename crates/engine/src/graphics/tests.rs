@@ -294,6 +294,31 @@ fn finished_title_style_survives_moving_the_playhead_earlier() {
 }
 
 #[test]
+fn new_text_inherits_the_last_edited_title_after_timeline_selection_changes() {
+    for action in ["clear", "replace", "toggle", "gap", "transition"] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Titles", "video": 1, "audio": 1})).unwrap();
+        let shape = s.execute("graphics.newShape", json!({"seconds": 1})).unwrap()["clip"].clone();
+        s.execute("graphics.newText", json!({"text": "A", "time": Tick::from_seconds_f64(5.0).0, "newClip": true, "font": "Inter", "size": 40})).unwrap();
+        s.execute("edit.deselectAll", json!({})).unwrap();
+        let b = s.execute("graphics.newText", json!({"text": "B", "time": Tick::from_seconds_f64(20.0).0, "newClip": true})).unwrap()["clip"].clone();
+        s.execute("graphics.set", json!({"clip": b, "props": {"font": "JetBrains Mono", "size": 156}})).unwrap();
+        let (command, args) = match action {
+            "replace" => ("timeline.select", json!({"clips": [shape]})),
+            "toggle" => ("timeline.select", json!({"clips": [b], "toggle": true})),
+            "gap" => ("timeline.selectGap", json!({"track": "V1", "seconds": 15})),
+            "transition" => ("timeline.select", json!({"transitions": []})),
+            _ => ("timeline.select", json!({"clips": []})),
+        };
+        s.execute(command, args).unwrap();
+        let third = s.execute("graphics.newText", json!({"text": "C", "newClip": true})).unwrap();
+        let fresh = ClipId(third["clip"].as_u64().unwrap());
+        let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+        assert_eq!((text.font.as_str(), text.size), ("JetBrains Mono", 156.0), "{action}");
+    }
+}
+
+#[test]
 fn switching_sequence_tabs_remembers_the_last_selected_title() {
     let mut s = Session::default();
     let main = filmcraft_project::ItemId(

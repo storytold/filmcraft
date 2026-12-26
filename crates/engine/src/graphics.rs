@@ -115,8 +115,8 @@ fn front_text_layer(item: &TrackItem) -> Option<&EffectInstance> {
 
 /// The text layer the person was just working with: a selected text layer takes precedence,
 /// followed by the front-most text layer of a selected graphic. Once editing has ended and the
-/// timeline selection is cleared, prefer the latest text graphic under the playhead, then the
-/// latest one ending at/before it.
+/// timeline selection is cleared, prefer the last style remembered for this sequence, then a title
+/// under the playhead or the latest one ending at/before it.
 /// This mirrors making another title block like the one just finished without copying its content
 /// or placement.
 fn selected_text_layer_from_selection(s: &Session) -> Option<&EffectInstance> {
@@ -956,7 +956,7 @@ fn select_graphic(s: &mut Session, forward: bool) -> Result<Value> {
     };
     let (start, _, clip) = *pick.ok_or_else(|| bad("graphics.select", if forward { "no next graphic" } else { "no previous graphic" }))?;
     let dur = s.active_sequence().and_then(|q| q.find_item(clip)).map_or(Tick::ZERO, |(_, it)| it.duration);
-    s.state.selection = vec![clip];
+    s.replace_clip_selection(vec![clip]);
     s.state.graphic_layers.clear();
     if !(ph >= start && ph < start + dur) {
         s.set_playhead(start);
@@ -977,7 +977,7 @@ fn select_layer_step(s: &mut Session, forward: bool) -> Result<Value> {
         (None, true) => 0,
         (None, false) => n - 1,
     };
-    s.state.selection = vec![clip];
+    s.replace_clip_selection(vec![clip]);
     s.state.graphic_layers = vec![l];
     Ok(json!({"clip": clip.0, "layer": l}))
 }
@@ -1034,7 +1034,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             "Vertical Text",
             &["Graphics", "New Layer"],
             None,
-            r#"{"text":str="New Text","position":[x,y]?,"clip":id?,"size":px=100,"seconds":f64=5,"time":ticks?}"#,
+            r#"{"text":str="New Text","position":[x,y]?,"clip":id?,"size":px? (omit to inherit; 100 px if no title style is available),"seconds":f64=5,"time":ticks?}"#,
             has_seq,
             |s, p| {
                 let mut p = if p.is_object() { p.clone() } else { json!({}) };
@@ -1203,7 +1203,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Text",
             &["Graphics", "New Layer"],
             Some("Cmd+T"),
-            r#"{"text":str="New Text","position":[x,y]? (point text: its alignment point on the first baseline; with `box`: the box's top-left corner),"box":[w,h]? (paragraph text wrapped in a box this size),"clip":id?,"newClip":bool?,"vertical":bool=false,"size":px=100,"font":str?,"fontStyle":str?,"seconds":f64=5,"track":index?,"time":ticks?}"#,
+            r#"{"text":str="New Text","position":[x,y]? (point text: its alignment point on the first baseline; with `box`: the box's top-left corner),"box":[w,h]? (paragraph text wrapped in a box this size),"clip":id?,"newClip":bool?,"vertical":bool=false,"size":px? (omit to inherit; 100 px if no title style is available),"font":str?,"fontStyle":str?,"seconds":f64=5,"track":index?,"time":ticks?}"#,
             has_seq,
             |s, p| {
                 let text = str_p(p, "text").unwrap_or("New Text").to_string();
@@ -1384,7 +1384,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let clip = target_clip(s, p).ok_or_else(|| bad("graphics.selectLayer", "no graphic clip"))?;
             let layers: Vec<usize> =
                 p.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|v| v as usize).collect()).unwrap_or_default();
-            s.state.selection = vec![clip];
+            s.replace_clip_selection(vec![clip]);
             s.state.graphic_layers = layers;
             Ok(Value::Null)
         }),
