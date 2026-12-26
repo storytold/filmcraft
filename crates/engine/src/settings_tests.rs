@@ -1289,30 +1289,8 @@ fn a_label_preset_import_does_not_write_through_a_linked_preset() {
     let link = folder.join("Team.json");
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_file(), "the link is now the imported file");
     assert_eq!(settings::LabelPreset::read(&link).unwrap(), imported);
-    assert!(!folder.join(".Team.importing").exists(), "no staging file is left");
-}
-
-/// A link left at the staging name of a linked-preset import does not make the import write
-/// through it: the file it points to stays unchanged.
-#[cfg(unix)]
-#[test]
-fn a_label_preset_import_does_not_write_through_a_linked_staging_file() {
-    let dir = tmp_dir("label-preset-import-staging-link");
-    let s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
-    let folder = dir.join("Label Presets");
-    std::fs::create_dir_all(&folder).unwrap();
-    let outside = dir.join("elsewhere.json");
-    std::fs::write(&outside, preset_json("Team", 16, "#102030")).unwrap();
-    let other = dir.join("other.json");
-    std::fs::write(&other, "keep me").unwrap();
-    std::os::unix::fs::symlink(&outside, folder.join("Team.json")).unwrap();
-    std::os::unix::fs::symlink(&other, folder.join(".Team.importing")).unwrap();
-    let src = dir.join("from someone.json");
-    std::fs::write(&src, preset_json("Team", 16, "#405060")).unwrap();
-    let imported = s.import_label_preset(&src).unwrap();
-    assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep me", "the staging link's file is unchanged");
-    assert_eq!(settings::LabelPreset::read(&folder.join("Team.json")).unwrap(), imported);
-    assert!(std::fs::symlink_metadata(folder.join("Team.json")).unwrap().file_type().is_file());
+    let names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["Team.json"], "nothing else is left in the folder");
 }
 
 /// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.

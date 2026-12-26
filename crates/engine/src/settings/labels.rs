@@ -428,21 +428,14 @@ impl Session {
         let new = dir.join(format!("{}.json", preset_file_stem(&p.name)));
         let target = old.iter().find(|file| same_preset_file(file, &new)).cloned().unwrap_or(new);
         // Writing follows a link and would replace the file it points to, outside the presets folder:
-        // a saved preset that is a link is replaced by the imported file itself, written beside it
-        // first, and the file it pointed to stays as it was.
+        // a saved preset that is a link is removed first (only the link; the file it points to stays
+        // as it was), and the imported preset is then written in its place like any other, through
+        // the shared atomic write, which owns its own temp file and syncs the folder. If that write
+        // fails, the link is gone but the file it pointed to is untouched.
         if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
-            let staged = dir.join(format!(".{}.importing", preset_file_stem(&p.name)));
-            if std::fs::symlink_metadata(&staged).is_ok_and(|m| m.file_type().is_symlink()) {
-                std::fs::remove_file(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-            }
-            p.write(&staged)?;
-            if let Err(e) = std::fs::rename(&staged, &target) {
-                let _ = std::fs::remove_file(&staged);
-                return Err(format!("{}: {e}", target.display()));
-            }
-        } else {
-            p.write(&target)?;
+            std::fs::remove_file(&target).map_err(|e| format!("{}: {e}", target.display()))?;
         }
+        p.write(&target)?;
         for file in old.iter().filter(|file| **file != target && !same_preset_file(file, &target)) {
             std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
