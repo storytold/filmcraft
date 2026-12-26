@@ -6,6 +6,10 @@
 //! [`filmcraft_project::plugin`] (process-wide) and saved to `audio-plugins.json` in the data
 //! directory, so the next start has it without scanning; with Settings ▸ Plugins ▸ "Scan the
 //! plug-in folders at every startup" on, start-up scans again in the background.
+//!
+//! `plugins.scan` waits for the scan (for automation); with `"background": true` it starts a job
+//! instead (the Rescan buttons), which reports the folder it is in and ends with the count found.
+//! One scan runs at a time.
 
 use std::path::{Path, PathBuf};
 
@@ -100,19 +104,72 @@ fn read_cache(dir: &Path) -> Option<SavedScan> {
     serde_json::from_str(&text).map_err(|e| log::warn!("audio plug-ins: {}: {e}", path.display())).ok()
 }
 
+/// Set while a scan runs (one at a time: two would race to publish and save).
+static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a scan is running.
+pub fn scanning() -> bool {
+    SCANNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Holds [`SCANNING`] for one scan.
+struct ScanTurn;
+
+impl ScanTurn {
+    fn take() -> Option<ScanTurn> {
+        use std::sync::atomic::Ordering;
+        SCANNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok().then_some(ScanTurn)
+    }
+}
+
+impl Drop for ScanTurn {
+    fn drop(&mut self) {
+        SCANNING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Scans `folders` (the host's standard folders when empty), publishes the result and saves it
-/// in `dir` when given. Without a host, nothing is found.
-pub fn scan(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>) -> SavedScan {
+/// in `dir` when given. Without a host, nothing is found. The folders are read a format at a
+/// time; `each` hears of every format before its folders are read (its index, the count, it).
+fn scan_with(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>, each: &dyn Fn(usize, usize, PluginFormat)) -> SavedScan {
     let Some(host) = filmcraft_render::plugins::host() else {
         return SavedScan::default();
     };
     let folders = if folders.is_empty() { host.default_folders() } else { folders.to_vec() };
-    let scan = SavedScan::from_report(host.scan(&folders));
+    let mut formats: Vec<PluginFormat> = folders.iter().map(|f| f.0).collect();
+    formats.sort();
+    formats.dedup();
+    let mut report = ScanReport { folders: folders.clone(), ..ScanReport::default() };
+    for (i, format) in formats.iter().enumerate() {
+        each(i, formats.len(), *format);
+        let of_format: Vec<(PluginFormat, PathBuf)> = folders.iter().filter(|f| f.0 == *format).cloned().collect();
+        let part = host.scan(&of_format);
+        for p in part.plugins {
+            // a plug-in found through two folders (a link) is listed once
+            if !report.plugins.iter().any(|q| q.format == p.format && q.uid == p.uid) {
+                report.plugins.push(p);
+            }
+        }
+        report.failures.extend(part.failures);
+    }
+    let scan = SavedScan::from_report(report);
     if let Some(dir) = dir {
         write_cache(dir, &scan);
     }
     publish(scan.clone());
     scan
+}
+
+/// Scans `folders` (the host's standard folders when empty), publishes the result and saves it
+/// in `dir` when given, waiting for another scan to end first. Without a host, nothing is found.
+pub fn scan(folders: &[(PluginFormat, PathBuf)], dir: Option<&Path>) -> SavedScan {
+    let _turn = loop {
+        match ScanTurn::take() {
+            Some(t) => break t,
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    };
+    scan_with(folders, dir, &|_, _, _| {})
 }
 
 /// At start-up: the saved list, then (when `rescan`) a fresh scan on a background thread.
@@ -127,8 +184,10 @@ pub(crate) fn start(dir: &Path, rescan: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let dir = dir.to_path_buf();
+            let Some(turn) = ScanTurn::take() else { return };
             let spawned = std::thread::Builder::new().name("audio-plugin-scan".into()).spawn(move || {
-                let found = scan(&[], Some(&dir));
+                let _turn = turn;
+                let found = scan_with(&[], Some(&dir), &|_, _, _| {});
                 log::info!("audio plug-ins: {} found at start-up", found.plugins.len());
             });
             if let Err(e) = spawned {
@@ -195,7 +254,7 @@ fn parse_folders(p: &Value) -> Result<Vec<(PluginFormat, PathBuf)>> {
             let path = f.get("path").and_then(Value::as_str).filter(|p| !p.is_empty());
             match (format, path) {
                 (Some(format), Some(path)) => Ok((format, PathBuf::from(path))),
-                _ => Err(bad("plugins.scan", "each folder needs a `format` (vst3, clap or lv2) and a `path`")),
+                _ => Err(bad("plugins.scan", "each folder needs a `format` (vst3, clap, lv2 or au) and a `path`")),
             }
         })
         .collect()
@@ -207,8 +266,52 @@ fn run_scan(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let folders = parse_folders(p)?;
     let dir = s.prefs_path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+    if p.get("background").and_then(Value::as_bool) == Some(true) {
+        return start_job(s, folders, dir);
+    }
     let found = scan(&folders, dir.as_deref());
     Ok(scan_json(&found))
+}
+
+/// What a finished scan job says.
+pub fn found_text(scan: &SavedScan) -> String {
+    match scan.failures.len() {
+        0 => format!("Audio plug-ins found: {}.", scan.plugins.len()),
+        n => format!("Audio plug-ins found: {}; {n} plug-in file(s) could not be read.", scan.plugins.len()),
+    }
+}
+
+/// Starts the scan as a job on its own thread (`{"job": id}`).
+fn start_job(s: &mut Session, folders: Vec<(PluginFormat, PathBuf)>, dir: Option<PathBuf>) -> Result<Value> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, folders, dir);
+        Err(bad("plugins.scan", "this build cannot host audio plug-ins"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::atomic::Ordering;
+        let turn = ScanTurn::take().ok_or_else(|| bad("plugins.scan", "the plug-in folders are being scanned already"))?;
+        let id = s.next_job_id();
+        let job = crate::Job::new(id, "Scan audio plug-ins".into(), crate::JobKind::Other);
+        let worker = job.clone();
+        let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), move || {
+            let _turn = turn;
+            let progress = &worker.progress;
+            let found = scan_with(&folders, dir.as_deref(), &|i, n, format| {
+                progress.total.store(n as u64, Ordering::Relaxed);
+                progress.done.store(i as u64, Ordering::Relaxed);
+                *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("Scanning the {} folders", format.name());
+            });
+            progress.done.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
+            *progress.status.lock().unwrap_or_else(|e| e.into_inner()) = found_text(&found);
+            *worker.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(Default::default()));
+            progress.finished.store(true, Ordering::Release);
+        });
+        std::thread::Builder::new().name("audio-plugin-scan".into()).spawn(run).map_err(|e| bad("plugins.scan", e.to_string()))?;
+        s.jobs.push(job);
+        Ok(json!({"job": id}))
+    }
 }
 
 fn list(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -227,7 +330,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Rescan Audio Plug-ins",
             menu: &[],
             shortcut: None,
-            params: r#"{"folders":[{"format":"vst3"|"clap"|"lv2","path":str}]?}"#,
+            params: r#"{"folders":[{"format":"vst3"|"clap"|"lv2"|"au","path":str}]?,"background":bool?}"#,
             enabled: always,
             run: run_scan,
             journal: false,

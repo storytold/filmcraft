@@ -632,6 +632,9 @@ pub struct UiState {
     /// tab. Its job id is not serialized: it lives only in this run.
     #[serde(default)]
     pub speech_download: Option<SpeechDownload>,
+    /// The audio plug-in scan a Rescan button started (its job id; this run only).
+    #[serde(skip)]
+    pub plugin_scan_job: Option<u64>,
     /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
     // Kept for readers not yet migrated: UiState::text_props_dialog; remove when they migrate
     #[serde(default)]
@@ -903,6 +906,7 @@ impl Default for UiState {
             show_scopes: false,
             sync_dialog: None,
             speech_download: None,
+            plugin_scan_job: None,
             text_props_dialog: None,
             transition_duration: TransitionDurationDraft::default(),
             tool: Tool::Selection,

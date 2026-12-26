@@ -245,7 +245,13 @@ fn plugin_rows(app: &FilmcraftApp, filter: &str) -> Vec<Row> {
         }
     }
     if filter.is_empty() {
-        let label = if found.is_empty() { "No plug-ins found: Rescan Plug-in Folders" } else { "Rescan Plug-in Folders" };
+        let label = if filmcraft_engine::audio_plugins::scanning() {
+            "Scanning Plug-in Folders…"
+        } else if found.is_empty() {
+            "No plug-ins found: Rescan Plug-in Folders"
+        } else {
+            "Rescan Plug-in Folders"
+        };
         rows.push(Row::leaf(RowKind::Action(PLUGIN_RESCAN.into()), label.into(), 1));
     }
     rows
@@ -253,6 +259,50 @@ fn plugin_rows(app: &FilmcraftApp, filter: &str) -> Vec<Row> {
 
 /// The Audio Plug-ins folder's rescan row runs this command.
 const PLUGIN_RESCAN: &str = "plugins.scan";
+
+/// Rescans the plug-in folders on a background job (the Rescan row and Settings' Rescan button):
+/// the window keeps drawing, the status line says what is happening, and the lists update when
+/// the scan publishes ([`poll_plugin_scan`]).
+pub(crate) fn rescan_plugins(app: &mut FilmcraftApp) {
+    if filmcraft_engine::audio_plugins::scanning() {
+        app.ui.status = tl!("The plug-in folders are being scanned already.").to_string();
+        return;
+    }
+    match app.session.execute(PLUGIN_RESCAN, json!({"background": true})) {
+        Ok(v) => {
+            app.ui.plugin_scan_job = v["job"].as_u64();
+            app.ui.status = tl!("Scanning the audio plug-in folders…").to_string();
+        }
+        Err(e) => app.ui.status = e.to_string(),
+    }
+}
+
+/// After the panels in every pass: when the scan a Rescan button started has ended, says what it
+/// found (or why it failed), and keeps the window drawing while it runs.
+pub(crate) fn poll_plugin_scan(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(id) = app.ui.plugin_scan_job else { return };
+    let Some(job) = app.session.jobs.iter().find(|j| j.id == id) else {
+        app.ui.plugin_scan_job = None;
+        return;
+    };
+    let progress = &job.progress;
+    if !progress.finished.load(std::sync::atomic::Ordering::Acquire) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        return;
+    }
+    let error = progress.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    app.ui.status = match error {
+        Some(e) => tlf!("The plug-in scan failed: {error}", error = e),
+        None => {
+            let scan = filmcraft_engine::audio_plugins::last_scan();
+            match scan.failures.len() {
+                0 => tlf!("Audio plug-ins found: {n}.", n = scan.plugins.len()),
+                failed => tlf!("Audio plug-ins found: {n}; {failed} plug-in file(s) could not be read.", n = scan.plugins.len(), failed),
+            }
+        }
+    };
+    app.ui.plugin_scan_job = None;
+}
 
 fn payload(kind: &RowKind) -> Option<crate::drag::DragPayload> {
     match kind {
@@ -271,7 +321,10 @@ fn activate(app: &mut FilmcraftApp, ctx: &egui::Context, kind: &RowKind) {
             super::presets::run(app, ctx, "presets.apply", name);
             None
         }
-        RowKind::Action(cmd) if cmd == PLUGIN_RESCAN => Some((PLUGIN_RESCAN, json!({}))),
+        RowKind::Action(cmd) if cmd == PLUGIN_RESCAN => {
+            rescan_plugins(app);
+            None
+        }
         RowKind::Action(cmd) => {
             super::presets::run(app, ctx, cmd, "");
             None
@@ -364,11 +417,7 @@ fn set_folder_open(app: &mut FilmcraftApp, key: &str, open: bool) {
 
 fn pick_row(app: &mut FilmcraftApp, ctx: &egui::Context, key: &RowKind, filter: &str) {
     match key {
-        RowKind::Action(cmd) if cmd == PLUGIN_RESCAN => {
-            if let Err(e) = app.session.execute(PLUGIN_RESCAN, json!({})) {
-                app.ui.status = e.to_string();
-            }
-        }
+        RowKind::Action(cmd) if cmd == PLUGIN_RESCAN => rescan_plugins(app),
         RowKind::Action(cmd) => super::presets::run(app, ctx, cmd, ""),
         RowKind::Folder(key, _) if filter.is_empty() => set_folder_open(app, key, !is_open(app, key, filter)),
         _ => {}

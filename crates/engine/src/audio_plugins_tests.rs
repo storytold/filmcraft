@@ -149,3 +149,27 @@ fn a_project_keeps_its_plugin_where_it_is_not_installed() {
     let listed = s.execute("plugins.list", json!({})).unwrap();
     assert_eq!(listed["missing"][0]["effect"], "plugin:clap:test.engine-gain", "{listed}");
 }
+
+#[test]
+fn a_background_scan_is_a_job_that_lists_what_it_found_when_it_ends() {
+    let _turn = turn();
+    let mut s = demo();
+    let started = s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}], "background": true})).unwrap();
+    let id = started["job"].as_u64().expect("a job id");
+    let job = s.jobs.iter().find(|j| j.id == id).expect("listed with the jobs").clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !job.progress.finished.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(std::time::Instant::now() < deadline, "the scan ends");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(job.progress.error.lock().unwrap().is_none());
+    assert_eq!(job.progress.status.lock().unwrap().as_str(), "Audio plug-ins found: 1.");
+    assert!(filmcraft_project::plugin::is_scanned("plugin:clap:test.engine-gain"));
+    // the turn is given back when the job ends
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while crate::audio_plugins::scanning() {
+        assert!(std::time::Instant::now() < deadline, "the scan lets go");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(s.execute("plugins.scan", json!({"folders": [], "background": false})).is_ok(), "a waiting scan runs after it");
+}

@@ -677,11 +677,19 @@ impl<'a> SettingsModel<'a> {
             return false;
         }
         let mut clicked = false;
-        craft::ui::form::Field::new(UiLabel::from(tl!("Plug-in folders").to_string())).show(ui, |ui, _| {
-            clicked = Button::new(UiLabel::from(tl!("Rescan").to_string())).automation_key("settings.plugins.rescan").show(ui).clicked();
+        let scanning = filmcraft_engine::audio_plugins::scanning();
+        // the row's caption names the button, so it starts with the button's text (AGENTS.md rule 21); while a scan
+        // runs the button is off and the line below says so
+        craft::ui::form::Field::new(UiLabel::from(tl!("Rescan plug-in folders").to_string())).show(ui, |ui, _| {
+            clicked = Button::new(UiLabel::from(tl!("Rescan").to_string())).enabled(!scanning).automation_key("settings.plugins.rescan").show(ui).clicked();
         });
-        if clicked && let Err(e) = self.app.session.execute("plugins.scan", json!({})) {
-            self.app.ui.status = e.to_string();
+        if clicked {
+            crate::panels::effects::rescan_plugins(self.app);
+        }
+        if scanning {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            text_line(ui, tl!("Scanning the audio plug-in folders…"));
+            return false;
         }
         let found = filmcraft_project::plugin::scanned();
         let scan = filmcraft_engine::audio_plugins::last_scan();
@@ -691,16 +699,25 @@ impl<'a> SettingsModel<'a> {
         }
         let count = |f: filmcraft_project::plugin::PluginFormat| found.iter().filter(|d| d.format == f).count();
         use filmcraft_project::plugin::PluginFormat as F;
-        text_line(
-            ui,
-            &tlf!(
+        let line = if filmcraft_engine::audio_plugins::formats().contains(&F::AudioUnit) {
+            tlf!(
+                "Audio plug-ins found: {total} (VST3 {vst3}, CLAP {clap}, LV2 {lv2}, Audio Units {au}).",
+                total = found.len(),
+                vst3 = count(F::Vst3),
+                clap = count(F::Clap),
+                lv2 = count(F::Lv2),
+                au = count(F::AudioUnit)
+            )
+        } else {
+            tlf!(
                 "Audio plug-ins found: {total} (VST3 {vst3}, CLAP {clap}, LV2 {lv2}).",
                 total = found.len(),
                 vst3 = count(F::Vst3),
                 clap = count(F::Clap),
                 lv2 = count(F::Lv2)
-            ),
-        );
+            )
+        };
+        text_line(ui, &line);
         if !scan.failures.is_empty() {
             text_line(ui, &tlf!("{n} plug-in file(s) could not be read; see the log for why.", n = scan.failures.len()));
         }
