@@ -404,7 +404,8 @@ fn a_saved_scan_entry_that_does_not_name_the_same_library_here_is_not_used() {
     let dir = tmp.path().to_path_buf();
     let real = dir.join("real.clap");
     std::fs::write(&real, b"").unwrap();
-    let real = std::fs::canonicalize(&real).unwrap();
+    // the form the scan saves (Windows: absolute, not the `\\?\` form `canonicalize` gives)
+    let real = if cfg!(windows) { std::path::absolute(&real).unwrap() } else { std::fs::canonicalize(&real).unwrap() };
     let mut here = gain(&real.to_string_lossy());
     here.uid = "test.here".into();
     let mut relative = gain("plugins/gain.clap");
