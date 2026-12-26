@@ -77,6 +77,11 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
                     let name = file_name(&version.path);
                     return Err(bad(COMMAND, format!("{name} or a file beside it is there already and a bin export replaces no file; choose another number")));
                 }
+                // a bin export that did not finish keeps its name for a retry
+                if claims.is_reserved(&project, sequence, &settings, &version.path) {
+                    let name = file_name(&version.path);
+                    return Err(bad(COMMAND, format!("another queued export writes {name}; choose another number")));
+                }
                 settings.path.clone_from(&version.path);
                 claims.add(&project, sequence, &settings);
                 Some(version)

@@ -2795,6 +2795,17 @@ fn a_bin_export_follows_the_version_number_setting() {
         assert!(refused.is_err(), "{extra}: {refused:?}");
         assert_eq!(queue(&mut s), Vec::<Value>::new(), "{extra}");
     }
+
+    // a cancelled item keeps its typed name for a retry, so the same number is refused
+    let bin = s.execute("file.newBin", json!({"name": "One"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Solo", "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    let typed = json!({"bin": bin, "path": dir.0, "format": "wav", "versionNumber": 5});
+    let added = s.execute("export.queue.addBin", typed.clone()).unwrap();
+    assert_eq!(versions(&added), [("Solo".to_string(), Some(5))], "{added}");
+    s.execute("export.queue.cancel", json!({"id": added["added"][0]})).unwrap();
+    let refused = s.execute("export.queue.addBin", typed);
+    assert!(refused.as_ref().is_err_and(|error| error.to_string().contains("another queued export writes Solo_r5.wav")), "{refused:?}");
+    assert_eq!(queue(&mut s).len(), 1);
 }
 
 /// Settings ▸ Media ▸ "Add version number to export file names": names the app picks itself (no

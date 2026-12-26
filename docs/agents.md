@@ -338,7 +338,8 @@ Pass `start: true` to start the queue immediately and `wait: true` to wait for i
 lists new queue IDs in `added` and gives the ID and reason of each skipped entry in `skipped`,
 with its `name` when the item still exists. The app names every file, so with the `media.exportVersionNumber`
 setting on each name gets the next free version ending; `versionNumber` decides over the setting as for
-`export.queue.add`, but a typed number whose file is there is refused, because a bin export replaces no file.
+`export.queue.add`, but a typed number whose file is there is refused, because a bin export replaces no file. So is
+one that a bin export in the queue holds, also a cancelled or failed one.
 A retry of a versioned bin export whose name is taken gets the next free number.
 Unrenderable and empty bins return an error. For media clips and subclips,
 `sourceItem` is the item's ID in the Project tree and `sequence` is the ID used in the export snapshot.
