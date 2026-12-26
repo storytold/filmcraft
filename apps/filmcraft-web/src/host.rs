@@ -195,7 +195,12 @@ impl Bridge {
 
     /// The host's project opened: the host has this file as the document, so a Save of it goes
     /// out under its own name (`saveAs: false`).
+    ///
+    /// A save of this file that failed earlier holds bytes older than the project just opened, so
+    /// it is dropped instead of retried over them; retries for other files stay queued.
     fn opened_document(&self, path: &str) {
+        let mut unused = 0usize;
+        retire_older_saves(&mut self.saves.pending.borrow_mut(), path, &mut unused);
         *self.saves.host_document.borrow_mut() = Some(path.to_string());
     }
 
