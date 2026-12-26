@@ -136,7 +136,7 @@ agent-hours to close the area to Premiere, sequential.
 | Performance (beyond hardware) | ~55% | 60–120 | [performance.md](performance.md) |
 | Stability | ~45% | 60–120 | [gaps.md](gaps.md#g4-crashes-at-start-up-and-no-macos-test-ci-on-pull-requests) |
 | Platforms | ~60% | 50–90 | [gaps.md](gaps.md#g9-windows-and-linux-at-run-time) |
-| Plugins and ecosystem | ~5% | 200–400 | [gaps.md](gaps.md#g11-no-plugin-hosting) |
+| Plugins and ecosystem | ~15% | 170–360 | [gaps.md](gaps.md#g11-plugin-hosting-is-audio-effects-only) |
 | AI features | ~25% | 150–300 | [gaps.md](gaps.md#g12-ai-features) |
 | **Total** | **~56%** | **~1,550–2,750** | |
 
@@ -164,8 +164,10 @@ Evidence for the cross-cutting rows:
   tar) and FreeBSD; Linux is something Premiere doesn't run on at all. Runtime testing is still
   mostly macOS; Windows and Linux reports dominate the issue list. The web build runs but its shell
   is incomplete. No mobile.
-- **Plugins ~5%.** No VST3 / Audio Units, no OpenFX, no Premiere / After Effects plug-in API, no
-  UXP panels (#325). Needs an owner decision (FFI). MCP, CLI and the control channel are ahead of
+- **Plugins ~15%.** VST3, CLAP and LV2 audio effects are hosted, and Audio Units on macOS
+  (compile-checked, not yet run with real plug-ins; #7198); no plug-in editor windows or saved
+  plug-in state, no OpenFX, no Premiere / After Effects plug-in API, no UXP panels (#325). The FFI
+  needs the owner's decision on ADR 0003. MCP, CLI and the control channel are ahead of
   Premiere's scripting.
 - **AI ~25%.** Speech to text (local Whisper, model downloaded on first use); text-to-speech
   narration with Kokoro-82M landed 10-10 (#278, beyond Premiere); scene edit detection; Enhance
@@ -361,6 +363,7 @@ control surfaces), and validation in Avid Media Composer / Pro Tools.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | Plugins: audio effect hosting (VST3, CLAP, LV2, Audio Units on macOS; #7198), ~5% → ~15% and 200–400 h → 170–360 h as in ROADMAP.md; the weighted totals are not re-computed |
 | 2026-10-12 | minor | Outdated entries corrected from merged work: AVI import (#650) and E-AC-3 decode (#647, via #788) removed from the failing lists; VP8 WebM decodes (#432, via #1064); localization "4 of 12" now 9 of 12 (localization-parity.md); scores and hours not re-measured |
 | 2026-10-24 | minor | Performance: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
 | 2026-10-10 | minor | Readiness table: hours to ~95% for each audience (full ~1,450–2,600, mainstream ~500–850, essentials ~180–350); full number confirmed as an additive weighted sum (no change) |

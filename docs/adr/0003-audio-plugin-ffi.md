@@ -1,6 +1,6 @@
 # ADR 0003: `unsafe` audio plug-in FFI in `crates/plugin-host`
 
-- **Status:** proposed (needs the project owner's decision; [gaps.md G11](../gaps.md#g11-no-plugin-hosting))
+- **Status:** proposed (needs the project owner's decision; [gaps.md G11](../gaps.md#g11-plugin-hosting-is-audio-effects-only))
 - **Issues:** #1699 (VST3), #5411 (LV2)
 
 ## Context

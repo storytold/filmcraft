@@ -26,7 +26,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | G8 | UI fidelity: monitor handles, Effect Controls, docking | UI / UX | partly | 120–200 h |
 | G9 | Windows and Linux at run time | platforms | partly | 50–90 h |
 | G10 | Container and codec gaps on import | file format, codec | partly | 120–200 h |
-| G11 | No plugin hosting | ecosystem | no | 200–400 h |
+| G11 | Plugin hosting is audio effects only | ecosystem | no | 170–360 h |
 | G12 | AI features | AI | no | 150–300 h |
 | G13 | Delivery formats | file format | no | 60–110 h |
 | G14 | Localization: 3 of the 12 key languages missing | localization | no | 150–230 h |
@@ -254,7 +254,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Have:** AVI / OpenDML import (#598; Motion JPEG, H.264, HEVC, uncompressed video; PCM, MP3,
   MP2, AC-3 audio) and FLAC audio in MP4 / MOV (#603; the decoder gets its STREAMINFO from `dfLa`).
 
-## G11. No plugin hosting
+## G11. Plugin hosting is audio effects only
 
 - **Have:** VST3, CLAP and LV2 audio effects on clips, in playback and export, and Audio Units
   on macOS (compile-checked, not yet run): found in the standard plug-in folders (Settings ▸
@@ -420,6 +420,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | G11: VST3, CLAP and LV2 audio effects (and Audio Units on macOS, compile-checked) are hosted (#7198); renamed from "No plugin hosting" (links updated); left: editor windows, saved plug-in state, out-of-process scanning, OpenFX and the Adobe plug-in APIs; estimate 200–400 h to 170–360 h |
 | 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
 | 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |
