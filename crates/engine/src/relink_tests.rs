@@ -432,6 +432,25 @@ fn relinking_to_another_aspect_ratio_scales_the_anchor_per_axis_through_subclips
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// Replace Footage links the clip to another file as Link Media does, but the undo step names the
+// command the editor ran, not Link Media.
+#[test]
+fn replace_footage_undo_is_named_for_the_command() {
+    let root = tmp_dir("replace-footage-undo");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    s.execute("media.replaceFootage", json!({"item": items[0].0, "path": b.to_string_lossy()})).unwrap();
+    let replaced = s.execute("edit.undo", json!({})).unwrap()["undone"].clone();
+    let forced = json!({"item": items[0].0, "path": b.to_string_lossy(), "force": true, "relinkOthers": false});
+    s.execute("media.relink", forced).unwrap();
+    let linked = s.execute("edit.undo", json!({})).unwrap()["undone"].clone();
+    assert_eq!(replaced, json!("Replace Footage"));
+    assert_eq!(linked, json!("Link Media"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn make_offline_shows_the_slate_until_relinked() {
     let root = tmp_dir("relink-offline");

@@ -575,6 +575,11 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
 
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
 pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
+    relink_as(s, p, "Link Media")
+}
+
+/// [`relink`] as one undo step named `label`, the name of the command that asked for it.
+fn relink_as(s: &mut Session, p: &Value, label: &str) -> Result<Value> {
     let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.relink", "need `item`"))?;
     let path = str_p(p, "path").ok_or_else(|| bad("media.relink", "need `path`"))?.to_string();
     let force = bool_p(p, "force").unwrap_or(false);
@@ -615,7 +620,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
-    let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
+    let rows = apply(s, plans, o.align_timecode, confirmed_item, label)?;
     Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
@@ -924,7 +929,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 let mut q = p.clone();
                 q["force"] = json!(true);
                 q["relinkOthers"] = json!(false);
-                relink(s, &q)
+                relink_as(s, &q, "Replace Footage")
             },
             journal: true,
             named: crate::commands::NamedKeys::NONE,
