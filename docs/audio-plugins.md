@@ -97,9 +97,15 @@ attempt found is reported. When the latency changes again during that second att
 is kept but may be out of sync: the export warns of it and Render Audio does not save it.
 
 A plug-in binary replaced on disk while FilmCraft runs (an update) is not loaded again (plug-in
-code is never unloaded): a rescan reports it with "restart FilmCraft to use the new version". The
-audio previews of a mix with plug-ins also follow the plug-ins' files (their sizes and times), so
-a preview an old version made is not taken for the new one's.
+code is never unloaded): FilmCraft asks to "restart FilmCraft to use the new version". For VST3
+and CLAP a rescan says so; for LV2, whose rescan reads only the bundle's description, the
+plug-in says so when it is next started (it is then reported as not run). The audio previews of a
+mix with plug-ins are keyed on each plug-in's executable as this run of FilmCraft runs it (the
+copy loaded, else the file on disk: its size and time) and on the bundle's other files (at most
+64 of them), so a preview an old version made is not taken for the new one's. Audio Units are
+the exception: the system resolves them, so only what the unit says of itself (its version among
+it) is in the key, and a preview made before an update that keeps that can still be used; delete
+the audio previews after such an update.
 
 ## Automation
 

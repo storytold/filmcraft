@@ -32,6 +32,10 @@ static CHANGE_LATENCY_TO: std::sync::atomic::AtomicUsize = std::sync::atomic::At
 /// its settling one, and takes one off this.
 static GROW_LATENCY_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// While set, a stand-in gain below -10 dB has 480 samples of latency (none above), as a
+/// look-ahead setting brings.
+static LATENCY_BELOW_MINUS_10: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// While set, stand-in gains leave their blocks unprocessed (failed blocks, not for good).
 static DRY_BLOCKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -52,7 +56,14 @@ impl PluginInstance for Gain {
     fn set_param(&mut self, index: usize, value: f64) {
         if index == 0 {
             self.0 = value as f32;
+            if LATENCY_BELOW_MINUS_10.load(std::sync::atomic::Ordering::SeqCst) {
+                let to = if value < -10.0 { 480 } else { 0 };
+                self.1.iter_mut().for_each(|l| l.resize(to, 0.0));
+            }
         }
+    }
+    fn output_channels(&self) -> usize {
+        2 // stereo
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let k = 10f32.powf(self.0 / 20.0);
@@ -777,5 +788,68 @@ fn a_latency_that_changes_again_in_the_retry_is_reported_out_of_sync() {
         assert!(told.iter().any(|(k, w)| k.starts_with(filmcraft_render::plugins::OUT_OF_SYNC) && w.contains("out of sync")), "on_track {on_track}: {told:?}");
         let warnings = crate::audio_plugins::export_warnings(&told);
         assert!(warnings.iter().any(|w| w.contains("out of sync") && !w.contains("did not run")), "{warnings:?}");
+    }
+}
+
+#[test]
+fn a_stereo_plugin_refused_on_surround_for_its_latency_runs_once_its_values_drop_it() {
+    let _turn = turn();
+    let mut s = demo();
+    s.execute("plugins.scan", json!({"folders": [{"format": "clap", "path": "/plugins/with-gain"}]})).unwrap();
+    let id = "plugin:clap:test.engine-gain";
+    let seq = s.state.active_sequence.unwrap();
+    LATENCY_BELOW_MINUS_10.store(true, std::sync::atomic::Ordering::SeqCst);
+    // (cleared even when an assertion fails, so the next test's stand-ins are not affected)
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            LATENCY_BELOW_MINUS_10.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _clear = Clear;
+    for on_track in [false, true] {
+        let mut p = (*s.project).clone();
+        let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+        t.channels = filmcraft_project::AudioChannels::Surround51;
+        let mut fx = filmcraft_project::find_effect(id).unwrap().instance();
+        fx.params.get_mut("0").unwrap().value = filmcraft_project::ParamValue::Float(-12.0);
+        if on_track {
+            t.effects.push(fx);
+        } else {
+            t.items[0].effects.push(fx);
+        }
+        let mut project = Arc::new(p);
+        let rms =
+            |b: &[Vec<f32>]| (b.iter().flatten().map(|v| f64::from(*v).powi(2)).sum::<f64>() / b.iter().map(Vec::len).sum::<usize>().max(1) as f64).sqrt();
+        // its latency at -12 dB, on 5.1 audio it writes two channels of: passes through, said so
+        let provider = s.media.provider(project.clone(), s.services.clone()).recording();
+        let refused = filmcraft_render::audio::mix_sequence(&project, project.sequence(seq).unwrap(), 48_000, 4_096, &provider).channels;
+        let told = provider.plugins_passed_through();
+        assert!(told.iter().any(|(_, w)| w.contains("fewer channels")), "on_track {on_track}: {told:?}");
+        // -6 dB brings no latency: the same mix, its values changed, runs it
+        let q = Arc::make_mut(&mut project).sequence_mut(seq).unwrap();
+        let t = &mut q.audio_tracks[0];
+        let fx = if on_track { t.effects.last_mut() } else { t.items[0].effects.last_mut() }.unwrap();
+        fx.params.get_mut("0").unwrap().value = filmcraft_project::ParamValue::Float(-6.0);
+        let provider = s.media.provider(project.clone(), s.services.clone()).recording();
+        let runs = filmcraft_render::audio::mix_sequence(&project, project.sequence(seq).unwrap(), 48_000 + 4_096, 4_096, &provider).channels;
+        let told = provider.plugins_passed_through();
+        assert!(told.is_empty(), "on_track {on_track}: {told:?}");
+        let dry = {
+            let mut p = (*project).clone();
+            let t = &mut p.sequence_mut(seq).unwrap().audio_tracks[0];
+            if on_track {
+                t.effects.pop();
+            } else {
+                t.items[0].effects.pop();
+            }
+            let p = Arc::new(p);
+            let provider = s.media.provider(p.clone(), s.services.clone());
+            filmcraft_render::audio::mix_sequence(&p, p.sequence(seq).unwrap(), 48_000 + 4_096, 4_096, &provider).channels
+        };
+        assert!(rms(&dry) > 1e-3, "the demo has sound there");
+        let drop = 20.0 * (rms(&dry) / rms(&runs)).log10();
+        assert!(drop > 1.0, "on_track {on_track}: it runs at -6 dB (a {drop:.2} dB drop)");
+        assert!(rms(&refused) > 1e-3);
     }
 }
