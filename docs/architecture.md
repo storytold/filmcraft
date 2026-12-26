@@ -732,7 +732,9 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
 - **Render.** `render::item_layer` renders a multi-camera clip's angle track only
   (`render_seq_tracks`); `render::audio` mixes the nested source with only the audible tracks
   (`Sequence::with_angle_audio`). Nested audio now plays at all (it was skipped when the nest had
-  no media source) and is limited to the clip's range. `render::multicam::render_grid_page` renders
+  no media source) and is limited to the clip's range. A Timeline clip's waveform is of the same
+  tracks: `ui-egui` keeps one peak list for a source that plays camera 1 or all cameras and one per
+  angle when it switches audio (`waveforms::stream_of`). `render::multicam::render_grid_page` renders
   one page of the shown angles at the cell scale in parallel (rayon) and tiles them: the
   Multi-Camera view is one frame job (`frames::Target::MulticamGrid(source, layout, page)`),
   prefetched while playing like the program. Only the page's angles are decoded.

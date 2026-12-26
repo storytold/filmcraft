@@ -353,7 +353,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         if tr.kind == TrackKind::Audio
             && app.ui.timeline.show_waveforms
             && w > 3.0
-            && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
+            && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, waveforms::stream_of(&app.session.project, it))
         {
             waveforms::paint(app, cx, face, visible, it, peaks, previewed.is_some());
         }

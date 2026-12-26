@@ -36,7 +36,8 @@ pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
 pub(crate) use probe::{hit_json, locate};
 pub(crate) use waveforms::request_peaks;
 
-/// Waveform peaks are kept per audio stream: (item, index into the media's `audio_streams`).
+/// Waveform peaks are kept per audio stream: (item, index into the media's `audio_streams`). For a sequence the number
+/// is a way it can be heard instead (`waveforms::stream_of`); only a multi-camera source has more than one.
 pub type PeakKey = (ItemId, usize);
 
 /// Session state of the Timeline.
