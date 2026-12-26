@@ -1552,3 +1552,96 @@ fn speed_keys_that_cannot_reach_the_drop_move_part_way() {
         }
     }
 }
+
+/// Keys a tick apart dragged to either edge of a remapped clip are kept apart there without one
+/// leaving the clip: every key the move returns is on media the clip shows afterwards, and the drag
+/// still reaches the edge.
+#[test]
+fn keys_kept_apart_at_the_clip_edge_stay_on_the_clip() {
+    let mut off = Vec::new();
+    for reverse in [false, true] {
+        for interp in [Interpolation::Hold, Interpolation::Linear] {
+            for speeds in [(100.0, 800.0), (800.0, 100.0), (400.0, 10.0)] {
+                for moving in ["opacity", "speed and opacity", "speeds"] {
+                    for (by, copy) in [(-100 * S, false), (100 * S, false), (-100 * S, true), (100 * S, true)] {
+                        let what = format!("{moving}, reverse {reverse}, {interp:?} {speeds:?}, by {by}, copy {copy}");
+                        let mut s = Session::default();
+                        let (v, _) = one_clip(&mut s);
+                        if reverse {
+                            s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+                            s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+                        }
+                        ramp(&mut s, v, &[(speeds.0, 0), (speeds.1, 2 * S)], interp);
+                        // eight keys a tick apart, three frames inside the edge they are dragged to
+                        let frame = s.sequence_rate().frame_duration();
+                        let it = clip(&s, v);
+                        let near = if by < 0 { it.start + Tick(3 * frame.0) } else { it.end() - Tick(3 * frame.0) };
+                        let first = (it.moving_source_time_at(near) - it.source_in).0;
+                        let (name, param) = if moving == "speeds" { ("time_remap", "speed") } else { ("opacity", "opacity") };
+                        let group: Vec<(f64, i64)> = (0..8).map(|i| (if moving == "speeds" { speeds.1 } else { 50.0 }, first + i)).collect();
+                        put_keys(&mut s, v, name, param, &group, interp);
+                        let it = clip(&s, v);
+                        let (effect, times) = keys_of(&it, name, param);
+                        let mut refs: Vec<_> = times
+                            .iter()
+                            .filter(|t| group.iter().any(|(_, at)| it.source_in + Tick(*at) == **t))
+                            .map(|t| json!({"clip": v.0, "effect": effect, "param": param, "time": t}))
+                            .collect();
+                        assert_eq!(refs.len(), 8, "{what}");
+                        if moving == "speed and opacity" {
+                            let (effect, speed) = keys_of(&it, "time_remap", "speed");
+                            refs.push(json!({"clip": v.0, "effect": effect, "param": "speed", "time": speed[1]}));
+                        }
+                        let r = s.execute("effects.moveKeyframes", json!({"keyframes": refs, "delta": by, "copy": copy})).unwrap();
+                        let after = clip(&s, v);
+                        let shown = [after.start, after.end() - Tick(1)].map(|t| after.moving_source_time_at(t));
+                        let shown = shown[0].min(shown[1])..=shown[0].max(shown[1]);
+                        let mut to = std::collections::HashSet::new();
+                        for key in r["keyframes"].as_array().unwrap() {
+                            let time = Tick(key["time"].as_i64().unwrap());
+                            assert!(to.insert((key["param"].to_string(), time)), "{what}: two keys at {time:?}");
+                            assert!(
+                                keys_of(&after, if key["param"] == "speed" { "time_remap" } else { "opacity" }, key["param"].as_str().unwrap())
+                                    .1
+                                    .contains(&time),
+                                "{what}: no key at {time:?}"
+                            );
+                            if !shown.contains(&time) {
+                                off.push(format!("{what}: {time:?} is off the clip, {shown:?}"));
+                            }
+                        }
+                        if moving == "opacity" {
+                            let edge = if by < 0 { after.start } else { after.end() - frame };
+                            let key = Tick(r["keyframes"][0]["time"].as_i64().unwrap());
+                            assert!((after.timeline_time_of(key) - edge).0.abs() < frame.0 / 10, "{what}: stopped before the edge");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{} keys: {off:#?}", off.len());
+}
+
+/// A speed key dragged onto the edge of a clip whose length snaps to whole frames gets there, though
+/// the edge gives way by a tick for each tick the key does.
+#[test]
+fn a_speed_key_dragged_onto_a_snapping_edge_gets_there() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+    s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+    ramp(&mut s, v, &[(100.0, 0), (10.0, 2 * S)], Interpolation::Hold);
+    let frame = s.sequence_rate().frame_duration();
+    let it = clip(&s, v);
+    let near = (it.moving_source_time_at(it.end() - Tick(3 * frame.0)) - it.source_in).0;
+    put_keys(&mut s, v, "opacity", "opacity", &[(10.0, near), (11.0, near + 1)], Interpolation::Linear);
+    let r = move_keys(&mut s, v, &[("opacity", "opacity", 0), ("opacity", "opacity", 1), ("time_remap", "speed", 1)], -100 * S);
+    let it = clip(&s, v);
+    let last = it.moving_source_time_at(it.start);
+    for key in r["keyframes"].as_array().unwrap() {
+        assert!(key["time"].as_i64().unwrap() <= last.0, "{r}: past {last:?}");
+    }
+    let speed = it.timeline_time_of(keys_of(&it, "time_remap", "speed").1[1]);
+    assert!((speed - it.start).0 < frame.0 / 100, "stopped {} ticks before the edge", (speed - it.start).0);
+}
