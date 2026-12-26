@@ -801,10 +801,17 @@ mod tests {
             }
             let kept = render(&saved);
             if id == "analog_delay" {
-                // past the 100 ms ramp and before the first echo: only the dry signal
+                // First block: the constructor seeds the old dry 100%, so the first sample is
+                // the dry input before the ramp toward the saved value. Past the 100 ms ramp
+                // and before the first echo: only the dry signal.
+                assert_eq!(kept[0], 0.5, "the first sample starts from the old dry setting");
                 assert!((kept[6_000] + 0.05).abs() < 1e-6, "the saved 100% dry setting");
             }
             if id == "multitap_delay" {
+                // First block: no tap has echoed yet, so the first sample is the dry input
+                // scaled by the seeded mix (50%, unchanged by #6342). The first tap then
+                // echoes at the seeded 250 ms, not the new 500 ms default.
+                assert_eq!(kept[0], 0.25, "the first sample starts from the seeded mix");
                 assert!(kept[12_000] > 0.35, "the first tap still echoes at 250 ms");
             }
             assert_eq!(kept, render(&explicit), "{id}: a saved instance renders like main's old defaults");

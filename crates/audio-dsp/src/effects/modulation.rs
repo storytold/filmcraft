@@ -376,14 +376,20 @@ impl AnalogDelay {
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch],
             lp: vec![OnePole::default(); ch],
-            time: Smoothed::with_ms(1.0, sample_rate, 100.0),
+            // Smoothers start from the pre-#6342 defaults (dry 100, wet 40, delay 250 ms,
+            // feedback 40, trash 0), as on main. configured() then ramps them to the
+            // instance's saved or new values; only the values at the new PARAMS defaults
+            // are skipped by direct(), which is why the smoothers keep the old seeds.
+            time: Smoothed::with_ms(250.0 * 0.001 * sample_rate, sample_rate, 100.0),
             dry: sm(1.0),
-            wet: sm(0.0),
-            fb: sm(0.0),
+            wet: sm(0.4),
+            fb: sm(0.4),
             drive: sm(1.0),
             spread: sm(0.0),
         };
-        s.apply_params(true);
+        // Set the new targets without snapping: the smoothers stay at the old
+        // seeds and configured() ramps from them to the instance's values.
+        s.apply_params(false);
         s
     }
 
@@ -487,12 +493,24 @@ impl MultitapDelay {
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch * TAPS],
+            // Smoothers start from the pre-#6342 defaults (delays 250/500/750/1000 ms,
+            // levels -6/-9/-12/-15 dB, mix 50%), as on main. configured() then ramps them
+            // to the instance's saved or new values; only the values at the new PARAMS
+            // defaults are skipped by direct(), which is why the smoothers keep the old
+            // seeds while apply_params(true) sets the new targets.
             time: [tm(), tm(), tm(), tm()],
             fb: [sm(0.0), sm(0.0), sm(0.0), sm(0.0)],
-            level: [sm(0.0), sm(0.0), sm(0.0), sm(0.0)],
-            mix: sm(0.0),
+            level: [sm(db_to_gain(-6.0)), sm(db_to_gain(-9.0)), sm(db_to_gain(-12.0)), sm(db_to_gain(-15.0))],
+            mix: sm(0.5),
         };
-        s.apply_params(true);
+        // Snap the delay times to the old seeds, then set the new targets without
+        // snapping: the smoothers stay at the old seeds and configured() ramps
+        // from them to the instance's values.
+        for (k, ms) in [250.0, 500.0, 750.0, 1000.0].into_iter().enumerate() {
+            s.time[k].set(ms * 0.001 * sample_rate);
+        }
+        s.snap();
+        s.apply_params(false);
         s
     }
 
