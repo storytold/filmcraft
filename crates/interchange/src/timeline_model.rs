@@ -235,6 +235,27 @@ fn from_align(align: shared::TransitionAlign) -> film::TransitionAlign {
     }
 }
 fn to_track_item(item: &film::TrackItem) -> Result<shared::TrackItem, serde_json::Error> {
+    // Keep clip settings without a shared timeline field in the existing extension.
+    // Leave ordinary clips the same size as before.
+    let mut ext = serde_json::json!({"custom_label_color": item.custom_label_color});
+    if item.maintain_pitch {
+        ext["maintain_pitch"] = true.into();
+    }
+    if item.hold_filters {
+        ext["hold_filters"] = true.into();
+    }
+    if !item.time_interpolation.is_default() {
+        ext["time_interpolation"] = serde_json::to_value(item.time_interpolation)?;
+    }
+    if let Some(fields) = item.field_options {
+        ext["field_options"] = serde_json::to_value(fields)?;
+    }
+    if item.audio_stream != 0 {
+        ext["audio_stream"] = item.audio_stream.into();
+    }
+    if let Some(sound) = &item.essential {
+        ext["essential"] = serde_json::to_value(sound)?;
+    }
     Ok(shared::TrackItem {
         id: shared::ClipId(item.id.0),
         item: shared::ItemId(item.item.0),
@@ -254,7 +275,7 @@ fn to_track_item(item: &film::TrackItem) -> Result<shared::TrackItem, serde_json
         frame_hold: item.frame_hold,
         scale_to_frame: item.scale_to_frame,
         source_channels: item.source_channels.clone(),
-        ext: Some(serde_json::json!({"custom_label_color":item.custom_label_color}).to_string()),
+        ext: Some(ext.to_string()),
     })
 }
 fn to_transition(t: &film::Transition) -> Result<shared::Transition, serde_json::Error> {
@@ -299,6 +320,14 @@ fn from_track_item(item: &shared::TrackItem, kind: film::TrackKind, builder: &mu
     let mut out = builder.clip(film::ItemId(item.item.0), kind, &item.name, item.start, item.duration, item.source_in);
     if let Some(meta) = legacy_or_ext(&item.ext) {
         out.custom_label_color = meta.get("custom_label_color").and_then(|v| serde_json::from_value(v.clone()).ok());
+        out.maintain_pitch = meta.get("maintain_pitch").and_then(serde_json::Value::as_bool).unwrap_or(out.maintain_pitch);
+        out.hold_filters = meta.get("hold_filters").and_then(serde_json::Value::as_bool).unwrap_or(out.hold_filters);
+        if let Some(interpolation) = meta.get("time_interpolation").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+            out.time_interpolation = interpolation;
+        }
+        out.field_options = meta.get("field_options").and_then(|v| serde_json::from_value(v.clone()).ok());
+        out.audio_stream = meta.get("audio_stream").and_then(serde_json::Value::as_u64).and_then(|i| usize::try_from(i).ok()).unwrap_or(out.audio_stream);
+        out.essential = meta.get("essential").and_then(|v| serde_json::from_value(v.clone()).ok());
     }
     out.id = film::ClipId(item.id.0);
     out.item = film::ItemId(item.item.0);
@@ -926,6 +955,15 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     let imported = result.map_err(convert_error)?;
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     report_surround71(&imported.project, report);
+    // OTIO describes the source without opening it. A later relink can restore a missing
+    // stream, so keep the choice and warn instead of silently switching languages.
+    for seq in project.sequences().filter_map(|item| item.as_sequence()) {
+        for clip in seq.audio_tracks.iter().flat_map(|track| &track.items) {
+            if clip.audio_stream != 0 && project.resolve_media(clip.item).is_some_and(|(_, m, _)| clip.audio_stream >= m.info.audio_streams.len()) {
+                report.warn("The saved audio stream is missing from the OTIO media description. The clip may be silent until you relink the media.");
+            }
+        }
+    }
     for id in &imported.sequences {
         merge_otio_palette(&mut project, imported.project.items.get(id).and_then(|item| legacy_or_ext(&item.ext)).as_ref(), report);
     }
