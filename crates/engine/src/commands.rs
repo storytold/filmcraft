@@ -4066,8 +4066,7 @@ fn build() -> Vec<CommandSpec> {
                         // Stabilize press analyses again
                         e.analysis = None;
                     }
-                    // the parameter's definition (a mask's own parameters have none)
-                    let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
+                    let def = crate::masks::target_def(e, &pq, &pid);
                     // a choice takes its option name as well as its index, as transition parameters do
                     let val = match (def.map(|d| &d.kind), &val) {
                         (Some(filmcraft_project::ParamKind::Choice(opts)), Value::String(name)) => {
@@ -4710,14 +4709,20 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
-        // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
-        let range = if p.get("mask").is_none_or(Value::is_null) {
-            e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {
-                filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
-                _ => None,
-            })
-        } else {
-            None
+        // the parameter's hard range, as `effects.setParam` checks it
+        let range = crate::masks::target_def(e, p, &pid).and_then(|d| match d.kind {
+            filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
+            _ => None,
+        });
+        // `v` as a value of the kind of `like`, refused outside the range
+        let allowed = |like: &ParamValue, v: &Value| {
+            let v = json_to_param(like, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+            match (range, &v) {
+                (Some((min, max)), ParamValue::Float(x)) if !(min..=max).contains(x) => {
+                    Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")))
+                }
+                _ => Ok(v),
+            }
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
@@ -4737,13 +4742,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                     {
                         let key = &mut prm.keyframes[i];
                         if let Some(v) = value {
-                            let v = json_to_param(&key.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
-                            if let (Some((min, max)), ParamValue::Float(x)) = (range, &v)
-                                && !(min..=max).contains(x)
-                            {
-                                return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
-                            }
-                            key.value = v;
+                            key.value = allowed(&key.value, v)?;
                         }
                         if let Some(interp) = interp {
                             key.interp = interp;
@@ -4762,8 +4761,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 if let Some(i) = prm.keyframes.iter().position(|k| k.time == from) {
                     let mut k = prm.keyframes.remove(i);
                     k.time = to;
-                    if let Some(v) = p.get("value") {
-                        k.value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                    // a stored keyframe can be outside the range: moved in time, it keeps the value it has
+                    if let Some(v) = p.get("value")
+                        && json_to_param(&k.value, v).as_ref() != Some(&k.value)
+                    {
+                        k.value = allowed(&k.value, v)?;
                     }
                     prm.keyframes.retain(|x| x.time != to);
                     let at = prm.keyframes.partition_point(|x| x.time < to);
@@ -4774,7 +4776,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 let at = mtime.ok_or_else(|| bad("keyframe", "need `mediaTime`"))?;
                 let k = prm.keyframes.iter_mut().find(|k| k.time == at).ok_or_else(|| bad("keyframe", "no keyframe at that time"))?;
                 if let Some(v) = p.get("value") {
-                    k.value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                    k.value = allowed(&k.value, v)?;
                 }
                 if let Some(x) = f64_p(p, "inInfluence") {
                     k.in_influence = x.clamp(0.01, 1.0);

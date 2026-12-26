@@ -938,6 +938,110 @@ fn keyframe_drags_are_one_undo_step() {
     assert_eq!(level(&s), before);
 }
 
+/// `effects.setKeyframe`, and `effects.moveKeyframe` with a value, refuse a number outside the parameter's range as
+/// `effects.addKeyframe` does: nothing changes and no undo step is made.
+#[test]
+fn a_keyframe_is_not_set_outside_the_range() {
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    s.execute("effects.addKeyframe", json!({"clip":c,"effect":"opacity","param":"opacity","time":0,"value":40.0})).unwrap();
+    let keys = |s: &Session| {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+        it.effect("opacity").unwrap().params["opacity"].keyframes.clone()
+    };
+    let def = filmcraft_project::find_effect("opacity").unwrap().param("opacity").unwrap();
+    let filmcraft_project::ParamKind::Float { min, max, .. } = def.kind else { panic!("a range") };
+    let (was, steps) = (keys(&s), s.history.undo.len());
+    let at = was[0].time.0;
+    let key = |more: serde_json::Value| {
+        let mut p = json!({"clip":c,"effect":"opacity","param":"opacity","mediaTime":at});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    for value in [min - 1.0, max + 1.0] {
+        for (command, p) in [("effects.setKeyframe", key(json!({"value":value}))), ("effects.moveKeyframe", key(json!({"to":at + 1,"value":value})))] {
+            let refused = s.execute(command, p).expect_err(command).to_string();
+            assert!(refused.contains("must be between"), "{command} {value}: {refused}");
+        }
+    }
+    assert_eq!((keys(&s), s.history.undo.len()), (was, steps), "none of them changed anything");
+    s.execute("effects.setKeyframe", key(json!({"value":max}))).unwrap();
+    assert_eq!(keys(&s)[0].value, filmcraft_project::ParamValue::Float(max));
+}
+
+/// A stored project can hold a level past Volume's range. Such a keyframe still moves in time and keeps its level;
+/// a new level past the range is refused.
+#[test]
+fn a_keyframe_past_the_range_moves_in_time_and_keeps_its_level() {
+    let mut s = demo();
+    let c = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let level = |more: serde_json::Value| {
+        let mut p = json!({"clip":c,"effect":"volume","param":"level"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let keys = |s: &Session| -> Vec<(i64, f64)> {
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1;
+        it.effect("volume").unwrap().params["level"].keyframes.iter().map(|k| (k.time.0, k.value.as_f64().unwrap())).collect()
+    };
+    let second = Tick::from_seconds_f64(1.0).0;
+    for (time, value) in [(0, -6.0), (second, -9.0)] {
+        s.execute("effects.addKeyframe", level(json!({"time":time,"value":value}))).unwrap();
+    }
+    let (first, other) = (keys(&s)[0].0, keys(&s)[1].0);
+    let far = 40.0;
+    let seq = s.state.active_sequence.unwrap();
+    let (_, it) = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(filmcraft_project::ClipId(c)).unwrap();
+    it.effect_mut("volume").unwrap().param_mut("level").unwrap().keyframes[0].value = filmcraft_project::ParamValue::Float(far);
+    let was = keys(&s);
+
+    s.execute("effects.moveKeyframe", level(json!({"mediaTime":first,"to":first + 1,"value":far}))).unwrap();
+    assert_eq!(keys(&s), [(first + 1, far), was[1]]);
+    s.undo();
+
+    // its own level is no leave for a level still further out, nor for another keyframe
+    for (at, value) in [(first, far + 1.0), (other, far)] {
+        let refused = s.execute("effects.moveKeyframe", level(json!({"mediaTime":at,"to":at + 1,"value":value})));
+        assert!(refused.expect_err("out of range").to_string().contains("must be between"));
+    }
+    assert_eq!(keys(&s), was);
+}
+
+/// A mask's feather, opacity and expansion have a range too, and the commands that set them refuse a number outside it.
+#[test]
+fn a_masks_numbers_are_not_set_outside_their_range() {
+    let mut s = demo();
+    let c = clip_ids(&s, 0)[0];
+    s.execute("masks.add", json!({"clip":c,"effect":"opacity"})).unwrap();
+    let on = |param: &str, more: serde_json::Value| {
+        let mut p = json!({"clip":c,"effect":"opacity","mask":0,"param":param});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let mask = |s: &Session| s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(c)).unwrap().1.effect("opacity").unwrap().masks[0].clone();
+    let second = Tick::from_seconds_f64(1.0).0;
+    for def in filmcraft_project::mask::mask_param_defs() {
+        let filmcraft_project::ParamKind::Float { min, max, .. } = def.kind else { continue };
+        let param = def.id;
+        let key = s.execute("effects.addKeyframe", on(param, json!({"time":0}))).unwrap()["mediaTime"].as_i64().unwrap();
+        let (was, steps) = (mask(&s), s.history.undo.len());
+        for value in [min - 1.0, max + 1.0] {
+            for (command, more) in [
+                ("effects.setParam", json!({"value":value})),
+                ("effects.addKeyframe", json!({"time":second,"value":value})),
+                ("effects.setKeyframe", json!({"mediaTime":key,"value":value})),
+                ("effects.moveKeyframe", json!({"mediaTime":key,"to":key + 1,"value":value})),
+            ] {
+                let refused = s.execute(command, on(param, more)).expect_err(command).to_string();
+                assert!(refused.contains("must be between"), "{command} {param} {value}: {refused}");
+            }
+        }
+        assert_eq!((mask(&s), s.history.undo.len()), (was, steps), "{param}: none of them changed anything");
+        s.execute("effects.setKeyframe", on(param, json!({"mediaTime":key,"value":max}))).unwrap();
+        assert_eq!(mask(&s).param(param).unwrap().keyframes[0].value, filmcraft_project::ParamValue::Float(max), "{param}");
+    }
+}
+
 #[test]
 fn transitions_and_markers() {
     let mut s = demo();
