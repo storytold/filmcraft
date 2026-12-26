@@ -29,6 +29,7 @@ Design principles:
  L2  edit · codecs · interchange · captions · speech · tts · tts-text
  L1  frame · media · project · audio-dsp · text
  L0  foundation: time · geom · color · bitstream · testkit (dev-dependency only)
+     360 SDK bindings: mediasdk · metadatasdk (the Insta360 SDKs; stubs without them)
      codecs/containers: isobmff · matroska · cfb · dnx · dng · craft-media (avi · mpegts · mxf · ogg) · craft-video (h264 decoder and encoder · hevc · vp9 · av1 · mpeg2 · apv · prores decoder and encoder) · craft-audio (aac · ac3 · mpa · opus · flac · mp3 encoder)
 ```
 
@@ -51,6 +52,8 @@ and `filmcraft-cli`.
 | `craft-media` | shared | containers from [craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/media): ISO BMFF, Matroska, AVI / OpenDML, MPEG-2 transport and program streams, MXF (OP1a / OP-Atom demux and writer), and the Ogg demuxer with Ogg Opus timing and Vorbis headers |
 | `craft-video` | shared | video codecs from [craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/video): H.264, H.265 (Main / Main 10), VP9, AV1 and MPEG-2 / MPEG-1 decoders; APV decoder and encoder; ProRes decoder and encoder. They moved there from this repository; fixes, their READMEs and their conformance tests are in craft-libs |
 | `testkit` | L0 | test-only helpers, used only as a dev-dependency: ffmpeg/ffprobe discovery, fixture dirs, golden images ([testing.md](testing.md)) |
+| `mediasdk` | L0 | Insta360 MediaSDK bindings: a C++ shim behind a C ABI and safe Rust for the SDK's batch stitch (`insv` → equirectangular video: FlowState / DirectionLock, the four stitch types) and its media-file properties. Compiles the shim only when `INSTA360_MEDIASDK_DIR` points at an extracted package; otherwise a stub that reports `NotConfigured` |
+| `metadatasdk` | L0 | Insta360 MetaDataSDK bindings: the gyro, GPS and camera-identity streams an `.insv` carries (the FlowState input). Compiles the shim only when `INSTA360_METADATASDK_DIR` points at an extracted package; otherwise a stub |
 | `frame` | L1 | `VideoFrame` (planar YUV / RGBA8 / linear RGBA f32, colour metadata), `AudioBuffer` |
 | `media` | L1 | `MediaSource` trait, probing/openers, frame cache, generators, stills, image sequences, WAV / Broadcast WAV |
 | `project` | L1 | document model, effect definitions, keyframes |

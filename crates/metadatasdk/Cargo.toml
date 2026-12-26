@@ -1,0 +1,29 @@
+[package]
+name = "filmcraft-metadatasdk"
+description = "Bindings for the Insta360 MetaDataSDK: gyro, GPS, exposure and camera metadata parsed from 360 recordings (insv)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# The crate's whole job is the C ABI over the SDK's C++ classes, so `unsafe`
+# is allowed here instead of the workspace forbid (the same exception
+# `platform` carries, ADR 0001). The workspace clippy lints are repeated by
+# hand: a crate may override `lints` only as a whole, not piece by piece.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+needless_range_loop = "allow"
+type_complexity = "allow"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[build-dependencies]
+cc = "1"

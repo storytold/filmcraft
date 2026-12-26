@@ -4209,6 +4209,7 @@ dependencies = [
  "filmcraft-isobmff",
  "filmcraft-matroska",
  "filmcraft-media",
+ "filmcraft-mediasdk",
  "filmcraft-project",
  "filmcraft-render",
  "filmcraft-scopes",
@@ -4405,6 +4406,22 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "filmcraft-mediasdk"
+version = "0.21.1"
+dependencies = [
+ "cc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "filmcraft-metadatasdk"
+version = "0.21.1"
+dependencies = [
+ "cc",
  "thiserror 2.0.21",
 ]
 
