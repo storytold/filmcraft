@@ -356,7 +356,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "clip.360Output",
             "360 Output Size…",
             &["Clip", "360 Video"],
-            r#"{"clip":id?,"width":int,"height":int} (the Flat view's output in pixels; 0 in either half follows the fused frame's)"#,
+            r#"{"clip":id?,"width":int,"height":int (the Flat view's output in pixels; 0 in either half follows the fused frame's),"merge":bool|key?,"begin":bool?}"#,
             has_360,
             clip_360_output,
         ),
@@ -373,7 +373,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "clip.360Distortion",
             "360 Distortion…",
             &["Clip", "360 Video"],
-            r#"{"clip":id?,"maxAngleDeg":num} (the lens calibration's equidistant half-angle, clamped to 50–120°)"#,
+            r#"{"clip":id?,"maxAngleDeg":num,"merge":bool|key?,"begin":bool?} (the lens calibration's equidistant half-angle, clamped to 50–120°)"#,
             has_360,
             clip_360_distortion,
         ),
@@ -544,9 +544,13 @@ fn clip_360_output(s: &mut Session, p: &Value) -> Result<Value> {
     let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
     let w = checked_u32_p(p, "width", CMD)?.ok_or_else(|| bad(CMD, "need `width`"))?;
     let h = checked_u32_p(p, "height", CMD)?.ok_or_else(|| bad(CMD, "need `height`"))?;
+    let merge = merge_key_p(p, || format!("360Output:{}", c.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
     let at = time_p(s, p, "");
     let ph = s.playhead();
-    edit_view(s, CMD, None, c, at, ph, |v, _| {
+    edit_view(s, CMD, merge.as_deref(), c, at, ph, |v, _| {
         v.out_w = w;
         v.out_h = h;
         Ok(())
@@ -625,9 +629,13 @@ fn clip_360_distortion(s: &mut Session, p: &Value) -> Result<Value> {
     let c = clip_target(s, p).ok_or_else(|| bad(CMD, "need a 360 clip"))?;
     let a = f64_p(p, "maxAngleDeg").ok_or_else(|| bad(CMD, "need `maxAngleDeg`"))?;
     let a = (a as f32).clamp(insta360::MAX_ANGLE_DEG_MIN, insta360::MAX_ANGLE_DEG_MAX);
+    let merge = merge_key_p(p, || format!("360Distortion:{}", c.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
     let at = time_p(s, p, "");
     let ph = s.playhead();
-    edit_view(s, CMD, None, c, at, ph, |v, _| {
+    edit_view(s, CMD, merge.as_deref(), c, at, ph, |v, _| {
         v.calib_max_angle_deg = a;
         Ok(())
     })?;
