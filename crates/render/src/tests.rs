@@ -933,3 +933,78 @@ fn seeking_a_360_recording_shows_the_frame_asked_for() {
         assert!((c[0] - want).abs() < 0.01 && c[1] < 0.01 && c[2] < 0.01, "frame {f}: got {c:?}, want red {want}");
     }
 }
+
+// ── The clip's own view (phase 3): overrides the media's, keyed at clip time, resized output ────
+
+/// The clip's `insta360` replaces the media interpretation's: the same fused source, the clip
+/// reframed 180° behind the media's front-facing pose.
+#[test]
+fn a_clip_view_overrides_its_media_view() {
+    let (mut p, id, seq, map, _) = fused_setup(false);
+    let cid = place(&mut p, seq, 0, id, 0, 48);
+    p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.insta360 = Some(filmcraft_media::insta360::Insta360View { pose: Default::default() });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    assert!(img.get(32, 16)[0] > 0.9, "without a clip view the media's rules: front lens");
+
+    let clip = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(cid).unwrap();
+    clip.insta360 =
+        Some(filmcraft_project::Insta360Interpret { yaw: filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(180.0)), ..Default::default() });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    let c = img.get(32, 16);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "the clip's 180° view sees the rear lens: {c:?}");
+}
+
+/// Keyed clip angles are read at clip-relative time: the clip's first frame shows its t 0
+/// pose no matter where on the timeline it sits, and a second keyframe swings the view to the
+/// rear lens by its own clip time.
+#[test]
+fn a_clip_views_keyframes_read_at_clip_time() {
+    let (mut p, id, seq, map, _) = fused_setup(false);
+    let cid = place(&mut p, seq, 0, id, 12, 48);
+    let mut v = filmcraft_project::Insta360Interpret::default();
+    v.yaw.keyframes.push(filmcraft_project::Keyframe::new(Tick::ZERO, filmcraft_project::ParamValue::Float(0.0)));
+    v.yaw.keyframes.push(filmcraft_project::Keyframe::new(Tick(TICKS_PER_SECOND), filmcraft_project::ParamValue::Float(180.0)));
+    let clip = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(cid).unwrap();
+    let start = clip.start;
+    clip.insta360 = Some(v);
+
+    let img = render_sequence(&p, seq, start, RenderOptions::default(), &map);
+    assert!(img.get(32, 16)[0] > 0.9, "the clip's first frame shows its t 0 pose: front lens");
+    let img = render_sequence(&p, seq, start + Tick(TICKS_PER_SECOND), RenderOptions::default(), &map);
+    let c = img.get(32, 16);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "one second into the clip the keyed yaw reaches 180°: {c:?}");
+}
+
+/// The Flat view's output size becomes the canvas the view is reprojected into (the CPU path):
+/// `reproject_to` draws into a canvas of its own, and the end-to-end render still composites at
+/// the sequence's size with the resized view's picture.
+#[test]
+fn an_output_size_resizes_the_flat_view() {
+    // a fused picture as pixels: the front (red) half left, the rear (blue) half right
+    let (w, h) = (64usize, 32usize);
+    let mut px = Vec::with_capacity(w * h * 4);
+    for _ in 0..h {
+        for x in 0..w {
+            px.extend_from_slice(if x < w / 2 { &[1.0, 0.0, 0.0, 1.0][..] } else { &[0.0, 0.0, 1.0, 1.0][..] });
+        }
+    }
+    let src = Image { w, h, px };
+    let out = gpufx::reproject_to(&src, &insta360::ViewPose::default(), (128, 64));
+    assert_eq!((out.w, out.h), (128, 64), "the canvas is the output size");
+    let c = out.get(64, 32);
+    assert!(c[0] > 0.9 && c[2] < 0.1, "the resized canvas' centre sees the front lens: {c:?}");
+    let yaw180 = insta360::ViewPose { yaw: 180.0, ..Default::default() };
+    let out = gpufx::reproject_to(&src, &yaw180, (16, 8));
+    let c = out.get(8, 4);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "downsized and yawed: the rear lens {c:?}");
+
+    // end to end: the clip asks for a 128×64 Flat output; the sequence still composites 64×32
+    let (mut p, id, seq, map, _) = fused_setup(false);
+    let cid = place(&mut p, seq, 0, id, 0, 48);
+    let clip = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(cid).unwrap();
+    clip.insta360 = Some(filmcraft_project::Insta360Interpret { out_w: 128, out_h: 64, ..Default::default() });
+    let img = render_sequence(&p, seq, Tick(1000), RenderOptions::default(), &map);
+    assert_eq!((img.w, img.h), (64, 32), "the sequence size stands");
+    let c = img.get(32, 16);
+    assert!(c[0] > 0.9 && c[2] < 0.1, "the resized view's picture composites: {c:?}");
+}

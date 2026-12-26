@@ -322,8 +322,11 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
         }
-        // Insta360 reprojection: i1.x = equirect; p = yaw, pitch, roll, fov (degrees).
-        FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg } => out.push(step(OP_REPROJECT, [*equirect as u32, 0, 0, 0], &[*yaw, *pitch, *roll, *fov_deg])),
+        // Insta360 reprojection: i1.x = equirect; p0 = yaw, pitch, roll, fov (degrees);
+        // p1.x = the lens calibration half-angle (degrees).
+        FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg, max_angle_deg, .. } => {
+            out.push(step(OP_REPROJECT, [*equirect as u32, 0, 0, 0], &[*yaw, *pitch, *roll, *fov_deg, *max_angle_deg, 0.0, 0.0, 0.0]))
+        }
     }
     out
 }

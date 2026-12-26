@@ -21,6 +21,7 @@ mod marker_color;
 pub use marker_color::HexColor;
 mod marker_url;
 pub use marker_url::marker_web_url;
+pub mod insta360;
 pub mod mask;
 pub mod mixer;
 pub mod multicam;
@@ -41,6 +42,7 @@ pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, eff
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};
+pub use insta360::{HorizonLock, Insta360Interpret, StabMode};
 pub use keyframe::{Interpolation, Keyframe, Param, ParamValue};
 pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
@@ -551,6 +553,7 @@ impl Project {
             source_channels,
             audio_stream: 0,
             graphic: source_graphic.and_then(|sg| sg.meta.map(Box::new)),
+            insta360: None,
         })
     }
 

@@ -651,10 +651,12 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
 // circles), mirroring `insta360::fused_uv` operation by operation.
 
 const DEG: f32 = 0.017453292519943295;
-const MAX_ANGLE: f32 = 95.0 * DEG;
 
 // The fused-image pixel a reprojected pixel samples: i1.x = equirect;
-// p0 = (yaw, pitch, roll, fov) in degrees.
+// p0 = (yaw, pitch, roll, fov) in degrees; p1.x = the lens calibration half-angle in
+// degrees (the distortion control), clamped as the CPU's. The circles live in the
+// working image's own pixels and the source draw maps the fused frame onto the
+// working image, so the canvas may be any size.
 fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
     let s = size();
     let w = f32(s.x);
@@ -690,7 +692,8 @@ fn reproject_uv(pc: vec2<f32>) -> vec2<f32> {
     let cx = select(1.5 * h, 0.5 * h, front);
     let lx = select(-dir.x, dir.x, front);
     let theta = acos(clamp(select(-dir.z, dir.z, front), -1.0, 1.0));
-    let rr = theta / MAX_ANGLE;
+    let max = clamp(u.p1.x, 50.0, 120.0) * DEG;
+    let rr = theta / max;
     let phi = atan2(lx, dir.y);
     return vec2(cx + 0.5 * h * rr * sin(phi), 0.5 * h * (1.0 - rr * cos(phi)));
 }

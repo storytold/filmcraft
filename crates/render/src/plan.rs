@@ -533,7 +533,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     let ft = item.source_time_at(t);
     let mt = item.effect_time_at(t);
     // A 360 recording's view: the pose its dual fisheyes are reprojected through at this frame.
-    let view = crate::view_of(project, item.item, mt);
+    let view = crate::view_of(project, item, t);
     let (op, own) = crate::opacity_blend(item, mt);
     let bl = blend.unwrap_or(own);
     // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size)
@@ -626,7 +626,22 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             let (fw, fh) = upright(&frame);
             let n = crate::decimation(fw as f32, size.0 as f32 * want);
             let (lw, lh) = ((fw as usize / n).max(1), (fh as usize / n).max(1));
-            let px_scale = lw as f32 / size.0.max(1) as f32;
+            // A Flat view's output size is the canvas the picture is reprojected into; the stage
+            // (and every op after the reprojection) then runs at that size, and the placement
+            // matrix below scales from it as from any other layer size. Equirect fills the
+            // sequenced frame: the frame size stands.
+            let (sw, sh) = match view {
+                Some(pose)
+                    if matches!(pose.mode, filmcraft_media::insta360::ViewMode::Flat)
+                        && pose.out_w > 0
+                        && pose.out_h > 0
+                        && (pose.out_w as usize, pose.out_h as usize) != (lw, lh) =>
+                {
+                    (pose.out_w as usize, pose.out_h as usize)
+                }
+                _ => (lw, lh),
+            };
+            let px_scale = sw as f32 / size.0.max(1) as f32;
             let tc = "";
             let cx = crate::effects::FxCtx {
                 t: mt,
@@ -641,7 +656,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 frame_rate: seq.settings.frame_rate.as_f64(),
                 working: seq.settings.color.working,
             };
-            let evaluated: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
+            let evaluated: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, sw, sh).filter(FxOp::gpu_ok)).collect();
             if let Some(evaluated) = evaluated {
                 // the view first: everything else works on the picture the camera's view shows
                 let mut ops: Vec<FxOp> = Vec::new();
@@ -652,6 +667,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                         pitch: pose.pitch,
                         roll: pose.roll,
                         fov_deg: pose.fov_deg,
+                        max_angle_deg: pose.max_angle_deg,
+                        out_w: pose.out_w,
+                        out_h: pose.out_h,
                     };
                     if reproject.gpu_ok() {
                         ops.push(reproject);
@@ -661,7 +679,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                     .then_apply(&motion)
                     .then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
-                let fx = LayerFx { size: (lw as u32, lh as u32), decimation: n as u32, turns, ops };
+                let fx = LayerFx { size: (sw as u32, sh as u32), decimation: n as u32, turns, ops };
                 out.push(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
                 return true;
             }

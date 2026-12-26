@@ -579,11 +579,22 @@ pub(crate) fn item_layer(
     item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc, allow_region: false }).map(|l| l.into_full(w, h))
 }
 
-/// A 360 recording's view: the pose its dual fisheyes are reprojected through at media time
-/// `mt`, `None` for every item whose interpretation holds none (a subclip's view is its parent
-/// media's, as [`Project::resolve_media`] resolves it). Phase 4's keyframes live behind the same
-/// seam ([`insta360::Insta360View::pose_at`]).
-pub(crate) fn view_of(project: &Project, item: ItemId, mt: Tick) -> Option<insta360::ViewPose> {
+/// A 360 recording's view at timeline time `t`: the pose its dual fisheyes are reprojected
+/// through. A clip with its own `insta360` (per-clip, phase 3) answers through it, its angle
+/// parameters read at clip-relative time (`t - item.start`); otherwise the item's media
+/// interpretation does ([`Project::resolve_media`]), at the frame's media time — `None` for every
+/// item whose media holds no view (a subclip's view is its parent media's).
+pub(crate) fn view_of(project: &Project, item: &TrackItem, t: Tick) -> Option<insta360::ViewPose> {
+    if let Some(v) = &item.insta360 {
+        let rel = t - item.start;
+        return Some(v.pose_at(if rel < Tick::ZERO { Tick::ZERO } else { rel }));
+    }
+    view_of_media(project, item.item, item.effect_time_at(t))
+}
+
+/// The view of a bare media item (the Source monitor, tests): the media's own interpretation at
+/// media time `mt`.
+pub(crate) fn view_of_media(project: &Project, item: ItemId, mt: Tick) -> Option<insta360::ViewPose> {
     project.resolve_media(item)?.1.interpret.insta360.as_ref().map(|v| v.pose_at(mt))
 }
 
@@ -627,7 +638,7 @@ pub(crate) fn item_layer_ex(
     let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
     let pi = project.item(item.item)?;
     // A 360 recording's view: the pose its dual fisheyes are reprojected through at this frame.
-    let view = view_of(project, item.item, mt);
+    let view = view_of(project, item, t);
     if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
         let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
@@ -666,7 +677,14 @@ pub(crate) fn item_layer_ex(
     // A 360 recording: the fused dual-fisheye picture becomes the view it is reprojected through,
     // before any effect sees it.
     if let Some(pose) = view {
-        gpufx::reproject(&mut layer, &pose);
+        // A view's output size (Flat mode) becomes the canvas the view is reprojected into;
+        // the placement matrix below reads layer.w/h after this, so it follows on its own.
+        let (ow, oh) = (pose.out_w as usize, pose.out_h as usize);
+        if ow > 0 && oh > 0 && matches!(pose.mode, insta360::ViewMode::Flat) && (ow, oh) != (layer.w, layer.h) {
+            layer = gpufx::reproject_to(&layer, &pose, (ow, oh));
+        } else {
+            gpufx::reproject(&mut layer, &pose);
+        }
     }
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
     // layer px → source px → sequence px → output px
@@ -808,7 +826,7 @@ pub(crate) fn base_layer(
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
     let pi = project.item(item.item)?;
-    let view = view_of(project, item.item, mt);
+    let view = view_of(project, item, t);
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
             let (src, frame, n) = media_frame(item, t, sources, want, src_size, view)?;
@@ -918,7 +936,7 @@ pub fn render_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources
         ItemKind::Sequence(s) => Some(render_seq(project, s, t, RenderOptions { scale, ..Default::default() }, sources)),
         _ => {
             let src = sources.source(item)?;
-            let view = view_of(project, item, t);
+            let view = view_of_media(project, item, t);
             let request = FrameRequest::new(t, scale);
             let f = src.video_frame(if let Some(v) = view { request.with_view(v) } else { request }).ok()?;
             let full_w = src.info().video.as_ref().map_or(f.width, |v| v.width) as f32;

@@ -98,11 +98,30 @@ pub struct ViewPose {
     pub pitch: f32,
     pub roll: f32,
     pub fov_deg: f32,
+    /// The equidistant projection's half-angle the lenses are calibrated through (the
+    /// distortion control): the X3's 95°, clamped by the warp.
+    #[serde(default = "default_max_angle")]
+    pub max_angle_deg: f32,
+    /// The canvas a Flat view is reprojected into, `0` in either half following the fused
+    /// frame's own size.
+    #[serde(default)]
+    pub out_w: u32,
+    #[serde(default)]
+    pub out_h: u32,
 }
+
+fn default_max_angle() -> f32 {
+    MAX_ANGLE_DEG
+}
+
+/// The X3's equidistant half-angle in degrees, and the limits the warp clamps it to.
+pub const MAX_ANGLE_DEG: f32 = 95.0;
+pub const MAX_ANGLE_DEG_MIN: f32 = 50.0;
+pub const MAX_ANGLE_DEG_MAX: f32 = 120.0;
 
 impl Default for ViewPose {
     fn default() -> Self {
-        Self { mode: ViewMode::default(), yaw: 0.0, pitch: 0.0, roll: 0.0, fov_deg: 90.0 }
+        Self { mode: ViewMode::default(), yaw: 0.0, pitch: 0.0, roll: 0.0, fov_deg: 90.0, max_angle_deg: MAX_ANGLE_DEG, out_w: 0, out_h: 0 }
     }
 }
 
@@ -181,7 +200,8 @@ pub fn fused_uv(u: f32, v: f32, w: f32, h: f32, pose: &ViewPose) -> (f32, f32) {
     let front = dir[2] >= -1e-6;
     let (cx, lx) = if front { (0.5 * h, dir[0]) } else { (1.5 * h, -dir[0]) };
     let theta = if front { dir[2] } else { -dir[2] };
-    let r = theta.clamp(-1.0, 1.0).acos() / MAX_ANGLE;
+    let max = pose.max_angle_deg.clamp(MAX_ANGLE_DEG_MIN, MAX_ANGLE_DEG_MAX).to_radians();
+    let r = theta.clamp(-1.0, 1.0).acos() / max;
     let phi = lx.atan2(dir[1]);
     (cx + 0.5 * h * r * phi.sin(), 0.5 * h * (1.0 - r * phi.cos()))
 }
@@ -300,7 +320,7 @@ mod tests {
     fn every_ray_lands_inside_a_lens() {
         for mode in [ViewMode::Flat, ViewMode::Equirect] {
             for yaw in [0.0, 45.0, 90.0, 180.0, 270.0] {
-                let pose = ViewPose { mode, yaw, pitch: 20.0, roll: 10.0, fov_deg: 120.0 };
+                let pose = ViewPose { mode, yaw, pitch: 20.0, roll: 10.0, fov_deg: 120.0, ..Default::default() };
                 for i in 0..16 {
                     for j in 0..8 {
                         let (x, y) = fused_uv((i as f32 + 0.5) / 16.0, (j as f32 + 0.5) / 8.0, 64.0, 32.0, &pose);

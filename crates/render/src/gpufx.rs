@@ -230,6 +230,11 @@ pub enum FxOp {
         pitch: f32,
         roll: f32,
         fov_deg: f32,
+        /// The lens calibration half-angle in degrees (the distortion control).
+        max_angle_deg: f32,
+        /// The canvas a Flat view reprojects into; `0` in either half keeps the working size.
+        out_w: u32,
+        out_h: u32,
     },
 }
 
@@ -726,7 +731,7 @@ impl FxOp {
                     && fin(ht)
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
             }
-            FxOp::Reproject { yaw, pitch, roll, fov_deg, .. } => fin(&[*yaw, *pitch, *roll, *fov_deg]),
+            FxOp::Reproject { yaw, pitch, roll, fov_deg, max_angle_deg, .. } => fin(&[*yaw, *pitch, *roll, *fov_deg, *max_angle_deg]),
         }
     }
 
@@ -1136,15 +1141,23 @@ impl FxOp {
                     dec(v)
                 });
             }
-            FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg } => {
+            FxOp::Reproject { equirect, yaw, pitch, roll, fov_deg, max_angle_deg, out_w, out_h } => {
                 let pose = insta360::ViewPose {
                     mode: if *equirect { insta360::ViewMode::Equirect } else { insta360::ViewMode::Flat },
                     yaw: *yaw,
                     pitch: *pitch,
                     roll: *roll,
                     fov_deg: *fov_deg,
+                    max_angle_deg: *max_angle_deg,
+                    out_w: *out_w,
+                    out_h: *out_h,
                 };
-                reproject(img, &pose);
+                let (ow, oh) = (*out_w as usize, *out_h as usize);
+                if !*equirect && ow > 0 && oh > 0 && (img.w, img.h) != (ow, oh) {
+                    *img = reproject_to(img, &pose, (ow, oh));
+                } else {
+                    reproject(img, &pose);
+                }
             }
         }
     }
@@ -1163,6 +1176,23 @@ pub(crate) fn reproject(img: &mut Image, pose: &insta360::ViewPose) {
             row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear_clamped(sx, sy));
         }
     });
+}
+
+/// The same re-sample into a canvas of another size: `src` (the fused picture, or the working
+/// image at the fused frame's proportions) becomes an `out`-sized picture of the view. The
+/// view's fractions come from the canvas, the circles from `src`, so any canvas works — the
+/// output size of a Flat view.
+pub(crate) fn reproject_to(src: &Image, pose: &insta360::ViewPose, out: (usize, usize)) -> Image {
+    let (tw, th) = out;
+    let (sw, sh) = (src.w.max(1) as f32, src.h.max(1) as f32);
+    let mut img = Image::new(tw, th);
+    img.px.par_chunks_mut(tw * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..tw {
+            let (sx, sy) = insta360::fused_uv((x as f32 + 0.5) / tw.max(1) as f32, (y as f32 + 0.5) / th.max(1) as f32, sw, sh, pose);
+            row[x * 4..x * 4 + 4].copy_from_slice(&src.sample_bilinear_clamped(sx, sy));
+        }
+    });
+    img
 }
 
 /// Horizontal scale of the Color Grading vignette's coordinates for a Roundness of `vround`

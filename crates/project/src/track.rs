@@ -127,6 +127,12 @@ pub struct TrackItem {
     /// ([`GraphicMeta`]). Schema v12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphic: Option<Box<GraphicMeta>>,
+    /// 360 clips: the view their dual fisheyes are reprojected through, the view's angles as
+    /// parameters ([`Insta360Interpret`](super::insta360::Insta360Interpret)). Clips without
+    /// it reproject through their media's. Optional in every schema: a build that does not
+    /// know the field ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insta360: Option<super::insta360::Insta360Interpret>,
 }
 
 /// Time interpolation for speed-changed clips (Clip ▸ Video Options ▸ Time Interpolation).
