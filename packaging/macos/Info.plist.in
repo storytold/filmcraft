@@ -101,6 +101,11 @@
       </array>
       <key>UTTypeIconFile</key>
       <string>FilmCraftProject.icns</string>
+      <key>UTTypeIcons</key>
+      <dict>
+        <key>UTTypeIconName</key>
+        <string>FilmCraftProject</string>
+      </dict>
       <key>UTTypeTagSpecification</key>
       <dict>
         <key>public.filename-extension</key>
