@@ -11,7 +11,7 @@ use filmcraft_project::{
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 
-use crate::mixer::{LiveMix, balance, graph_latency, mix_graph, pan_law_mono};
+use crate::mixer::{LiveMix, MixError, balance, graph_latency, mix_graph, mix_graph_checked, pan_law_mono};
 use crate::{SourceMap, mixer};
 
 #[path = "../tests/support/mixer.rs"]
@@ -804,6 +804,49 @@ fn a_nest_trimmed_in_starts_later_in_its_sequence() {
     let start = 48_000;
     let mix = mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None);
     assert!(worst(&mix, start, 8, |t| tone.at(t + 3.0)) < 0.01);
+}
+
+/// The reference Flanger adds 21 ms where the classic model added none: a chain that is
+/// admissible with the classic model is refused once the reference model is enabled, and
+/// the checked mix reports it instead of returning a successful silent buffer.
+#[test]
+fn a_reference_flanger_crossing_the_latency_limit_is_a_refusal_not_silence() {
+    let mut r = Rig::new(&[impulse]);
+    // 47 submixes: chain[0] carries the Flanger plus four FFT Filters, the other 46
+    // carry five each: 234 filters of 2048 samples = 479,232, under the 10 s
+    // (480,000-sample) limit. Enabling the reference Flanger adds 1,008 samples
+    // (21 ms at 48 kHz), crossing the limit.
+    let fft = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let chain: Vec<_> = (0..47).map(|i| r.add_submix(&format!("S{i}"))).collect();
+    for (i, id) in chain.iter().enumerate() {
+        for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+            r.submix(*id).effects.push(fft.clone());
+        }
+        r.submix(*id).mixer.output = chain.get(i + 1).copied();
+    }
+    r.track(0).mixer.output = Some(chain[0]);
+    let mut flanger = filmcraft_project::find_effect("flanger").unwrap().instance();
+    // Classic model: no latency, graph admissible.
+    flanger.params.remove(filmcraft_project::effect::REFERENCE_MODEL);
+    r.submix(chain[0]).effects.insert(0, flanger.clone());
+    // The Flanger is the first of five inserts; the chain's other four stay FFT Filters.
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert!(graph_latency(seq) > 0, "the classic Flanger graph builds");
+    let out = mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None).unwrap();
+    assert!(out.channels[0].iter().any(|s| *s != 0.0), "the classic model mixes real audio");
+    // Reference model: 21 ms of latency crosses the limit.
+    flanger.params.insert(filmcraft_project::effect::REFERENCE_MODEL.into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+    r.submix(chain[0]).effects[0] = flanger;
+    let seq = r.p.sequence(r.seq).unwrap();
+    assert_eq!(graph_latency(seq), 0, "the reference Flanger graph is refused, not built");
+    assert_eq!(
+        mix_graph_checked(&r.p, seq, 0, 1_000, &r.map, None),
+        Err(MixError::GraphTooLarge),
+        "the checked mix reports the refusal instead of a silent success"
+    );
+    // The plain entry point keeps playback's silent fallback (now logged).
+    let [l, _] = r.mix(0, 1_000);
+    assert!(l.iter().all(|s| *s == 0.0));
 }
 
 #[test]
