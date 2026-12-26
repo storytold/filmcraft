@@ -233,7 +233,8 @@ pub struct Pan {
     pub value: f64,
 }
 
-/// Clip Volume (footer): an offset in dB on the clip's Volume level while `on`.
+/// Clip Volume (footer): an offset in dB on the clip's Volume level while `on`, no more than fits
+/// under the level's +15 dB ceiling.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipVolume {
@@ -582,7 +583,12 @@ const VOLUME_MAX_DB: f64 = 15.0;
 /// Clip Volume is turned off, so the setting keeps only what is really added.
 fn cap_volume_offset(item: &mut TrackItem, v_old: f64) {
     let Some(p) = item.effect("volume").and_then(|e| e.param("level")) else { return };
-    let top = p.keyframes.iter().map(|k| &k.value).chain(std::iter::once(&p.value)).filter_map(ParamValue::as_f64).fold(f64::NEG_INFINITY, f64::max);
+    // an animated level plays its keyframes only: the static value left under them does not count
+    let top = if p.is_animated() {
+        p.keyframes.iter().filter_map(|k| k.value.as_f64()).fold(f64::NEG_INFINITY, f64::max)
+    } else {
+        p.value.as_f64().unwrap_or(f64::NEG_INFINITY)
+    };
     if !top.is_finite() {
         return;
     }

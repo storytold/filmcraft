@@ -441,6 +441,30 @@ fn clip_volume_on_then_off_gives_back_the_level_near_the_ceiling() {
     assert_eq!(level_state(&s, c[1]), before[1], "every keyframe comes back");
 }
 
+/// An animated Volume level plays its keyframes only, so a high static value left under low
+/// keyframes takes no room from Clip Volume.
+#[test]
+fn clip_volume_ignores_the_static_level_under_keyframes() {
+    let (mut s, c) = session_with(&[(tone(10.0, 220.0, 0.2), 0.0)]);
+    s.execute("essentialSound.setType", json!({"clips": [c[0].0], "type": "dialogue"})).unwrap();
+    s.execute("clipMixer.set", json!({"clip": c[0].0, "effect": "volume", "param": "level", "value": 12.0})).unwrap();
+    for (seconds, db) in [(8.0, -20.0), (9.0, -30.0)] {
+        s.execute("clipMixer.set", json!({"clip": c[0].0, "effect": "volume", "param": "level", "value": db, "keyframe": true, "seconds": seconds})).unwrap();
+    }
+    let before = level_keys(&s, c[0]);
+    let asked = 15.0;
+    s.execute("essentialSound.set", json!({"clips": [c[0].0], "values": {"volume.on": true, "volume.levelDb": asked}})).unwrap();
+    assert_eq!(item(&s, c[0]).essential.map(|e| e.volume.level_db), Some(asked), "the keyframes leave room for all of it");
+    let on = level_keys(&s, c[0]);
+    assert_eq!(on.len(), before.len());
+    for (on, was) in on.iter().zip(&before) {
+        let gained = on["levelDb"].as_f64().unwrap() - was["levelDb"].as_f64().unwrap();
+        assert!((gained - asked).abs() < 1e-9, "the keyframe went up by all that was asked: {gained} dB");
+    }
+    s.execute("essentialSound.set", json!({"clips": [c[0].0], "key": "volume.on", "value": false})).unwrap();
+    assert_eq!(level_keys(&s, c[0]), before, "every keyframe comes back");
+}
+
 /// Ducking several clips in one call lists, for each clip, the keyframes that clip had.
 #[test]
 fn ducking_several_clips_lists_each_clips_own_replaced_keyframes() {
