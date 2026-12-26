@@ -54,7 +54,11 @@ pub(super) fn rows(app: &FilmcraftApp, platform: Platform) -> Vec<FixedRow> {
     add(group, NONE, tl!("Click a transition to select it"));
     add(group, SHIFT, tl!("Click a transition to add it to the selection or remove it"));
     add(group, CMD, tl!("Click a transition to add it to the selection or remove it"));
-    add(group, NONE, tl!("Drag a transition to move it, or its end to resize it"));
+    // A press on the cut under a transition takes the cut, not the transition.
+    add(group, NONE, tl!("Drag a transition beside its cut to move it, or its end to resize it"));
+    add(group, NONE, tl!("Drag a transition that has no clip on one side of it to resize it"));
+    add(group, NONE, tl!("Drag the cut inside a transition to roll it"));
+    add(group, NONE, tl!("Click a gap before or between clips to select it"));
     add(group, NONE, tl!("Click empty space to deselect"));
     add(group, NONE, tl!("Drag from empty space to select with a box"));
     add(group, SHIFT, tl!("Drag from empty space to add to the selection with a box"));

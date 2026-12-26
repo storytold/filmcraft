@@ -23,6 +23,8 @@ driver!(Driver);
 /// take, so few long frames rather than many short ones.
 const STEP: f32 = 0.1;
 const PAUSE: usize = 4;
+/// How far from a cut a press inside a transition must be to take the transition, not the cut.
+const BESIDE_CUT: f32 = 12.0;
 
 /// Where a press lands.
 #[derive(Clone, Copy)]
@@ -357,21 +359,84 @@ fn transition_toggle(d: &mut Driver, mods: Modifiers) {
     assert_eq!(selected_transitions(d), 1);
 }
 
+/// Where each clip on V1 and A1 lies.
+fn placed(d: &mut Driver) -> Vec<(Tick, Tick)> {
+    let seq = d.app().session.active_sequence().unwrap();
+    [&seq.video_tracks[0], &seq.audio_tracks[0]].iter().flat_map(|t| t.items.iter().map(|i| (i.start, i.duration))).collect()
+}
+
+fn span(d: &mut Driver, id: u64) -> (Tick, Tick) {
+    let t = d.app().session.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+    (t.start, t.duration)
+}
+
+fn drag_transition(d: &mut Driver, id: u64, from: fn(egui::Rect) -> Pos2) {
+    let p = from(d.rect(&format!("timeline.transition.{id}")));
+    d.drag_from(p, p + vec2(15.0, 0.0), NONE);
+}
+
+/// A point of a transition beside its cut, which is the middle of a centred one.
+fn beside_cut(r: egui::Rect) -> Pos2 {
+    r.center() + vec2(BESIDE_CUT, 0.0)
+}
+
 fn transition_drag(d: &mut Driver) {
-    let id = transitions(d)[0];
-    let span = |d: &mut Driver| {
-        let t = d.app().session.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
-        (t.start, t.duration)
-    };
-    let before = span(d);
-    let r = d.rect(&format!("timeline.transition.{id}"));
-    d.drag_from(r.center(), r.center() + vec2(15.0, 0.0), NONE);
-    let moved = span(d);
+    let ids = transitions(d);
+    let (before, clips) = (span(d, ids[0]), placed(d));
+    drag_transition(d, ids[0], beside_cut);
+    let moved = span(d, ids[0]);
     assert!(moved.0 != before.0 && moved.1 == before.1, "moved: {before:?} {moved:?}");
-    let r = d.rect(&format!("timeline.transition.{id}"));
-    let end = pos2(r.right() - 2.0, r.center().y);
-    d.drag_from(end, end + vec2(15.0, 0.0), NONE);
-    assert!(span(d).1 > moved.1, "resized");
+    drag_transition(d, ids[0], |r| pos2(r.right() - 2.0, r.center().y));
+    assert!(span(d, ids[0]).1 > moved.1, "resized");
+    assert_eq!(placed(d), clips, "the clips stay");
+}
+
+/// A fade with nothing after it: a drag on its middle moves its end over the clip, not the whole fade.
+fn fade_drag(d: &mut Driver) {
+    let c = d.video(C).id.0;
+    d.exec("sequence.applyVideoTransition", json!({"clip": c, "edge": "out", "frames": 50}));
+    d.frames(3);
+    let fade = d.app().session.active_sequence().unwrap().video_tracks[0].transitions[0].id.0;
+    let (before, clips) = (span(d, fade), placed(d));
+    drag_transition(d, fade, |r| r.center());
+    let now = span(d, fade);
+    assert!(now.1 < before.1, "resized: {before:?} {now:?}");
+    assert_eq!(now.0 + now.1, before.0 + before.1, "the end at the clip's edge stays");
+    assert_eq!(placed(d), clips, "the clips stay");
+}
+
+fn transition_cut_drag(d: &mut Driver) {
+    let id = transitions(d)[0];
+    let (a, b, audio, before) = (d.video(A), d.video(B), d.audio(A), span(d, id));
+    drag_transition(d, id, |r| r.center());
+    let (a2, b2) = (d.item(a.id), d.item(b.id));
+    let cut = a2.duration - a.duration;
+    assert!(cut > Tick::ZERO, "no roll: {:?}", d.app().ui.status);
+    assert_eq!((b2.start - b.start, b2.duration - b.duration), (cut, -cut));
+    assert_eq!(d.item(audio.id).duration, a2.duration, "the linked sound");
+    assert_eq!(span(d, id).1, before.1);
+}
+
+fn gap_click(d: &mut Driver) {
+    let (a, b, c) = (d.video(A), d.video(B), d.video(C));
+    let lift = |d: &mut Driver, clip: ClipId| {
+        d.select(&[clip]);
+        d.exec("edit.clear", json!({}));
+        d.frames(3);
+    };
+    lift(d, b.id);
+    let left = d.rect(&format!("timeline.clip.{}", a.id.0)).right();
+    let right = d.rect(&format!("timeline.clip.{}", c.id.0)).left();
+    let p = pos2((left + right) / 2.0, d.at(At::Body(A)).y);
+    let gap = |d: &mut Driver| d.app().session.state.gap_selection.map(|g| (g.track, g.range.start, g.range.end()));
+    let track = d.app().session.active_sequence().unwrap().video_tracks[0].id;
+    d.press(At::Body(A), NONE);
+    d.press_at(p, NONE);
+    assert_eq!(gap(d), Some((track, a.start + a.duration, c.start)), "between clips");
+    assert!(d.selected().is_empty());
+    lift(d, a.id);
+    d.press_at(p, NONE);
+    assert_eq!(gap(d), Some((track, Tick::ZERO, c.start)), "before the first clip");
 }
 
 fn empty_click(d: &mut Driver) {
@@ -664,7 +729,10 @@ fn cases() -> Vec<Case> {
     sel!("none", "Click a transition to select it", transition_click);
     sel!("shift", "Click a transition to add it to the selection or remove it", |d| transition_toggle(d, SHIFT));
     sel!("cmd", "Click a transition to add it to the selection or remove it", |d| transition_toggle(d, CMD));
-    sel!("none", "Drag a transition to move it, or its end to resize it", transition_drag);
+    sel!("none", "Drag a transition beside its cut to move it, or its end to resize it", transition_drag);
+    sel!("none", "Drag a transition that has no clip on one side of it to resize it", fade_drag);
+    sel!("none", "Drag the cut inside a transition to roll it", transition_cut_drag);
+    sel!("none", "Click a gap before or between clips to select it", gap_click);
     sel!("none", "Click empty space to deselect", empty_click);
     sel!("none", "Drag from empty space to select with a box", box_selects);
     sel!("shift", "Drag from empty space to add to the selection with a box", box_adds);
@@ -834,7 +902,7 @@ fn the_selection_tools_rows_do_what_they_say() {
 #[test]
 fn the_selection_tools_end_and_cut_rows_still_hold_with_the_trim_setting_on() {
     play(
-        |c| c.group == "Selection tool" && (c.gesture.contains("a clip's end") || c.gesture.contains("a cut")) && listed_under(c, Setting::TrimsWithoutKeys),
+        |c| c.group == "Selection tool" && (c.gesture.contains("a clip's end") || c.gesture.contains("cut")) && listed_under(c, Setting::TrimsWithoutKeys),
         Some(Setting::TrimsWithoutKeys),
     );
 }

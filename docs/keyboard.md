@@ -112,8 +112,8 @@ Tests: `crates/engine/src/marker_color_commands.rs` and
 
 What a click, a drag and the wheel do on the Timeline, with the keys held. Edit ▸ Keyboard Shortcuts… lists the same
 rows under Show ▸ Fixed Keys, where they can be read and searched but not changed. The list covers clips, clip ends,
-cuts, volume lines, transitions, empty track space and the wheel; it leaves out the ruler's own drags, markers, track
-headers (but for the wheel), drops from other panels and the other panels. Tests:
+cuts, volume lines, transitions, gaps and other empty track space, and the wheel; it leaves out the ruler's own drags,
+markers, track headers (but for the wheel), drops from other panels and the other panels. Tests:
 `crates/ui-egui/tests/it/mouse_gestures_ui.rs` plays every row, and the Selection tool's rows for a clip's end or a cut
 again with the trim setting below on.
 
@@ -149,7 +149,10 @@ The Rectangle, Ellipse and Type tools work the same way on the Timeline.
 | Click a transition to select it | — | — |
 | Click a transition to add it to the selection or remove it | Shift | Shift |
 | Click a transition to add it to the selection or remove it | Ctrl | Command |
-| Drag a transition to move it, or its end to resize it | — | — |
+| Drag a transition beside its cut to move it, or its end to resize it | — | — |
+| Drag a transition that has no clip on one side of it to resize it | — | — |
+| Drag the cut inside a transition to roll it | — | — |
+| Click a gap before or between clips to select it | — | — |
 | Click empty space to deselect | — | — |
 | Drag from empty space to select with a box | — | — |
 | Drag from empty space to add to the selection with a box | Shift | Shift |
@@ -198,6 +201,10 @@ tool does.
 | Track Select Backward | Drag to move the clips it selects | — | — |
 | Track Select Backward | Drag to copy the clips it selects | Alt | Option |
 | Track Select Backward | Drag to insert the clips it selects | Ctrl | Command |
+
+A transition with no clip on one side of it, such as a fade at the end of a track, has no cut and cannot be moved: a
+drag on its middle or on its end over the clip changes its length, and its end at the clip's edge stays. A selected gap is
+closed with Delete, which moves the later clips.
 
 On a volume line, a Ctrl/Command or Alt/Option click with the Selection tool adds a keyframe and does not change the
 selection. A trim that would break sync on a sync-locked track is refused, for example an Alt/Option ripple trim of a
